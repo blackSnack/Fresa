@@ -1,0 +1,2056 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-style="cobalt" data-theme="light" data-viewport="desktop">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Echo Speak V6 — 跨端精听精学交互原型</title>
+<style>
+  /* =========================================================
+     4-DIMENSION DECOUPLED TOKEN ENGINE (core_style)
+     1. Colors  2. Radii & Borders  3. Subtitle Font  4. Vocab Highlight
+     ========================================================= */
+  :root {
+    --bg-canvas: #F6F7F9;
+    --bg-surface: #FFFFFF;
+    --bg-elevated: #F0F2F5;
+    --text-primary: #111827;
+    --text-secondary: #6B7280;
+    --accent-primary: #2563EB;
+    --accent-primary-soft: rgba(37, 99, 235, 0.12);
+    --accent-acoustic: #0D9488;
+    --accent-acoustic-soft: rgba(13, 148, 136, 0.14);
+    --danger: #DC2626;
+    --success: #059669;
+    --border-color: #E5E7EB;
+    --border-width: 1px;
+    --radius-card: 12px;
+    --radius-pill: 999px;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    --font-subtitle: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Consolas, monospace;
+    --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+  }
+
+  /* Style 1: 纸墨钴蓝 (Default) - Dark */
+  [data-style="cobalt"][data-theme="dark"] {
+    --bg-canvas: #0D0F12;
+    --bg-surface: #16191F;
+    --bg-elevated: #1E222B;
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
+    --accent-primary: #3B82F6;
+    --accent-primary-soft: rgba(59, 130, 246, 0.18);
+    --accent-acoustic: #2DD4BF;
+    --accent-acoustic-soft: rgba(45, 212, 191, 0.16);
+    --border-color: #262B36;
+    --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+
+  /* Style 2: 京都纸墨 (Washi & Matcha Zen) */
+  [data-style="washi"][data-theme="light"] {
+    --bg-canvas: #F4F1EA;
+    --bg-surface: #FAF8F3;
+    --bg-elevated: #EFECE3;
+    --text-primary: #1F2421;
+    --text-secondary: #6B7068;
+    --accent-primary: #4A6B53;
+    --accent-primary-soft: rgba(74, 107, 83, 0.14);
+    --accent-acoustic: #B85D43;
+    --accent-acoustic-soft: rgba(184, 93, 67, 0.14);
+    --border-color: #E2DDD2;
+    --border-width: 1px;
+    --radius-card: 14px;
+    --font-subtitle: Georgia, "Noto Serif SC", "Songti SC", serif;
+  }
+  [data-style="washi"][data-theme="dark"] {
+    --bg-canvas: #161815;
+    --bg-surface: #1F221E;
+    --bg-elevated: #282C26;
+    --text-primary: #EAE6DC;
+    --text-secondary: #9BA096;
+    --accent-primary: #7CA386;
+    --accent-primary-soft: rgba(124, 163, 134, 0.18);
+    --accent-acoustic: #D97A5E;
+    --accent-acoustic-soft: rgba(217, 122, 94, 0.18);
+    --border-color: #323730;
+    --radius-card: 14px;
+    --font-subtitle: Georgia, "Noto Serif SC", "Songti SC", serif;
+  }
+
+  /* Style 3: 博朗声学 (Braun Industrial Acoustic) */
+  [data-style="braun"][data-theme="light"] {
+    --bg-canvas: #E8EAEC;
+    --bg-surface: #F6F7F8;
+    --bg-elevated: #DFE2E6;
+    --text-primary: #141414;
+    --text-secondary: #5C626A;
+    --accent-primary: #141414;
+    --accent-primary-soft: rgba(20, 20, 20, 0.1);
+    --accent-acoustic: #FF3B1D;
+    --accent-acoustic-soft: rgba(255, 59, 29, 0.14);
+    --border-color: #C8CDD3;
+    --border-width: 1px;
+    --radius-card: 6px;
+    --font-subtitle: "Helvetica Neue", Arial, sans-serif;
+    --shadow-card: none;
+  }
+  [data-style="braun"][data-theme="dark"] {
+    --bg-canvas: #121315;
+    --bg-surface: #1B1D20;
+    --bg-elevated: #24272B;
+    --text-primary: #F2F3F5;
+    --text-secondary: #8D939C;
+    --accent-primary: #E5E7EB;
+    --accent-primary-soft: rgba(229, 231, 235, 0.14);
+    --accent-acoustic: #FF4D30;
+    --accent-acoustic-soft: rgba(255, 77, 48, 0.18);
+    --border-color: #2E3238;
+    --radius-card: 6px;
+    --shadow-card: none;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-ui);
+    background: #1E2430;
+    color: var(--text-primary);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  /* Prototype Control Bar */
+  .proto-bar {
+    width: 100%;
+    background: #0F172A;
+    color: #F8FAFC;
+    padding: 10px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    border-bottom: 1px solid #334155;
+    z-index: 100;
+  }
+  .proto-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .proto-label { color: #94A3B8; font-weight: 600; margin-right: 4px; }
+  .proto-btn {
+    background: #1E293B;
+    color: #CBD5E1;
+    border: 1px solid #334155;
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.15s;
+  }
+  .proto-btn:hover { background: #334155; color: #FFF; }
+  .proto-btn.active { background: #2563EB; color: #FFF; border-color: #3B82F6; font-weight: 600; }
+
+  /* Viewport Shell */
+  .stage-wrapper {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 18px;
+  }
+  .app-frame {
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    overflow: hidden;
+    display: flex;
+    transition: width 0.25s ease, height 0.25s ease, border-radius 0.25s ease;
+    position: relative;
+  }
+  [data-viewport="desktop"] .app-frame {
+    width: 1240px;
+    max-width: 98vw;
+    height: 780px;
+    border-radius: 14px;
+    flex-direction: row;
+  }
+  [data-viewport="ipad"] .app-frame {
+    width: 768px;
+    max-width: 96vw;
+    height: 920px;
+    border-radius: 26px;
+    flex-direction: column;
+  }
+  [data-viewport="iphone"] .app-frame {
+    width: 393px;
+    max-width: 96vw;
+    height: 820px;
+    border-radius: 40px;
+    flex-direction: column;
+  }
+
+  /* Navigation: Desktop Left Rail vs Mobile/iPad Portrait Bottom 5-Tab */
+  .sidebar-nav {
+    width: 208px;
+    flex-shrink: 0;
+    background: var(--bg-surface);
+    border-right: var(--border-width) solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 12px;
+    gap: 6px;
+  }
+  [data-viewport="ipad"] .sidebar-nav,
+  [data-viewport="iphone"] .sidebar-nav {
+    display: none;
+  }
+
+  .bottom-nav {
+    display: none;
+    height: 64px;
+    flex-shrink: 0;
+    background: var(--bg-surface);
+    border-top: var(--border-width) solid var(--border-color);
+    padding: 6px 8px;
+    justify-content: space-around;
+    align-items: center;
+  }
+  [data-viewport="ipad"] .bottom-nav,
+  [data-viewport="iphone"] .bottom-nav {
+    display: flex;
+  }
+
+  .brand-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 10px 14px;
+    font-weight: 700;
+    font-size: 16px;
+  }
+  .brand-dot {
+    width: 26px; height: 26px; border-radius: 7px;
+    background: var(--accent-primary); color: #fff;
+    display: grid; place-items: center; font-size: 13px;
+  }
+  .lang-pill {
+    margin: 0 6px 12px;
+    padding: 7px 10px;
+    border-radius: var(--radius-card);
+    background: var(--bg-elevated);
+    border: var(--border-width) solid var(--border-color);
+    font-size: 12px;
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-card);
+    color: var(--text-secondary);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    text-align: left;
+  }
+  .nav-item:hover { background: var(--bg-elevated); color: var(--text-primary); }
+  .nav-item.active {
+    background: var(--accent-primary-soft);
+    color: var(--accent-primary);
+    font-weight: 600;
+  }
+
+  .bnav-item {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 4px 0;
+  }
+  .bnav-item.active { color: var(--accent-primary); font-weight: 600; }
+  .bnav-icon { font-size: 17px; line-height: 1; }
+
+  /* Main Content Area */
+  .main-view {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    position: relative;
+  }
+  [data-viewport="iphone"] .main-view { padding: 14px 16px; }
+
+  .page-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .page-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+
+  /* Common Components */
+  .card {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+    padding: 14px 16px;
+  }
+  .btn {
+    padding: 8px 14px;
+    border-radius: calc(var(--radius-card) * 0.75);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn:hover { background: var(--bg-elevated); }
+  .btn-primary {
+    background: var(--accent-primary);
+    color: #FFFFFF;
+    border-color: var(--accent-primary);
+  }
+  [data-style="braun"][data-theme="dark"] .btn-primary { color: #111; }
+  .btn-primary:hover { opacity: 0.92; background: var(--accent-primary); }
+  .btn-danger { color: var(--danger); border-color: rgba(220, 38, 38, 0.35); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .pill-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pill {
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .pill.active {
+    background: var(--accent-primary);
+    color: #fff;
+    border-color: var(--accent-primary);
+  }
+  [data-style="braun"][data-theme="dark"] .pill.active { color: #111; }
+
+  .badge {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-color);
+    font-weight: 600;
+  }
+  .badge-warn { background: rgba(217, 119, 6, 0.14); color: #D97706; border-color: rgba(217,119,6,0.3); }
+  .badge-acoustic { background: var(--accent-acoustic-soft); color: var(--accent-acoustic); border-color: transparent; }
+
+  /* Library Grid */
+  .media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 14px;
+  }
+  [data-viewport="iphone"] .media-grid { grid-template-columns: 1fr; }
+
+  .media-card {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform 0.15s;
+    display: flex;
+    flex-direction: column;
+  }
+  .media-card:hover { transform: translateY(-2px); }
+  .media-thumb {
+    height: 118px;
+    background: linear-gradient(135deg, #1E293B, #334155);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #F8FAFC;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 12px;
+    text-align: center;
+  }
+  .thumb-tag-tr {
+    position: absolute; top: 8px; right: 8px;
+    background: rgba(15,23,42,0.78); color: #fff;
+    font-size: 11px; padding: 2px 7px; border-radius: 5px;
+  }
+  .thumb-tag-bl {
+    position: absolute; bottom: 8px; left: 8px;
+    background: rgba(220,38,38,0.88); color: #fff;
+    font-size: 10px; padding: 2px 6px; border-radius: 4px;
+  }
+  .media-body { padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .media-title { font-size: 14px; font-weight: 600; line-height: 1.35; }
+  .media-meta { font-size: 12px; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center; }
+  .progress-bar { height: 3px; background: var(--bg-elevated); border-radius: 2px; overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--accent-primary); }
+
+  /* Player Layout (Non-collapsing 3-column on desktop) */
+  .player-shell {
+    display: grid;
+    grid-template-columns: 1fr 310px;
+    gap: 16px;
+    flex: 1;
+    min-height: 0;
+  }
+  [data-viewport="ipad"] .player-shell,
+  [data-viewport="iphone"] .player-shell {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .player-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .video-stage {
+    height: 240px;
+    flex-shrink: 0;
+    background: #0B0F17;
+    border-radius: var(--radius-card);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 12px 14px;
+    color: #F8FAFC;
+    border: var(--border-width) solid var(--border-color);
+  }
+  [data-viewport="iphone"] .video-stage { height: 195px; }
+
+  .subtitle-stage {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    padding: 18px 20px;
+    min-height: 126px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+  }
+  .sub-en {
+    font-family: var(--font-subtitle);
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.55;
+  }
+  .sub-zh { font-size: 14px; color: var(--text-secondary); }
+
+  /* Vocab Highlight Variants across Skins */
+  .vocab-word {
+    cursor: pointer;
+    padding: 1px 3px;
+    border-radius: 4px;
+    transition: all 0.12s;
+  }
+  [data-style="cobalt"] .vocab-word {
+    color: var(--accent-acoustic);
+    border-bottom: 2px solid var(--accent-acoustic);
+    font-weight: 700;
+  }
+  [data-style="washi"] .vocab-word {
+    background: var(--accent-primary-soft);
+    color: var(--accent-primary);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  [data-style="braun"] .vocab-word {
+    background: var(--accent-acoustic-soft);
+    color: var(--accent-acoustic);
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+  }
+  [data-style="braun"] .vocab-word::before { content: "["; }
+  [data-style="braun"] .vocab-word::after { content: "]"; }
+
+  .masked-word {
+    display: inline-block;
+    min-width: 44px;
+    border-bottom: 2px solid var(--text-secondary);
+    color: transparent;
+    margin: 0 2px;
+    user-select: none;
+  }
+
+  /* Magnetic Zoomable Clipper */
+  .clipper-box {
+    background: var(--bg-surface);
+    border: 1.5px solid var(--accent-acoustic);
+    border-radius: var(--radius-card);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .timeline-track {
+    position: relative;
+    height: 68px;
+    background: var(--bg-elevated);
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+    user-select: none;
+  }
+  .wave-bars {
+    position: absolute; inset: 4px 0 24px 0;
+    display: flex; align-items: center; justify-content: space-around; padding: 0 6px;
+  }
+  .wave-bar { width: 3px; background: var(--text-secondary); opacity: 0.45; border-radius: 2px; }
+  .cue-blocks {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 22px;
+    display: flex; border-top: 1px solid var(--border-color);
+  }
+  .cue-block {
+    border-right: 1px solid var(--border-color);
+    font-size: 10px;
+    color: var(--text-secondary);
+    padding: 3px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .clip-selection {
+    position: absolute; top: 0; bottom: 0;
+    background: var(--accent-acoustic-soft);
+    border-top: 2px solid var(--accent-acoustic);
+    border-bottom: 2px solid var(--accent-acoustic);
+  }
+  .clip-handle {
+    position: absolute; top: 0; bottom: 0; width: 12px;
+    background: var(--accent-acoustic);
+    color: #fff;
+    display: grid; place-items: center;
+    font-size: 9px; font-weight: 700;
+    cursor: ew-resize;
+  }
+  .clip-handle.left { left: -6px; border-radius: 4px 0 0 4px; }
+  .clip-handle.right { right: -6px; border-radius: 0 4px 4px 0; }
+
+  /* Player Right Inspector */
+  .player-inspector {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+  [data-viewport="ipad"] .player-inspector {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .cue-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 360px;
+  }
+  .cue-row {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    font-size: 12.5px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .cue-row:hover { background: var(--bg-elevated); }
+  .cue-row.active {
+    background: var(--accent-primary-soft);
+    border-color: var(--accent-primary);
+  }
+
+  /* Dictation Breathing Entry & Zen Mode */
+  .dict-entry {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 28px;
+    text-align: center;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--accent-primary-soft); }
+    50% { transform: scale(1.045); box-shadow: 0 0 0 22px rgba(37, 99, 235, 0); }
+  }
+  .breath-circle {
+    width: 152px;
+    height: 152px;
+    border-radius: 50%;
+    background: var(--accent-primary);
+    color: #fff;
+    border: none;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    cursor: pointer;
+    animation: breathe 3.2s infinite ease-in-out;
+    display: grid;
+    place-items: center;
+  }
+  [data-style="braun"][data-theme="dark"] .breath-circle { color: #111; }
+
+  .zen-overlay {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-canvas);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 20px 28px;
+  }
+  .word-slots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: center;
+    align-items: center;
+    margin: 18px 0;
+  }
+  .slot-token {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    padding: 4px 8px;
+    border-bottom: 2px solid var(--text-secondary);
+    min-width: 54px;
+    text-align: center;
+  }
+  .slot-token.ok { color: var(--success); border-color: var(--success); font-weight: 700; }
+  .slot-token.err { color: var(--danger); border-color: var(--danger); }
+  .slot-token.curr { border-color: var(--accent-primary); background: var(--accent-primary-soft); border-radius: 4px; }
+
+  /* Flashcards Layout */
+  .fc-layout {
+    display: grid;
+    grid-template-columns: 1fr 290px;
+    gap: 16px;
+    flex: 1;
+  }
+  [data-viewport="ipad"] .fc-layout,
+  [data-viewport="iphone"] .fc-layout {
+    grid-template-columns: 1fr;
+  }
+  [data-viewport="ipad"] .fc-queue,
+  [data-viewport="iphone"] .fc-queue { display: none; }
+
+  .fc-card-stage {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    padding: 28px 24px;
+    min-height: 340px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 14px;
+    cursor: pointer;
+  }
+  .fc-action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    padding: 10px 14px;
+  }
+
+  /* Import Center Cards */
+  .import-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px;
+  }
+  [data-viewport="iphone"] .import-grid { grid-template-columns: 1fr 1fr; }
+  .import-card {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    cursor: pointer;
+    position: relative;
+    transition: border-color 0.15s, transform 0.15s;
+  }
+  .import-card:hover { border-color: var(--accent-primary); transform: translateY(-2px); }
+  .import-icon {
+    width: 38px; height: 38px; border-radius: 10px;
+    display: grid; place-items: center; font-size: 18px;
+    background: var(--accent-primary-soft); color: var(--accent-primary);
+  }
+  .import-count {
+    position: absolute; top: 12px; right: 12px;
+    font-size: 11px; font-weight: 700;
+    padding: 2px 7px; border-radius: 999px;
+    background: var(--bg-elevated); color: var(--text-secondary);
+  }
+
+  /* Modal Overlay */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    z-index: 60;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    background: var(--bg-surface);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-card);
+    width: 100%;
+    max-width: 500px;
+    max-height: 86%;
+    overflow-y: auto;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.35);
+  }
+  .input-field {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 13px;
+  }
+  .toast {
+    position: absolute;
+    bottom: 76px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #111827;
+    color: #F9FAFB;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    z-index: 90;
+    display: none;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.3);
+  }
+</style>
+</head>
+<body>
+
+  <!-- Top Prototype Simulation Bar -->
+  <div class="proto-bar">
+    <div class="proto-group">
+      <span class="proto-label">视口:</span>
+      <button class="proto-btn active" onclick="setViewport('desktop', this)">桌面端 (Windows)</button>
+      <button class="proto-btn" onclick="setViewport('ipad', this)">平板竖屏 (iPad)</button>
+      <button class="proto-btn" onclick="setViewport('iphone', this)">手机端 (iPhone)</button>
+    </div>
+    <div class="proto-group">
+      <span class="proto-label">解耦皮肤:</span>
+      <button class="proto-btn active" onclick="setSkin('cobalt', this)">纸墨钴蓝 (默认)</button>
+      <button class="proto-btn" onclick="setSkin('washi', this)">京都纸墨</button>
+      <button class="proto-btn" onclick="setSkin('braun', this)">博朗声学</button>
+      <button class="proto-btn" onclick="toggleTheme()" id="themeBtn">浅色 / 深色</button>
+    </div>
+    <div class="proto-group">
+      <button class="proto-btn" onclick="openOnboarding()">首次引导预览</button>
+      <button class="proto-btn" onclick="openRelayModal()">Relay 配对</button>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div class="stage-wrapper">
+    <div class="app-frame" id="appFrame">
+
+      <!-- Desktop Left Sidebar -->
+      <aside class="sidebar-nav">
+        <div class="brand-head">
+          <div class="brand-dot">E</div>
+          <span>Echo Speak</span>
+        </div>
+        <div class="lang-pill" onclick="switchTab('settings')">
+          <span id="sidebarLangLabel">英语 · B1 中级</span>
+          <span style="font-size:11px;color:var(--text-secondary)">切换 ▾</span>
+        </div>
+        <button class="nav-item active" data-tab="library" onclick="switchTab('library')">📚 资料库</button>
+        <button class="nav-item" data-tab="dictation" onclick="switchTab('dictation')">✍️ 听写</button>
+        <button class="nav-item" data-tab="flashcards" onclick="switchTab('flashcards')">🗂️ 闪卡</button>
+        <button class="nav-item" data-tab="import" onclick="switchTab('import')">📥 导入</button>
+        <div style="flex:1"></div>
+        <button class="nav-item" data-tab="settings" onclick="switchTab('settings')">👤 我的</button>
+      </aside>
+
+      <!-- Main View Container -->
+      <main class="main-view" id="mainView"></main>
+
+      <!-- Mobile & iPad Portrait Bottom 5-Tab -->
+      <nav class="bottom-nav">
+        <button class="bnav-item active" data-tab="library" onclick="switchTab('library')">
+          <span class="bnav-icon">📚</span><span>资料库</span>
+        </button>
+        <button class="bnav-item" data-tab="dictation" onclick="switchTab('dictation')">
+          <span class="bnav-icon">✍️</span><span>听写</span>
+        </button>
+        <button class="bnav-item" data-tab="flashcards" onclick="switchTab('flashcards')">
+          <span class="bnav-icon">🗂️</span><span>闪卡</span>
+        </button>
+        <button class="bnav-item" data-tab="import" onclick="switchTab('import')">
+          <span class="bnav-icon">📥</span><span>导入</span>
+        </button>
+        <button class="bnav-item" data-tab="settings" onclick="switchTab('settings')">
+          <span class="bnav-icon">👤</span><span>我的</span>
+        </button>
+      </nav>
+
+      <!-- Modal & Toast -->
+      <div class="modal-backdrop" id="modalBackdrop" onclick="if(event.target===this) closeModal()">
+        <div class="modal-box" id="modalBox"></div>
+      </div>
+      <div class="toast" id="toast"></div>
+    </div>
+  </div>
+
+<script>
+/* =========================================================
+   STATE & MOCK DATA (Aligned with All 6 Frozen Stations)
+   ========================================================= */
+const CEFR_ORDER = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
+const CEFR_DESC = {
+  A1: '入门级：能理解并使用最基础的日常用语与简单短句。',
+  A2: '初级：能理解常见生活场景表达，进行简单直接的日常交流。',
+  B1: '中级：能听懂标准语速下的工作、学习与影视日常对话主旨。',
+  B2: '中高级：能理解复杂长句与抽象话题，与母语者流畅互动。',
+  C1: '高级：能捕捉隐含意义、地道习语与专业领域长篇表达。',
+  C2: '精通级：几乎毫无障碍地理解一切听到或读到的细微语义。'
+};
+
+const state = {
+  tab: 'library',
+  subView: null, // 'detail' | 'player' | 'zen'
+  activeMediaId: 'demo-1',
+  libFilter: 'all',
+  libGroup: '全部资源',
+  customGroups: ['全部资源', '美剧精听', '播客磨耳朵'],
+  currentLang: 'en',
+  langProfiles: {
+    en: { name: '英语', level: 'B1', desc: 'B1 中级' },
+    es: { name: '西班牙语', level: 'A2', desc: 'A2 初级' },
+    ja: { name: '日语', level: 'B1', desc: 'N3 中级' },
+    zh: { name: '中文', level: 'B2', desc: 'HSK5 中高级' },
+    ko: { name: '韩语', level: 'A1', desc: 'TOPIK1 入门' }
+  },
+  // Player states
+  subDisplayMode: 'bilingual', // 'bilingual' | 'target' | 'blind'
+  subHidden: false,
+  cueIdx: 0,
+  selectedWord: 'cartographer',
+  clipperOpen: false,
+  clipZoom: 2,
+  clipStartPct: 24,
+  clipEndPct: 62,
+  shadowing: false,
+  primarySubSlot: '内嵌轨道 · English',
+  secondarySubSlot: '智能翻译 · 简体中文',
+  subOffsetSec: 0.0,
+  // Connections
+  smbConns: [{ id: 'smb1', name: '客厅群晖 NAS', host: '192.168.1.10', online: true }],
+  webdavConns: [{ id: 'wd1', name: '个人学习网盘', host: 'https://dav.example.com', online: true }],
+  // Media Library
+  mediaList: [
+    {
+      id: 'demo-1',
+      type: 'video',
+      title: 'Sprite Fright 2021（内置演示短片）',
+      group: '全部资源',
+      source: '内置演示',
+      duration: '01:45',
+      progress: 38,
+      offline: false,
+      cues: [
+        { time: '00:12', en: 'Hello, Mr. Snail! Look at this adorable creature.', zh: '你好，蜗牛先生！快看这只可爱的小生物。', words: [{w:'adorable', lv:'B2', pos:'adj.', def:'可爱的，讨人喜欢的'}, {w:'creature', lv:'B1', pos:'n.', def:'生物，动物'}] },
+        { time: '00:18', en: 'To take on board our new dark matter cartographer.', zh: '欢迎我们新来的暗物质制图师登船。', words: [{w:'cartographer', lv:'C1', pos:'n.', def:'制图师，地图绘制者'}, {w:'matter', lv:'A2', pos:'n.', def:'物质；事情'}] },
+        { time: '00:25', en: 'Can not believe we got stuck with the tree hugger.', zh: '真不敢相信我们居然和这个环保狂热分子困在一起。', words: [{w:'stuck', lv:'B1', pos:'adj.', def:'被困住的，动弹不得的'}] }
+      ]
+    },
+    {
+      id: 'series-1',
+      type: 'series',
+      title: 'Friends 老友记 S01（混合来源剧集）',
+      group: '美剧精听',
+      source: '本地 + SMB',
+      duration: '共 4 集',
+      progress: 65,
+      offline: false,
+      episodes: [
+        { ep: 1, title: 'S01E01 · The One Where Monica Gets a Roommate', source: '本地文件', dur: '22:15', prog: 100 },
+        { ep: 2, title: 'S01E02 · The One with the Sonogram at the End', source: '本地文件', dur: '22:08', prog: 80 },
+        { ep: 3, title: 'S01E03 · The One with the Thumb', source: 'SMB · 客厅 NAS', dur: '22:30', prog: 40 },
+        { ep: 4, title: 'S01E04 · The One with George Stephanopoulos', source: 'WebDAV', dur: '21:55', prog: 0 }
+      ],
+      cues: [
+        { time: '03:14', en: 'Welcome to the real world! It sucks. You are gonna love it.', zh: '欢迎来到现实世界！它糟透了，但你会爱上它的。', words: [{w:'sucks', lv:'B2', pos:'v.', def:'糟糕透顶，令人讨厌'}] }
+      ]
+    },
+    {
+      id: 'pod-1',
+      type: 'audio',
+      title: 'TED Talks Daily · How Language Shapes Thought',
+      group: '播客磨耳朵',
+      source: 'RSS 播客',
+      duration: '14:20',
+      progress: 20,
+      offline: false,
+      cues: [
+        { time: '01:05', en: 'There are about seven thousand languages spoken around the world.', zh: '全世界大约有七千种语言在使用中。', words: [{w:'languages', lv:'A1', pos:'n.', def:'语言'}] }
+      ]
+    }
+  ],
+  clips: [
+    { id: 'c1', mediaId: 'demo-1', mediaTitle: 'Sprite Fright 2021', title: 'dark matter cartographer', dur: '00:07', detached: false, en: 'To take on board our new dark matter cartographer.', zh: '欢迎我们新来的暗物质制图师登船。' }
+  ],
+  flashcards: [
+    { id: 'f1', lang: 'en', type: 'word', front: 'cartographer', level: 'C1', meaning: 'n. 制图师，地图绘制者', context: 'To take on board our new dark matter cartographer.', trans: '欢迎我们新来的暗物质制图师登船。', mediaTitle: 'Sprite Fright 2021', detached: false, interval: '1 天', flipped: false },
+    { id: 'f2', lang: 'en', type: 'subtitle', front: '听原声复述整句（盲听正面）', level: 'B2', meaning: 'Can not believe we got stuck with the tree hugger.', context: 'Can not believe we got stuck with the tree hugger.', trans: '真不敢相信我们居然和这个环保狂热分子困在一起。', mediaTitle: 'Sprite Fright 2021', detached: false, interval: '4 天', flipped: false },
+    { id: 'f3', lang: 'en', type: 'clip', front: '切片原声 · 00:07 连续语流', level: 'B1', meaning: '多句连贯精听切片', context: 'Hello, Mr. Snail! To take on board our new dark matter cartographer.', trans: '你好蜗牛先生！欢迎新来的暗物质制图师登船。', mediaTitle: 'Sprite Fright 2021', detached: false, interval: '12 天', flipped: false }
+  ],
+  fcTab: 'word',
+  fcIdx: 0,
+  dictDeckEnabled: { clips: true, intensive: true, mistakes: true },
+  dictBatchSize: 10,
+  dictMode: 'word', // 'word' | 'sentence'
+  dictIdx: 0,
+  dictTypedWords: [],
+  dictInputVal: '',
+  relayDevices: [{ name: 'iPhone 16 Pro', lastSeen: '刚刚 · 端到端加密已同步' }]
+};
+
+/* =========================================================
+   SHELL & THEME CONTROLLERS
+   ========================================================= */
+function setViewport(vp, btn) {
+  document.documentElement.setAttribute('data-viewport', vp);
+  btn.parentElement.querySelectorAll('.proto-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+function setSkin(skin, btn) {
+  document.documentElement.setAttribute('data-style', skin);
+  btn.parentElement.querySelectorAll('.proto-btn').forEach(b => {
+    if (b.id !== 'themeBtn') b.classList.remove('active');
+  });
+  btn.classList.add('active');
+  showToast('已切换皮肤风格包：' + btn.innerText);
+}
+function toggleTheme() {
+  const html = document.documentElement;
+  const next = html.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+  html.setAttribute('data-theme', next);
+}
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.innerText = msg;
+  t.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2400);
+}
+function openModal(html) {
+  document.getElementById('modalBox').innerHTML = html;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+function closeModal() {
+  document.getElementById('modalBackdrop').classList.remove('open');
+}
+function speakText(text, lang = 'en-US') {
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang;
+    u.rate = 0.95;
+    window.speechSynthesis.speak(u);
+  }
+  showToast(`🔊 正在朗读 (${lang}): ${text}`);
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  state.subView = null;
+  document.querySelectorAll('.nav-item, .bnav-item').forEach(el => {
+    el.classList.toggle('active', el.getAttribute('data-tab') === tab);
+  });
+  render();
+}
+
+function isWordAboveLevel(wordLevel) {
+  const userLv = state.langProfiles[state.currentLang].level;
+  return CEFR_ORDER.indexOf(wordLevel) > CEFR_ORDER.indexOf(userLv);
+}
+
+/* =========================================================
+   RENDER ROUTER
+   ========================================================= */
+function render() {
+  const lp = state.langProfiles[state.currentLang];
+  document.getElementById('sidebarLangLabel').innerText = `${lp.name} · ${lp.desc}`;
+  const main = document.getElementById('mainView');
+
+  if (state.tab === 'library') {
+    if (state.subView === 'detail') return renderDetail(main);
+    if (state.subView === 'player') return renderPlayer(main);
+    return renderLibrary(main);
+  }
+  if (state.tab === 'dictation') return renderDictation(main);
+  if (state.tab === 'flashcards') return renderFlashcards(main);
+  if (state.tab === 'import') return renderImport(main);
+  if (state.tab === 'settings') return renderSettings(main);
+}
+
+/* =========================================================
+   STATION 2: UNIFIED MEDIA LIBRARY & SMART DELETE
+   ========================================================= */
+function renderLibrary(el) {
+  const filtered = state.mediaList.filter(m => {
+    const typeOk = state.libFilter === 'all' || m.type === state.libFilter;
+    const grpOk = state.libGroup === '全部资源' || m.group === state.libGroup;
+    return typeOk && grpOk;
+  });
+
+  el.innerHTML = `
+    <div class="page-header">
+      <div>
+        <div class="page-title">资料库</div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">统一影音库 · 自动随主字幕切换学习语种</div>
+      </div>
+      <div class="pill-row">
+        <button class="btn" onclick="openNewGroupModal()">+ 新建分组</button>
+        <button class="btn btn-primary" onclick="switchTab('import')">+ 导入资源</button>
+      </div>
+    </div>
+
+    <div class="pill-row" style="justify-content:space-between;">
+      <div class="pill-row">
+        ${[['all','全部'],['series','剧集'],['video','视频'],['audio','音频']].map(([k,lbl]) =>
+          `<button class="pill ${state.libFilter===k?'active':''}" onclick="state.libFilter='${k}';render()">${lbl}</button>`
+        ).join('')}
+      </div>
+      <div class="pill-row">
+        ${state.customGroups.map(g =>
+          `<button class="pill ${state.libGroup===g?'active':''}" onclick="state.libGroup='${g}';render()">📁 ${g}</button>`
+        ).join('')}
+      </div>
+    </div>
+
+    <div class="media-grid">
+      ${filtered.map(m => `
+        <div class="media-card" onclick="openMediaDetail('${m.id}')">
+          <div class="media-thumb">
+            <span>${m.title}</span>
+            ${m.type==='series' ? `<span class="thumb-tag-tr">${m.duration}</span>` : ''}
+            ${m.offline ? `<span class="thumb-tag-bl">离线</span>` : ''}
+          </div>
+          <div class="media-body">
+            <div class="media-title">${m.title}</div>
+            <div class="media-meta">
+              <span>${m.source} · ${m.group}</span>
+              <span>${m.progress}%</span>
+            </div>
+            <div class="progress-bar"><div class="progress-fill" style="width:${m.progress}%"></div></div>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function openNewGroupModal() {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">新建自定义分组</div>
+    <input class="input-field" id="newGrpInput" placeholder="输入分组名称（如：考研听力、纪录片）" />
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="createCustomGroup()">创建</button>
+    </div>
+  `);
+}
+function createCustomGroup() {
+  const val = document.getElementById('newGrpInput').value.trim();
+  if (!val) return;
+  if (!state.customGroups.includes(val)) state.customGroups.push(val);
+  state.libGroup = val;
+  closeModal();
+  render();
+  showToast('已创建分组：' + val);
+}
+
+function openMediaDetail(id) {
+  state.activeMediaId = id;
+  state.subView = 'detail';
+  render();
+}
+
+function renderDetail(el) {
+  const m = state.mediaList.find(x => x.id === state.activeMediaId) || state.mediaList[0];
+  const mClips = state.clips.filter(c => c.mediaId === m.id);
+  const allWords = m.cues.flatMap(c => c.words);
+
+  el.innerHTML = `
+    <div class="page-header">
+      <button class="btn" onclick="state.subView=null;render()">← 返回资料库</button>
+      <div style="font-weight:700;font-size:15px;">${m.title}</div>
+      <button class="btn btn-danger" onclick="promptSmartDelete('${m.id}')">删除</button>
+    </div>
+
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <div style="font-weight:700;font-size:16px;">${m.title}</div>
+        <div style="font-size:12.5px;color:var(--text-secondary);margin-top:4px;">来源：${m.source} · 时长：${m.duration} · 当前进度 ${m.progress}%</div>
+      </div>
+      <div class="pill-row">
+        ${m.type==='series' ? `<button class="btn" onclick="openAddEpisodeModal('${m.id}')">+ 添加分集</button>` : ''}
+        <button class="btn btn-primary" onclick="openPlayer('${m.id}')">▶ ${m.progress > 0 ? '继续学习' : '开始学习'}</button>
+      </div>
+    </div>
+
+    ${m.type==='series' ? `
+      <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="font-weight:700;font-size:14px;">剧集分集列表（支持本地 + SMB + WebDAV 混合来源）</div>
+        ${m.episodes.map(ep => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:var(--bg-elevated);border-radius:8px;cursor:pointer;" onclick="openPlayer('${m.id}')">
+            <div>
+              <div style="font-size:13px;font-weight:600;">第 ${ep.ep} 集 · ${ep.title}</div>
+              <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">来源：${ep.source} · ${ep.dur}</div>
+            </div>
+            <span class="badge">${ep.prog}%</span>
+          </div>
+        `).join('')}
+      </div>
+    ` : ''}
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;">
+      <div class="card">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">字幕原文流（点击直达精听）</div>
+        ${m.cues.map((c, i) => `
+          <div style="padding:7px 8px;border-radius:6px;background:var(--bg-elevated);margin-bottom:6px;cursor:pointer;font-size:12.5px;" onclick="state.cueIdx=${i};openPlayer('${m.id}')">
+            <span style="font-family:var(--font-mono);color:var(--accent-primary);margin-right:6px;">${c.time}</span>${c.en}
+          </div>
+        `).join('')}
+      </div>
+      <div class="card">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">已沉淀切片 (${mClips.length})</div>
+        ${mClips.length ? mClips.map(cl => `
+          <div style="padding:8px;border-radius:6px;background:var(--bg-elevated);margin-bottom:6px;font-size:12.5px;">
+            <div style="font-weight:600;">✂️ ${cl.title} <span class="badge badge-acoustic">80KB 独立音频</span></div>
+            <div style="color:var(--text-secondary);font-size:11.5px;margin-top:3px;">${cl.en}</div>
+          </div>
+        `).join('') : '<div style="font-size:12px;color:var(--text-secondary);">暂无切片，在播放器中点击 ◄▢► 即可截取</div>'}
+      </div>
+      <div class="card">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:8px;">关联生词 (${allWords.length})</div>
+        ${allWords.map(w => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-color);font-size:12.5px;">
+            <span><strong>${w.w}</strong> <span class="badge">${w.lv}</span></span>
+            <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="speakText('${w.w}')">🔊</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function openAddEpisodeModal(seriesId) {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">+ 添加分集至当前剧集</div>
+    <div style="font-size:12.5px;color:var(--text-secondary);">支持混排不同来源分集，系统将自动过滤同路径重复文件并按自然序排列：</div>
+    <button class="btn" style="justify-content:flex-start;" onclick="appendMockEpisode('${seriesId}','本地文件')">📁 从本地文件选择（模拟追加 Ep5）</button>
+    <button class="btn" style="justify-content:flex-start;" onclick="appendMockEpisode('${seriesId}','SMB · 客厅 NAS')">🖥️ 从已挂载 SMB 选择（自动定位上次目录）</button>
+    <button class="btn" style="justify-content:flex-start;" onclick="appendMockEpisode('${seriesId}','WebDAV · 个人网盘')">☁️ 从已挂载 WebDAV 选择</button>
+    <div style="display:flex;justify-content:flex-end;"><button class="btn" onclick="closeModal()">关闭</button></div>
+  `);
+}
+function appendMockEpisode(seriesId, src) {
+  const s = state.mediaList.find(x => x.id === seriesId);
+  const nextNum = s.episodes.length + 1;
+  s.episodes.push({ ep: nextNum, title: `S01E0${nextNum} · New Imported Episode`, source: src, dur: '22:10', prog: 0 });
+  s.duration = `共 ${s.episodes.length} 集`;
+  closeModal();
+  render();
+  showToast(`已成功追加第 ${nextNum} 集（来源：${src}）`);
+}
+
+function promptSmartDelete(mediaId) {
+  const m = state.mediaList.find(x => x.id === mediaId);
+  const relatedClips = state.clips.filter(c => c.mediaId === mediaId);
+  if (!relatedClips.length) {
+    openModal(`
+      <div style="font-weight:700;font-size:16px;">移除《${m.title}》？</div>
+      <div style="font-size:13px;color:var(--text-secondary);">仅从资料库移除记录，绝不会删除您设备上的原文件。</div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn btn-danger" onclick="executeSmartDelete('${mediaId}', false)">确认移除</button>
+      </div>
+    `);
+  } else {
+    openModal(`
+      <div style="font-weight:700;font-size:16px;">检测到关联学习资产</div>
+      <div style="font-size:13px;color:var(--text-secondary);">《${m.title}》包含 <strong>${relatedClips.length} 个已剥离切片</strong> 与关联闪卡。请选择删除方式（绝不删除设备上的原文件）：</div>
+      <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="executeSmartDelete('${mediaId}', true)">
+        ✅ 仅移除原资源，保留学习记录（推荐）
+      </button>
+      <button class="btn btn-danger" style="width:100%;justify-content:center;" onclick="executeSmartDelete('${mediaId}', false)">
+        🗑️ 同时删除全部关联学习记录
+      </button>
+      <button class="btn" style="width:100%;justify-content:center;" onclick="closeModal()">取消</button>
+    `);
+  }
+}
+function executeSmartDelete(mediaId, keepLearning) {
+  state.mediaList = state.mediaList.filter(x => x.id !== mediaId);
+  if (keepLearning) {
+    state.clips.forEach(c => { if (c.mediaId === mediaId) c.detached = true; });
+    state.flashcards.forEach(f => { f.detached = true; });
+    showToast('已移除原资源，80KB 独立切片音频与闪卡已完整保留');
+  } else {
+    state.clips = state.clips.filter(c => c.mediaId !== mediaId);
+    showToast('已移除资源及关联学习记录');
+  }
+  state.subView = null;
+  closeModal();
+  render();
+}
+
+/* =========================================================
+   STATION 3: INTENSIVE PLAYER, DUAL-TRACK SUBTITLES & CLIPPER
+   ========================================================= */
+function openPlayer(id) {
+  state.activeMediaId = id;
+  state.subView = 'player';
+  render();
+}
+
+function renderPlayer(el) {
+  const m = state.mediaList.find(x => x.id === state.activeMediaId) || state.mediaList[0];
+  const cue = m.cues[state.cueIdx] || m.cues[0];
+  const wordObj = cue.words.find(w => w.w === state.selectedWord) || cue.words[0];
+
+  // Build subtitle tokens with CEFR + blind mode logic
+  const renderedEn = cue.en.split(' ').map(rawToken => {
+    const clean = rawToken.replace(/[^a-zA-Z]/g, '');
+    const found = cue.words.find(w => w.w.toLowerCase() === clean.toLowerCase());
+    const above = found && isWordAboveLevel(found.lv);
+    if (state.subDisplayMode === 'blind' && !above) {
+      return `<span class="masked-word">${rawToken}</span>`;
+    }
+    if (above) {
+      return `<span class="vocab-word" onclick="state.selectedWord='${found.w}';render()">${rawToken}</span>`;
+    }
+    return `<span>${rawToken}</span>`;
+  }).join(' ');
+
+  el.innerHTML = `
+    <div class="page-header">
+      <button class="btn" onclick="state.subView='detail';render()">← 详情</button>
+      <div style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${m.title}</div>
+      <div class="pill-row">
+        <button class="btn" onclick="openSubtitleManagerModal()">📝 字幕轨道</button>
+        <button class="btn" onclick="openSentenceDetailModal()">(i) 单句精学</button>
+      </div>
+    </div>
+
+    <div class="player-shell">
+      <div class="player-main">
+        <!-- 16:9 Fixed Video Stage -->
+        <div class="video-stage">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="badge" style="background:rgba(255,255,255,0.14);color:#fff;border:none;">${m.source} · 1.0x</span>
+            <span style="font-family:var(--font-mono);font-size:12px;opacity:0.85;">${cue.time} / ${m.duration}</span>
+          </div>
+          <div style="text-align:center;">
+            <div style="font-size:15px;font-weight:600;margin-bottom:6px;">🎬 16:9 硬件解码画面舞台（锁定防塌陷）</div>
+            <div style="font-size:12px;opacity:0.7;">快捷键：Space 播停 · ←/→ 切句 · M 盲听 · R 单句循环</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="speakText('${cue.en.replace(/'/g,"\\'")}')">▶ 播放本句</button>
+            <div style="flex:1;height:4px;background:rgba(255,255,255,0.25);border-radius:2px;">
+              <div style="width:42%;height:100%;background:var(--accent-primary);"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subtitle Stage (3-State: Bilingual <-> Target <-> Blind + Hide) -->
+        <div class="subtitle-stage">
+          ${state.subHidden ? `
+            <div style="color:var(--text-secondary);font-size:13px;">字幕已隐藏（点击下方 👁️ 恢复）</div>
+          ` : `
+            <div class="sub-en">${renderedEn}</div>
+            ${state.subDisplayMode === 'bilingual' ? `<div class="sub-zh">${cue.zh}</div>` : ''}
+          `}
+        </div>
+
+        <!-- Toolbar -->
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;">
+          <div class="pill-row">
+            <button class="btn" onclick="state.cueIdx=Math.max(0,state.cueIdx-1);render()">⏮ 上一句</button>
+            <button class="btn" onclick="state.cueIdx=Math.min(${m.cues.length-1},state.cueIdx+1);render()">下一句 ⏭</button>
+            <button class="btn ${state.shadowing?'btn-primary':''}" onclick="state.shadowing=!state.shadowing;render();showToast(state.shadowing?'🎙️ 影子跟读中（iOS已切内置麦保耳机立体声）':'已停止录音')">
+              🎙️ ${state.shadowing ? '停止跟读' : '影子跟读'}
+            </button>
+          </div>
+          <div class="pill-row">
+            <button class="btn" onclick="cycleSubDisplayMode()">
+              模式：${state.subDisplayMode==='bilingual'?'双语':state.subDisplayMode==='target'?'仅学习语':'盲听'}
+            </button>
+            <button class="btn" onclick="state.subHidden=!state.subHidden;render()">${state.subHidden?'👁️ 显字':'🙈 隐藏'}</button>
+            <button class="btn ${state.clipperOpen?'btn-primary':''}" onclick="state.clipperOpen=!state.clipperOpen;render()">◄▢► 切片</button>
+          </div>
+        </div>
+
+        <!-- In-Place Zoomable Magnetic Timeline Clipper -->
+        ${state.clipperOpen ? `
+          <div class="clipper-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;">✂️ 可缩放磁吸切片剪辑器（缩放 ${state.clipZoom}x · 磁吸字幕边界）</strong>
+              <div class="pill-row">
+                <button class="btn" style="padding:3px 9px;" onclick="state.clipZoom=Math.max(1,state.clipZoom-1);render()">−</button>
+                <button class="btn" style="padding:3px 9px;" onclick="state.clipZoom=Math.min(8,state.clipZoom+1);render()">+</button>
+                <button class="btn" style="padding:3px 9px;" onclick="speakText('${cue.en.replace(/'/g,"\\'")}')">🔁 区间试听</button>
+                <button class="btn btn-primary" style="padding:3px 10px;" onclick="saveNewClip('${m.id}')">保存切片</button>
+              </div>
+            </div>
+            <div class="timeline-track">
+              <div class="wave-bars">
+                ${Array.from({length:48},(_,i)=>`<div class="wave-bar" style="height:${14 + ((i*19)%32)}px"></div>`).join('')}
+              </div>
+              <div class="cue-blocks">
+                ${m.cues.map(c=>`<div class="cue-block" style="flex:1;">${c.time} ${c.en}</div>`).join('')}
+              </div>
+              <div class="clip-selection" style="left:${state.clipStartPct}%;width:${state.clipEndPct-state.clipStartPct}%;">
+                <div class="clip-handle left" title="拖动入点（磁吸）">‹</div>
+                <div class="clip-handle right" title="拖动出点（磁吸）">›</div>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- Right Inspector: Dictionary + Synced Transcript -->
+      <div class="player-inspector">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:13px;">词典精析</strong>
+            ${wordObj ? `<span class="badge">${wordObj.lv}</span>` : ''}
+          </div>
+          ${wordObj ? `
+            <div style="font-size:18px;font-weight:700;margin-bottom:6px;">${wordObj.w}</div>
+            <div class="pill-row" style="margin-bottom:8px;">
+              <button class="btn" style="padding:4px 8px;font-size:11.5px;" onclick="speakText('${wordObj.w}','en-GB')">🇬🇧 UK 🔊</button>
+              <button class="btn" style="padding:4px 8px;font-size:11.5px;" onclick="speakText('${wordObj.w}','en-US')">🇺🇸 US 🔊</button>
+            </div>
+            <div style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">${wordObj.pos} ${wordObj.def}</div>
+            <button class="btn btn-primary" style="width:100%;" onclick="addWordToFlashcards('${wordObj.w}','${wordObj.lv}','${wordObj.pos} ${wordObj.def}','${cue.en.replace(/'/g,"\\'")}','${cue.zh}','${m.title}')">+ 收入闪卡</button>
+          ` : '<div style="font-size:12px;color:var(--text-secondary);">点击字幕中的任意单词查看释义</div>'}
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column;min-height:0;">
+          <strong style="font-size:13px;margin-bottom:8px;">同步字幕流</strong>
+          <div class="cue-list">
+            ${m.cues.map((c, idx) => `
+              <div class="cue-row ${idx===state.cueIdx?'active':''}" onclick="state.cueIdx=${idx};render()">
+                <div>
+                  <div style="font-weight:600;">${c.en}</div>
+                  <div style="color:var(--text-secondary);font-size:11.5px;margin-top:2px;">${c.zh}</div>
+                </div>
+                <span style="font-family:var(--font-mono);font-size:11px;color:var(--text-secondary);">${c.time}</span>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function cycleSubDisplayMode() {
+  const order = ['bilingual', 'target', 'blind'];
+  state.subDisplayMode = order[(order.indexOf(state.subDisplayMode) + 1) % order.length];
+  render();
+}
+
+function saveNewClip(mediaId) {
+  const m = state.mediaList.find(x => x.id === mediaId);
+  const cue = m.cues[state.cueIdx];
+  state.clips.unshift({
+    id: 'clip-' + Date.now(),
+    mediaId: m.id,
+    mediaTitle: m.title,
+    title: cue.en.split(' ').slice(0, 4).join(' '),
+    dur: '00:08',
+    detached: false,
+    en: cue.en,
+    zh: cue.zh
+  });
+  state.clipperOpen = false;
+  render();
+  showToast('✅ 切片已保存并静默剥离 80KB 独立音频（已同步至闪卡与听写题库）');
+}
+
+function addWordToFlashcards(w, lv, meaning, ctx, trans, mediaTitle) {
+  state.flashcards.unshift({
+    id: 'fc-' + Date.now(),
+    lang: state.currentLang,
+    type: 'word',
+    front: w,
+    level: lv,
+    meaning,
+    context: ctx,
+    trans,
+    mediaTitle,
+    detached: false,
+    interval: '1 天',
+    flipped: false
+  });
+  showToast(`已将「${w}」加入闪卡队列`);
+}
+
+function openSubtitleManagerModal() {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">双轨四源字幕轨道管理</div>
+    <div class="card" style="background:var(--bg-elevated);">
+      <div style="font-size:12px;color:var(--text-secondary);">学习语字幕（主轨 · 驱动语种识别与 CEFR 高亮）</div>
+      <div style="font-weight:700;margin-top:4px;">${state.primarySubSlot}</div>
+    </div>
+    <div class="card" style="background:var(--bg-elevated);display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-size:12px;color:var(--text-secondary);">母语字幕（副轨 · 时间重叠自动对齐）</div>
+        <div style="font-weight:700;margin-top:4px;">${state.secondarySubSlot}</div>
+      </div>
+      <div class="pill-row">
+        <button class="btn" style="padding:4px 8px;" onclick="state.subOffsetSec=+(state.subOffsetSec-0.1).toFixed(1);openSubtitleManagerModal()">-0.1s</button>
+        <span style="font-family:var(--font-mono);font-size:12px;">${state.subOffsetSec}s</span>
+        <button class="btn" style="padding:4px 8px;" onclick="state.subOffsetSec=+(state.subOffsetSec+0.1).toFixed(1);openSubtitleManagerModal()">+0.1s</button>
+      </div>
+    </div>
+    <div style="font-weight:600;font-size:13px;">切换或获取字幕来源：</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button class="btn" onclick="state.primarySubSlot='内嵌轨道 · English';closeModal();render();showToast('已切换视频内嵌字幕')">📀 视频内嵌字幕</button>
+      <button class="btn" onclick="state.primarySubSlot='本地外挂 · ep01.ass';closeModal();render();showToast('已导入本地外挂字幕（自动清洗ASS特效）')">📂 本地外挂字幕</button>
+      <button class="btn" onclick="openOnlineSubSearch()">🌐 在线检索字幕</button>
+      <button class="btn" onclick="state.primarySubSlot='AI 生成字幕 · English';closeModal();render();showToast('已完成端侧 AI 生成字幕并绑定')">✨ AI 生成字幕</button>
+    </div>
+    <button class="btn btn-primary" style="width:100%;" onclick="state.secondarySubSlot='智能翻译 · 简体中文';state.subDisplayMode='bilingual';closeModal();render();showToast('已通过智能翻译补全双语对照')">🪄 副轨一键「智能翻译」</button>
+  `);
+}
+
+function openOnlineSubSearch() {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">在线检索字幕（多源聚合）</div>
+    <div style="display:flex;gap:8px;">
+      <input class="input-field" value="Sprite Fright 2021" placeholder="可自由修改剧名 / 季集号重新检索" />
+      <button class="btn btn-primary" onclick="showToast('已刷新多源字幕匹配结果')">搜索</button>
+    </div>
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-weight:600;font-size:13px;">Sprite.Fright.2021.1080p.WEB-DL.en.srt</div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">来源：OpenSubtitles · 哈希精准匹配 99%</div>
+      </div>
+      <button class="btn btn-primary" onclick="state.primarySubSlot='在线字幕 · English.srt';closeModal();render();showToast('已下载并绑定主字幕')">绑定</button>
+    </div>
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <div style="font-weight:600;font-size:13px;">Sprite.Fright.2021.简英双语.ass</div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">来源：Assrt 聚合 · 双语特效已自动清洗</div>
+      </div>
+      <button class="btn btn-primary" onclick="state.primarySubSlot='在线双语 · English';state.secondarySubSlot='在线双语 · 简体中文';closeModal();render();showToast('已自动拆分为双轨字幕')">拆分绑定</button>
+    </div>
+  `);
+}
+
+function openSentenceDetailModal() {
+  const m = state.mediaList.find(x => x.id === state.activeMediaId) || state.mediaList[0];
+  const cue = m.cues[state.cueIdx];
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:16px;">单句精学 (${state.cueIdx+1} / ${m.cues.length})</strong>
+      <button class="btn" onclick="closeModal()">关闭</button>
+    </div>
+    <div class="card" style="background:var(--bg-elevated);">
+      <div style="font-weight:700;font-size:15px;">${cue.en}</div>
+      <div style="font-size:13px;color:var(--text-secondary);margin-top:4px;">${cue.zh}</div>
+    </div>
+    <div class="pill-row">
+      <span class="pill active">单词拆解</span>
+      <span class="pill">跟读对比</span>
+      <span class="pill">语法解析 (AI 预留)</span>
+    </div>
+    <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">
+      • <strong>词块结构</strong>：<code>take on board</code>（接纳、吸收新成员或建议）<br>
+      • <strong>核心词汇</strong>：<code>cartographer [C1]</code> — 制图师（词根 <em>carto-</em> 地图 + <em>-grapher</em> 书写者）
+    </div>
+  `);
+}
+
+/* =========================================================
+   STATION 4: DICTATION (BREATHING CIRCLE + ZEN TYPEWRITER)
+   ========================================================= */
+function renderDictation(el) {
+  const lp = state.langProfiles[state.currentLang];
+  const activeCount = state.clips.length + 2;
+
+  if (state.subView === 'zen') {
+    const sentences = [
+      'To take on board our new dark matter cartographer.',
+      'Hello Mr Snail look at this adorable creature.'
+    ];
+    const target = sentences[state.dictIdx % sentences.length];
+    const tokens = target.split(' ');
+    const currIdx = state.dictTypedWords.length;
+
+    el.innerHTML = `
+      <div class="zen-overlay">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <button class="btn" onclick="state.subView=null;render()">× 退出</button>
+          <span style="font-family:var(--font-mono);font-size:13px;color:var(--text-secondary);">句 ${state.dictIdx + 1} / ${state.dictBatchSize}</span>
+          <button class="btn" onclick="state.dictMode=state.dictMode==='word'?'sentence':'word';render()">
+            模式：${state.dictMode==='word'?'逐词即时':'整句盲打'}
+          </button>
+        </div>
+
+        <div style="max-width:640px;width:100%;margin:0 auto;text-align:center;">
+          <button class="btn btn-primary" style="border-radius:999px;padding:10px 22px;" onclick="speakText('${target}')">
+            🔊 点击波形重播本句 (Tab)
+          </button>
+
+          ${state.dictMode === 'word' ? `
+            <div class="word-slots">
+              ${tokens.map((tk, i) => {
+                if (i < currIdx) return `<span class="slot-token ok">${tk}</span>`;
+                if (i === currIdx) return `<span class="slot-token curr">${state.dictInputVal || '____'}</span>`;
+                return `<span class="slot-token">____</span>`;
+              }).join('')}
+            </div>
+            <input class="input-field" style="max-width:340px;text-align:center;font-family:var(--font-mono);font-size:16px;"
+              placeholder="输入当前词按空格判分..."
+              value="${state.dictInputVal}"
+              oninput="handleDictWordInput(this.value, '${target}')" autofocus />
+          ` : `
+            <div style="margin:22px 0;">
+              <textarea class="input-field" rows="3" style="font-family:var(--font-mono);font-size:16px;"
+                placeholder="听完整句后盲打输入，按回车提交批改..."></textarea>
+              <button class="btn btn-primary" style="margin-top:10px;" onclick="state.dictIdx++;render();showToast('已批改并进入下一句')">回车提交批改 (Enter)</button>
+            </div>
+          `}
+        </div>
+
+        <div style="text-align:center;font-size:12px;color:var(--text-secondary);">
+          宽松判分已开启（忽略大小写与标点，容错 dont == don't） · 快捷键：Tab 重播 · Ctrl+H 提示
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  // Minimalist Entry Page (ONLY current language+level + breathing start button)
+  el.innerHTML = `
+    <div class="dict-entry">
+      <div style="font-size:15px;font-weight:600;color:var(--text-secondary);letter-spacing:0.5px;">
+        ${lp.name} · ${lp.desc}
+      </div>
+      <button class="breath-circle" onclick="startZenDictation()">开始</button>
+      ${activeCount === 0 ? `
+        <div style="font-size:12.5px;color:var(--text-secondary);cursor:pointer;" onclick="switchTab('library')">
+          暂无可用听写素材，去精听切片或配置题库 →
+        </div>
+      ` : `<div style="height:18px;"></div>`}
+    </div>
+  `;
+}
+
+function startZenDictation() {
+  state.subView = 'zen';
+  state.dictIdx = 0;
+  state.dictTypedWords = [];
+  state.dictInputVal = '';
+  render();
+  speakText('To take on board our new dark matter cartographer.');
+}
+
+function handleDictWordInput(val, sentence) {
+  const tokens = sentence.split(' ');
+  const currTarget = tokens[state.dictTypedWords.length] || '';
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (val.endsWith(' ') && norm(val) === norm(currTarget)) {
+    state.dictTypedWords.push(currTarget);
+    state.dictInputVal = '';
+    if (state.dictTypedWords.length >= tokens.length) {
+      showToast('🎉 本句全对！自动进入下一句');
+      state.dictIdx++;
+      state.dictTypedWords = [];
+    }
+    render();
+  } else {
+    state.dictInputVal = val;
+  }
+}
+
+/* =========================================================
+   STATION 5: FSRS FLASHCARDS (CONSISTENT 5-BUTTON BAR)
+   ========================================================= */
+function renderFlashcards(el) {
+  const list = state.flashcards.filter(f => f.type === state.fcTab);
+  const card = list[state.fcIdx % Math.max(1, list.length)];
+
+  el.innerHTML = `
+    <div class="page-header">
+      <button class="btn" onclick="showToast('支持按来源资源与待复习/已归档状态筛选')">筛选 ▾</button>
+      <div class="pill-row">
+        ${[['word','单词'],['subtitle','字幕'],['clip','片段']].map(([k,lbl]) =>
+          `<button class="pill ${state.fcTab===k?'active':''}" onclick="state.fcTab='${k}';state.fcIdx=0;render()">${lbl}</button>`
+        ).join('')}
+      </div>
+      <button class="btn" onclick="showToast('闪卡设置：自动发音已开启 · 默认英式/美式双口音')">•••</button>
+    </div>
+
+    ${card ? `
+      <div class="fc-layout">
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="fc-card-stage" onclick="cardFlip()">
+            <span class="badge">FSRS 下次间隔：${card.interval}</span>
+            <div style="font-size:24px;font-weight:700;margin-top:6px;">${card.front}</div>
+            <button class="btn" onclick="event.stopPropagation();speakText('${card.context.replace(/'/g,"\\'")}')">🔊 播放剥离原声 (离线可用)</button>
+            ${card.flipped ? `
+              <div style="border-top:1px solid var(--border-color);padding-top:14px;width:100%;max-width:460px;">
+                <div style="font-weight:700;color:var(--accent-primary);margin-bottom:6px;">${card.meaning}</div>
+                <div style="font-size:14px;margin-bottom:4px;">${card.context}</div>
+                <div style="font-size:13px;color:var(--text-secondary);">${card.trans}</div>
+              </div>
+            ` : `<div style="font-size:12px;color:var(--text-secondary);">点击卡片或下方「翻转」核对释义与语境</div>`}
+          </div>
+
+          <!-- Consistent 5-Control Action Bar (Frozen Invariant) -->
+          <div class="fc-action-bar">
+            <button class="btn" title="更多操作" onclick="showToast('更多：编辑笔记 / 归档 / 删除卡片')">•••</button>
+            <button class="btn" style="color:var(--success);border-color:rgba(5,150,105,0.4);" onclick="rateFlashcard('easy')">✓ 简单</button>
+            <button class="btn btn-primary" onclick="cardFlip()">🔄 翻转</button>
+            <button class="btn btn-danger" onclick="rateFlashcard('forgot')">✕ 忘记</button>
+            <button class="btn" title="回看原资源" onclick="jumpFromCard(${card.detached})">
+              🎬 ${card.detached ? '已归档' : '原片'}
+            </button>
+          </div>
+        </div>
+
+        <div class="card fc-queue">
+          <strong style="font-size:13px;">今日待复习队列 (${list.length})</strong>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            ${list.map((item, i) => `
+              <div style="padding:8px 10px;border-radius:8px;background:${i===(state.fcIdx%list.length)?'var(--accent-primary-soft)':'var(--bg-elevated)'};cursor:pointer;font-size:12.5px;"
+                onclick="state.fcIdx=${i};render()">
+                <div style="font-weight:600;">${item.front}</div>
+                <div style="font-size:11px;color:var(--text-secondary);">间隔：${item.interval}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    ` : `<div class="card" style="text-align:center;padding:40px;">🎉 今日复习已完成，知识已扎根</div>`}
+  `;
+}
+
+function cardFlip() {
+  const list = state.flashcards.filter(f => f.type === state.fcTab);
+  const card = list[state.fcIdx % list.length];
+  card.flipped = !card.flipped;
+  render();
+}
+function rateFlashcard(rating) {
+  const list = state.flashcards.filter(f => f.type === state.fcTab);
+  const card = list[state.fcIdx % list.length];
+  card.flipped = false;
+  if (rating === 'easy') {
+    card.interval = '12 天';
+    showToast('FSRS 已更新：下次复习间隔拉长至 12 天');
+  } else {
+    card.interval = '2 分钟后重学';
+    showToast('已标记忘记：2 分钟后重学并回流至听写错句池');
+  }
+  state.fcIdx++;
+  render();
+}
+function jumpFromCard(detached) {
+  if (detached) {
+    showToast('原资源已移除或离线，独立切片音频仍可正常发声');
+  } else {
+    openPlayer('demo-1');
+  }
+}
+
+/* =========================================================
+   STATION 1: IMPORT CENTER (LOCAL, SERIES, SMB/WEBDAV, RSS)
+   ========================================================= */
+function renderImport(el) {
+  el.innerHTML = `
+    <div class="page-header">
+      <div class="page-title">导入</div>
+      <span style="font-size:12px;color:var(--text-secondary);">本地大文件引用不占双倍空间</span>
+    </div>
+
+    <div style="font-weight:700;font-size:13.5px;color:var(--text-secondary);">本地导入</div>
+    <div class="import-grid">
+      <div class="import-card" onclick="openSingleImportModal('video')">
+        <div class="import-icon">🎬</div>
+        <div style="font-weight:700;font-size:14px;">导入视频</div>
+        <div style="font-size:12px;color:var(--text-secondary);">文件 / 相册选择单个视频</div>
+      </div>
+      <div class="import-card" onclick="openSingleImportModal('audio')">
+        <div class="import-icon">🎧</div>
+        <div style="font-weight:700;font-size:14px;">导入音频</div>
+        <div style="font-size:12px;color:var(--text-secondary);">MP3 / M4A / FLAC / WAV</div>
+      </div>
+      <div class="import-card" onclick="openSeriesImportModal('本地文件夹')">
+        <div class="import-icon">🗂️</div>
+        <div style="font-weight:700;font-size:14px;">导入剧集</div>
+        <div style="font-size:12px;color:var(--text-secondary);">选文件夹或多选文件建剧集</div>
+      </div>
+    </div>
+
+    <div style="font-weight:700;font-size:13.5px;color:var(--text-secondary);margin-top:6px;">远程与流式</div>
+    <div class="import-grid">
+      <div class="import-card" onclick="openRemoteManagerModal('SMB')">
+        <span class="import-count">${state.smbConns.length}</span>
+        <div class="import-icon">🖥️</div>
+        <div style="font-weight:700;font-size:14px;">SMB</div>
+        <div style="font-size:12px;color:var(--text-secondary);">局域网共享目录与流式播放</div>
+      </div>
+      <div class="import-card" onclick="openRemoteManagerModal('WebDAV')">
+        <span class="import-count">${state.webdavConns.length}</span>
+        <div class="import-icon">☁️</div>
+        <div style="font-weight:700;font-size:14px;">WebDAV</div>
+        <div style="font-size:12px;color:var(--text-secondary);">网盘挂载浏览与剧集导入</div>
+      </div>
+      <div class="import-card" onclick="openRssImportModal()">
+        <div class="import-icon">📡</div>
+        <div style="font-weight:700;font-size:14px;">RSS 播客</div>
+        <div style="font-size:12px;color:var(--text-secondary);">订阅音频节目与单集拉取</div>
+      </div>
+      <div class="import-card" onclick="openUrlImportModal()">
+        <div class="import-icon">🔗</div>
+        <div style="font-weight:700;font-size:14px;">在线视频链接</div>
+        <div style="font-size:12px;color:var(--text-secondary);">输入直链作为流式视频导入</div>
+      </div>
+    </div>
+  `;
+}
+
+function openSingleImportModal(type) {
+  const isVid = type === 'video';
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">${isVid ? '导入视频' : '导入音频'}</div>
+    <div style="font-size:12.5px;color:var(--text-secondary);">
+      ${isVid ? '桌面端直接调起文件选择器；手机端支持从「文件」或「相册」选择：' : '调起系统文件选择器导入单个音频文件：'}
+    </div>
+    <button class="btn btn-primary" style="width:100%;" onclick="finishSingleImport('${type}','从「文件」选择')">📁 从「文件」选择（支持配对字幕）</button>
+    ${isVid ? `<button class="btn" style="width:100%;" onclick="finishSingleImport('video','从「相册」选择')">🖼️ 从「相册」选择</button>` : ''}
+  `);
+}
+function finishSingleImport(type, via) {
+  const title = type === 'video' ? 'BBC Earth · Planet Earth III Ep01.mp4' : 'BBC 6 Minute English · Episode 42.mp3';
+  if (state.mediaList.some(m => m.title === title)) {
+    showToast('⚠️ 资料库中已存在相同路径文件，已拦截重复导入');
+    return;
+  }
+  state.mediaList.unshift({
+    id: 'm-' + Date.now(),
+    type,
+    title,
+    group: '全部资源',
+    source: '本地引用',
+    duration: '06:15',
+    progress: 0,
+    offline: false,
+    cues: state.mediaList[0].cues
+  });
+  closeModal();
+  switchTab('library');
+  showToast(`已通过${via}导入《${title}》`);
+}
+
+function openSeriesImportModal(sourceLabel) {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">新建剧集确认（来源：${sourceLabel}）</div>
+    <div style="font-size:12px;color:var(--text-secondary);">已按自然序自动排序（仅扫描当前目录层），请输入剧集名称：</div>
+    <input class="input-field" id="seriesNameInput" value="The Office US S01" oninput="validateSeriesName(this.value)" />
+    <div id="seriesNameErr" style="font-size:12px;color:var(--danger);display:none;">已存在同名剧集，请修改名称</div>
+    <div class="card" style="background:var(--bg-elevated);font-size:12.5px;display:flex;flex-direction:column;gap:6px;">
+      <div>1. S01E01_Pilot.mkv <span class="badge">自动匹配字幕</span></div>
+      <div>2. S01E02_Diversity_Day.mkv <span class="badge">自动匹配字幕</span></div>
+      <div>3. S01E10_Hot_Girl.mkv <span class="badge">自然序已校准</span></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" id="confirmSeriesBtn" onclick="confirmSeriesImport('${sourceLabel}')">完成导入</button>
+    </div>
+  `);
+}
+function validateSeriesName(val) {
+  const dup = state.mediaList.some(m => m.title.toLowerCase() === val.trim().toLowerCase());
+  document.getElementById('seriesNameErr').style.display = dup ? 'block' : 'none';
+  document.getElementById('confirmSeriesBtn').disabled = dup || !val.trim();
+}
+function confirmSeriesImport(sourceLabel) {
+  const title = document.getElementById('seriesNameInput').value.trim();
+  state.mediaList.unshift({
+    id: 'ser-' + Date.now(),
+    type: 'series',
+    title,
+    group: '美剧精听',
+    source: sourceLabel,
+    duration: '共 3 集',
+    progress: 0,
+    offline: false,
+    episodes: [
+      { ep: 1, title: 'S01E01_Pilot.mkv', source: sourceLabel, dur: '22:00', prog: 0 },
+      { ep: 2, title: 'S01E02_Diversity_Day.mkv', source: sourceLabel, dur: '21:45', prog: 0 },
+      { ep: 3, title: 'S01E10_Hot_Girl.mkv', source: sourceLabel, dur: '22:10', prog: 0 }
+    ],
+    cues: state.mediaList[0].cues
+  });
+  closeModal();
+  switchTab('library');
+  showToast(`已导入剧集《${title}》`);
+}
+
+function openRemoteManagerModal(proto) {
+  const conns = proto === 'SMB' ? state.smbConns : state.webdavConns;
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:16px;">${proto} 连接管理</strong>
+      <button class="btn btn-primary" style="padding:5px 10px;font-size:12px;" onclick="showToast('已打开新增 ${proto} 服务器表单')">+ 添加连接</button>
+    </div>
+    ${conns.map(c => `
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;">🟢 ${c.name}</div>
+          <div style="font-size:12px;color:var(--text-secondary);">${c.host}</div>
+        </div>
+        <button class="btn btn-primary" onclick="openRemoteBrowser('${proto}','${c.name}')">浏览目录 →</button>
+      </div>
+    `).join('')}
+  `);
+}
+function openRemoteBrowser(proto, connName) {
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:15px;">${connName} / 美剧 / S01</strong>
+      <button class="btn" onclick="openRemoteManagerModal('${proto}')">← 返回</button>
+    </div>
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>📁 The_Office_S01 (3 个视频)</span>
+      <button class="btn btn-primary" onclick="openSeriesImportModal('${proto} · ${connName}')">导入为剧集</button>
+    </div>
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>🎬 Sherlock_S01E01.mkv</span>
+      <button class="btn" onclick="finishSingleImport('video','${proto} 流式')">+ 导入单集</button>
+    </div>
+  `);
+}
+
+function openRssImportModal() {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">RSS 播客订阅（音频）</div>
+    <input class="input-field" value="https://feeds.npr.org/510289/podcast.xml" />
+    <div class="card" style="background:var(--bg-elevated);">
+      <div style="font-weight:700;font-size:13.5px;">Planet Money · NPR Podcast</div>
+      <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">已解析 48 期音频单集 · 支持详情页下拉刷新</div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="finishSingleImport('audio','RSS 播客订阅')">订阅为音频剧集</button>
+    </div>
+  `);
+}
+
+function openUrlImportModal() {
+  openModal(`
+    <div style="font-weight:700;font-size:16px;">在线视频链接</div>
+    <input class="input-field" placeholder="粘贴 .m3u8 / .mp4 视频直链地址" value="https://cdn.example.com/lecture_01.m3u8" />
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="finishSingleImport('video','在线视频直链')">校验并导入</button>
+    </div>
+  `);
+}
+
+/* =========================================================
+   STATION 6: PROFILE, SETTINGS, ONBOARDING & RELAY PAIRING
+   ========================================================= */
+function renderSettings(el) {
+  el.innerHTML = `
+    <div class="page-header">
+      <div class="page-title">我的与设置</div>
+      <button class="btn btn-primary" onclick="openRelayModal()">🔗 Relay 跨端配对 (${state.relayDevices.length}台)</button>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;margin-bottom:10px;">学习语种与独立 CEFR 等级（点击切换语种，点等级调整）</div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${Object.entries(state.langProfiles).map(([code, info]) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:8px;background:${state.currentLang===code?'var(--accent-primary-soft)':'var(--bg-elevated)'};cursor:pointer;"
+            onclick="state.currentLang='${code}';render();showToast('已切换当前学习语种为：${info.name}')">
+            <span style="font-weight:600;font-size:13.5px;">${state.currentLang===code?'✅ ':''}${info.name}</span>
+            <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="event.stopPropagation();openCefrAccordionModal('${code}')">
+              ${info.desc} ▾
+            </button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:700;font-size:14px;margin-bottom:10px;">听写题库配置（入口页已保持纯净，配置全部收口于此）</div>
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+        <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" checked /> 我的切片与收藏句（含剥离 80KB 音频）</label>
+        <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" checked /> 智能精听句（自动筛含当前等级生词自然句）</label>
+        <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" checked /> 错句重练（听写出错与闪卡忘记自动回流）</label>
+      </div>
+    </div>
+
+    <div class="card" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;">
+      <div style="font-size:12.5px;color:var(--text-secondary);">应用标识：<code>ES-8F92-41B0-WIN</code> · 存储与支持</div>
+      <div class="pill-row">
+        <button class="btn" onclick="showToast('已下载端侧离线 AI 字幕模型 (Base · 142MB)')">AI 字幕模型管理</button>
+        <button class="btn" onclick="showToast('已清理临时缓存，80KB 切片与闪卡音频 100% 保留')">清理临时缓存</button>
+        <button class="btn" onclick="showToast('已打包脱敏运行日志准备发送')">发送日志</button>
+      </div>
+    </div>
+  `;
+}
+
+function openCefrAccordionModal(langCode) {
+  const info = state.langProfiles[langCode];
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:16px;">调整「${info.name}」独立等级</strong>
+      <button class="btn btn-primary" onclick="closeModal();render()">完成</button>
+    </div>
+    ${CEFR_ORDER.map(lv => `
+      <div class="card" style="cursor:pointer;border-color:${info.level===lv?'var(--accent-primary)':'var(--border-color)'};background:${info.level===lv?'var(--accent-primary-soft)':'var(--bg-surface)'};"
+        onclick="state.langProfiles['${langCode}'].level='${lv}';state.langProfiles['${langCode}'].desc='${lv} 等级';openCefrAccordionModal('${langCode}')">
+        <div style="font-weight:700;font-size:14px;">${lv} ${info.level===lv?'✓':''}</div>
+        ${info.level===lv ? `<div style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;">${CEFR_DESC[lv]}</div>` : ''}
+      </div>
+    `).join('')}
+  `);
+}
+
+function openOnboarding(step = 1) {
+  if (step === 1) {
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="badge">引导 1 / 3 · 语言基准</span>
+        <button class="btn" style="padding:3px 9px;font-size:12px;" onclick="closeModal()">跳过</button>
+      </div>
+      <div style="font-weight:700;font-size:17px;">设置母语与首个学习语种</div>
+      <div style="font-size:13px;">母语（译文语言）：<strong>简体中文</strong> · 首个学习语种：<strong>英语</strong></div>
+      ${['A2','B1','B2','C1'].map(lv => `
+        <div class="card" style="padding:10px 12px;cursor:pointer;border-color:${state.langProfiles.en.level===lv?'var(--accent-primary)':'var(--border-color)'}"
+          onclick="state.langProfiles.en.level='${lv}';state.langProfiles.en.desc='${lv} 等级';openOnboarding(1)">
+          <strong>${lv}</strong> — <span style="font-size:12px;color:var(--text-secondary);">${CEFR_DESC[lv]}</span>
+        </div>
+      `).join('')}
+      <button class="btn btn-primary" style="width:100%;" onclick="openOnboarding(2)">下一步</button>
+    `);
+  } else if (step === 2) {
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="badge">引导 2 / 3 · 生词过滤预览</span>
+        <button class="btn" style="padding:3px 9px;font-size:12px;" onclick="closeModal()">跳过</button>
+      </div>
+      <div class="card" style="background:var(--bg-elevated);text-align:center;">
+        <div class="sub-en" style="font-size:16px;">To take on board our new dark matter <span class="vocab-word">cartographer</span>.</div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">制图师 · 欢迎我们新来的暗物质制图师登船</div>
+      </div>
+      <label style="font-size:13px;display:flex;justify-content:space-between;"><span>生词智能识别与高亮</span><input type="checkbox" checked /></label>
+      <label style="font-size:13px;display:flex;justify-content:space-between;"><span>盲听遮罩下透出超纲生词</span><input type="checkbox" checked /></label>
+      <label style="font-size:13px;display:flex;justify-content:space-between;"><span>自动将超纲生词加入闪卡（默认关）</span><input type="checkbox" /></label>
+      <button class="btn btn-primary" style="width:100%;" onclick="openOnboarding(3)">下一步</button>
+    `);
+  } else {
+    openModal(`
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="badge">引导 3 / 3 · 核心能力</span>
+        <button class="btn" style="padding:3px 9px;font-size:12px;" onclick="closeModal()">跳过</button>
+      </div>
+      <div class="card"><strong>1. 双轨精听与磁吸切片</strong><div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">自动剥离 80KB 独立音频，删原片仍可随时复习</div></div>
+      <div class="card"><strong>2. 零干扰呼吸打字机听写</strong><div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">逐词即时反馈与整句盲打 Diff 双模式</div></div>
+      <div class="card"><strong>3. FSRS 间隔重复闪卡与跨端同步</strong><div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">桌面切剧、手机通勤无缝衔接</div></div>
+      <button class="btn btn-primary" style="width:100%;" onclick="closeModal();switchTab('library');showToast('欢迎使用 Echo Speak！已为您预置演示短片')">开始使用</button>
+    `);
+  }
+}
+
+function openRelayModal() {
+  openModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:16px;">Relay 跨端配对（端到端加密）</strong>
+      <button class="btn" onclick="closeModal()">关闭</button>
+    </div>
+    <div class="card" style="text-align:center;background:var(--bg-elevated);">
+      <div style="width:110px;height:110px;margin:0 auto 10px;background:#fff;border:6px solid #111827;border-radius:10px;display:grid;place-items:center;color:#111827;font-weight:800;font-size:12px;">QR CODE</div>
+      <div style="font-family:var(--font-mono);font-size:24px;font-weight:800;letter-spacing:6px;">482 916</div>
+      <div style="font-size:11.5px;color:var(--text-secondary);margin-top:4px;">临时配对码 · 178 秒后自动刷新</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button class="btn btn-primary" onclick="showToast('已模拟扫码并建立端到端加密连接')">📷 扫码配对</button>
+      <button class="btn" onclick="showToast('已验证 6 位配对码并完成信任建立')">⌨️ 输入 6 位配对码</button>
+    </div>
+    <div style="font-size:12.5px;font-weight:600;">已配对设备：</div>
+    ${state.relayDevices.map(d => `
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:8px 10px;background:var(--bg-elevated);border-radius:8px;">
+        <span>📱 ${d.name} · <span style="color:var(--text-secondary);">${d.lastSeen}</span></span>
+        <button class="btn btn-danger" style="padding:3px 8px;font-size:11px;" onclick="showToast('已解除配对')">解除</button>
+      </div>
+    `).join('')}
+  `);
+}
+
+// Initial Render
+render();
+</script>
+</body>
+</html>

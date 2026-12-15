@@ -1,0 +1,38 @@
+name = "echo-speak-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Custom domain route (recommended over *.workers.dev for global reachability)
+routes = [
+  { pattern = "api.echospeak.app", custom_domain = true }
+]
+
+# KV Namespace: 24h subtitle proxy cache + 180s Relay 6-digit pairing codes
+[[kv_namespaces]]
+binding = "ECHO_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# R2 Public Bucket: Whisper quantized models, offline language packs & manifests
+[[r2_buckets]]
+binding = "PUBLIC_ASSETS_BUCKET"
+bucket_name = "echo-public-assets"
+
+# R2 Private Bucket: E2EE ~80KB stripped audio blobs (configure 30-day lifecycle expiry)
+[[r2_buckets]]
+binding = "RELAY_BLOBS_BUCKET"
+bucket_name = "echo-relay-blobs"
+
+# Durable Objects: Per-device-group WebSocket Hibernation room & encrypted OpLog
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]
+
+[vars]
+SUBTITLE_CACHE_TTL_SEC = "86400"
+PAIRING_CODE_TTL_SEC = "180"
+RELAY_BLOB_MAX_BYTES = "524288"
