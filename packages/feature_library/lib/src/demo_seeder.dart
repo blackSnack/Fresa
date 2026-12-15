@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'library_models.dart';
 
@@ -21,7 +22,9 @@ final class DemoSeeder {
   static const String demoEnSrtPath = 'assets/demo/demo_sprite_fright_en.srt';
   static const String demoZhSrtPath = 'assets/demo/demo_sprite_fright_zh.srt';
   static const String demoSeededSettingKey = 'demo.seeded';
-  static const String demoBlobHash = 'demo-sprite-fright-cues-v1';
+  static const String demoEnBlobHash = 'demo-sprite-fright-en-v1';
+  static const String demoZhBlobHash = 'demo-sprite-fright-zh-v1';
+  static const String demoBlobHash = demoEnBlobHash;
 
   final EchoDatabase db;
   final AssetStringLoader loadAssetString;
@@ -46,31 +49,44 @@ final class DemoSeeder {
 
       final enRaw = await loadAssetString(demoEnSrtPath);
       final zhRaw = await loadAssetString(demoZhSrtPath);
-      final enCues = parseBasicSrt(enRaw);
-      final zhCues = parseBasicSrt(zhRaw);
 
-      final merged = <LibrarySubtitleCue>[];
-      for (var i = 0; i < enCues.length; i++) {
-        final en = enCues[i];
-        final zh = i < zhCues.length ? zhCues[i].text : '';
-        merged.add(
-          LibrarySubtitleCue(
-            index: i,
-            startMs: en.startMs,
-            endMs: en.endMs,
-            text: en.text,
-            translation: zh,
-          ),
-        );
+      final enParsed = FormatParser.parse(
+        rawText: enRaw,
+        fileName: demoEnSrtPath,
+      );
+      if (enParsed.isErr) {
+        return Err<bool, EchoError>(enParsed.errorOrNull!);
       }
 
-      final payloadJson = jsonEncode(
+      final zhParsed = FormatParser.parse(
+        rawText: zhRaw,
+        fileName: demoZhSrtPath,
+      );
+      if (zhParsed.isErr) {
+        return Err<bool, EchoError>(zhParsed.errorOrNull!);
+      }
+
+      final enCues = SubtitleNormalizer.normalize(enParsed.valueOrNull!);
+      final zhCues = SubtitleNormalizer.normalize(zhParsed.valueOrNull!);
+      final alignedForFts = DualTrackAligner.align(
+        primary: enCues,
+        secondary: zhCues,
+      );
+      final fingerprint = SubtitleNormalizer.computeContentFingerprint(enCues);
+
+      final enPayloadJson = jsonEncode(
         <String, dynamic>{
-          'cues': merged.map((c) => c.toJson()).toList(growable: false),
+          'cues': enCues.map((c) => c.toJson()).toList(growable: false),
+        },
+      );
+      final zhPayloadJson = jsonEncode(
+        <String, dynamic>{
+          'cues': zhCues.map((c) => c.toJson()).toList(growable: false),
         },
       );
       if (_payloadStore != null) {
-        await _payloadStore.writePayload(demoBlobHash, payloadJson);
+        await _payloadStore.writePayload(demoEnBlobHash, enPayloadJson);
+        await _payloadStore.writePayload(demoZhBlobHash, zhPayloadJson);
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
@@ -84,6 +100,7 @@ final class DemoSeeder {
                 sourceUri: demoAssetPath,
                 durationMs: const Value(30000),
                 lastPositionMs: const Value(0),
+                contentFingerprint: Value(fingerprint),
                 updatedAt: now,
               ),
             );
@@ -91,10 +108,10 @@ final class DemoSeeder {
               SubtitleBindingsCompanion.insert(
                 id: 'sb_demo_en',
                 mediaId: demoMediaId,
-                slot: 'primary_target',
-                originType: 'local_file',
+                slot: SubtitleSlot.primaryTarget.dbValue,
+                originType: SubtitleOriginType.localFile.dbValue,
                 languageCode: 'en',
-                fileBlobHash: const Value(demoBlobHash),
+                fileBlobHash: const Value(demoEnBlobHash),
                 updatedAt: now,
               ),
             );
@@ -102,17 +119,17 @@ final class DemoSeeder {
               SubtitleBindingsCompanion.insert(
                 id: 'sb_demo_zh',
                 mediaId: demoMediaId,
-                slot: 'secondary_native',
-                originType: 'local_file',
+                slot: SubtitleSlot.secondaryNative.dbValue,
+                originType: SubtitleOriginType.localFile.dbValue,
                 languageCode: 'zh',
-                fileBlobHash: const Value(demoBlobHash),
+                fileBlobHash: const Value(demoZhBlobHash),
                 updatedAt: now,
               ),
             );
       });
 
       await db.insertSubtitleFtsCues(
-        merged
+        alignedForFts
             .map(
               (c) => SubtitleFtsEntry(
                 mediaId: demoMediaId,
@@ -124,10 +141,10 @@ final class DemoSeeder {
             )
             .toList(growable: false),
       );
-      await db.setSetting(demoSeededSettingKey, payloadJson);
-      // Persist explicit marker and cue payload cleanly.
       await db.setSetting(demoSeededSettingKey, 'true', updatedAtMs: now);
-      await db.setSetting('subtitle.blob.$demoBlobHash', payloadJson,
+      await db.setSetting('subtitle.blob.$demoEnBlobHash', enPayloadJson,
+          updatedAtMs: now);
+      await db.setSetting('subtitle.blob.$demoZhBlobHash', zhPayloadJson,
           updatedAtMs: now);
 
       return const Ok<bool, EchoError>(true);
@@ -140,53 +157,5 @@ final class DemoSeeder {
         ),
       );
     }
-  }
-
-  /// Minimal SRT parser used solely for seeding bundled clean UTF-8 demo tracks.
-  static List<LibrarySubtitleCue> parseBasicSrt(String raw) {
-    final normalized =
-        raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim();
-    if (normalized.isEmpty) return const <LibrarySubtitleCue>[];
-
-    final blocks = normalized.split(RegExp(r'\n\s*\n'));
-    final cues = <LibrarySubtitleCue>[];
-    final timePattern = RegExp(
-      r'(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})',
-    );
-
-    for (final block in blocks) {
-      final lines = block
-          .split('\n')
-          .map((l) => l.trim())
-          .where((l) => l.isNotEmpty)
-          .toList(growable: false);
-      if (lines.length < 2) continue;
-
-      final timeIdx = lines.indexWhere((l) => timePattern.hasMatch(l));
-      if (timeIdx < 0) continue;
-      final match = timePattern.firstMatch(lines[timeIdx])!;
-      final startMs = _toMs(match, 1);
-      final endMs = _toMs(match, 5);
-      final text = lines.sublist(timeIdx + 1).join('\n').trim();
-      if (text.isEmpty) continue;
-
-      cues.add(
-        LibrarySubtitleCue(
-          index: cues.length,
-          startMs: startMs,
-          endMs: endMs,
-          text: text,
-        ),
-      );
-    }
-    return cues;
-  }
-
-  static int _toMs(RegExpMatch m, int groupOffset) {
-    final h = int.parse(m.group(groupOffset)!);
-    final min = int.parse(m.group(groupOffset + 1)!);
-    final s = int.parse(m.group(groupOffset + 2)!);
-    final ms = int.parse(m.group(groupOffset + 3)!);
-    return (((h * 60) + min) * 60 + s) * 1000 + ms;
   }
 }

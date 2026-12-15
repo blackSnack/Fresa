@@ -60,6 +60,7 @@ List<Override> buildRootProviderOverrides({
   DomainEventBus? eventBus,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
+  LocalSubtitlePicker? localSubtitlePicker,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
@@ -68,9 +69,13 @@ List<Override> buildRootProviderOverrides({
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
     if (mediaEngine != null)
       playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    if (localSubtitlePicker != null)
+      localSubtitlePickerProvider.overrideWithValue(localSubtitlePicker),
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     libraryEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    playerDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
   ];
 }

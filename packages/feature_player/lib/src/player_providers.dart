@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:core_database/core_database.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
+import 'subtitle_track_manager_sheet.dart';
 
 /// Shared media engine seam overridden at app root (`MediaKitEngineAdapter`)
 /// or in tests (`FakeMediaEngine`).
@@ -14,6 +17,23 @@ final playerMediaEngineProvider = Provider<IMediaEngine>((ref) {
     unawaited(engine.dispose());
   });
   return engine;
+});
+
+/// Optional database seam for subtitle persistence inside [IntensivePlayerView].
+/// Defaults to `null` so isolated player widget tests only needing playback do
+/// not have to override it.
+final playerDatabaseProvider = Provider<EchoDatabase?>((ref) => null);
+
+/// Subtitle repository derived from [playerDatabaseProvider] when available.
+final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
+  final db = ref.watch(playerDatabaseProvider);
+  if (db == null) return null;
+  return SubtitleRepository(db: db);
+});
+
+/// Platform local subtitle file picker seam; defaults to returning `null`.
+final localSubtitlePickerProvider = Provider<LocalSubtitlePicker>((ref) {
+  return () async => null;
 });
 
 /// Presentation state for [IntensivePlayerView].
@@ -217,7 +237,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {
-    state = state.copyWith(launchRequest: updatedRequest);
+    state = state.copyWith(
+      launchRequest: updatedRequest,
+      activeCueIndex: _cueIndexAtPosition(
+        updatedRequest.cues,
+        state.playback.position.inMilliseconds,
+      ),
+    );
   }
 
   @override

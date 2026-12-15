@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'library_models.dart';
 
@@ -331,15 +332,23 @@ final class LibraryRepository {
               ? MediaSourceStatus.missing
               : MediaSourceStatus.offline);
 
-      final primaryBinding = await (db.select(db.subtitleBindings)
-            ..where(
-              (t) =>
-                  t.mediaId.equals(mediaId) &
-                  t.slot.equals('primary_target'),
-            ))
-          .getSingleOrNull();
+      final bindings = await (db.select(db.subtitleBindings)
+            ..where((t) => t.mediaId.equals(mediaId)))
+          .get();
 
-      final cues = await _loadOrderedCues(mediaId, primaryBinding);
+      SubtitleBinding? primaryBinding;
+      SubtitleBinding? secondaryBinding;
+      for (final b in bindings) {
+        if (b.slot == SubtitleSlot.primaryTarget.dbValue) primaryBinding = b;
+        if (b.slot == SubtitleSlot.secondaryNative.dbValue) {
+          secondaryBinding = b;
+        }
+      }
+
+      final cues = await _loadOrderedCues(
+        primaryBinding,
+        secondaryBinding,
+      );
 
       final wordRows = await (db.select(db.flashcards)
             ..where(
@@ -403,52 +412,52 @@ final class LibraryRepository {
   }
 
   Future<List<LibrarySubtitleCue>> _loadOrderedCues(
-    String mediaId,
     SubtitleBinding? primaryBinding,
+    SubtitleBinding? secondaryBinding,
   ) async {
-    final hash = primaryBinding?.fileBlobHash;
-    String? rawJson;
-    if (hash != null && hash.isNotEmpty) {
-      rawJson = await _payloadStore?.readPayload(hash);
-      rawJson ??= await db.getSetting('subtitle.blob.$hash');
+    final primaryCues = await _readCueList(primaryBinding?.fileBlobHash);
+    if (primaryBinding == null || primaryCues.isEmpty) {
+      return const <LibrarySubtitleCue>[];
     }
 
-    final baseCues = <LibrarySubtitleCue>[];
-    if (rawJson != null && rawJson.isNotEmpty) {
-      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
-      final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
-          .cast<Map<String, dynamic>>();
-      for (final item in list) {
-        baseCues.add(LibrarySubtitleCue.fromJson(item));
-      }
-    }
-
-    if (primaryBinding == null || baseCues.isEmpty) {
-      return baseCues;
-    }
+    final secondaryCues = await _readCueList(secondaryBinding?.fileBlobHash);
+    final aligned = DualTrackAligner.align(
+      primary: primaryCues,
+      secondary: secondaryCues,
+      secondaryOffsetMs: secondaryBinding?.offsetMs ?? 0,
+    );
 
     final patches = await (db.select(db.subtitlePatches)
           ..where((t) => t.bindingId.equals(primaryBinding.id)))
         .get();
-    if (patches.isEmpty) return baseCues;
-
     final patchByIndex = <int, SubtitlePatche>{
       for (final p in patches) p.cueIndex: p,
     };
 
-    return baseCues
+    return aligned
         .map((c) {
           final p = patchByIndex[c.index];
-          if (p == null) return c;
           return LibrarySubtitleCue(
             index: c.index,
-            startMs: p.startMs ?? c.startMs,
-            endMs: p.endMs ?? c.endMs,
-            text: p.editedText ?? c.text,
-            translation: p.editedTrans ?? c.translation,
+            startMs: p?.startMs ?? c.startMs,
+            endMs: p?.endMs ?? c.endMs,
+            text: p?.editedText ?? c.text,
+            translation: p?.editedTrans ?? c.translation,
           );
         })
         .toList(growable: false);
+  }
+
+  Future<List<ParsedSubtitleCue>> _readCueList(String? hash) async {
+    if (hash == null || hash.isEmpty) return const <ParsedSubtitleCue>[];
+    var rawJson = await _payloadStore?.readPayload(hash);
+    rawJson ??= await db.getSetting('subtitle.blob.$hash');
+    if (rawJson == null || rawJson.isEmpty) return const <ParsedSubtitleCue>[];
+
+    final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+    final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
+        .cast<Map<String, dynamic>>();
+    return list.map(ParsedSubtitleCue.fromJson).toList(growable: false);
   }
 
   static String _humanScheme(String scheme) => switch (scheme) {

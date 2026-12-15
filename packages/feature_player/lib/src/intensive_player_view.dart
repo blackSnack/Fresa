@@ -1,5 +1,6 @@
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
+import 'subtitle_track_manager_sheet.dart';
 
 class _TogglePlayIntent extends Intent {
   const _TogglePlayIntent();
@@ -39,6 +41,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
     this.onOpenAiSubtitleNotice,
+    this.onTrackUpdated,
     this.onTapWord,
     this.customWordLookupBuilder,
   });
@@ -49,6 +52,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
+  final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
   final ValueChanged<String>? onTapWord;
   final Widget Function(BuildContext context, String? selectedWord, PlayerCueItem? cue)?
       customWordLookupBuilder;
@@ -67,13 +71,80 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     super.dispose();
   }
 
+  void _showSnack(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openDefaultTrackManager(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+  ) async {
+    final repo = ref.read(subtitleRepositoryProvider);
+    if (repo == null) return;
+    final picker = ref.read(localSubtitlePickerProvider);
+
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SubtitleTrackManagerSheet(
+        mediaId: currentRequest.mediaId,
+        repository: repo,
+        pickLocalSubtitle: picker,
+        onTrackUpdated: (aligned) {
+          controller.updateCues(
+            PlayerLaunchRequest(
+              mediaId: currentRequest.mediaId,
+              title: currentRequest.title,
+              sourceScheme: currentRequest.sourceScheme,
+              sourceUri: currentRequest.sourceUri,
+              initialPositionMs: currentRequest.initialPositionMs,
+              primaryLanguageCode: aligned.primaryLanguageCode,
+              primarySlotLabel: aligned.primaryLanguageCode != null
+                  ? '主字幕 · ${aligned.primaryLanguageCode}'
+                  : '未绑定主字幕',
+              secondarySlotLabel: aligned.secondaryLanguageCode != null
+                  ? '副字幕 · ${aligned.secondaryLanguageCode}'
+                  : '未绑定副字幕',
+              secondaryOffsetMs: aligned.secondaryOffsetMs,
+              cues: aligned.cues
+                  .map(
+                    (c) => PlayerCueItem(
+                      index: c.index,
+                      startMs: c.startMs,
+                      endMs: c.endMs,
+                      text: c.text,
+                      translation: c.translation,
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          );
+          widget.onTrackUpdated?.call(aligned);
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final engine = ref.watch(playerMediaEngineProvider);
+    final subtitleRepo = ref.watch(subtitleRepositoryProvider);
     final uiState = ref.watch(intensivePlayerControllerProvider(widget.request));
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+
+    final effectiveTrackManager = widget.onOpenTrackManager ??
+        (subtitleRepo == null
+            ? null
+            : () => _openDefaultTrackManager(controller, uiState.launchRequest));
+    final effectiveLocalSubImport =
+        widget.onOpenLocalSubtitleImport ?? effectiveTrackManager;
+    final effectiveOnlineSubNotice = widget.onOpenOnlineSubtitleNotice ??
+        () => _showSnack('在线检索字幕将在 Stage 2 接入云端多源聚合网关');
+    final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
+        () => _showSnack('AI 生成字幕将在 Stage 3 接入端侧离线识别引擎');
 
     return Shortcuts(
       shortcuts: const <ShortcutActivator, Intent>{
@@ -125,7 +196,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
               _PlayerHeader(
                 title: uiState.launchRequest.title,
                 onBack: widget.onBack,
-                onOpenTrackManager: widget.onOpenTrackManager,
+                onOpenTrackManager: effectiveTrackManager,
               ),
               Expanded(
                 child: LayoutBuilder(
@@ -140,6 +211,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         tokens: tokens,
                         maxVideoHeight:
                             (constraints.maxHeight * 0.50).clamp(180.0, 460.0),
+                        onOpenTrackManager: effectiveTrackManager,
+                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
                       );
                     }
                     if (width >= 600) {
@@ -151,6 +226,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         tokens: tokens,
                         maxVideoHeight:
                             (constraints.maxHeight * 0.42).clamp(180.0, 420.0),
+                        onOpenTrackManager: effectiveTrackManager,
+                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
                       );
                     }
                     return _PhonePortraitLayout(
@@ -161,6 +240,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                       tokens: tokens,
                       maxVideoHeight:
                           (constraints.maxHeight * 0.34).clamp(150.0, 260.0),
+                      onOpenTrackManager: effectiveTrackManager,
+                      onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                      onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                      onOpenAiSubtitleNotice: effectiveAiSubNotice,
                     );
                   },
                 ),
@@ -240,6 +323,10 @@ class _DesktopPlayerLayout extends StatelessWidget {
     required this.widget,
     required this.tokens,
     required this.maxVideoHeight,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
   });
 
   final IMediaEngine engine;
@@ -248,6 +335,10 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final IntensivePlayerView widget;
   final EchoStyleTokens tokens;
   final double maxVideoHeight;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
 
   @override
   Widget build(BuildContext context) {
@@ -271,12 +362,15 @@ class _DesktopPlayerLayout extends StatelessWidget {
                     uiState: uiState,
                     controller: controller,
                     widget: widget,
+                    onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+                    onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+                    onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
                   ),
                   const SizedBox(height: 10),
                   _TransportToolbar(
                     uiState: uiState,
                     controller: controller,
-                    onOpenTrackManager: widget.onOpenTrackManager,
+                    onOpenTrackManager: onOpenTrackManager,
                   ),
                 ],
               ),
@@ -317,6 +411,10 @@ class _TabletPortraitLayout extends StatelessWidget {
     required this.widget,
     required this.tokens,
     required this.maxVideoHeight,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
   });
 
   final IMediaEngine engine;
@@ -325,6 +423,10 @@ class _TabletPortraitLayout extends StatelessWidget {
   final IntensivePlayerView widget;
   final EchoStyleTokens tokens;
   final double maxVideoHeight;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
 
   @override
   Widget build(BuildContext context) {
@@ -343,12 +445,15 @@ class _TabletPortraitLayout extends StatelessWidget {
             uiState: uiState,
             controller: controller,
             widget: widget,
+            onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+            onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+            onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           ),
           const SizedBox(height: 8),
           _TransportToolbar(
             uiState: uiState,
             controller: controller,
-            onOpenTrackManager: widget.onOpenTrackManager,
+            onOpenTrackManager: onOpenTrackManager,
           ),
           const SizedBox(height: 10),
           Expanded(
@@ -387,6 +492,10 @@ class _PhonePortraitLayout extends StatelessWidget {
     required this.widget,
     required this.tokens,
     required this.maxVideoHeight,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
   });
 
   final IMediaEngine engine;
@@ -395,6 +504,10 @@ class _PhonePortraitLayout extends StatelessWidget {
   final IntensivePlayerView widget;
   final EchoStyleTokens tokens;
   final double maxVideoHeight;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
 
   @override
   Widget build(BuildContext context) {
@@ -451,12 +564,16 @@ class _PhonePortraitLayout extends StatelessWidget {
                           uiState: uiState,
                           controller: controller,
                           widget: widget,
+                          onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+                          onOpenOnlineSubtitleNotice:
+                              onOpenOnlineSubtitleNotice,
+                          onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
                         ),
                         const SizedBox(height: 8),
                         _TransportToolbar(
                           uiState: uiState,
                           controller: controller,
-                          onOpenTrackManager: widget.onOpenTrackManager,
+                          onOpenTrackManager: onOpenTrackManager,
                         ),
                         const SizedBox(height: 10),
                         _DictionaryInspectorCard(
@@ -539,11 +656,17 @@ class _SubtitleStageCard extends StatelessWidget {
     required this.uiState,
     required this.controller,
     required this.widget,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
   });
 
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
   final IntensivePlayerView widget;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
 
   @override
   Widget build(BuildContext context) {
@@ -582,17 +705,17 @@ class _SubtitleStageCard extends StatelessWidget {
                   children: <Widget>[
                     OutlinedButton(
                       key: const ValueKey<String>('empty_sub_local_btn'),
-                      onPressed: widget.onOpenLocalSubtitleImport,
+                      onPressed: onOpenLocalSubtitleImport,
                       child: const Text('本地外挂字幕'),
                     ),
                     OutlinedButton(
                       key: const ValueKey<String>('empty_sub_online_btn'),
-                      onPressed: widget.onOpenOnlineSubtitleNotice,
+                      onPressed: onOpenOnlineSubtitleNotice,
                       child: const Text('在线检索字幕'),
                     ),
                     OutlinedButton(
                       key: const ValueKey<String>('empty_sub_ai_btn'),
-                      onPressed: widget.onOpenAiSubtitleNotice,
+                      onPressed: onOpenAiSubtitleNotice,
                       child: const Text('AI 生成字幕'),
                     ),
                   ],

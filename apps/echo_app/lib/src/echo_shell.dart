@@ -344,6 +344,8 @@ class _LibraryStagePlaceholderState
       return IntensivePlayerView(
         request: _activePlayerRequest!,
         onBack: () => setState(() => _activePlayerRequest = null),
+        onTrackUpdated: (_) =>
+            ref.read(libraryRefreshTickProvider.notifier).state++,
       );
     }
 

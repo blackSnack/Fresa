@@ -10,6 +10,7 @@ workspace:
   - packages/core_database
   - packages/core_style
   - packages/engine_media
+  - packages/engine_subtitle
   - packages/feature_library
   - packages/feature_player
 

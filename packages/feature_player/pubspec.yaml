@@ -16,6 +16,8 @@ dependencies:
     path: ../core_style
   engine_media:
     path: ../engine_media
+  engine_subtitle:
+    path: ../engine_subtitle
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1
