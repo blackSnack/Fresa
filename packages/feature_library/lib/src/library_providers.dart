@@ -82,3 +82,11 @@ final mediaDetailProvider =
   final repo = ref.watch(libraryRepositoryProvider);
   return repo.loadMediaDetail(mediaId);
 });
+
+final seriesDetailProvider =
+    FutureProvider.family<Result<SeriesDetailSnapshot, EchoError>, String>(
+        (ref, containerId) async {
+  ref.watch(libraryRefreshTickProvider);
+  final repo = ref.watch(libraryRepositoryProvider);
+  return repo.loadSeriesDetail(containerId);
+});

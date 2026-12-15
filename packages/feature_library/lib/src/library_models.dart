@@ -142,6 +142,46 @@ final class MediaClipSummary {
   final bool isSourceDetached;
 }
 
+/// Episode summary displayed inside [SeriesDetailView].
+final class SeriesEpisodeSummary {
+  const SeriesEpisodeSummary({
+    required this.id,
+    required this.title,
+    required this.episodeOrder,
+    required this.durationMs,
+    required this.lastPositionMs,
+    required this.sourceStatus,
+    this.primaryLanguageCode,
+  });
+
+  final String id;
+  final String title;
+  final int episodeOrder;
+  final int durationMs;
+  final int lastPositionMs;
+  final MediaSourceStatus sourceStatus;
+  final String? primaryLanguageCode;
+}
+
+/// Complete snapshot for [SeriesDetailView] (`分集 | 单词 | 切片`).
+final class SeriesDetailSnapshot {
+  const SeriesDetailSnapshot({
+    required this.id,
+    required this.title,
+    required this.episodes,
+    required this.resumeEpisodeIndex,
+    required this.words,
+    required this.clips,
+  });
+
+  final String id;
+  final String title;
+  final List<SeriesEpisodeSummary> episodes;
+  final int resumeEpisodeIndex;
+  final List<MediaVocabItem> words;
+  final List<MediaClipSummary> clips;
+}
+
 /// Complete snapshot for [MediaDetailView].
 final class MediaDetailSnapshot {
   const MediaDetailSnapshot({

@@ -460,6 +460,130 @@ final class LibraryRepository {
     return list.map(ParsedSubtitleCue.fromJson).toList(growable: false);
   }
 
+  /// Loads virtual series overview, ordered episodes, and aggregated words/clips.
+  Future<Result<SeriesDetailSnapshot, EchoError>> loadSeriesDetail(
+    String containerId,
+  ) async {
+    try {
+      final container = await (db.select(db.mediaContainers)
+            ..where((t) => t.id.equals(containerId)))
+          .getSingleOrNull();
+      if (container == null) {
+        return const Err<SeriesDetailSnapshot, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '剧集不存在或已被删除',
+          ),
+        );
+      }
+
+      final episodeRows = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.containerId.equals(containerId) & t.isDeleted.equals(false),
+            )
+            ..orderBy([
+              (t) => OrderingTerm(expression: t.episodeOrder),
+              (t) => OrderingTerm(expression: t.title),
+            ]))
+          .get();
+
+      final episodes = <SeriesEpisodeSummary>[];
+      var resumeIdx = 0;
+      var latestUpdate = -1;
+
+      for (var i = 0; i < episodeRows.length; i++) {
+        final row = episodeRows[i];
+        final exists = await _sourceExistsCheck(row.sourceScheme, row.sourceUri);
+        final status = exists
+            ? MediaSourceStatus.available
+            : (row.sourceScheme == 'local'
+                ? MediaSourceStatus.missing
+                : MediaSourceStatus.offline);
+        final primaryBinding = await (db.select(db.subtitleBindings)
+              ..where(
+                (t) =>
+                    t.mediaId.equals(row.id) &
+                    t.slot.equals(SubtitleSlot.primaryTarget.dbValue),
+              ))
+            .getSingleOrNull();
+
+        if (row.lastPositionMs > 0 && row.updatedAt > latestUpdate) {
+          latestUpdate = row.updatedAt;
+          resumeIdx = i;
+        }
+
+        episodes.add(
+          SeriesEpisodeSummary(
+            id: row.id,
+            title: row.title,
+            episodeOrder: row.episodeOrder,
+            durationMs: row.durationMs,
+            lastPositionMs: row.lastPositionMs,
+            sourceStatus: status,
+            primaryLanguageCode: primaryBinding?.languageCode,
+          ),
+        );
+      }
+
+      final epIds = episodeRows.map((e) => e.id).toList(growable: false);
+      final wordRows = epIds.isEmpty
+          ? const <Flashcard>[]
+          : await (db.select(db.flashcards)
+                ..where(
+                  (t) => t.mediaId.isIn(epIds) & t.cardType.equals('word'),
+                )
+                ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+              .get();
+      final clipRows = epIds.isEmpty
+          ? const <Clip>[]
+          : await (db.select(db.clips)
+                ..where((t) => t.mediaId.isIn(epIds))
+                ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
+              .get();
+
+      return Ok<SeriesDetailSnapshot, EchoError>(
+        SeriesDetailSnapshot(
+          id: container.id,
+          title: container.title,
+          episodes: episodes,
+          resumeEpisodeIndex: resumeIdx,
+          words: wordRows
+              .map(
+                (w) => MediaVocabItem(
+                  id: w.id,
+                  word: w.frontText,
+                  meaning: w.backMeaning ?? '',
+                  cefrLevel: w.cefrLevel,
+                  contextSentence: w.contextSentence,
+                ),
+              )
+              .toList(growable: false),
+          clips: clipRows
+              .map(
+                (c) => MediaClipSummary(
+                  id: c.id,
+                  title: c.title,
+                  startMs: c.startMs,
+                  endMs: c.endMs,
+                  audioBlobHash: c.audioBlobHash,
+                  isSourceDetached: c.isSourceDetached,
+                ),
+              )
+              .toList(growable: false),
+        ),
+      );
+    } catch (e) {
+      return Err<SeriesDetailSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to load series detail',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   static String _humanScheme(String scheme) => switch (scheme) {
         'asset' => '内置演示',
         'local' => '本地',

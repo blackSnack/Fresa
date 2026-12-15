@@ -1,9 +1,13 @@
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import 'import_providers.dart';
 import 'import_repository.dart';
+import 'local_media_scanner.dart';
+import 'natural_sort.dart';
+import 'new_series_confirm_view.dart';
 
 /// Import Center (`导入`) featuring the frozen 7-card structure with ZERO
 /// language badges and strict `SMB` naming (never `"NAS"`).
@@ -25,6 +29,9 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   String? _statusMessage;
   bool _isError = false;
   bool _busy = false;
+  String? _pendingSeriesTitle;
+  String? _pendingSeriesDir;
+  List<SeriesEpisodeDraft>? _pendingSeriesEpisodes;
 
   void _showStatus(String msg, {bool isError = false}) {
     if (!mounted) return;
@@ -100,6 +107,103 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     }
   }
 
+  Future<void> _handleSeriesTap() async {
+    if (widget.onOpenSeriesImport != null) {
+      widget.onOpenSeriesImport!();
+      return;
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              ListTile(
+                key: const ValueKey<String>('series_pick_folder_tile'),
+                leading: const Icon(Icons.folder_outlined),
+                title: const Text('选择文件夹'),
+                subtitle: const Text('仅扫描当前文件夹内音视频，自动按数字自然排序'),
+                onTap: () => Navigator.of(ctx).pop('folder'),
+              ),
+              ListTile(
+                key: const ValueKey<String>('series_pick_files_tile'),
+                leading: const Icon(Icons.playlist_add_outlined),
+                title: const Text('多选文件'),
+                subtitle: const Text('直接勾选多集媒体文件与外挂字幕创建虚拟剧集'),
+                onTap: () => Navigator.of(ctx).pop('files'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+
+    if (choice == 'folder') {
+      final folderPicker = ref.read(localFolderPickerProvider);
+      final dirPath = await folderPicker();
+      if (dirPath == null || dirPath.isEmpty || !mounted) return;
+      final scanned = LocalMediaScanner.scanDirectoryNonRecursive(dirPath);
+      if (scanned.isEmpty) {
+        _showStatus('该文件夹当前层级未发现受支持的视频或音频文件', isError: true);
+        return;
+      }
+      final drafts = scanned
+          .map(SeriesEpisodeDraft.fromScanned)
+          .toList()
+        ..sort((a, b) => NaturalSort.compare(a.title, b.title));
+      setState(() {
+        _pendingSeriesTitle = NaturalSort.inferSeriesTitle(
+          drafts.map((d) => d.title).toList(growable: false),
+          folderName: p.basename(dirPath),
+        );
+        _pendingSeriesDir = dirPath;
+        _pendingSeriesEpisodes = drafts;
+      });
+      return;
+    }
+
+    final mediaPicker = ref.read(localMediaPickerProvider);
+    final picked = await mediaPicker(mediaType: 'video', allowMultiple: true);
+    if (picked == null || picked.filePaths.isEmpty || !mounted) return;
+    final subPaths = picked.filePaths
+        .where(LocalMediaScanner.isSubtitleFile)
+        .toList(growable: false);
+    final drafts = <SeriesEpisodeDraft>[];
+    String? browseDir;
+    for (final filePath in picked.filePaths) {
+      if (LocalMediaScanner.isSubtitleFile(filePath)) continue;
+      final type = LocalMediaScanner.classifyMediaType(filePath) ?? 'video';
+      browseDir ??= p.dirname(filePath);
+      drafts.add(
+        SeriesEpisodeDraft(
+          filePath: filePath,
+          title: p.basenameWithoutExtension(filePath),
+          mediaType: type,
+          sidecarSubtitlePath: LocalMediaScanner.findMatchingSidecarSubtitle(
+            filePath,
+            companionSubtitlePaths: subPaths,
+          ),
+        ),
+      );
+    }
+    if (drafts.isEmpty) {
+      _showStatus('未选择有效的分集媒体文件', isError: true);
+      return;
+    }
+    drafts.sort((a, b) => NaturalSort.compare(a.title, b.title));
+    setState(() {
+      _pendingSeriesTitle = NaturalSort.inferSeriesTitle(
+        drafts.map((d) => d.title).toList(growable: false),
+      );
+      _pendingSeriesDir = browseDir;
+      _pendingSeriesEpisodes = drafts;
+    });
+  }
+
   Future<void> _ingestPickedFiles(
     PickedLocalFiles picked, {
     String? fallbackMediaType,
@@ -134,6 +238,30 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
   @override
   Widget build(BuildContext context) {
+    final pendingEpisodes = _pendingSeriesEpisodes;
+    if (pendingEpisodes != null) {
+      return NewSeriesConfirmView(
+        initialTitle: _pendingSeriesTitle ?? '新建虚拟剧集',
+        initialEpisodes: pendingEpisodes,
+        browseDirectory: _pendingSeriesDir,
+        onCancel: () => setState(() {
+          _pendingSeriesEpisodes = null;
+          _pendingSeriesTitle = null;
+          _pendingSeriesDir = null;
+        }),
+        onCreated: (_) {
+          final count = pendingEpisodes.length;
+          final title = _pendingSeriesTitle ?? '虚拟剧集';
+          setState(() {
+            _pendingSeriesEpisodes = null;
+            _pendingSeriesTitle = null;
+            _pendingSeriesDir = null;
+          });
+          _showStatus('已创建剧集「$title」（共 $count 集）');
+        },
+      );
+    }
+
     final tokens = EchoStyleTokens.of(context);
 
     return LayoutBuilder(
@@ -223,8 +351,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                     icon: Icons.video_library_outlined,
                     title: '导入剧集',
                     subtitle: '从文件夹（仅当前层级）或多选文件创建虚拟剧集',
-                    onTap: widget.onOpenSeriesImport ??
-                        () => _showStatus('请选择包含分集的文件夹或多选分集文件'),
+                    onTap: _handleSeriesTap,
                   ),
                 ],
               ),

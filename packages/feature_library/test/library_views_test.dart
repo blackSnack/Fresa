@@ -233,5 +233,115 @@ To take on board our new dark matter cartographer.
       expect(launchedId, DemoSeeder.demoMediaId);
       expect(launchedPos, 6000);
     });
+
+    testWidgets(
+        'SeriesDetailView displays episode count overlay, resume CTA, and aggregated tabs',
+        (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: 'ser_ui_1',
+              kind: 'series',
+              title: 'Cosmos Series',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'ser_ep_1',
+              mediaType: 'video',
+              title: 'Ep1 Stardust',
+              containerId: const Value('ser_ui_1'),
+              episodeOrder: const Value(1),
+              sourceScheme: 'local',
+              sourceUri: '/tmp/ep1.mp4',
+              durationMs: const Value(60000),
+              lastPositionMs: const Value(12000),
+              updatedAt: now + 10,
+            ),
+          );
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'ser_ep_2',
+              mediaType: 'video',
+              title: 'Ep2 Nebula',
+              containerId: const Value('ser_ui_1'),
+              episodeOrder: const Value(2),
+              sourceScheme: 'local',
+              sourceUri: '/tmp/ep2.mp4',
+              durationMs: const Value(60000),
+              lastPositionMs: const Value(0),
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.flashcards).insert(
+            FlashcardsCompanion.insert(
+              id: 'ser_fc_1',
+              languageCode: 'en',
+              cardType: 'word',
+              frontText: 'nebula',
+              backMeaning: const Value('n. 星云'),
+              mediaId: const Value('ser_ep_2'),
+              dueAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.assetBlobs).insert(
+            AssetBlobsCompanion.insert(
+              sha256: 'ser-blob-1',
+              mimeType: 'audio/mp4',
+              byteSize: 80000,
+              localRelPath: 'PersistentAssets/sb/ser-blob-1.m4a',
+            ),
+          );
+      await db.into(db.clips).insert(
+            ClipsCompanion.insert(
+              id: 'ser_clip_1',
+              mediaId: const Value('ser_ep_1'),
+              languageCode: 'en',
+              title: 'Nebula Clip',
+              startMs: 1000,
+              endMs: 5000,
+              transcriptJson: '[]',
+              audioBlobHash: 'ser-blob-1',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+      String? openedEpId;
+      await tester.pumpWidget(
+        buildHarness(
+          existsCheck: (scheme, uri) async => true,
+          child: SeriesDetailView(
+            containerId: 'ser_ui_1',
+            onBack: () {},
+            onOpenEpisode: (id) => openedEpId = id,
+            onAddEpisodes: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cosmos Series'), findsOneWidget);
+      expect(find.text('共 2 集'), findsOneWidget);
+      expect(find.text('继续学习（第 1 集）'), findsOneWidget);
+      expect(find.text('分集 (2)'), findsOneWidget);
+      expect(find.text('单词 (1)'), findsOneWidget);
+      expect(find.text('切片 (1)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('series_resume_btn')));
+      await tester.pump();
+      expect(openedEpId, 'ser_ep_1');
+
+      await tester.tap(find.text('单词 (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('nebula'), findsOneWidget);
+
+      await tester.tap(find.text('切片 (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nebula Clip'), findsOneWidget);
+    });
   });
 }

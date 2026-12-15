@@ -339,6 +339,7 @@ class _LibraryStagePlaceholder extends ConsumerStatefulWidget {
 
 class _LibraryStagePlaceholderState
     extends ConsumerState<_LibraryStagePlaceholder> {
+  String? _selectedContainerId;
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
   StreamSubscription<MediaLibraryChangedEvent>? _libraryEventSub;
@@ -381,6 +382,13 @@ class _LibraryStagePlaceholderState
       onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(err.message)),
       ),
+    );
+  }
+
+  Future<void> _openAddEpisodes(String containerId) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AddEpisodesSheet(containerId: containerId),
     );
   }
 
@@ -441,9 +449,20 @@ class _LibraryStagePlaceholderState
       );
     }
 
+    if (_selectedContainerId != null) {
+      return SeriesDetailView(
+        containerId: _selectedContainerId!,
+        onBack: () => setState(() => _selectedContainerId = null),
+        onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
+        onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+      );
+    }
+
     return LibraryHomeView(
       onOpenMedia: (entry) {
-        if (!entry.isContainer) {
+        if (entry.isContainer) {
+          setState(() => _selectedContainerId = entry.id);
+        } else {
           setState(() => _selectedMediaId = entry.id);
         }
       },
