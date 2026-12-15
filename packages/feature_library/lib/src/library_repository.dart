@@ -1,0 +1,463 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:drift/drift.dart';
+
+import 'library_models.dart';
+
+typedef SourceExistsCheck = Future<bool> Function(String scheme, String uri);
+
+/// Unified Media Library repository querying standalone items, virtual series,
+/// custom groups, FTS5 subtitle matches, and Single Media Detail assets.
+final class LibraryRepository {
+  LibraryRepository({
+    required this.db,
+    SubtitlePayloadStore? payloadStore,
+    SourceExistsCheck? sourceExistsCheck,
+  })  : _payloadStore = payloadStore,
+        _sourceExistsCheck = sourceExistsCheck ?? _defaultSourceExists;
+
+  final EchoDatabase db;
+  final SubtitlePayloadStore? _payloadStore;
+  final SourceExistsCheck _sourceExistsCheck;
+
+  static Future<bool> _defaultSourceExists(String scheme, String uri) async {
+    if (scheme == 'asset') return true;
+    if (scheme == 'local') return File(uri).exists();
+    return true;
+  }
+
+  /// Loads Unified Media Library entries without ever hiding items by language.
+  Future<Result<List<LibraryEntry>, EchoError>> loadLibraryEntries({
+    MediaFilter filter = MediaFilter.all,
+    String? customGroupId,
+    LibrarySort sort = LibrarySort.recent,
+    String searchQuery = '',
+  }) async {
+    try {
+      final items = await (db.select(db.mediaItems)
+            ..where((t) => t.isDeleted.equals(false)))
+          .get();
+      final containers = await db.select(db.mediaContainers).get();
+      final bindings = await (db.select(db.subtitleBindings)
+            ..where((t) => t.slot.equals('primary_target')))
+          .get();
+
+      final langByMedia = <String, String>{
+        for (final b in bindings) b.mediaId: b.languageCode,
+      };
+
+      Set<String>? groupItemIds;
+      Set<String>? groupContainerIds;
+      if (customGroupId != null && customGroupId.isNotEmpty) {
+        final members = await (db.select(db.customGroupMembers)
+              ..where((t) => t.groupId.equals(customGroupId)))
+            .get();
+        groupItemIds = {
+          for (final m in members)
+            if (m.memberKind == CustomGroupMemberKind.mediaItem.dbValue)
+              m.memberId,
+        };
+        groupContainerIds = {
+          for (final m in members)
+            if (m.memberKind == CustomGroupMemberKind.container.dbValue)
+              m.memberId,
+        };
+      }
+
+      Set<String>? ftsMatchedMediaIds;
+      final trimmedQuery = searchQuery.trim();
+      final lowerQuery = trimmedQuery.toLowerCase();
+      if (trimmedQuery.isNotEmpty) {
+        final ftsRows = await db.searchSubtitleFts(trimmedQuery);
+        ftsMatchedMediaIds = {for (final r in ftsRows) r.mediaId};
+      }
+
+      final episodesByContainer = <String, List<MediaItem>>{};
+      for (final item in items) {
+        if (item.containerId != null) {
+          episodesByContainer
+              .putIfAbsent(item.containerId!, () => <MediaItem>[])
+              .add(item);
+        }
+      }
+
+      final entries = <LibraryEntry>[];
+
+      // 1. Virtual containers (series / podcasts)
+      if (filter == MediaFilter.all || filter == MediaFilter.series) {
+        for (final c in containers) {
+          if (groupContainerIds != null && !groupContainerIds.contains(c.id)) {
+            continue;
+          }
+          final eps = episodesByContainer[c.id] ?? const <MediaItem>[];
+          final titleMatches = trimmedQuery.isEmpty ||
+              c.title.toLowerCase().contains(lowerQuery);
+          final cueMatches = ftsMatchedMediaIds != null &&
+              eps.any((ep) => ftsMatchedMediaIds!.contains(ep.id));
+          if (!titleMatches && !cueMatches) continue;
+
+          final totalDur = eps.fold<int>(0, (sum, e) => sum + e.durationMs);
+          final totalPos = eps.fold<int>(0, (sum, e) => sum + e.lastPositionMs);
+          final latestUpdate = eps.fold<int>(
+            c.updatedAt,
+            (maxTs, e) => e.updatedAt > maxTs ? e.updatedAt : maxTs,
+          );
+          final schemes = eps.map((e) => e.sourceScheme).toSet();
+          final sourceLabel = schemes.isEmpty
+              ? '剧集'
+              : schemes.map(_humanScheme).join(' + ');
+
+          entries.add(
+            LibraryEntry(
+              id: c.id,
+              isContainer: true,
+              mediaType: c.kind,
+              title: c.title,
+              sourceScheme: schemes.isEmpty ? 'local' : schemes.first,
+              sourceLabel: sourceLabel,
+              durationMs: totalDur,
+              lastPositionMs: totalPos,
+              updatedAt: latestUpdate,
+              sourceStatus: MediaSourceStatus.available,
+              episodeCount: eps.length,
+              coverBlobHash: c.coverBlobHash,
+            ),
+          );
+        }
+      }
+
+      // 2. Standalone media items (not belonging to any series container)
+      for (final item in items) {
+        if (item.containerId != null) continue;
+        if (filter == MediaFilter.series) continue;
+        if (filter == MediaFilter.video && item.mediaType != 'video') continue;
+        if (filter == MediaFilter.audio && item.mediaType != 'audio') continue;
+        if (groupItemIds != null && !groupItemIds.contains(item.id)) continue;
+
+        final titleMatches = trimmedQuery.isEmpty ||
+            item.title.toLowerCase().contains(lowerQuery);
+        final cueMatches = ftsMatchedMediaIds != null &&
+            ftsMatchedMediaIds.contains(item.id);
+        if (!titleMatches && !cueMatches) continue;
+
+        final exists = await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
+        final status = exists
+            ? MediaSourceStatus.available
+            : (item.sourceScheme == 'local'
+                ? MediaSourceStatus.missing
+                : MediaSourceStatus.offline);
+
+        entries.add(
+          LibraryEntry(
+            id: item.id,
+            isContainer: false,
+            mediaType: item.mediaType,
+            title: item.title,
+            sourceScheme: item.sourceScheme,
+            sourceLabel: _humanScheme(item.sourceScheme),
+            durationMs: item.durationMs,
+            lastPositionMs: item.lastPositionMs,
+            updatedAt: item.updatedAt,
+            sourceStatus: status,
+            primaryLanguageCode: langByMedia[item.id],
+            coverBlobHash: item.coverBlobHash,
+          ),
+        );
+      }
+
+      switch (sort) {
+        case LibrarySort.recent:
+          entries.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        case LibrarySort.added:
+          entries.sort((a, b) => b.id.compareTo(a.id));
+        case LibrarySort.title:
+          entries.sort(
+            (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+          );
+      }
+
+      return Ok<List<LibraryEntry>, EchoError>(entries);
+    } catch (e) {
+      return Err<List<LibraryEntry>, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to load library entries',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Lists all user-created custom groups ordered by `sortOrder` then `createdAt`.
+  Future<Result<List<CustomGroup>, EchoError>> loadCustomGroups() async {
+    try {
+      final groups = await (db.select(db.customGroups)
+            ..orderBy([
+              (t) => OrderingTerm(expression: t.sortOrder),
+              (t) => OrderingTerm(expression: t.createdAt),
+            ]))
+          .get();
+      return Ok<List<CustomGroup>, EchoError>(groups);
+    } catch (e) {
+      return Err<List<CustomGroup>, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to load custom groups',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Creates a uniquely named custom group.
+  Future<Result<CustomGroup, EchoError>> createCustomGroup(String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) {
+      return const Err<CustomGroup, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '分组名称不能为空',
+        ),
+      );
+    }
+    try {
+      final existing = await (db.select(db.customGroups)
+            ..where((t) => t.title.equals(trimmed)))
+          .getSingleOrNull();
+      if (existing != null) {
+        return const Err<CustomGroup, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '已存在同名自定义分组',
+          ),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final id = UuidV7.generate();
+      await db.into(db.customGroups).insert(
+            CustomGroupsCompanion.insert(
+              id: id,
+              title: trimmed,
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      final created = await (db.select(db.customGroups)
+            ..where((t) => t.id.equals(id)))
+          .getSingle();
+      return Ok<CustomGroup, EchoError>(created);
+    } catch (e) {
+      return Err<CustomGroup, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to create custom group',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Deletes a custom group without deleting its member media or series.
+  Future<Result<void, EchoError>> deleteCustomGroup(String groupId) async {
+    try {
+      await (db.delete(db.customGroups)..where((t) => t.id.equals(groupId)))
+          .go();
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to delete custom group',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Assigns either a standalone media item or virtual container to a custom group.
+  Future<Result<void, EchoError>> assignToCustomGroup({
+    required String groupId,
+    required CustomGroupMemberKind memberKind,
+    required String memberId,
+  }) async {
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.customGroupMembers).insertOnConflictUpdate(
+            CustomGroupMembersCompanion.insert(
+              id: UuidV7.generate(),
+              groupId: groupId,
+              memberKind: memberKind.dbValue,
+              memberId: memberId,
+              createdAt: now,
+            ),
+          );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to assign custom group member',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Loads Single Media Detail including subtitle stream, saved words, and clips.
+  Future<Result<MediaDetailSnapshot, EchoError>> loadMediaDetail(
+    String mediaId,
+  ) async {
+    try {
+      final item = await (db.select(db.mediaItems)
+            ..where((t) => t.id.equals(mediaId) & t.isDeleted.equals(false)))
+          .getSingleOrNull();
+      if (item == null) {
+        return const Err<MediaDetailSnapshot, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '媒体不存在或已移除',
+          ),
+        );
+      }
+
+      final exists = await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
+      final status = exists
+          ? MediaSourceStatus.available
+          : (item.sourceScheme == 'local'
+              ? MediaSourceStatus.missing
+              : MediaSourceStatus.offline);
+
+      final primaryBinding = await (db.select(db.subtitleBindings)
+            ..where(
+              (t) =>
+                  t.mediaId.equals(mediaId) &
+                  t.slot.equals('primary_target'),
+            ))
+          .getSingleOrNull();
+
+      final cues = await _loadOrderedCues(mediaId, primaryBinding);
+
+      final wordRows = await (db.select(db.flashcards)
+            ..where(
+              (t) => t.mediaId.equals(mediaId) & t.cardType.equals('word'),
+            )
+            ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+          .get();
+
+      final clipRows = await (db.select(db.clips)
+            ..where((t) => t.mediaId.equals(mediaId))
+            ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
+          .get();
+
+      return Ok<MediaDetailSnapshot, EchoError>(
+        MediaDetailSnapshot(
+          id: item.id,
+          mediaType: item.mediaType,
+          title: item.title,
+          sourceScheme: item.sourceScheme,
+          sourceUri: item.sourceUri,
+          sourceLabel: _humanScheme(item.sourceScheme),
+          durationMs: item.durationMs,
+          lastPositionMs: item.lastPositionMs,
+          sourceStatus: status,
+          primaryLanguageCode: primaryBinding?.languageCode,
+          cues: cues,
+          words: wordRows
+              .map(
+                (w) => MediaVocabItem(
+                  id: w.id,
+                  word: w.frontText,
+                  meaning: w.backMeaning ?? '',
+                  cefrLevel: w.cefrLevel,
+                  contextSentence: w.contextSentence,
+                ),
+              )
+              .toList(growable: false),
+          clips: clipRows
+              .map(
+                (c) => MediaClipSummary(
+                  id: c.id,
+                  title: c.title,
+                  startMs: c.startMs,
+                  endMs: c.endMs,
+                  audioBlobHash: c.audioBlobHash,
+                  isSourceDetached: c.isSourceDetached,
+                ),
+              )
+              .toList(growable: false),
+        ),
+      );
+    } catch (e) {
+      return Err<MediaDetailSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to load media detail',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<List<LibrarySubtitleCue>> _loadOrderedCues(
+    String mediaId,
+    SubtitleBinding? primaryBinding,
+  ) async {
+    final hash = primaryBinding?.fileBlobHash;
+    String? rawJson;
+    if (hash != null && hash.isNotEmpty) {
+      rawJson = await _payloadStore?.readPayload(hash);
+      rawJson ??= await db.getSetting('subtitle.blob.$hash');
+    }
+
+    final baseCues = <LibrarySubtitleCue>[];
+    if (rawJson != null && rawJson.isNotEmpty) {
+      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+      final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
+          .cast<Map<String, dynamic>>();
+      for (final item in list) {
+        baseCues.add(LibrarySubtitleCue.fromJson(item));
+      }
+    }
+
+    if (primaryBinding == null || baseCues.isEmpty) {
+      return baseCues;
+    }
+
+    final patches = await (db.select(db.subtitlePatches)
+          ..where((t) => t.bindingId.equals(primaryBinding.id)))
+        .get();
+    if (patches.isEmpty) return baseCues;
+
+    final patchByIndex = <int, SubtitlePatche>{
+      for (final p in patches) p.cueIndex: p,
+    };
+
+    return baseCues
+        .map((c) {
+          final p = patchByIndex[c.index];
+          if (p == null) return c;
+          return LibrarySubtitleCue(
+            index: c.index,
+            startMs: p.startMs ?? c.startMs,
+            endMs: p.endMs ?? c.endMs,
+            text: p.editedText ?? c.text,
+            translation: p.editedTrans ?? c.translation,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  static String _humanScheme(String scheme) => switch (scheme) {
+        'asset' => '内置演示',
+        'local' => '本地',
+        'smb' => 'SMB',
+        'webdav' => 'WebDAV',
+        'rss' => 'RSS 播客',
+        'stream' => '流式',
+        _ => scheme,
+      };
+}

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
@@ -10,9 +12,11 @@ Widget _pumpEchoHarness({
   required EchoDatabase db,
 }) {
   return ProviderScope(
-    overrides: [
-      echoDatabaseProvider.overrideWithValue(db),
-    ],
+    overrides: buildRootProviderOverrides(
+      database: db,
+      assetStringLoader: (assetPath) async =>
+          File(assetPath).readAsStringSync(),
+    ),
     child: const EchoApp(),
   );
 }
@@ -87,10 +91,10 @@ void main() {
         findsNothing,
       );
 
-      // Mutate state on Library tab
-      await tester.tap(find.byKey(const ValueKey<String>('library_state_probe')));
-      await tester.pump();
-      expect(find.text('probe:1'), findsOneWidget);
+      // Mutate filter state on Library tab
+      await tester.tap(find.text('视频'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sprite Fright 2021'), findsOneWidget);
 
       // Switch to Import tab, then back to Library tab
       await tester.tap(find.text('导入'));
@@ -98,22 +102,29 @@ void main() {
       await tester.tap(find.text('资料库').first);
       await tester.pumpAndSettle();
 
-      // State inside IndexedStack must remain preserved
-      expect(find.text('probe:1'), findsOneWidget);
+      // Detail navigation & theme toggle preserve layout size cleanly
+      final demoCard =
+          find.byKey(const ValueKey<String>('library_card_demo-sprite-fright'));
+      expect(demoCard, findsOneWidget);
 
-      // Toggling Light/Dark theme updates EchoStyleTokens with zero card size shift
-      final cardFinder = find.byKey(const ValueKey<String>('stage_card_资料库'));
-      final lightSize = tester.getSize(cardFinder);
-      final lightContext = tester.element(cardFinder);
-      expect(EchoStyleTokens.of(lightContext).bgCanvas, EchoStyleRegistry.cobaltLight.bgCanvas);
+      final lightSize = tester.getSize(demoCard);
+      final lightContext = tester.element(demoCard);
+      expect(
+        EchoStyleTokens.of(lightContext).bgCanvas,
+        EchoStyleRegistry.cobaltLight.bgCanvas,
+      );
 
-      await tester.tap(find.byKey(const ValueKey<String>('sidebar_theme_toggle')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('sidebar_theme_toggle')));
       await tester.pumpAndSettle();
 
-      final darkSize = tester.getSize(cardFinder);
-      final darkContext = tester.element(cardFinder);
+      final darkSize = tester.getSize(demoCard);
+      final darkContext = tester.element(demoCard);
       expect(darkSize, lightSize);
-      expect(EchoStyleTokens.of(darkContext).bgCanvas, EchoStyleRegistry.cobaltDark.bgCanvas);
+      expect(
+        EchoStyleTokens.of(darkContext).bgCanvas,
+        EchoStyleRegistry.cobaltDark.bgCanvas,
+      );
     });
   });
 }

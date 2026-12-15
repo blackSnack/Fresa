@@ -16,6 +16,8 @@ dependencies:
     path: ../../packages/core_style
   cupertino_icons: ^1.0.8
   cupertino_ui: ^1.1.0
+  feature_library:
+    path: ../../packages/feature_library
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -32,3 +34,5 @@ dev_dependencies:
 flutter:
   generate: true
   uses-material-design: true
+  assets:
+    - assets/demo/

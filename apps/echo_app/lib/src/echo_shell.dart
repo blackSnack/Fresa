@@ -1,4 +1,5 @@
 import 'package:core_style/core_style.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -323,28 +324,42 @@ class _SidebarItem extends StatelessWidget {
   }
 }
 
-class _LibraryStagePlaceholder extends StatefulWidget {
+class _LibraryStagePlaceholder extends ConsumerStatefulWidget {
   const _LibraryStagePlaceholder();
 
   @override
-  State<_LibraryStagePlaceholder> createState() =>
+  ConsumerState<_LibraryStagePlaceholder> createState() =>
       _LibraryStagePlaceholderState();
 }
 
-class _LibraryStagePlaceholderState extends State<_LibraryStagePlaceholder> {
-  int _counter = 0;
+class _LibraryStagePlaceholderState
+    extends ConsumerState<_LibraryStagePlaceholder> {
+  String? _selectedMediaId;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return _StagePlaceholderFrame(
-      title: l10n.tabLibrary,
-      subtitle: l10n.librarySubtitle,
-      extra: TextButton(
-        key: const ValueKey<String>('library_state_probe'),
-        onPressed: () => setState(() => _counter++),
-        child: Text('probe:$_counter'),
-      ),
+    if (_selectedMediaId != null) {
+      return MediaDetailView(
+        mediaId: _selectedMediaId!,
+        onBack: () => setState(() => _selectedMediaId = null),
+        onOpenPlayer: (mediaId, {initialPositionMs = 0}) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('打开精听播放器: $mediaId @ ${initialPositionMs}ms'),
+            ),
+          );
+        },
+      );
+    }
+
+    return LibraryHomeView(
+      onOpenMedia: (entry) {
+        if (!entry.isContainer) {
+          setState(() => _selectedMediaId = entry.id);
+        }
+      },
+      onNavigateImport: () =>
+          ref.read(activeTabProvider.notifier).state = EchoNavTab.importCenter,
     );
   }
 }

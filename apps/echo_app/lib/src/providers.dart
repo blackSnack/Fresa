@@ -1,6 +1,7 @@
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -49,3 +50,22 @@ final localeProvider = StateProvider<Locale>((ref) => const Locale('zh'));
 /// Active navigation tab index preserved across layout/breakpoint changes.
 final activeTabProvider =
     StateProvider<EchoNavTab>((ref) => EchoNavTab.library);
+
+/// Wires root database and event bus into all feature packages in a single
+/// top-level [ProviderScope] (avoiding nested scope dependency assertions).
+List<Override> buildRootProviderOverrides({
+  EchoDatabase? database,
+  DomainEventBus? eventBus,
+  AssetStringLoader? assetStringLoader,
+}) {
+  return <Override>[
+    if (database != null) echoDatabaseProvider.overrideWithValue(database),
+    if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
+    if (assetStringLoader != null)
+      assetStringLoaderProvider.overrideWithValue(assetStringLoader),
+    libraryDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    libraryEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+  ];
+}

@@ -9,6 +9,7 @@ workspace:
   - packages/core_foundation
   - packages/core_database
   - packages/core_style
+  - packages/feature_library
 
 dev_dependencies:
   lints: ^6.0.0
