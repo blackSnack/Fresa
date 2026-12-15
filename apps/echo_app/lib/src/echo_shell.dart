@@ -344,6 +344,7 @@ class _LibraryStagePlaceholderState
   PlayerLaunchRequest? _activePlayerRequest;
   StreamSubscription<MediaLibraryChangedEvent>? _libraryEventSub;
   StreamSubscription<ClipCreatedEvent>? _clipEventSub;
+  StreamSubscription<MediaDetachedEvent>? _detachedEventSub;
 
   @override
   void initState() {
@@ -355,12 +356,16 @@ class _LibraryStagePlaceholderState
     _clipEventSub = bus.on<ClipCreatedEvent>().listen((_) {
       if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
     });
+    _detachedEventSub = bus.on<MediaDetachedEvent>().listen((_) {
+      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
+    });
   }
 
   @override
   void dispose() {
     unawaited(_libraryEventSub?.cancel());
     unawaited(_clipEventSub?.cancel());
+    unawaited(_detachedEventSub?.cancel());
     super.dispose();
   }
 
@@ -392,6 +397,88 @@ class _LibraryStagePlaceholderState
     );
   }
 
+  Future<void> _handleSmartDeleteMedia(String mediaId) async {
+    final service = ref.read(smartDeleteServiceProvider);
+    final impactRes = await service.inspectMediaReferences(mediaId);
+    if (!mounted) return;
+    if (impactRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(impactRes.errorOrNull!.message)),
+      );
+      return;
+    }
+    final detailRes = await ref.read(libraryRepositoryProvider).loadMediaDetail(mediaId);
+    if (!mounted) return;
+    final title = detailRes.valueOrNull?.title ?? '媒体';
+    final mode = await showSmartDeleteDialog(
+      context,
+      title: title,
+      impact: impactRes.valueOrNull!,
+    );
+    if (mode == null || !mounted) return;
+
+    final delRes = await service.deleteMedia(mediaId: mediaId, mode: mode);
+    if (!mounted) return;
+    delRes.fold(
+      onOk: (report) {
+        setState(() => _selectedMediaId = null);
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              mode == SmartDeleteMode.keepLearningRecords &&
+                      report.detachedClipCount > 0
+                  ? '已移除原资源并保留 ${report.detachedClipCount} 条切片学习记录'
+                  : '已从资料库移除（原始本地文件未受影响）',
+            ),
+          ),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  Future<void> _handleSmartDeleteSeries(String containerId) async {
+    final service = ref.read(smartDeleteServiceProvider);
+    final impactRes = await service.inspectSeriesReferences(containerId);
+    if (!mounted) return;
+    if (impactRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(impactRes.errorOrNull!.message)),
+      );
+      return;
+    }
+    final detailRes =
+        await ref.read(libraryRepositoryProvider).loadSeriesDetail(containerId);
+    if (!mounted) return;
+    final title = detailRes.valueOrNull?.title ?? '剧集';
+    final mode = await showSmartDeleteDialog(
+      context,
+      title: title,
+      impact: impactRes.valueOrNull!,
+      isSeries: true,
+    );
+    if (mode == null || !mounted) return;
+
+    final delRes =
+        await service.deleteSeries(containerId: containerId, mode: mode);
+    if (!mounted) return;
+    delRes.fold(
+      onOk: (_) {
+        setState(() => _selectedContainerId = null);
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已移除剧集（原始本地文件未受影响）')),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_activePlayerRequest != null) {
@@ -408,6 +495,7 @@ class _LibraryStagePlaceholderState
         mediaId: _selectedMediaId!,
         onBack: () => setState(() => _selectedMediaId = null),
         onRelinkSource: _relinkMediaSource,
+        onSmartDelete: _handleSmartDeleteMedia,
         onOpenPlayer: (mediaId, {initialPositionMs = 0}) async {
           final detailRes =
               await ref.read(mediaDetailProvider(mediaId).future);
@@ -455,6 +543,7 @@ class _LibraryStagePlaceholderState
         onBack: () => setState(() => _selectedContainerId = null),
         onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
         onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+        onSmartDelete: _handleSmartDeleteSeries,
       );
     }
 

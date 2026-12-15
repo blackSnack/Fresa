@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'demo_seeder.dart';
 import 'library_models.dart';
 import 'library_repository.dart';
+import 'smart_delete_service.dart';
 
 /// Shared database provider expected to be overridden at app root `ProviderScope`.
 final libraryDatabaseProvider = Provider<EchoDatabase>((ref) {
@@ -22,6 +23,18 @@ final subtitlePayloadStoreProvider = Provider<SubtitlePayloadStore>((ref) {
 });
 
 final sourceExistsCheckProvider = Provider<SourceExistsCheck?>((ref) => null);
+
+final libraryCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
+  return CasAssetStore(db: ref.watch(libraryDatabaseProvider));
+});
+
+final smartDeleteServiceProvider = Provider<SmartDeleteService>((ref) {
+  return SmartDeleteService(
+    db: ref.watch(libraryDatabaseProvider),
+    casStore: ref.watch(libraryCasAssetStoreProvider),
+    eventBus: ref.watch(libraryEventBusProvider),
+  );
+});
 
 final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
   return LibraryRepository(

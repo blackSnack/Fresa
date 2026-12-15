@@ -14,12 +14,14 @@ class SeriesDetailView extends ConsumerWidget {
     required this.onBack,
     required this.onOpenEpisode,
     this.onAddEpisodes,
+    this.onSmartDelete,
   });
 
   final String containerId;
   final VoidCallback onBack;
   final ValueChanged<String> onOpenEpisode;
   final VoidCallback? onAddEpisodes;
+  final ValueChanged<String>? onSmartDelete;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -53,6 +55,7 @@ class SeriesDetailView extends ConsumerWidget {
           onBack: onBack,
           onOpenEpisode: onOpenEpisode,
           onAddEpisodes: onAddEpisodes,
+          onSmartDelete: onSmartDelete,
         ),
       ),
     );
@@ -65,12 +68,14 @@ class _SeriesDetailBody extends StatelessWidget {
     required this.onBack,
     required this.onOpenEpisode,
     this.onAddEpisodes,
+    this.onSmartDelete,
   });
 
   final SeriesDetailSnapshot series;
   final VoidCallback onBack;
   final ValueChanged<String> onOpenEpisode;
   final VoidCallback? onAddEpisodes;
+  final ValueChanged<String>? onSmartDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -127,6 +132,15 @@ class _SeriesDetailBody extends StatelessWidget {
                     icon: const Icon(Icons.add, size: 16),
                     label: const Text('+ 添加分集'),
                   ),
+                if (onSmartDelete != null) ...<Widget>[
+                  const SizedBox(width: 8),
+                  TextButton(
+                    key: const ValueKey<String>('series_delete_btn'),
+                    onPressed: () => onSmartDelete!(series.id),
+                    style: TextButton.styleFrom(foregroundColor: tokens.danger),
+                    child: const Text('删除剧集'),
+                  ),
+                ],
               ],
             ),
           ),
