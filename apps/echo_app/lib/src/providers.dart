@@ -1,7 +1,9 @@
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:feature_library/feature_library.dart';
+import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -57,12 +59,15 @@ List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
   DomainEventBus? eventBus,
   AssetStringLoader? assetStringLoader,
+  IMediaEngine? mediaEngine,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
+    if (mediaEngine != null)
+      playerMediaEngineProvider.overrideWithValue(mediaEngine),
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     libraryEventBusProvider

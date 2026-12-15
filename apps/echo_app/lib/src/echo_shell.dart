@@ -1,5 +1,6 @@
 import 'package:core_style/core_style.dart';
 import 'package:feature_library/feature_library.dart';
+import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -335,18 +336,57 @@ class _LibraryStagePlaceholder extends ConsumerStatefulWidget {
 class _LibraryStagePlaceholderState
     extends ConsumerState<_LibraryStagePlaceholder> {
   String? _selectedMediaId;
+  PlayerLaunchRequest? _activePlayerRequest;
 
   @override
   Widget build(BuildContext context) {
+    if (_activePlayerRequest != null) {
+      return IntensivePlayerView(
+        request: _activePlayerRequest!,
+        onBack: () => setState(() => _activePlayerRequest = null),
+      );
+    }
+
     if (_selectedMediaId != null) {
       return MediaDetailView(
         mediaId: _selectedMediaId!,
         onBack: () => setState(() => _selectedMediaId = null),
-        onOpenPlayer: (mediaId, {initialPositionMs = 0}) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('打开精听播放器: $mediaId @ ${initialPositionMs}ms'),
-            ),
+        onOpenPlayer: (mediaId, {initialPositionMs = 0}) async {
+          final detailRes =
+              await ref.read(mediaDetailProvider(mediaId).future);
+          if (!mounted) return;
+          detailRes.fold(
+            onOk: (detail) {
+              setState(() {
+                _activePlayerRequest = PlayerLaunchRequest(
+                  mediaId: detail.id,
+                  title: detail.title,
+                  sourceScheme: detail.sourceScheme,
+                  sourceUri: detail.sourceUri,
+                  initialPositionMs: initialPositionMs,
+                  primaryLanguageCode: detail.primaryLanguageCode,
+                  primarySlotLabel: detail.primaryLanguageCode != null
+                      ? '主字幕 · ${detail.primaryLanguageCode}'
+                      : '未绑定主字幕',
+                  cues: detail.cues
+                      .map(
+                        (c) => PlayerCueItem(
+                          index: c.index,
+                          startMs: c.startMs,
+                          endMs: c.endMs,
+                          text: c.text,
+                          translation: c.translation,
+                        ),
+                      )
+                      .toList(growable: false),
+                );
+              });
+            },
+            onErr: (err) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(err.message)),
+              );
+            },
           );
         },
       );

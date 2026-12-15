@@ -16,8 +16,12 @@ dependencies:
     path: ../../packages/core_style
   cupertino_icons: ^1.0.8
   cupertino_ui: ^1.1.0
+  engine_media:
+    path: ../../packages/engine_media
   feature_library:
     path: ../../packages/feature_library
+  feature_player:
+    path: ../../packages/feature_player
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -25,6 +29,7 @@ dependencies:
   flutter_riverpod: ^2.6.1
   intl: any
   material_ui: ^1.1.0
+  media_kit: ^1.2.5
 
 dev_dependencies:
   flutter_lints: ^6.0.0

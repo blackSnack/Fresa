@@ -9,7 +9,9 @@ workspace:
   - packages/core_foundation
   - packages/core_database
   - packages/core_style
+  - packages/engine_media
   - packages/feature_library
+  - packages/feature_player
 
 dev_dependencies:
   lints: ^6.0.0

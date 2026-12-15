@@ -4,18 +4,21 @@ import 'package:core_database/core_database.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _pumpEchoHarness({
   required EchoDatabase db,
+  FakeMediaEngine? mediaEngine,
 }) {
   return ProviderScope(
     overrides: buildRootProviderOverrides(
       database: db,
       assetStringLoader: (assetPath) async =>
           File(assetPath).readAsStringSync(),
+      mediaEngine: mediaEngine ?? FakeMediaEngine(),
     ),
     child: const EchoApp(),
   );
