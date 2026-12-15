@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:feature_import/feature_import.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,7 +67,7 @@ class EchoShell extends ConsumerWidget {
         _LibraryStagePlaceholder(),
         _DictationStagePlaceholder(),
         _FlashcardsStagePlaceholder(),
-        _ImportStagePlaceholder(),
+        ImportCenterView(),
         _ProfileStagePlaceholder(),
       ],
     );
@@ -337,6 +341,48 @@ class _LibraryStagePlaceholderState
     extends ConsumerState<_LibraryStagePlaceholder> {
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
+  StreamSubscription<MediaLibraryChangedEvent>? _libraryEventSub;
+  StreamSubscription<ClipCreatedEvent>? _clipEventSub;
+
+  @override
+  void initState() {
+    super.initState();
+    final bus = ref.read(domainEventBusProvider);
+    _libraryEventSub = bus.on<MediaLibraryChangedEvent>().listen((_) {
+      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
+    });
+    _clipEventSub = bus.on<ClipCreatedEvent>().listen((_) {
+      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_libraryEventSub?.cancel());
+    unawaited(_clipEventSub?.cancel());
+    super.dispose();
+  }
+
+  Future<void> _relinkMediaSource(String mediaId) async {
+    final picker = ref.read(localMediaPickerProvider);
+    final picked = await picker(mediaType: 'video', allowMultiple: false);
+    if (picked == null || picked.filePaths.isEmpty || !mounted) return;
+
+    final repo = ref.read(importRepositoryProvider);
+    final res = await repo.relinkMissingMedia(
+      mediaId: mediaId,
+      newFilePath: picked.filePaths.first,
+    );
+    if (!mounted) return;
+    res.fold(
+      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已重新定位原文件，所有字幕、切片与闪卡已保留')),
+      ),
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -353,6 +399,7 @@ class _LibraryStagePlaceholderState
       return MediaDetailView(
         mediaId: _selectedMediaId!,
         onBack: () => setState(() => _selectedMediaId = null),
+        onRelinkSource: _relinkMediaSource,
         onOpenPlayer: (mediaId, {initialPositionMs = 0}) async {
           final detailRes =
               await ref.read(mediaDetailProvider(mediaId).future);
@@ -428,19 +475,6 @@ class _FlashcardsStagePlaceholder extends StatelessWidget {
     return _StagePlaceholderFrame(
       title: l10n.tabFlashcards,
       subtitle: l10n.flashcardsSubtitle,
-    );
-  }
-}
-
-class _ImportStagePlaceholder extends StatelessWidget {
-  const _ImportStagePlaceholder();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return _StagePlaceholderFrame(
-      title: l10n.tabImport,
-      subtitle: l10n.importSubtitle,
     );
   }
 }

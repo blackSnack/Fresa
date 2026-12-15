@@ -20,10 +20,13 @@ dependencies:
     path: ../../packages/engine_language
   engine_media:
     path: ../../packages/engine_media
+  feature_import:
+    path: ../../packages/feature_import
   feature_library:
     path: ../../packages/feature_library
   feature_player:
     path: ../../packages/feature_player
+  file_selector: ^1.0.3
   flutter:
     sdk: flutter
   flutter_localizations:

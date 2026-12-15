@@ -46,6 +46,20 @@ final class LanguageChangedEvent extends DomainEvent {
   final String cefrLevel;
 }
 
+/// Emitted when media items or series containers are imported, relinked, or updated.
+final class MediaLibraryChangedEvent extends DomainEvent {
+  MediaLibraryChangedEvent({
+    this.mediaId,
+    this.containerId,
+    required this.reason,
+    super.occurredAt,
+  });
+
+  final String? mediaId;
+  final String? containerId;
+  final String reason;
+}
+
 /// Emitted after an FSRS flashcard review is recorded.
 final class FlashcardReviewedEvent extends DomainEvent {
   FlashcardReviewedEvent({
