@@ -12,6 +12,7 @@ dependencies:
     path: ../core_database
   core_foundation:
     path: ../core_foundation
+  drift: ^2.26.0
 
 dev_dependencies:
   lints: ^6.0.0

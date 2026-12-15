@@ -72,6 +72,31 @@ final languageProfileServiceProvider = Provider<LanguageProfileService?>((ref) {
   );
 });
 
+/// Content-addressed blob storage seam derived from [playerDatabaseProvider].
+final casAssetStoreProvider = Provider<CasAssetStore?>((ref) {
+  final db = ref.watch(playerDatabaseProvider);
+  if (db == null) return null;
+  return CasAssetStore(db: db);
+});
+
+/// Audio stripper seam producing ~80KB 64kbps M4A clip segments.
+final audioExtractorProvider = Provider<AudioExtractor>((ref) {
+  return StubM4aAudioExtractor();
+});
+
+/// Orchestrates clip audio extraction, CAS storage, and multi-module sync.
+final clipRepositoryProvider = Provider<ClipRepository?>((ref) {
+  final db = ref.watch(playerDatabaseProvider);
+  final store = ref.watch(casAssetStoreProvider);
+  if (db == null || store == null) return null;
+  return ClipRepository(
+    db: db,
+    casStore: store,
+    extractor: ref.watch(audioExtractorProvider),
+    eventBus: ref.watch(playerEventBusProvider),
+  );
+});
+
 /// Active CEFR threshold for the player's target subtitle language (default B1).
 final activeCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
 
@@ -91,6 +116,7 @@ final class PlayerUiState {
     this.isSingleLoopEnabled = false,
     this.selectedWord,
     this.iphoneTranscriptMode = false,
+    this.isClipperExpanded = false,
     this.rateBeforeTempSlow,
   });
 
@@ -102,6 +128,7 @@ final class PlayerUiState {
   final bool isSingleLoopEnabled;
   final String? selectedWord;
   final bool iphoneTranscriptMode;
+  final bool isClipperExpanded;
   final double? rateBeforeTempSlow;
 
   PlayerCueItem? get activeCue {
@@ -121,6 +148,7 @@ final class PlayerUiState {
     String? selectedWord,
     bool clearSelectedWord = false,
     bool? iphoneTranscriptMode,
+    bool? isClipperExpanded,
     double? rateBeforeTempSlow,
     bool clearRateBeforeTempSlow = false,
   }) {
@@ -134,6 +162,7 @@ final class PlayerUiState {
       selectedWord:
           clearSelectedWord ? null : (selectedWord ?? this.selectedWord),
       iphoneTranscriptMode: iphoneTranscriptMode ?? this.iphoneTranscriptMode,
+      isClipperExpanded: isClipperExpanded ?? this.isClipperExpanded,
       rateBeforeTempSlow: clearRateBeforeTempSlow
           ? null
           : (rateBeforeTempSlow ?? this.rateBeforeTempSlow),
@@ -273,6 +302,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   void toggleIphoneTranscriptMode() {
     state = state.copyWith(iphoneTranscriptMode: !state.iphoneTranscriptMode);
+  }
+
+  void toggleClipperExpanded() {
+    state = state.copyWith(isClipperExpanded: !state.isClipperExpanded);
   }
 
   Future<void> selectWord(String word) async {

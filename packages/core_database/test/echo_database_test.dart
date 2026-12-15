@@ -205,5 +205,36 @@ void main() {
       print('FTS5 10k-cue query elapsed: ${sw.elapsedMilliseconds}ms');
       expect(sw.elapsedMilliseconds, lessThan(250));
     });
+
+    test('deduplicates identical CAS bytes and manages ref_count lifecycle', () async {
+      final store = CasAssetStore(db: db);
+      final bytes = Uint8List.fromList(List<int>.generate(128, (i) => i % 256));
+
+      final first = (await store.putBytes(
+        bytes: bytes,
+        mimeType: 'audio/mp4',
+        extension: 'm4a',
+      ))
+          .valueOrNull!;
+      expect(first.refCount, 1);
+      expect(first.byteSize, 128);
+      expect(first.localRelPath, startsWith('PersistentAssets/'));
+
+      final second = (await store.putBytes(
+        bytes: bytes,
+        mimeType: 'audio/mp4',
+        extension: 'm4a',
+      ))
+          .valueOrNull!;
+      expect(second.sha256, first.sha256);
+      expect(second.refCount, 2);
+      expect(await db.select(db.assetBlobs).get(), hasLength(1));
+
+      expect((await store.releaseRef(first.sha256)).valueOrNull, 1);
+      expect(await db.select(db.assetBlobs).get(), hasLength(1));
+
+      expect((await store.releaseRef(first.sha256)).valueOrNull, 0);
+      expect(await db.select(db.assetBlobs).get(), isEmpty);
+    });
   });
 }

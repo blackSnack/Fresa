@@ -1,0 +1,149 @@
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('AudioExtractor & M4A 64kbps size budget', () {
+    test('StubM4aAudioExtractor emits ~80KB (<= 100KB) valid M4A for 10s clip and honors CancelToken', () async {
+      final extractor = StubM4aAudioExtractor();
+      final progressEvents = <TaskProgress>[];
+
+      final res = await extractor.extractClip(
+        sourceUri: '/tmp/sample.mp4',
+        startMs: 1000,
+        endMs: 11000,
+        onProgress: progressEvents.add,
+      );
+      expect(res.isOk, isTrue);
+      final clip = res.valueOrNull!;
+      expect(clip.mimeType, 'audio/mp4');
+      expect(clip.extension, 'm4a');
+      expect(clip.m4aBytes.length, greaterThanOrEqualTo(75000));
+      expect(clip.m4aBytes.length, lessThanOrEqualTo(100000));
+      // Check ISO-BMFF 'ftypM4A ' header signature
+      expect(String.fromCharCodes(clip.m4aBytes.sublist(4, 12)), 'ftypM4A ');
+      expect(progressEvents.last.isDone, isTrue);
+
+      final cancelToken = CancelToken()..cancel('user abort');
+      final aborted = await extractor.extractClip(
+        sourceUri: '/tmp/sample.mp4',
+        startMs: 0,
+        endMs: 5000,
+        cancelToken: cancelToken,
+      );
+      expect(aborted.isErr, isTrue);
+      expect(aborted.errorOrNull?.code, EchoErrorCode.cancelled);
+    });
+  });
+
+  group('MagneticSnapMath & WaveformExtractor', () {
+    final cues = <CueTimeSpan>[
+      const CueTimeSpan(startMs: 1000, endMs: 4200, label: 'Cue 1'),
+      const CueTimeSpan(startMs: 4500, endMs: 8800, label: 'Cue 2'),
+    ];
+
+    test('snaps In/Out handles within ±150ms, clamps [0, duration], pans & clamps zoom 1x–8x', () {
+      expect(
+        MagneticSnapMath.snapPosition(1120, cues: cues, toleranceMs: 150),
+        1000,
+      );
+      expect(
+        MagneticSnapMath.snapPosition(1250, cues: cues, toleranceMs: 150),
+        1250,
+      );
+
+      final sel = MagneticSnapMath.adjustStart(
+        current: const ClipSelection(startMs: 1000, endMs: 4200),
+        rawStartMs: 4410,
+        durationMs: 10000,
+        cues: cues,
+      );
+      // Enforces min span 300ms cleanly
+      expect(sel.endMs - sel.startMs, greaterThanOrEqualTo(300));
+
+      final panned = MagneticSnapMath.panSelection(
+        current: const ClipSelection(startMs: 8000, endMs: 9500),
+        deltaMs: 2000,
+        durationMs: 10000,
+      );
+      expect(panned.endMs, 10000);
+      expect(panned.startMs, 8500);
+
+      expect(MagneticSnapMath.clampZoom(0.2), 1.0);
+      expect(MagneticSnapMath.clampZoom(12.0), 8.0);
+      expect(MagneticSnapMath.clampZoom(3.5), 3.5);
+    });
+  });
+
+  group('ClipRepository orchestration & CAS deduplication', () {
+    late EchoDatabase db;
+    late DomainEventBus bus;
+
+    setUp(() {
+      db = EchoDatabase.inMemory();
+      bus = DomainEventBus();
+    });
+
+    tearDown(() async {
+      await bus.dispose();
+      await db.close();
+    });
+
+    test('persists clip, CAS blob ref_count, clip flashcard, dictation entry & emits ClipCreatedEvent', () async {
+      final store = CasAssetStore(db: db);
+      final repo = ClipRepository(
+        db: db,
+        casStore: store,
+        extractor: StubM4aAudioExtractor(),
+        eventBus: bus,
+      );
+      final events = <ClipCreatedEvent>[];
+      final sub = bus.on<ClipCreatedEvent>().listen(events.add);
+
+      final firstRes = await repo.createClip(
+        mediaId: 'm-1',
+        sourceUri: '/tmp/clip_src.mp4',
+        languageCode: 'en',
+        title: 'Dark matter clip',
+        startMs: 1000,
+        endMs: 11000,
+        transcriptText: 'To take on board our new dark matter cartographer.',
+        translationText: '欢迎新来的暗物质制图师登船。',
+      );
+      expect(firstRes.isOk, isTrue);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, hasLength(1));
+      expect(await db.select(db.clips).get(), hasLength(1));
+      expect(await db.select(db.assetBlobs).get(), hasLength(1));
+      expect(
+        (await db.select(db.assetBlobs).get()).single.refCount,
+        1,
+      );
+      final cards = await db.select(db.flashcards).get();
+      expect(cards, hasLength(1));
+      expect(cards.single.cardType, 'clip');
+      final dicts = await db.select(db.dictationItems).get();
+      expect(dicts, hasLength(1));
+      expect(dicts.single.sourceKind, 'intensive');
+
+      // Second identical clip reuses single CAS asset blob with ref_count == 2
+      final secondRes = await repo.createClip(
+        mediaId: 'm-1',
+        sourceUri: '/tmp/clip_src.mp4',
+        languageCode: 'en',
+        title: 'Dark matter clip copy',
+        startMs: 1000,
+        endMs: 11000,
+        transcriptText: 'To take on board our new dark matter cartographer.',
+      );
+      expect(secondRes.isOk, isTrue);
+      final blobs = await db.select(db.assetBlobs).get();
+      expect(blobs, hasLength(1));
+      expect(blobs.single.refCount, 2);
+
+      await sub.cancel();
+    });
+  });
+}

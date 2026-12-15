@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'magnetic_clipper_panel.dart';
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
@@ -206,7 +207,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         },
         child: Focus(
           focusNode: _shortcutFocusNode,
-          autofocus: true,
+          autofocus: !uiState.isClipperExpanded,
+          canRequestFocus: !uiState.isClipperExpanded,
+          descendantsAreFocusable: true,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
@@ -226,8 +229,11 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         controller: controller,
                         widget: widget,
                         tokens: tokens,
-                        maxVideoHeight:
-                            (constraints.maxHeight * 0.50).clamp(180.0, 460.0),
+                        maxVideoHeight: uiState.isClipperExpanded
+                            ? (constraints.maxHeight * 0.28)
+                                .clamp(150.0, 220.0)
+                            : (constraints.maxHeight * 0.50)
+                                .clamp(180.0, 460.0),
                         onOpenTrackManager: effectiveTrackManager,
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -242,8 +248,11 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         controller: controller,
                         widget: widget,
                         tokens: tokens,
-                        maxVideoHeight:
-                            (constraints.maxHeight * 0.42).clamp(180.0, 420.0),
+                        maxVideoHeight: uiState.isClipperExpanded
+                            ? (constraints.maxHeight * 0.28)
+                                .clamp(150.0, 220.0)
+                            : (constraints.maxHeight * 0.42)
+                                .clamp(180.0, 420.0),
                         onOpenTrackManager: effectiveTrackManager,
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -395,6 +404,15 @@ class _DesktopPlayerLayout extends StatelessWidget {
                     onOpenTrackManager: onOpenTrackManager,
                     onOpenSentenceStudy: onOpenSentenceStudy,
                   ),
+                  if (uiState.isClipperExpanded) ...<Widget>[
+                    const SizedBox(height: 10),
+                    MagneticClipperPanel(
+                      request: uiState.launchRequest,
+                      activeCue: uiState.activeCue,
+                      totalDurationMs: uiState.playback.duration.inMilliseconds,
+                      onClose: controller.toggleClipperExpanded,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -481,6 +499,15 @@ class _TabletPortraitLayout extends StatelessWidget {
             onOpenTrackManager: onOpenTrackManager,
             onOpenSentenceStudy: onOpenSentenceStudy,
           ),
+          if (uiState.isClipperExpanded) ...<Widget>[
+            const SizedBox(height: 8),
+            MagneticClipperPanel(
+              request: uiState.launchRequest,
+              activeCue: uiState.activeCue,
+              totalDurationMs: uiState.playback.duration.inMilliseconds,
+              onClose: controller.toggleClipperExpanded,
+            ),
+          ],
           const SizedBox(height: 10),
           Expanded(
             key: const ValueKey<String>('tablet_two_col_inspector'),
@@ -604,6 +631,16 @@ class _PhonePortraitLayout extends StatelessWidget {
                           onOpenTrackManager: onOpenTrackManager,
                           onOpenSentenceStudy: onOpenSentenceStudy,
                         ),
+                        if (uiState.isClipperExpanded) ...<Widget>[
+                          const SizedBox(height: 8),
+                          MagneticClipperPanel(
+                            request: uiState.launchRequest,
+                            activeCue: uiState.activeCue,
+                            totalDurationMs:
+                                uiState.playback.duration.inMilliseconds,
+                            onClose: controller.toggleClipperExpanded,
+                          ),
+                        ],
                         const SizedBox(height: 10),
                         _DictionaryInspectorCard(
                           uiState: uiState,
@@ -1013,6 +1050,19 @@ class _TransportToolbar extends StatelessWidget {
                     onPressed: onOpenSentenceStudy,
                     icon: const Icon(Icons.info_outline),
                   ),
+                OutlinedButton(
+                  key: const ValueKey<String>('player_clipper_toggle_btn'),
+                  onPressed: controller.toggleClipperExpanded,
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: uiState.isClipperExpanded
+                        ? tokens.accentAcousticSoft
+                        : null,
+                    foregroundColor: uiState.isClipperExpanded
+                        ? tokens.accentAcoustic
+                        : tokens.textPrimary,
+                  ),
+                  child: const Text('◄▢►'),
+                ),
                 if (onOpenTrackManager != null)
                   IconButton(
                     tooltip: '字幕轨道管理',
