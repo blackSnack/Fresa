@@ -11,7 +11,9 @@ workspace:
   - packages/core_style
   - packages/engine_language
   - packages/engine_media
+  - packages/engine_srs
   - packages/engine_subtitle
+  - packages/feature_flashcards
   - packages/feature_import
   - packages/feature_library
   - packages/feature_player
