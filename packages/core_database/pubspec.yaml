@@ -1,0 +1,20 @@
+name: core_database
+description: Drift SQLite + FTS5 persistence, CAS asset pool, and Stage 1 schema.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+  drift: ^2.26.0
+  sqlite3: ^3.0.0
+
+dev_dependencies:
+  build_runner: ^2.4.14
+  drift_dev: ^2.26.0
+  lints: ^6.0.0
+  test: ^1.25.0

@@ -1,0 +1,462 @@
+import 'package:core_style/core_style.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n/app_localizations.dart';
+import 'providers.dart';
+
+/// Responsive primary navigation shell enforcing Frozen Invariant DEC-01:
+/// - `width <= 1024` (iPhone & iPad Portrait): bottom 5-Tab bar
+/// - `width > 1024` (Windows Desktop & iPad Landscape): fixed left sidebar
+class EchoShell extends ConsumerWidget {
+  const EchoShell({super.key});
+
+  static const double desktopBreakpoint = 1024.0;
+  static const double sidebarWidth = 224.0;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final tokens = EchoStyleTokens.of(context);
+    final activeTab = ref.watch(activeTabProvider);
+    final themeMode = ref.watch(themeModeProvider);
+
+    final destinations = <_NavDestination>[
+      _NavDestination(
+        tab: EchoNavTab.library,
+        label: l10n.tabLibrary,
+        icon: Icons.video_library_outlined,
+        selectedIcon: Icons.video_library,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.dictation,
+        label: l10n.tabDictation,
+        icon: Icons.edit_note_outlined,
+        selectedIcon: Icons.edit_note,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.flashcards,
+        label: l10n.tabFlashcards,
+        icon: Icons.style_outlined,
+        selectedIcon: Icons.style,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.importCenter,
+        label: l10n.tabImport,
+        icon: Icons.download_for_offline_outlined,
+        selectedIcon: Icons.download_for_offline,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.profile,
+        label: l10n.tabProfile,
+        icon: Icons.person_outline,
+        selectedIcon: Icons.person,
+      ),
+    ];
+
+    final content = IndexedStack(
+      key: const ValueKey<String>('echo_tab_stack'),
+      index: activeTab.index,
+      children: const <Widget>[
+        _LibraryStagePlaceholder(),
+        _DictationStagePlaceholder(),
+        _FlashcardsStagePlaceholder(),
+        _ImportStagePlaceholder(),
+        _ProfileStagePlaceholder(),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWideDesktop = constraints.maxWidth > desktopBreakpoint;
+
+        if (isWideDesktop) {
+          return Scaffold(
+            backgroundColor: tokens.bgCanvas,
+            body: Row(
+              children: <Widget>[
+                _DesktopSidebar(
+                  key: const ValueKey<String>('echo_desktop_sidebar'),
+                  destinations: destinations,
+                  activeTab: activeTab,
+                  themeMode: themeMode,
+                  onSelectTab: (tab) =>
+                      ref.read(activeTabProvider.notifier).state = tab,
+                  onToggleTheme: () => _toggleTheme(ref, themeMode),
+                ),
+                Expanded(child: content),
+              ],
+            ),
+          );
+        }
+
+        return Scaffold(
+          backgroundColor: tokens.bgCanvas,
+          body: SafeArea(bottom: false, child: content),
+          bottomNavigationBar: NavigationBar(
+            key: const ValueKey<String>('echo_bottom_nav'),
+            selectedIndex: activeTab.index,
+            onDestinationSelected: (idx) {
+              ref.read(activeTabProvider.notifier).state =
+                  EchoNavTab.values[idx];
+            },
+            destinations: destinations
+                .map(
+                  (d) => NavigationDestination(
+                    icon: Icon(d.icon),
+                    selectedIcon: Icon(d.selectedIcon),
+                    label: d.label,
+                  ),
+                )
+                .toList(growable: false),
+          ),
+        );
+      },
+    );
+  }
+
+  void _toggleTheme(WidgetRef ref, ThemeMode current) {
+    ref.read(themeModeProvider.notifier).state =
+        current == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+  }
+}
+
+final class _NavDestination {
+  const _NavDestination({
+    required this.tab,
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+  });
+
+  final EchoNavTab tab;
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    super.key,
+    required this.destinations,
+    required this.activeTab,
+    required this.themeMode,
+    required this.onSelectTab,
+    required this.onToggleTheme,
+  });
+
+  final List<_NavDestination> destinations;
+  final EchoNavTab activeTab;
+  final ThemeMode themeMode;
+  final ValueChanged<EchoNavTab> onSelectTab;
+  final VoidCallback onToggleTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final l10n = AppLocalizations.of(context);
+
+    return Container(
+      width: EchoShell.sidebarWidth,
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        border: Border(
+          right: BorderSide(
+            color: tokens.borderSubtle,
+            width: tokens.borderWidth,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: tokens.accentPrimary,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'E',
+                  style: TextStyle(
+                    color: tokens.onAccentPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  l10n.appTitle,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: tokens.bgElevated,
+              borderRadius: BorderRadius.circular(tokens.cardRadius),
+              border: Border.all(
+                color: tokens.borderSubtle,
+                width: tokens.borderWidth,
+              ),
+            ),
+            child: Text(
+              l10n.currentLanguageLevel,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          for (final item in destinations.take(4))
+            _SidebarItem(
+              destination: item,
+              selected: item.tab == activeTab,
+              onTap: () => onSelectTab(item.tab),
+            ),
+          const Spacer(),
+          _SidebarItem(
+            destination: destinations.last,
+            selected: destinations.last.tab == activeTab,
+            onTap: () => onSelectTab(destinations.last.tab),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: const ValueKey<String>('sidebar_theme_toggle'),
+            onPressed: onToggleTheme,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.textPrimary,
+              side: BorderSide(
+                color: tokens.borderSubtle,
+                width: tokens.borderWidth,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+              ),
+            ),
+            icon: Icon(
+              themeMode == ThemeMode.dark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              size: 16,
+            ),
+            label: Text(
+              l10n.themeToggleLabel,
+              overflow: TextOverflow.ellipsis,
+              maxLines: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SidebarItem extends StatelessWidget {
+  const _SidebarItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _NavDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: selected ? tokens.accentPrimarySoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  selected ? destination.selectedIcon : destination.icon,
+                  size: 18,
+                  color:
+                      selected ? tokens.accentPrimary : tokens.textSecondary,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    destination.label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color:
+                          selected ? tokens.accentPrimary : tokens.textPrimary,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      fontSize: 14,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryStagePlaceholder extends StatefulWidget {
+  const _LibraryStagePlaceholder();
+
+  @override
+  State<_LibraryStagePlaceholder> createState() =>
+      _LibraryStagePlaceholderState();
+}
+
+class _LibraryStagePlaceholderState extends State<_LibraryStagePlaceholder> {
+  int _counter = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return _StagePlaceholderFrame(
+      title: l10n.tabLibrary,
+      subtitle: l10n.librarySubtitle,
+      extra: TextButton(
+        key: const ValueKey<String>('library_state_probe'),
+        onPressed: () => setState(() => _counter++),
+        child: Text('probe:$_counter'),
+      ),
+    );
+  }
+}
+
+class _DictationStagePlaceholder extends StatelessWidget {
+  const _DictationStagePlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return _StagePlaceholderFrame(
+      title: l10n.tabDictation,
+      subtitle: l10n.dictationSubtitle,
+    );
+  }
+}
+
+class _FlashcardsStagePlaceholder extends StatelessWidget {
+  const _FlashcardsStagePlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return _StagePlaceholderFrame(
+      title: l10n.tabFlashcards,
+      subtitle: l10n.flashcardsSubtitle,
+    );
+  }
+}
+
+class _ImportStagePlaceholder extends StatelessWidget {
+  const _ImportStagePlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return _StagePlaceholderFrame(
+      title: l10n.tabImport,
+      subtitle: l10n.importSubtitle,
+    );
+  }
+}
+
+class _ProfileStagePlaceholder extends ConsumerWidget {
+  const _ProfileStagePlaceholder();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    final mode = ref.watch(themeModeProvider);
+    return _StagePlaceholderFrame(
+      title: l10n.tabProfile,
+      subtitle: l10n.profileSubtitle,
+      extra: FilledButton(
+        key: const ValueKey<String>('profile_theme_toggle'),
+        onPressed: () {
+          ref.read(themeModeProvider.notifier).state =
+              mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+        },
+        child: Text(l10n.themeToggleLabel),
+      ),
+    );
+  }
+}
+
+class _StagePlaceholderFrame extends StatelessWidget {
+  const _StagePlaceholderFrame({
+    required this.title,
+    required this.subtitle,
+    this.extra,
+  });
+
+  final String title;
+  final String subtitle;
+  final Widget? extra;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            title,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 24,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 13,
+            ),
+          ),
+          if (extra != null) ...<Widget>[
+            const SizedBox(height: 16),
+            Card(
+              key: ValueKey<String>('stage_card_$title'),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: extra,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

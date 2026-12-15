@@ -1,0 +1,119 @@
+import 'package:core_database/core_database.dart';
+import 'package:core_style/core_style.dart';
+import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+Widget _pumpEchoHarness({
+  required EchoDatabase db,
+}) {
+  return ProviderScope(
+    overrides: [
+      echoDatabaseProvider.overrideWithValue(db),
+    ],
+    child: const EchoApp(),
+  );
+}
+
+void main() {
+  late EchoDatabase db;
+
+  setUp(() {
+    db = EchoDatabase.inMemory();
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  group('EchoShell responsive navigation & theme invariants', () {
+    testWidgets('iPhone portrait (390x844) shows bottom 5-Tab bar and no sidebar',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('echo_bottom_nav')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+        findsNothing,
+      );
+
+      for (final label in const ['资料库', '听写', '闪卡', '导入', '我的']) {
+        expect(find.text(label), findsWidgets);
+      }
+    });
+
+    testWidgets('iPad portrait (768x1024) uses bottom 5-Tab bar per DEC-01',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(768, 1024));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('echo_bottom_nav')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'Desktop / iPad landscape (1280x800) uses fixed left sidebar and preserves tab state',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('echo_bottom_nav')),
+        findsNothing,
+      );
+
+      // Mutate state on Library tab
+      await tester.tap(find.byKey(const ValueKey<String>('library_state_probe')));
+      await tester.pump();
+      expect(find.text('probe:1'), findsOneWidget);
+
+      // Switch to Import tab, then back to Library tab
+      await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('资料库').first);
+      await tester.pumpAndSettle();
+
+      // State inside IndexedStack must remain preserved
+      expect(find.text('probe:1'), findsOneWidget);
+
+      // Toggling Light/Dark theme updates EchoStyleTokens with zero card size shift
+      final cardFinder = find.byKey(const ValueKey<String>('stage_card_资料库'));
+      final lightSize = tester.getSize(cardFinder);
+      final lightContext = tester.element(cardFinder);
+      expect(EchoStyleTokens.of(lightContext).bgCanvas, EchoStyleRegistry.cobaltLight.bgCanvas);
+
+      await tester.tap(find.byKey(const ValueKey<String>('sidebar_theme_toggle')));
+      await tester.pumpAndSettle();
+
+      final darkSize = tester.getSize(cardFinder);
+      final darkContext = tester.element(cardFinder);
+      expect(darkSize, lightSize);
+      expect(EchoStyleTokens.of(darkContext).bgCanvas, EchoStyleRegistry.cobaltDark.bgCanvas);
+    });
+  });
+}

@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - 'feat/**'
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Generate l10n
+        working-directory: apps/echo_app
+        run: flutter gen-l10n
+      - name: Architecture dependency guard
+        run: |
+          dart run tool/check_architecture.dart
+          dart test tool/arch_guard_test.dart
+      - name: Static analysis
+        run: dart run melos run analyze
+      - name: Unit & widget tests
+        run: dart run melos run test:unit
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Build Windows release
+        working-directory: apps/echo_app
+        run: flutter build windows --release
+
+  build-ios:
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Build iOS release (no codesign)
+        working-directory: apps/echo_app
+        run: flutter build ios --release --no-codesign
