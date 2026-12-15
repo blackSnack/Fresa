@@ -116,7 +116,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
       expect(find.widgetWithText(OutlinedButton, '盲听'), findsOneWidget);
-      expect(stageText('adorable'), findsNothing);
+      // Known A1 word 'Hello' is masked while C1 'adorable' is revealed by default
+      expect(stageText('Hello'), findsNothing);
+      expect(stageText('adorable'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();

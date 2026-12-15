@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,10 +21,13 @@ final playerMediaEngineProvider = Provider<IMediaEngine>((ref) {
   return engine;
 });
 
-/// Optional database seam for subtitle persistence inside [IntensivePlayerView].
+/// Optional database seam for subtitle & vocabulary persistence inside [IntensivePlayerView].
 /// Defaults to `null` so isolated player widget tests only needing playback do
 /// not have to override it.
 final playerDatabaseProvider = Provider<EchoDatabase?>((ref) => null);
+
+/// Optional cross-feature domain event bus seam.
+final playerEventBusProvider = Provider<DomainEventBus?>((ref) => null);
 
 /// Subtitle repository derived from [playerDatabaseProvider] when available.
 final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
@@ -35,6 +40,45 @@ final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
 final localSubtitlePickerProvider = Provider<LocalSubtitlePicker>((ref) {
   return () async => null;
 });
+
+/// Compact offline SQLite English dictionary (zero external runtime calls).
+final coreEnDictionaryProvider = Provider<CoreEnDictionary>((ref) {
+  final dict = CoreEnDictionary.inMemory();
+  ref.onDispose(dict.dispose);
+  return dict;
+});
+
+/// CEFR threshold + lemmatization analyzer.
+final cefrAnalyzerProvider = Provider<CefrAnalyzer>((ref) {
+  return CefrAnalyzer(dictionary: ref.watch(coreEnDictionaryProvider));
+});
+
+/// Offline UK/US pronunciation TTS seam (override on device or with Fake in tests).
+final pronunciationSpeakerProvider = Provider<PronunciationSpeaker>((ref) {
+  final speaker = FakePronunciationSpeaker();
+  ref.onDispose(() {
+    unawaited(speaker.stop());
+  });
+  return speaker;
+});
+
+/// Language profile & flashcard collector service derived from [playerDatabaseProvider].
+final languageProfileServiceProvider = Provider<LanguageProfileService?>((ref) {
+  final db = ref.watch(playerDatabaseProvider);
+  if (db == null) return null;
+  return LanguageProfileService(
+    db: db,
+    eventBus: ref.watch(playerEventBusProvider),
+  );
+});
+
+/// Active CEFR threshold for the player's target subtitle language (default B1).
+final activeCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
+
+/// Active vocabulary recognition switches (`autoAddToFlashcards` defaults OFF).
+final vocabRecognitionPrefsProvider = StateProvider<VocabRecognitionPrefs>(
+  (ref) => const VocabRecognitionPrefs.defaults(),
+);
 
 /// Presentation state for [IntensivePlayerView].
 final class PlayerUiState {

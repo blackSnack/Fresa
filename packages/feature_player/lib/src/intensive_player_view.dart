@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +12,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
+import 'sentence_study_sheet.dart';
 import 'subtitle_track_manager_sheet.dart';
 
 class _TogglePlayIntent extends Intent {
@@ -75,6 +79,19 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
     messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openSentenceStudy(PlayerUiState uiState) async {
+    final cue = uiState.activeCue;
+    if (cue == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SentenceStudySheet(
+        cue: cue,
+        mediaId: uiState.launchRequest.mediaId,
+        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'en',
+      ),
+    );
   }
 
   Future<void> _openDefaultTrackManager(
@@ -215,6 +232,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
                         onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
                     if (width >= 600) {
@@ -230,6 +248,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
                         onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
                     return _PhonePortraitLayout(
@@ -244,6 +263,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                       onOpenLocalSubtitleImport: effectiveLocalSubImport,
                       onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
                       onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                      onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                     );
                   },
                 ),
@@ -327,6 +347,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
     this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
   });
 
   final IMediaEngine engine;
@@ -339,6 +360,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
@@ -371,6 +393,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
                     uiState: uiState,
                     controller: controller,
                     onOpenTrackManager: onOpenTrackManager,
+                    onOpenSentenceStudy: onOpenSentenceStudy,
                   ),
                 ],
               ),
@@ -415,6 +438,7 @@ class _TabletPortraitLayout extends StatelessWidget {
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
     this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
   });
 
   final IMediaEngine engine;
@@ -427,6 +451,7 @@ class _TabletPortraitLayout extends StatelessWidget {
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
@@ -454,6 +479,7 @@ class _TabletPortraitLayout extends StatelessWidget {
             uiState: uiState,
             controller: controller,
             onOpenTrackManager: onOpenTrackManager,
+            onOpenSentenceStudy: onOpenSentenceStudy,
           ),
           const SizedBox(height: 10),
           Expanded(
@@ -496,6 +522,7 @@ class _PhonePortraitLayout extends StatelessWidget {
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
     this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
   });
 
   final IMediaEngine engine;
@@ -508,6 +535,7 @@ class _PhonePortraitLayout extends StatelessWidget {
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
@@ -574,6 +602,7 @@ class _PhonePortraitLayout extends StatelessWidget {
                           uiState: uiState,
                           controller: controller,
                           onOpenTrackManager: onOpenTrackManager,
+                          onOpenSentenceStudy: onOpenSentenceStudy,
                         ),
                         const SizedBox(height: 10),
                         _DictionaryInspectorCard(
@@ -761,7 +790,7 @@ class _SubtitleStageCard extends StatelessWidget {
   }
 }
 
-class _InteractiveCueText extends StatelessWidget {
+class _InteractiveCueText extends ConsumerWidget {
   const _InteractiveCueText({
     required this.text,
     required this.displayMode,
@@ -775,44 +804,84 @@ class _InteractiveCueText extends StatelessWidget {
   final ValueChanged<String> onTapWord;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
-    final rawTokens = text
-        .split(RegExp(r'\s+'))
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final userLevel = ref.watch(activeCefrLevelProvider);
+    final prefs = ref.watch(vocabRecognitionPrefsProvider);
+    final analyzedTokens = analyzer.analyzeCue(
+      text,
+      userLevel: userLevel,
+      prefs: prefs,
+    );
 
     return Wrap(
       alignment: WrapAlignment.center,
       spacing: 6,
       runSpacing: 6,
-      children: rawTokens.map((raw) {
-        final clean = raw.replaceAll(RegExp(r'[^\w\x27-]'), '');
-        final isSelected =
-            selectedWord != null && clean.toLowerCase() == selectedWord!.toLowerCase();
-        final masked = displayMode == PlayerSubtitleDisplayMode.blind;
-        final display = masked ? '_' * raw.length.clamp(2, 10) : raw;
+      children: analyzedTokens.map((tok) {
+        final isSelected = selectedWord != null &&
+            tok.normalized.isNotEmpty &&
+            tok.normalized == selectedWord!.toLowerCase();
+        final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
+        final revealInBlind =
+            prefs.blindRevealUnfamiliarOnly && tok.isUnfamiliar;
+        final masked = isBlind && !revealInBlind;
+        final display =
+            masked ? '_' * tok.surface.length.clamp(2, 10) : tok.surface;
+        final highlightUnfamiliar = !masked && tok.isUnfamiliar;
+
+        BoxDecoration? boxDeco;
+        if (isSelected) {
+          boxDeco = BoxDecoration(
+            color: tokens.accentPrimarySoft,
+            borderRadius: BorderRadius.circular(4),
+          );
+        } else if (highlightUnfamiliar) {
+          switch (tokens.vocabHighlightStyle) {
+            case VocabHighlightStyle.brush:
+              boxDeco = BoxDecoration(
+                color: tokens.accentPrimarySoft,
+                borderRadius: BorderRadius.circular(4),
+              );
+            case VocabHighlightStyle.bracket:
+              boxDeco = BoxDecoration(
+                border: Border.all(
+                  color: tokens.accentPrimary,
+                  width: tokens.borderWidth,
+                ),
+                borderRadius: BorderRadius.circular(4),
+              );
+            case VocabHighlightStyle.underline:
+              boxDeco = null;
+          }
+        }
+
+        final useUnderline = highlightUnfamiliar &&
+            tokens.vocabHighlightStyle == VocabHighlightStyle.underline;
 
         return InkWell(
-          onTap: clean.isEmpty ? null : () => onTapWord(clean),
+          onTap: tok.normalized.isEmpty
+              ? null
+              : () => onTapWord(tok.normalized),
           borderRadius: BorderRadius.circular(4),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-            decoration: isSelected
-                ? BoxDecoration(
-                    color: tokens.accentPrimarySoft,
-                    borderRadius: BorderRadius.circular(4),
-                  )
-                : null,
+            decoration: boxDeco,
             child: Text(
               display,
               style: TextStyle(
-                color: isSelected ? tokens.accentPrimary : tokens.textPrimary,
+                color: (isSelected || highlightUnfamiliar)
+                    ? tokens.accentPrimary
+                    : tokens.textPrimary,
                 fontFamily: masked
                     ? tokens.monoFontFamily
                     : tokens.subtitleFontFamily,
                 fontSize: 17,
                 fontWeight: FontWeight.w600,
+                decoration: useUnderline ? TextDecoration.underline : null,
+                decorationColor: useUnderline ? tokens.accentPrimary : null,
+                decorationThickness: useUnderline ? 2 : null,
               ),
             ),
           ),
@@ -827,11 +896,13 @@ class _TransportToolbar extends StatelessWidget {
     required this.uiState,
     required this.controller,
     this.onOpenTrackManager,
+    this.onOpenSentenceStudy,
   });
 
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
   final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
@@ -935,6 +1006,13 @@ class _TransportToolbar extends StatelessWidget {
                         : Icons.visibility_outlined,
                   ),
                 ),
+                if (uiState.activeCue != null)
+                  IconButton(
+                    key: const ValueKey<String>('player_sentence_info_btn'),
+                    tooltip: '句型精讲 (i)',
+                    onPressed: onOpenSentenceStudy,
+                    icon: const Icon(Icons.info_outline),
+                  ),
                 if (onOpenTrackManager != null)
                   IconButton(
                     tooltip: '字幕轨道管理',
@@ -957,7 +1035,7 @@ class _TransportToolbar extends StatelessWidget {
   }
 }
 
-class _DictionaryInspectorCard extends StatelessWidget {
+class _DictionaryInspectorCard extends ConsumerWidget {
   const _DictionaryInspectorCard({
     required this.uiState,
     this.customBuilder,
@@ -968,11 +1046,31 @@ class _DictionaryInspectorCard extends StatelessWidget {
       customBuilder;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
     if (customBuilder != null) {
       return customBuilder!(context, uiState.selectedWord, uiState.activeCue);
     }
+
+    final selected = uiState.selectedWord;
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    final activeLevel = ref.watch(activeCefrLevelProvider);
+
+    final entry = selected == null
+        ? null
+        : (analyzer.lookup(selected) ??
+            DictEntry(
+              lemma: analyzer.lemmatize(selected),
+              cefr: CefrLevel.c1,
+              ipaUk: '',
+              ipaUs: '',
+              pos: 'word',
+              meaningZh: '离线词库暂无详释（支持手动收入闪卡）',
+              meaningEn: '',
+            ));
+
     return Card(
       key: const ValueKey<String>('player_dict_card'),
       child: Padding(
@@ -981,29 +1079,106 @@ class _DictionaryInspectorCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(
-              '词典精析',
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontWeight: FontWeight.w700,
-                fontSize: 13.5,
-              ),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '词典精析 · ${activeLevel.label}',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                ),
+                if (entry != null)
+                  Chip(
+                    label: Text(entry.cefr.label),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
             ),
             const SizedBox(height: 6),
             Text(
-              uiState.selectedWord == null
+              selected == null
                   ? '点击字幕中的任意单词查看释义与双口音发音'
-                  : '已选中单词：${uiState.selectedWord}',
+                  : '已选中单词：$selected',
               style: TextStyle(
-                color: uiState.selectedWord == null
+                color: selected == null
                     ? tokens.textSecondary
                     : tokens.accentPrimary,
-                fontWeight: uiState.selectedWord == null
+                fontWeight: selected == null
                     ? FontWeight.w400
                     : FontWeight.w700,
                 fontSize: 13,
               ),
             ),
+            if (entry != null) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                '${entry.lemma} · ${entry.pos} ${entry.meaningZh}',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 12.5,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('pronounce_uk_btn'),
+                    onPressed: () => unawaited(
+                      speaker.speak(
+                        entry.lemma,
+                        accent: PronunciationAccent.uk,
+                      ),
+                    ),
+                    icon: const Icon(Icons.volume_up, size: 15),
+                    label: Text(
+                      entry.ipaUk.isEmpty ? 'UK' : 'UK ${entry.ipaUk}',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('pronounce_us_btn'),
+                    onPressed: () => unawaited(
+                      speaker.speak(
+                        entry.lemma,
+                        accent: PronunciationAccent.us,
+                      ),
+                    ),
+                    icon: const Icon(Icons.record_voice_over, size: 15),
+                    label: Text(
+                      entry.ipaUs.isEmpty ? 'US' : 'US ${entry.ipaUs}',
+                    ),
+                  ),
+                  if (profileService != null)
+                    FilledButton.icon(
+                      key: const ValueKey<String>('add_word_flashcard_btn'),
+                      onPressed: () async {
+                        final res = await profileService.saveWordToFlashcard(
+                          languageCode:
+                              uiState.launchRequest.primaryLanguageCode ?? 'en',
+                          entry: entry,
+                          contextSentence: uiState.activeCue?.text,
+                          contextTrans: uiState.activeCue?.translation,
+                          mediaId: uiState.launchRequest.mediaId,
+                          timestampMs: uiState.activeCue?.startMs,
+                        );
+                        if (!context.mounted) return;
+                        final msg = res.isOk
+                            ? '已收入单词闪卡：${entry.lemma}'
+                            : res.errorOrNull!.message;
+                        ScaffoldMessenger.maybeOf(context)
+                            ?.showSnackBar(SnackBar(content: Text(msg)));
+                      },
+                      icon: const Icon(Icons.add, size: 15),
+                      label: const Text('+ 收入闪卡'),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

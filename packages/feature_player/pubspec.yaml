@@ -14,6 +14,8 @@ dependencies:
     path: ../core_foundation
   core_style:
     path: ../core_style
+  engine_language:
+    path: ../engine_language
   engine_media:
     path: ../engine_media
   engine_subtitle:

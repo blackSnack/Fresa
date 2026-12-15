@@ -9,6 +9,7 @@ workspace:
   - packages/core_foundation
   - packages/core_database
   - packages/core_style
+  - packages/engine_language
   - packages/engine_media
   - packages/engine_subtitle
   - packages/feature_library

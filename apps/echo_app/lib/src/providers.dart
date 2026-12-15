@@ -1,6 +1,7 @@
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
@@ -61,6 +62,7 @@ List<Override> buildRootProviderOverrides({
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
   LocalSubtitlePicker? localSubtitlePicker,
+  PronunciationSpeaker? pronunciationSpeaker,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
@@ -71,11 +73,15 @@ List<Override> buildRootProviderOverrides({
       playerMediaEngineProvider.overrideWithValue(mediaEngine),
     if (localSubtitlePicker != null)
       localSubtitlePickerProvider.overrideWithValue(localSubtitlePicker),
+    if (pronunciationSpeaker != null)
+      pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     libraryEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     playerDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    playerEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
   ];
 }
