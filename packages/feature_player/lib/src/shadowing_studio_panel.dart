@@ -122,8 +122,8 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Icon(
-                      Icons.graphic_eq,
+                    EchoV6Icon(
+                      EchoV6IconKind.wave,
                       color: tokens.accentAcoustic,
                       size: 18,
                     ),
@@ -164,10 +164,10 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
-                            Icon(
+                            EchoV6Icon(
                               route.hasHfpWarning
-                                  ? Icons.warning_amber_rounded
-                                  : Icons.bluetooth_audio,
+                                  ? EchoV6IconKind.info
+                                  : EchoV6IconKind.wave,
                               size: 15,
                               color: route.hasHfpWarning
                                   ? tokens.danger
@@ -192,7 +192,11 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         key: const ValueKey<String>('shadow_close_btn'),
                         tooltip: '收起跟读台',
                         onPressed: widget.onClose,
-                        icon: const Icon(Icons.close, size: 18),
+                        icon: EchoV6Icon(
+                          EchoV6IconKind.close,
+                          size: 18,
+                          color: tokens.textPrimary,
+                        ),
                       ),
                   ],
                 ),
@@ -265,7 +269,11 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         ? tokens.accentPrimarySoft
                         : null,
                   ),
-                  icon: const Icon(Icons.volume_up, size: 17),
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 17,
+                    color: tokens.textPrimary,
+                  ),
                   label: const Text('原声对比'),
                 ),
                 FilledButton(
@@ -279,9 +287,12 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         : tokens.accentAcoustic,
                     foregroundColor: tokens.onAccentPrimary,
                   ),
-                  child: Icon(
-                    _shadowState.isRecording ? Icons.stop : Icons.mic,
+                  child: EchoV6Icon(
+                    _shadowState.isRecording
+                        ? EchoV6IconKind.close
+                        : EchoV6IconKind.mic,
                     size: 24,
+                    color: tokens.onAccentPrimary,
                   ),
                 ),
                 OutlinedButton.icon(
@@ -295,7 +306,11 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         ? tokens.accentAcousticSoft
                         : null,
                   ),
-                  icon: const Icon(Icons.play_circle_outline, size: 17),
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.play,
+                    size: 17,
+                    color: tokens.textPrimary,
+                  ),
                   label: Text(
                     take == null
                         ? '自录回放'
@@ -312,7 +327,11 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                         engine.resumeAfterEcho();
                       }
                     },
-                    icon: const Icon(Icons.skip_next, size: 17),
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.chev,
+                      size: 17,
+                      color: tokens.onAccentPrimary,
+                    ),
                     label: const Text('继续下一句'),
                   ),
               ],

@@ -93,23 +93,32 @@ void main() {
           find.descendant(of: stage, matching: find.text(text));
 
       // Starts in Bilingual (双语)
-      expect(find.widgetWithText(OutlinedButton, '双语'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          matching: find.text('双语'),
+        ), findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsOneWidget);
 
       // Cycle -> Target Only (仅学习语)
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.widgetWithText(OutlinedButton, '仅学习语'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          matching: find.text('仅学习语'),
+        ), findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsNothing);
 
       // Independent hide toggle hides cue text while preserving 仅学习语 mode
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
       await tester.pump();
-      expect(stageText('字幕已隐藏（点击眼睛图标恢复）'), findsOneWidget);
+      expect(stageText('字幕已隐藏'), findsOneWidget);
       expect(stageText('adorable'), findsNothing);
-      expect(find.widgetWithText(OutlinedButton, '仅学习语'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          matching: find.text('仅学习语'),
+        ), findsOneWidget);
 
       // Restore hide toggle -> still 仅学习语
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
@@ -120,14 +129,20 @@ void main() {
       // Cycle -> Blind (盲听) -> back to 双语
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.widgetWithText(OutlinedButton, '盲听'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          matching: find.text('盲听'),
+        ), findsOneWidget);
       // Known A1 word 'Hello' is masked while C1 'adorable' is revealed by default
       expect(stageText('Hello'), findsNothing);
       expect(stageText('adorable'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.widgetWithText(OutlinedButton, '双语'), findsOneWidget);
+      expect(find.descendant(
+          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          matching: find.text('双语'),
+        ), findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsOneWidget);
     });
@@ -340,7 +355,11 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('sub_import_local_btn')),
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+       );
+       await tester.pumpAndSettle();
+       await tester.tap(
+         find.byKey(const ValueKey<String>('sub_import_local_btn')),
       );
       await tester.pumpAndSettle();
 
@@ -526,7 +545,11 @@ Welcome aboard our explorer.
       );
       await tester.pumpAndSettle();
       await tester.tap(
-        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+       );
+       await tester.pumpAndSettle();
+       await tester.tap(
+         find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
       );
       await tester.pumpAndSettle();
 

@@ -86,9 +86,10 @@ void main() {
       final adorableStyle = tester.widget<Text>(stageText('adorable')).style!;
       final cartoStyle = tester.widget<Text>(stageText('cartographers!')).style!;
       expect(helloStyle.color, tokens.textPrimary);
-      expect(adorableStyle.color, tokens.accentAcoustic);
-      expect(adorableStyle.decoration, TextDecoration.underline);
-      expect(cartoStyle.color, tokens.accentAcoustic);
+      expect(adorableStyle.color, tokens.textPrimary);
+      // V6 underline uses an accent-acoustic container border while the word itself stays textPrimary.
+       expect(adorableStyle.decoration, isNull);
+      expect(cartoStyle.color, tokens.textPrimary);
 
       // Cycle twice -> Blind Mode: known words masked, only C1/C2 unfamiliar words revealed
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
@@ -151,8 +152,15 @@ void main() {
 
       // Pauses playback, lemmatizes to cartographer, shows C2 + definition, zero flashcards auto-created
       expect(fakeEngine.currentState.isPlaying, isFalse);
-      expect(find.textContaining('cartographer · n. 地图制图师'), findsOneWidget);
-      expect(find.text('C2'), findsOneWidget);
+      expect(find.text('cartographer'), findsWidgets);
+       expect(find.textContaining('n. 地图制图师'), findsOneWidget);
+      expect(
+         find.descendant(
+           of: find.byKey(const ValueKey<String>('player_dict_card')),
+           matching: find.text('C2'),
+         ),
+         findsOneWidget,
+       );
       expect(await db.select(db.flashcards).get(), isEmpty);
 
       // Distinct UK & US PronunciationSpeaker calls

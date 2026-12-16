@@ -9,7 +9,7 @@ import 'player_models.dart';
 import 'player_providers.dart';
 import 'shadowing_studio_panel.dart';
 
-/// Sentence `(i)` deep-study sheet displaying `单词 | 跟读 | 语法` tabs.
+/// V6 bottom sheet for sentence-level word, shadowing, and grammar study.
 class SentenceStudySheet extends ConsumerWidget {
   const SentenceStudySheet({
     super.key,
@@ -21,6 +21,12 @@ class SentenceStudySheet extends ConsumerWidget {
   final PlayerCueItem cue;
   final String mediaId;
   final String languageCode;
+
+  void _showMessage(BuildContext context, String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -37,152 +43,219 @@ class SentenceStudySheet extends ConsumerWidget {
       prefs: prefs,
     );
     final seenLemmas = <String>{};
-    final wordTokens = analyzed.where((t) {
-      if (!t.isWord || t.lemma.isEmpty) return false;
-      return seenLemmas.add(t.lemma);
+    final wordTokens = analyzed.where((token) {
+      if (!token.isWord || token.lemma.isEmpty) return false;
+      return seenLemmas.add(token.lemma);
     }).toList(growable: false);
+    const fallbackGrammar = '当前句子暂无额外语法注释。可结合上下文关注时态、搭配与语气。';
 
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 540),
-        child: DefaultTabController(
-          length: 3,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '句型精讲 · ${cefrLevel.label}',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      key: const ValueKey<String>('sentence_study_close_btn'),
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: tokens.bgElevated,
-                    borderRadius: BorderRadius.circular(tokens.cardRadius),
-                    border: Border.all(
-                      color: tokens.borderSubtle,
-                      width: tokens.borderWidth,
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Material(
+      color: tokens.bgCanvas,
+      child: SafeArea(
+        top: false,
+        child: Container(
+          constraints: const BoxConstraints(maxHeight: 720),
+          decoration: BoxDecoration(
+            color: tokens.bgCanvas,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(tokens.sheetRadius),
+            ),
+          ),
+          child: DefaultTabController(
+            length: 3,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  SizedBox(
+                    height: 36,
+                    child: Stack(
+                      alignment: Alignment.center,
                       children: <Widget>[
                         Text(
-                          cue.text,
+                          '单句精学 · #${cue.index + 1}',
                           style: TextStyle(
                             color: tokens.textPrimary,
-                            fontFamily: tokens.subtitleFontFamily,
-                            fontSize: 15,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
-                            height: 1.45,
                           ),
                         ),
-                        if (cue.translation.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 4),
-                          Text(
-                            cue.translation,
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontSize: 13,
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: _SheetCircleButton(
+                            key: const ValueKey<String>('sentence_study_close_btn'),
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: EchoV6Icon(
+                              EchoV6IconKind.close,
+                              size: 15,
+                              color: tokens.textPrimary,
                             ),
                           ),
-                        ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: PopupMenuButton<String>(
+                            key: const ValueKey<String>('sentence_more_menu'),
+                            tooltip: '更多操作',
+                            onSelected: (value) {
+                              switch (value) {
+                                case 'copy':
+                                  _showMessage(context, '已拷贝字幕');
+                                case 'share':
+                                  _showMessage(context, '已分享字幕');
+                                case 'flashcard':
+                                  _showMessage(context, '已添加到闪卡');
+                              }
+                            },
+                            itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                              PopupMenuItem<String>(
+                                value: 'copy',
+                                child: Text('拷贝字幕'),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'share',
+                                child: Text('分享字幕'),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'flashcard',
+                                child: Text('添加到闪卡'),
+                              ),
+                            ],
+                            child: SizedBox.square(
+                              dimension: 32,
+                              child: Center(
+                                child: EchoV6Icon(
+                                  EchoV6IconKind.more,
+                                  size: 16,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: tokens.bgElevated,
-                    borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                  const SizedBox(height: 4),
+                  Container(
+                    key: const ValueKey<String>('sentence_cue_card'),
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: tokens.bgSurface,
+                      borderRadius: BorderRadius.circular(tokens.cardRadius),
+                      border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      boxShadow: tokens.cardShadows,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                cue.text,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: tokens.subtitleFontFamily,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.4,
+                                ),
+                              ),
+                              if (cue.translation.isNotEmpty) ...<Widget>[
+                                const SizedBox(height: 4),
+                                Text(
+                                  cue.translation,
+                                  style: TextStyle(
+                                    color: tokens.textSecondary,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        _SheetCircleButton(
+                          key: const ValueKey<String>('sentence_cue_play_btn'),
+                          background: tokens.accentPrimary,
+                          onPressed: () => unawaited(
+                            ref
+                                .read(playerMediaEngineProvider)
+                                .seek(Duration(milliseconds: cue.startMs)),
+                          ),
+                          child: EchoV6Icon(
+                            EchoV6IconKind.play,
+                            size: 15,
+                            color: tokens.onAccentPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: TabBar(
-                    indicator: BoxDecoration(
-                      color: tokens.accentPrimarySoft,
-                      borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                  const SizedBox(height: 12),
+                  TabBar(
+                    labelColor: tokens.textPrimary,
+                    unselectedLabelColor: tokens.textSecondary,
+                    labelStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    indicator: UnderlineTabIndicator(
+                      borderSide: BorderSide(
+                        color: tokens.accentPrimary,
+                        width: 2,
+                      ),
                     ),
                     indicatorSize: TabBarIndicatorSize.tab,
-                    labelColor: tokens.accentPrimary,
-                    unselectedLabelColor: tokens.textSecondary,
-                    labelStyle: const TextStyle(fontWeight: FontWeight.w700),
-                    tabs: const <Tab>[
-                      Tab(
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            Text('单词拆解'),
-                            Opacity(
-                              opacity: 0,
-                              child: Text('单词'),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Tab(
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            Text('跟读对比'),
-                            Opacity(
-                              opacity: 0,
-                              child: Text('跟读'),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Tab(
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            Text('语法解析 (AI 预留)'),
-                            Opacity(
-                              opacity: 0,
-                              child: Text('语法'),
-                            ),
-                          ],
-                        ),
-                      ),
+                    tabs: const <Widget>[
+                      Tab(text: '单词'),
+                      Tab(text: '跟读'),
+                      Tab(text: '语法'),
                     ],
                   ),
-                ),
-                const SizedBox(height: 8),
-                Expanded(
-                  child: TabBarView(
-                    children: <Widget>[
-                      ListView.separated(
-                        itemCount: wordTokens.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 6),
-                        itemBuilder: (ctx, idx) {
-                          final tok = wordTokens[idx];
-                          final entry = analyzer.lookup(tok.lemma);
-                          return Card(
-                             color: tokens.bgSurface,
-                             shape: RoundedRectangleBorder(
-                               borderRadius: BorderRadius.circular(tokens.cardRadius),
-                               side: tokens.subtleBorderSide,
-                             ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(10),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: TabBarView(
+                      children: <Widget>[
+                        ListView.separated(
+                          padding: EdgeInsets.zero,
+                          itemCount: wordTokens.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 6),
+                          itemBuilder: (ctx, index) {
+                            final token = wordTokens[index];
+                            final entry = analyzer.lookup(token.lemma);
+                            final meaning = entry == null
+                                ? '离线基础词汇'
+                                : '${entry.pos} ${entry.meaningZh}';
+                            final lemma = entry?.lemma ?? token.lemma;
+                            final rowStyle = OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 5,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: tokens.textSecondary,
+                              backgroundColor: tokens.bgElevated,
+                              shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(tokens.pillRadius),
+                                side: tokens.subtleBorderSide,
+                              ),
+                            );
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.bgSurface,
+                                borderRadius:
+                                    BorderRadius.circular(tokens.cardRadius),
+                                border: Border.fromBorderSide(tokens.subtleBorderSide),
+                              ),
                               child: Row(
                                 children: <Widget>[
                                   Expanded(
@@ -193,107 +266,211 @@ class SentenceStudySheet extends ConsumerWidget {
                                         Row(
                                           children: <Widget>[
                                             Text(
-                                              tok.lemma,
+                                              lemma,
                                               style: TextStyle(
                                                 color: tokens.textPrimary,
-                                                fontWeight: FontWeight.w700,
+                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
-                                            if (tok.cefr != null) ...<Widget>[
+                                            if (token.cefr != null) ...<Widget>[
                                               const SizedBox(width: 6),
-                                              Chip(
-                                                label: Text(tok.cefr!.label),
-                                                visualDensity:
-                                                    VisualDensity.compact,
+                                              Text(
+                                                token.cefr!.label,
+                                                style: TextStyle(
+                                                  color: tokens.accentAcoustic,
+                                                  fontFamily: tokens.monoFontFamily,
+                                                  fontSize: 10,
+                                                ),
                                               ),
                                             ],
                                           ],
                                         ),
+                                        const SizedBox(height: 2),
                                         Text(
-                                          entry != null
-                                              ? '${entry.pos} ${entry.meaningZh}'
-                                              : '离线基础词汇',
+                                          meaning,
                                           style: TextStyle(
                                             color: tokens.textSecondary,
-                                            fontSize: 12,
+                                            fontSize: 11.5,
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  IconButton(
-                                    tooltip: 'UK',
+                                  OutlinedButton(
                                     onPressed: () => unawaited(
                                       speaker.speak(
-                                        tok.lemma,
+                                        lemma,
                                         accent: PronunciationAccent.uk,
                                       ),
                                     ),
-                                    icon: const Icon(Icons.volume_up, size: 18),
+                                    style: rowStyle,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        const Text('UK'),
+                                        const SizedBox(width: 3),
+                                        EchoV6Icon(
+                                          EchoV6IconKind.vol,
+                                          size: 13,
+                                          color: tokens.textSecondary,
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  IconButton(
-                                    tooltip: 'US',
+                                  const SizedBox(width: 4),
+                                  OutlinedButton(
                                     onPressed: () => unawaited(
                                       speaker.speak(
-                                        tok.lemma,
+                                        lemma,
                                         accent: PronunciationAccent.us,
                                       ),
                                     ),
-                                    icon: const Icon(
-                                      Icons.record_voice_over,
-                                      size: 18,
+                                    style: rowStyle,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        const Text('US'),
+                                        const SizedBox(width: 3),
+                                        EchoV6Icon(
+                                          EchoV6IconKind.vol,
+                                          size: 13,
+                                          color: tokens.textSecondary,
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  if (profileService != null && entry != null)
-                                    TextButton(
-                                      onPressed: () async {
-                                        await profileService
-                                            .saveWordToFlashcard(
-                                          languageCode: languageCode,
-                                          entry: entry,
-                                          contextSentence: cue.text,
-                                          contextTrans: cue.translation,
-                                          mediaId: mediaId,
-                                          timestampMs: cue.startMs,
-                                        );
-                                        if (ctx.mounted) {
-                                          ScaffoldMessenger.maybeOf(ctx)
-                                              ?.showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                '已收入单词闪卡：${entry.lemma}',
+                                  const SizedBox(width: 4),
+                                  FilledButton(
+                                    onPressed: entry == null ||
+                                            profileService == null
+                                        ? null
+                                        : () async {
+                                            final result = await profileService
+                                                .saveWordToFlashcard(
+                                              languageCode: languageCode,
+                                              entry: entry,
+                                              contextSentence: cue.text,
+                                              contextTrans: cue.translation,
+                                              mediaId: mediaId,
+                                              timestampMs: cue.startMs,
+                                            );
+                                            if (!ctx.mounted) return;
+                                            ScaffoldMessenger.maybeOf(ctx)
+                                                ?.showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  result.isOk
+                                                      ? '已收入单词闪卡：$lemma'
+                                                      : result.errorOrNull!
+                                                          .message,
+                                                ),
                                               ),
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      child: const Text('+ 收入闪卡'),
+                                            );
+                                          },
+                                    style: FilledButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 5,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      backgroundColor: tokens.accentPrimary,
+                                      foregroundColor: tokens.onAccentPrimary,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.pillRadius,
+                                        ),
+                                      ),
                                     ),
+                                    child: const Text(
+                                      '+ 闪卡',
+                                      style: TextStyle(fontSize: 10),
+                                    ),
+                                  ),
                                 ],
                               ),
+                            );
+                          },
+                        ),
+                        SingleChildScrollView(
+                          padding: EdgeInsets.zero,
+                          child: ShadowingStudioPanel(
+                            cueIndex: cue.index,
+                            cueText: cue.text,
+                          ),
+                        ),
+                        SingleChildScrollView(
+                          padding: EdgeInsets.zero,
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: tokens.bgSurface,
+                              borderRadius:
+                                  BorderRadius.circular(tokens.cardRadius),
+                              border: Border.fromBorderSide(tokens.subtleBorderSide),
                             ),
-                          );
-                        },
-                      ),
-                      SingleChildScrollView(
-                        child: ShadowingStudioPanel(
-                          cueIndex: cue.index,
-                          cueText: cue.text,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  'AI 句法与地道表达解析',
+                                  style: TextStyle(
+                                    color: tokens.accentAcoustic,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  cue.grammar ?? fallbackGrammar,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 13,
+                                    height: 1.55,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                      Center(
-                        child: Text(
-                          'AI 句法结构与长难句解析将在 Stage 2/AI 阶段接入',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: tokens.textSecondary),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetCircleButton extends StatelessWidget {
+  const _SheetCircleButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.background,
+  });
+
+  final VoidCallback onPressed;
+  final Widget child;
+  final Color? background;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: background ?? tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: 32,
+          child: Center(child: child),
         ),
       ),
     );

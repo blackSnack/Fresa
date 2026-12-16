@@ -130,7 +130,7 @@ void main() {
       expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsOneWidget);
     });
 
-    testWidgets('iPhone portrait (390x844) toggles between Single-Sentence Focus and Transcript',
+    testWidgets('iPhone portrait (390x844) keeps the clean subtitle-only V6 flow',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -138,13 +138,13 @@ void main() {
       await tester.pumpWidget(buildHarness());
       await tester.pumpAndSettle();
 
-      expect(find.text('单句聚焦视图'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_video_stage')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('player_subtitle_stage')), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey<String>('iphone_view_mode_toggle')));
-      await tester.pumpAndSettle();
-      expect(find.text('滚动字幕流视图'), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_control_dock')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_sub_mode_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_dict_card')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('iphone_view_mode_toggle')), findsNothing);
     });
   });
 }

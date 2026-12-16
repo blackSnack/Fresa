@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'online_subtitle_search_dialog.dart';
 import 'player_providers.dart';
 
-/// Selected local subtitle bytes returned by platform file picker or test double.
+/// Selected local subtitle bytes returned by a platform picker or test double.
 final class LocalSubtitlePick {
   const LocalSubtitlePick({
     required this.fileName,
@@ -37,7 +37,7 @@ final class EmbeddedSubtitleTrackInfo {
   final bool isImageTrack;
 }
 
-/// Modal bottom sheet / dialog for dual-slot x 4-source subtitle track management.
+/// V6 bottom sheet for dual-slot, four-source subtitle management.
 class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   const SubtitleTrackManagerSheet({
     super.key,
@@ -74,18 +74,40 @@ class _SubtitleTrackManagerSheetState
   bool _translating = false;
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
+  SubtitleSlot? _selectedSlot;
+
+  late final TextEditingController _onlineQueryController;
+  List<OnlineSubtitleCandidate> _onlineResults =
+      const <OnlineSubtitleCandidate>[];
+  bool _onlineSearching = false;
+  String? _onlineError;
+  CancelToken? _onlineCancelToken;
 
   @override
   void initState() {
     super.initState();
+    _onlineQueryController =
+        TextEditingController(text: _cleanQuery(widget.initialSearchQuery));
     _reload();
   }
 
   @override
   void dispose() {
     _translateCancelToken?.cancel('sheet disposed');
+    _onlineCancelToken?.cancel('sheet disposed');
+    _onlineQueryController.dispose();
     super.dispose();
   }
+
+  static String _cleanQuery(String raw) => raw
+      .trim()
+      .replaceFirst(
+        RegExp(r'\.(mp4|mkv|mov|webm|avi|mp3|m4a|flac|wav|m3u8)$',
+            caseSensitive: false),
+        '',
+      )
+      .replaceAll('_', ' ')
+      .trim();
 
   Future<void> _reload() async {
     final res = await widget.repository.loadAlignedTrack(widget.mediaId);
@@ -95,8 +117,8 @@ class _SubtitleTrackManagerSheetState
         _track = track;
         _loading = false;
       }),
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
+      onErr: (error) => setState(() {
+        _statusMessage = error.message;
         _isError = true;
         _loading = false;
       }),
@@ -105,10 +127,9 @@ class _SubtitleTrackManagerSheetState
 
   Future<void> _nudgeSecondaryOffset(int deltaMs) async {
     final current = _track?.secondaryOffsetMs ?? 0;
-    final next = current + deltaMs;
     final res = await widget.repository.updateSecondaryOffset(
       mediaId: widget.mediaId,
-      offsetMs: next,
+      offsetMs: current + deltaMs,
     );
     if (!mounted) return;
     res.fold(
@@ -121,8 +142,8 @@ class _SubtitleTrackManagerSheetState
         });
         widget.onTrackUpdated(updated);
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
+      onErr: (error) => setState(() {
+        _statusMessage = error.message;
         _isError = true;
       }),
     );
@@ -132,36 +153,29 @@ class _SubtitleTrackManagerSheetState
     final pick = await widget.pickLocalSubtitle();
     if (pick == null || !mounted) return;
 
-    final decodedRes = EncodingDetector.detectAndDecode(pick.bytes);
-    if (decodedRes.isErr) {
-      setState(() {
-        _statusMessage = decodedRes.errorOrNull!.message;
-        _isError = true;
-      });
+    final decoded = EncodingDetector.detectAndDecode(pick.bytes);
+    if (decoded.isErr) {
+      _setError(decoded.errorOrNull!.message);
       return;
     }
-
-    final parsedRes = FormatParser.parse(
-      rawText: decodedRes.valueOrNull!.text,
+    final parsed = FormatParser.parse(
+      rawText: decoded.valueOrNull!.text,
       fileName: pick.fileName,
       rawBytes: pick.bytes,
     );
-    if (parsedRes.isErr) {
-      setState(() {
-        _statusMessage = parsedRes.errorOrNull!.message;
-        _isError = true;
-      });
+    if (parsed.isErr) {
+      _setError(parsed.errorOrNull!.message);
       return;
     }
 
-    final normalized = SubtitleNormalizer.normalize(parsedRes.valueOrNull!);
+    final normalized = SubtitleNormalizer.normalize(parsed.valueOrNull!);
     var splitBilingual = false;
     if (targetSlot == SubtitleSlot.primaryTarget) {
       final splitPreview = SubtitleNormalizer.detectAndSplitBilingual(normalized);
       if (splitPreview.isBilingualDetected && mounted) {
         final confirmed = await showDialog<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
+          builder: (dialogContext) => AlertDialog(
             title: const Text('检测到双语混排字幕'),
             content: const Text(
               '检测到该文件同时包含学习语与母语双行字幕，是否自动拆分为「学习语主轨 + 母语副轨」？',
@@ -169,12 +183,12 @@ class _SubtitleTrackManagerSheetState
             actions: <Widget>[
               TextButton(
                 key: const ValueKey<String>('bilingual_keep_single_btn'),
-                onPressed: () => Navigator.of(ctx).pop(false),
+                onPressed: () => Navigator.of(dialogContext).pop(false),
                 child: const Text('仅作单轨'),
               ),
               FilledButton(
                 key: const ValueKey<String>('bilingual_split_confirm_btn'),
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
                 child: const Text('拆分绑定双轨'),
               ),
             ],
@@ -185,7 +199,7 @@ class _SubtitleTrackManagerSheetState
       }
     }
 
-    final bindRes = await widget.repository.bindLocalSubtitle(
+    final result = await widget.repository.bindLocalSubtitle(
       mediaId: widget.mediaId,
       slot: targetSlot,
       languageCode: targetSlot == SubtitleSlot.primaryTarget ? 'en' : 'zh',
@@ -194,7 +208,7 @@ class _SubtitleTrackManagerSheetState
       splitBilingual: splitBilingual,
     );
     if (!mounted) return;
-    bindRes.fold(
+    result.fold(
       onOk: (updated) {
         setState(() {
           _track = updated;
@@ -205,23 +219,115 @@ class _SubtitleTrackManagerSheetState
         });
         widget.onTrackUpdated(updated);
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
-        _isError = true;
+      onErr: (error) => _setError(error.message),
+    );
+  }
+
+  void _setError(String message) {
+    if (!mounted) return;
+    setState(() {
+      _statusMessage = message;
+      _isError = true;
+    });
+  }
+
+  SubtitleGatewayClient _gateway() =>
+      widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
+
+  Future<void> _searchOnlineInline() async {
+    final query = _onlineQueryController.text.trim();
+    if (query.isEmpty) {
+      setState(() => _onlineError = '请输入检索关键词');
+      return;
+    }
+    _onlineCancelToken?.cancel();
+    final token = CancelToken();
+    _onlineCancelToken = token;
+    setState(() {
+      _onlineSearching = true;
+      _onlineError = null;
+    });
+    final result = await _gateway().searchSubtitles(
+      query: query,
+      language: _selectedSlot == SubtitleSlot.secondaryNative ? 'zh' : 'en',
+      cancelToken: token,
+    );
+    if (!mounted || token.isCancelled) return;
+    result.fold(
+      onOk: (data) => setState(() {
+        _onlineSearching = false;
+        _onlineResults = data.items;
+      }),
+      onErr: (error) => setState(() {
+        _onlineSearching = false;
+        _onlineError = error.message;
       }),
     );
   }
 
-  Future<void> _openOnlineSubtitleSearch() async {
-    final SubtitleGatewayClient gateway =
-        widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
+  Future<void> _bindInlineOnline(OnlineSubtitleCandidate item) async {
+    final slot = _selectedSlot;
+    if (slot == null) return;
+    final token = CancelToken();
+    _onlineCancelToken?.cancel();
+    _onlineCancelToken = token;
+    setState(() {
+      _onlineSearching = true;
+      _onlineError = null;
+    });
+    final downloaded = await _gateway().downloadSubtitle(
+      provider: item.provider,
+      downloadToken: item.downloadToken,
+      fileName: item.title,
+      cancelToken: token,
+    );
+    if (!mounted || token.isCancelled) return;
+    if (downloaded.isErr) {
+      setState(() {
+        _onlineSearching = false;
+        _onlineError = downloaded.errorOrNull!.message;
+      });
+      return;
+    }
+    final bytes = downloaded.valueOrNull!.bytes;
+    final result = await widget.repository.bindLocalSubtitle(
+      mediaId: widget.mediaId,
+      slot: slot,
+      languageCode: item.language.trim().isEmpty
+          ? (slot == SubtitleSlot.primaryTarget ? 'en' : 'zh')
+          : item.language.trim().toLowerCase(),
+      bytes: bytes,
+      fileName: downloaded.valueOrNull!.fileName,
+      originType: SubtitleOriginType.onlineDl,
+    );
+    if (!mounted) return;
+    result.fold(
+      onOk: (updated) {
+        setState(() {
+          _track = updated;
+          _onlineSearching = false;
+          _statusMessage = '已下载并绑定在线字幕';
+          _isError = false;
+        });
+        widget.onTrackUpdated(updated);
+      },
+      onErr: (error) => setState(() {
+        _onlineSearching = false;
+        _onlineError = error.message;
+      }),
+    );
+  }
+
+  Future<void> _openOnlineFallback() async {
+    final slot = _selectedSlot ?? SubtitleSlot.primaryTarget;
     await showDialog<AlignedSubtitleTrack>(
       context: context,
       builder: (_) => OnlineSubtitleSearchDialog(
         mediaId: widget.mediaId,
         repository: widget.repository,
-        initialQuery: widget.initialSearchQuery,
-        gatewayClient: gateway,
+        initialQuery: _onlineQueryController.text,
+        initialSlot: slot,
+        gatewayClient: _gateway(),
         onBound: (updated) {
           if (!mounted) return;
           setState(() {
@@ -237,15 +343,9 @@ class _SubtitleTrackManagerSheetState
 
   Future<void> _runSmartTranslation() async {
     if (_translating) return;
-    final SubtitleGatewayClient gateway =
-        widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
     final service = widget.translationService ??
         ref.read(smartTranslationServiceProvider) ??
-        SmartTranslationService(
-          repository: widget.repository,
-          gateway: gateway,
-        );
-
+        SmartTranslationService(repository: widget.repository, gateway: _gateway());
     final token = CancelToken();
     _translateCancelToken = token;
     setState(() {
@@ -254,19 +354,17 @@ class _SubtitleTrackManagerSheetState
       _statusMessage = null;
       _isError = false;
     });
-
-    final res = await service.translateMediaSecondaryTrack(
+    final result = await service.translateMediaSecondaryTrack(
       mediaId: widget.mediaId,
       targetLanguageCode: 'zh',
       cancelToken: token,
-      onProgress: (p) {
+      onProgress: (progress) {
         if (!mounted || token.isCancelled) return;
-        setState(() => _translateProgress = p);
+        setState(() => _translateProgress = progress);
       },
     );
-
     if (!mounted) return;
-    res.fold(
+    result.fold(
       onOk: (outcome) {
         setState(() {
           _translating = false;
@@ -279,10 +377,10 @@ class _SubtitleTrackManagerSheetState
         });
         widget.onTrackUpdated(outcome.track);
       },
-      onErr: (err) => setState(() {
+      onErr: (error) => setState(() {
         _translating = false;
         _translateProgress = null;
-        _statusMessage = err.message;
+        _statusMessage = error.message;
         _isError = true;
       }),
     );
@@ -299,39 +397,65 @@ class _SubtitleTrackManagerSheetState
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final track = _track;
-    final offsetSec = ((track?.secondaryOffsetMs ?? 0) / 1000).toStringAsFixed(1);
+    final offsetText = ((track?.secondaryOffsetMs ?? 0) / 1000).toStringAsFixed(1);
 
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
+    return Material(
+      color: tokens.bgCanvas,
+      child: SafeArea(
+        top: false,
+        child: Container(
+          constraints: const BoxConstraints(maxHeight: 760),
+          decoration: BoxDecoration(
+            color: tokens.bgCanvas,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(tokens.sheetRadius),
+            ),
+          ),
           child: _loading
-              ? const Center(child: CircularProgressIndicator())
+              ? const SizedBox(
+                  height: 260,
+                  child: Center(child: CircularProgressIndicator()),
+                )
               : SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Text(
-                              '双轨四源字幕轨道管理',
+                      SizedBox(
+                        height: 38,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: <Widget>[
+                            Text(
+                              _selectedSlot == null ? '字幕轨道管理' : '选择字幕来源',
                               style: TextStyle(
                                 color: tokens.textPrimary,
-                                fontSize: 17,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                          ),
-                          IconButton(
-                            key: const ValueKey<String>('sub_mgr_close_btn'),
-                            onPressed: () => Navigator.of(context).pop(),
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: _SheetCircleButton(
+                                key: const ValueKey<String>('sub_mgr_close_btn'),
+                                onPressed: () {
+                                  if (_selectedSlot != null) {
+                                    setState(() => _selectedSlot = null);
+                                  } else {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                                child: EchoV6Icon(
+                                  _selectedSlot == null
+                                      ? EchoV6IconKind.close
+                                      : EchoV6IconKind.back,
+                                  size: 15,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       if (_statusMessage != null) ...<Widget>[
                         const SizedBox(height: 8),
@@ -339,8 +463,9 @@ class _SubtitleTrackManagerSheetState
                           key: const ValueKey<String>('sub_mgr_status_banner'),
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: tokens.bgElevated,
-                            borderRadius: BorderRadius.circular(8),
+                            color: tokens.bgSurface,
+                            borderRadius:
+                                BorderRadius.circular(tokens.controlRadius),
                             border: Border.all(
                               color: _isError
                                   ? tokens.danger
@@ -354,217 +479,507 @@ class _SubtitleTrackManagerSheetState
                               color: _isError
                                   ? tokens.danger
                                   : tokens.textPrimary,
-                              fontSize: 12.5,
+                              fontSize: 12,
                             ),
                           ),
                         ),
                       ],
-                      const SizedBox(height: 12),
-                      Card(
-                         color: tokens.bgElevated,
-                         shape: RoundedRectangleBorder(
-                           borderRadius: BorderRadius.circular(tokens.cardRadius),
-                           side: tokens.subtleBorderSide,
-                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                '学习语字幕（主轨 · 驱动语种识别与 CEFR 高亮）',
-                                style: TextStyle(
-                                  color: tokens.textSecondary,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                track?.primaryBindingId != null
-                                    ? '已绑定 · ${track!.primaryLanguageCode} (${track.cues.length} 句)'
-                                    : '未绑定主字幕',
-                                style: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Card(
-                         color: tokens.bgElevated,
-                         shape: RoundedRectangleBorder(
-                           borderRadius: BorderRadius.circular(tokens.cardRadius),
-                           side: tokens.subtleBorderSide,
-                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      '母语字幕（副轨 · 时间重叠自动对齐）',
-                                      style: TextStyle(
-                                        color: tokens.textSecondary,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      track?.secondaryBindingId != null
-                                          ? '已绑定 · ${track!.secondaryLanguageCode}'
-                                          : '未绑定副字幕',
-                                      style: TextStyle(
-                                        color: tokens.textPrimary,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              OutlinedButton(
-                                key: const ValueKey<String>(
-                                  'sub_offset_minus_btn',
-                                ),
-                                onPressed: () => _nudgeSecondaryOffset(-100),
-                                child: const Text('-0.1s'),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                                child: Text(
-                                  '${offsetSec}s',
-                                  key: const ValueKey<String>(
-                                    'sub_offset_value',
-                                  ),
-                                  style: TextStyle(
-                                    fontFamily: tokens.monoFontFamily,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              OutlinedButton(
-                                key: const ValueKey<String>(
-                                  'sub_offset_plus_btn',
-                                ),
-                                onPressed: () => _nudgeSecondaryOffset(100),
-                                child: const Text('+0.1s'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '切换或获取字幕来源：',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      if (widget.embeddedTracks.isNotEmpty) ...<Widget>[
-                        for (final emb in widget.embeddedTracks)
-                          ListTile(
-                            dense: true,
-                            title: Text(emb.label),
-                            subtitle: Text(
-                              emb.isImageTrack
-                                  ? '${emb.codec} · 图片字幕暂不支持点词查义，建议使用在线检索字幕或 AI 生成字幕'
-                                  : emb.codec,
-                            ),
-                            trailing: emb.isImageTrack
-                                ? Icon(
-                                    Icons.warning_amber_rounded,
-                                    color: tokens.danger,
-                                  )
-                                : const Icon(Icons.check_circle_outline),
-                          ),
-                        const SizedBox(height: 6),
-                      ],
-                      GridView.count(
-                        crossAxisCount: 2,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 3.2,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        children: <Widget>[
-                          FilledButton.icon(
-                            key: const ValueKey<String>('sub_import_local_btn'),
-                            onPressed: () => _importLocalSubtitle(
-                              SubtitleSlot.primaryTarget,
-                            ),
-                            icon: const Icon(Icons.folder_open, size: 16),
-                            label: const Text('+ 导入本地字幕文件'),
-                          ),
-                          OutlinedButton(
-                            key: const ValueKey<String>(
-                              'sub_import_secondary_btn',
-                            ),
-                            onPressed: () => _importLocalSubtitle(
-                              SubtitleSlot.secondaryNative,
-                            ),
-                            child: const Text('导入本地副轨'),
-                          ),
-                          OutlinedButton(
-                            key: const ValueKey<String>('sub_online_btn'),
-                            onPressed: _openOnlineSubtitleSearch,
-                            child: const Text('在线检索字幕'),
-                          ),
-                          OutlinedButton(
-                            key: const ValueKey<String>('sub_ai_gen_btn'),
-                            onPressed: () => _showStageNotice(
-                              'AI 生成字幕将在 Stage 3 接入端侧离线识别引擎',
-                            ),
-                            child: const Text('AI 生成字幕'),
-                          ),
-                        ],
-                      ),
                       const SizedBox(height: 10),
-                      if (_translating) ...<Widget>[
-                        LinearProgressIndicator(
-                          value: _translateProgress?.fraction,
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                _translateProgress?.message ?? '正在准备智能翻译...',
-                                style: TextStyle(
-                                  color: tokens.textSecondary,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                            TextButton(
-                              key: const ValueKey<String>(
-                                'sub_smart_translate_cancel_btn',
-                              ),
-                              onPressed: () =>
-                                  _translateCancelToken?.cancel('user cancelled'),
-                              child: const Text('取消'),
-                            ),
-                          ],
-                        ),
-                      ] else
-                        OutlinedButton.icon(
-                          key: const ValueKey<String>('sub_smart_translate_btn'),
-                          onPressed: _runSmartTranslation,
-                          icon: const Icon(Icons.translate, size: 16),
-                          label: const Text('副轨「智能翻译」'),
-                        ),
+                      if (_selectedSlot == null)
+                        _buildSlotChooser(context, tokens, track, offsetText)
+                      else
+                        _buildSourcePicker(context, tokens),
                     ],
                   ),
                 ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlotChooser(
+    BuildContext context,
+    EchoStyleTokens tokens,
+    AlignedSubtitleTrack? track,
+    String offsetText,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SlotCard(
+          key: const ValueKey<String>('sub_primary_slot_card'),
+          title: '主轨',
+          subtitle: track?.primaryBindingId != null
+              ? '已绑定 · ${track!.primaryLanguageCode} (${track.cues.length} 句)'
+              : '未绑定主字幕',
+          onTap: () => setState(() => _selectedSlot = SubtitleSlot.primaryTarget),
+        ),
+        const SizedBox(height: 8),
+        _SlotCard(
+          key: const ValueKey<String>('sub_secondary_slot_card'),
+          title: '副轨',
+          subtitle: track?.secondaryBindingId != null
+              ? '已绑定 · ${track!.secondaryLanguageCode}'
+              : '未绑定副字幕',
+          onTap: () =>
+              setState(() => _selectedSlot = SubtitleSlot.secondaryNative),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: tokens.bgSurface,
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '副字幕延迟微调',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              _OffsetButton(
+                key: const ValueKey<String>('sub_offset_minus_btn'),
+                label: '-',
+                onPressed: () => _nudgeSecondaryOffset(-100),
+              ),
+              SizedBox(
+                width: 52,
+                child: Text(
+                  '${offsetText}s',
+                  key: const ValueKey<String>('sub_offset_value'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              _OffsetButton(
+                key: const ValueKey<String>('sub_offset_plus_btn'),
+                label: '+',
+                onPressed: () => _nudgeSecondaryOffset(100),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSourcePicker(BuildContext context, EchoStyleTokens tokens) {
+    final slot = _selectedSlot!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SourceCard(
+          number: '1',
+          title: '视频内嵌字幕',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (widget.embeddedTracks.isEmpty)
+                Text(
+                  '未发现可绑定的内嵌文字轨道',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                )
+              else
+                for (final embedded in widget.embeddedTracks)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Text(
+                      '${embedded.label} · ${embedded.codec}',
+                      style: TextStyle(
+                        color: embedded.isImageTrack
+                            ? tokens.danger
+                            : tokens.textPrimary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+              const SizedBox(height: 3),
+              Text(
+                'PGS 图片字幕暂不支持查词，请选择本地、在线或 AI 来源。',
+                style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        _SourceCard(
+          number: '2',
+          title: '本地外挂字幕文件',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                'SRT / ASS / SSA / VTT / LRC / SMI',
+                style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                key: const ValueKey<String>('sub_import_local_btn'),
+                onPressed: () => _importLocalSubtitle(slot),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(
+                    color: tokens.borderSubtle,
+                    width: tokens.borderWidth,
+                    style: BorderStyle.solid,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  ),
+                ),
+                child: const Text('+ 导入本地字幕文件'),
+              ),
+              if (slot == SubtitleSlot.secondaryNative)
+                Text(
+                  '当前将绑定到副轨',
+                  style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        _SourceCard(
+          number: '3',
+          title: '在线检索字幕',
+          child: _buildInlineOnlineSearch(context, tokens),
+        ),
+        const SizedBox(height: 8),
+        _SourceCard(
+          number: '4',
+          title: 'AI 生成字幕',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '端侧生成进度与来源绑定状态会保留在当前轨道。',
+                style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: FilledButton(
+                      key: const ValueKey<String>('sub_ai_gen_btn'),
+                      onPressed: () => _showStageNotice(
+                        'AI 生成字幕将在端侧离线识别引擎接入后开始',
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: tokens.accentPrimary,
+                        foregroundColor: tokens.onAccentPrimary,
+                      ),
+                      child: const Text('AI 生成字幕'),
+                    ),
+                  ),
+                  if (slot == SubtitleSlot.secondaryNative) ...<Widget>[
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: OutlinedButton(
+                        key: const ValueKey<String>('sub_smart_translate_btn'),
+                        onPressed: _translating ? null : _runSmartTranslation,
+                        child: const Text('智能翻译'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (_translating) ...<Widget>[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(
+                  key: const ValueKey<String>('sub_ai_progress'),
+                  value: _translateProgress?.fraction,
+                  color: tokens.accentAcoustic,
+                  backgroundColor: tokens.bgElevated,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _translateProgress?.message ?? '正在准备智能翻译...',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInlineOnlineSearch(BuildContext context, EchoStyleTokens tokens) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                key: const ValueKey<String>('online_sub_query_input'),
+                controller: _onlineQueryController,
+                decoration: const InputDecoration(
+                  labelText: '剧名 / 影片名 / 季集关键词',
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _searchOnlineInline(),
+              ),
+            ),
+            const SizedBox(width: 7),
+            FilledButton(
+              key: const ValueKey<String>('online_sub_search_btn'),
+              onPressed: _onlineSearching ? null : _searchOnlineInline,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(_onlineSearching ? '检索中...' : '检索'),
+            ),
+          ],
+        ),
+        if (_onlineError != null) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            _onlineError!,
+            style: TextStyle(color: tokens.danger, fontSize: 11),
+          ),
+          TextButton(
+            key: const ValueKey<String>('sub_online_fallback_btn'),
+            onPressed: _openOnlineFallback,
+            child: const Text('打开完整在线检索'),
+          ),
+        ],
+        if (_onlineResults.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 7),
+          for (final item in _onlineResults.take(3))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                decoration: BoxDecoration(
+                  color: tokens.bgElevated,
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  border: Border.fromBorderSide(tokens.subtleBorderSide),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '${item.title} · ${item.language}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: ValueKey<String>('online_sub_bind_${item.id}'),
+                      onPressed: _onlineSearching
+                          ? null
+                          : () => _bindInlineOnline(item),
+                      child: const Text('下载绑定'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _SlotCard extends StatelessWidget {
+  const _SlotCard({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        child: Padding(
+          padding: const EdgeInsets.all(13),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              EchoV6Icon(
+                EchoV6IconKind.chev,
+                size: 16,
+                color: tokens.textTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceCard extends StatelessWidget {
+  const _SourceCard({
+    required this.number,
+    required this.title,
+    required this.child,
+  });
+
+  final String number;
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 22,
+                height: 22,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: tokens.bgElevated,
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  number,
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                title,
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _OffsetButton extends StatelessWidget {
+  const _OffsetButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: SizedBox(
+          width: 30,
+          height: 28,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(color: tokens.textPrimary, fontSize: 14),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SheetCircleButton extends StatelessWidget {
+  const _SheetCircleButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+  });
+
+  final VoidCallback onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: 32,
+          child: Center(child: child),
         ),
       ),
     );

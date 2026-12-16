@@ -6,6 +6,7 @@ final class PlayerCueItem {
     required this.endMs,
     required this.text,
     this.translation = '',
+    this.grammar,
   });
 
   final int index;
@@ -13,6 +14,8 @@ final class PlayerCueItem {
   final int endMs;
   final String text;
   final String translation;
+  /// Optional AI/editor commentary shown by the sentence study grammar tab.
+  final String? grammar;
 }
 
 /// Frozen 3-state subtitle presentation mode (DEC-04).
