@@ -6,6 +6,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_import/feature_import.dart';
@@ -118,6 +119,7 @@ List<Override> buildRootProviderOverrides({
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
   http.Client? vfsHttpClient,
+  SubtitleGatewayClient? subtitleGatewayClient,
   bool animateDictationBreathing = true,
   ThemeMode? initialThemeMode,
   String? initialStyleId,
@@ -174,6 +176,8 @@ List<Override> buildRootProviderOverrides({
       localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
     if (vfsHttpClient != null)
       vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
+    if (subtitleGatewayClient != null)
+      subtitleGatewayClientProvider.overrideWithValue(subtitleGatewayClient),
     if (pronunciationSpeaker != null) ...<Override>[
       pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
       flashcardsPronunciationProvider.overrideWithValue(pronunciationSpeaker),

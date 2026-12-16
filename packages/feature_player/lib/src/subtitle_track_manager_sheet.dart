@@ -1,9 +1,13 @@
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'online_subtitle_search_dialog.dart';
+import 'player_providers.dart';
 
 /// Selected local subtitle bytes returned by platform file picker or test double.
 final class LocalSubtitlePick {
@@ -42,6 +46,9 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
     required this.pickLocalSubtitle,
     required this.onTrackUpdated,
     this.embeddedTracks = const <EmbeddedSubtitleTrackInfo>[],
+    this.initialSearchQuery = '',
+    this.gatewayClient,
+    this.translationService,
   });
 
   final String mediaId;
@@ -49,6 +56,9 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   final LocalSubtitlePicker pickLocalSubtitle;
   final ValueChanged<AlignedSubtitleTrack> onTrackUpdated;
   final List<EmbeddedSubtitleTrackInfo> embeddedTracks;
+  final String initialSearchQuery;
+  final SubtitleGatewayClient? gatewayClient;
+  final SmartTranslationService? translationService;
 
   @override
   ConsumerState<SubtitleTrackManagerSheet> createState() =>
@@ -61,11 +71,20 @@ class _SubtitleTrackManagerSheetState
   String? _statusMessage;
   bool _isError = false;
   bool _loading = true;
+  bool _translating = false;
+  TaskProgress? _translateProgress;
+  CancelToken? _translateCancelToken;
 
   @override
   void initState() {
     super.initState();
     _reload();
+  }
+
+  @override
+  void dispose() {
+    _translateCancelToken?.cancel('sheet disposed');
+    super.dispose();
   }
 
   Future<void> _reload() async {
@@ -187,6 +206,82 @@ class _SubtitleTrackManagerSheetState
         widget.onTrackUpdated(updated);
       },
       onErr: (err) => setState(() {
+        _statusMessage = err.message;
+        _isError = true;
+      }),
+    );
+  }
+
+  Future<void> _openOnlineSubtitleSearch() async {
+    final SubtitleGatewayClient gateway =
+        widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
+    await showDialog<AlignedSubtitleTrack>(
+      context: context,
+      builder: (_) => OnlineSubtitleSearchDialog(
+        mediaId: widget.mediaId,
+        repository: widget.repository,
+        initialQuery: widget.initialSearchQuery,
+        gatewayClient: gateway,
+        onBound: (updated) {
+          if (!mounted) return;
+          setState(() {
+            _track = updated;
+            _statusMessage = '已下载并绑定在线字幕';
+            _isError = false;
+          });
+          widget.onTrackUpdated(updated);
+        },
+      ),
+    );
+  }
+
+  Future<void> _runSmartTranslation() async {
+    if (_translating) return;
+    final SubtitleGatewayClient gateway =
+        widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
+    final service = widget.translationService ??
+        ref.read(smartTranslationServiceProvider) ??
+        SmartTranslationService(
+          repository: widget.repository,
+          gateway: gateway,
+        );
+
+    final token = CancelToken();
+    _translateCancelToken = token;
+    setState(() {
+      _translating = true;
+      _translateProgress = null;
+      _statusMessage = null;
+      _isError = false;
+    });
+
+    final res = await service.translateMediaSecondaryTrack(
+      mediaId: widget.mediaId,
+      targetLanguageCode: 'zh',
+      cancelToken: token,
+      onProgress: (p) {
+        if (!mounted || token.isCancelled) return;
+        setState(() => _translateProgress = p);
+      },
+    );
+
+    if (!mounted) return;
+    res.fold(
+      onOk: (outcome) {
+        setState(() {
+          _translating = false;
+          _translateProgress = null;
+          _track = outcome.track;
+          _statusMessage = outcome.fromLocalCache
+              ? '已命中本地智能翻译缓存（零网络请求）'
+              : '智能翻译已完成并永久缓存本地';
+          _isError = false;
+        });
+        widget.onTrackUpdated(outcome.track);
+      },
+      onErr: (err) => setState(() {
+        _translating = false;
+        _translateProgress = null;
         _statusMessage = err.message;
         _isError = true;
       }),
@@ -406,9 +501,7 @@ class _SubtitleTrackManagerSheetState
                           ),
                           OutlinedButton(
                             key: const ValueKey<String>('sub_online_btn'),
-                            onPressed: () => _showStageNotice(
-                              '在线检索字幕将在 Stage 2 接入云端多源聚合网关',
-                            ),
+                            onPressed: _openOnlineSubtitleSearch,
                             child: const Text('在线检索字幕'),
                           ),
                           OutlinedButton(
@@ -421,14 +514,39 @@ class _SubtitleTrackManagerSheetState
                         ],
                       ),
                       const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        key: const ValueKey<String>('sub_smart_translate_btn'),
-                        onPressed: () => _showStageNotice(
-                          '智能翻译将在 Stage 2 接入批量翻译副轨服务',
+                      if (_translating) ...<Widget>[
+                        LinearProgressIndicator(
+                          value: _translateProgress?.fraction,
                         ),
-                        icon: const Icon(Icons.translate, size: 16),
-                        label: const Text('副轨「智能翻译」'),
-                      ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                _translateProgress?.message ?? '正在准备智能翻译...',
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              key: const ValueKey<String>(
+                                'sub_smart_translate_cancel_btn',
+                              ),
+                              onPressed: () =>
+                                  _translateCancelToken?.cancel('user cancelled'),
+                              child: const Text('取消'),
+                            ),
+                          ],
+                        ),
+                      ] else
+                        OutlinedButton.icon(
+                          key: const ValueKey<String>('sub_smart_translate_btn'),
+                          onPressed: _runSmartTranslation,
+                          icon: const Icon(Icons.translate, size: 16),
+                          label: const Text('副轨「智能翻译」'),
+                        ),
                     ],
                   ),
                 ),

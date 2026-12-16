@@ -1,0 +1,12 @@
+name = "echo-speak-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+CACHE_TTL_SECONDS = "86400"
+RATE_LIMIT_PER_MIN = "60"
+
+[[kv_namespaces]]
+binding = "ECHO_CACHE"
+id = "replace_with_production_kv_namespace_id"
+preview_id = "replace_with_preview_kv_namespace_id"

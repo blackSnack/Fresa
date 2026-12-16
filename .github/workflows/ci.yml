@@ -33,8 +33,27 @@ jobs:
       - name: Unit & widget tests
         run: dart run melos run test:unit
 
+  verify-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/echo_backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: apps/echo_backend
+        run: npm ci
+      - name: Typecheck gateway
+        working-directory: apps/echo_backend
+        run: npm run typecheck
+      - name: Run gateway tests
+        working-directory: apps/echo_backend
+        run: npm test
+
   build-windows:
-    needs: verify
+    needs: [verify, verify-backend]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +80,7 @@ jobs:
           retention-days: 14
 
   build-ios:
-    needs: verify
+    needs: [verify, verify-backend]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

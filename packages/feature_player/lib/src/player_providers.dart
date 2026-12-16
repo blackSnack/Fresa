@@ -6,6 +6,7 @@ import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
@@ -34,6 +35,37 @@ final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
   final db = ref.watch(playerDatabaseProvider);
   if (db == null) return null;
   return SubtitleRepository(db: db);
+});
+
+/// Configurable Echo Speak cloud gateway base URL.
+final subtitleGatewayBaseUrlProvider = StateProvider<String>(
+  (ref) => 'https://api.echospeak.app',
+);
+
+/// Shared HTTP client seam for gateway requests.
+final subtitleGatewayHttpClientProvider = Provider<http.Client>((ref) {
+  final client = http.Client();
+  ref.onDispose(client.close);
+  return client;
+});
+
+/// Online subtitle search & translation gateway client.
+final subtitleGatewayClientProvider = Provider<SubtitleGatewayClient>((ref) {
+  return HttpSubtitleGatewayClient(
+    baseUrl: ref.watch(subtitleGatewayBaseUrlProvider),
+    httpClient: ref.watch(subtitleGatewayHttpClientProvider),
+  );
+});
+
+/// Cached secondary Smart Translation service derived from repository & gateway.
+final smartTranslationServiceProvider =
+    Provider<SmartTranslationService?>((ref) {
+  final repo = ref.watch(subtitleRepositoryProvider);
+  if (repo == null) return null;
+  return SmartTranslationService(
+    repository: repo,
+    gateway: ref.watch(subtitleGatewayClientProvider),
+  );
 });
 
 /// Platform local subtitle file picker seam; defaults to returning `null`.
