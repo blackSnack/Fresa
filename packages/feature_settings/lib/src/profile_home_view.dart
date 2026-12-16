@@ -47,58 +47,130 @@ class ProfileHomeView extends ConsumerWidget {
 
   Future<void> _openRelayPairingDialog(BuildContext context) async {
     final tokens = EchoStyleTokens.of(context);
+    const pairedDeviceCount = 1;
     await showDialog<void>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: const Text('Relay 跨端配对'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              width: 112,
-              height: 112,
-              decoration: BoxDecoration(
-                color: tokens.bgElevated,
-                borderRadius: BorderRadius.circular(tokens.cardRadius),
-                border: Border.all(
-                  color: tokens.borderSubtle,
-                  width: tokens.borderWidth,
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 136,
+                height: 136,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: tokens.bgElevated,
+                  borderRadius: BorderRadius.circular(tokens.cardRadius),
+                  border: Border.all(
+                    color: tokens.borderSubtle,
+                    width: tokens.borderWidth,
+                  ),
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: tokens.bgSurface,
+                    borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    Icons.qr_code_2,
+                    size: 76,
+                    color: tokens.textPrimary,
+                  ),
                 ),
               ),
-              alignment: Alignment.center,
-              child: Icon(
-                Icons.qr_code_2,
-                size: 64,
-                color: tokens.accentPrimary,
-              ),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: tokens.accentPrimarySoft,
-                borderRadius: BorderRadius.circular(tokens.pillRadius),
-              ),
-              child: Text(
-                '482 915',
+              const SizedBox(height: 14),
+              Text(
+                '482 916',
+                key: const ValueKey<String>('relay_pair_code'),
                 style: TextStyle(
                   fontFamily: tokens.monoFontFamily,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: tokens.accentPrimary,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 6,
+                  color: tokens.textPrimary,
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '在另一台设备打开配对码即可端到端加密接续进度（Stage 3 云端通道预留）。',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                '临时配对码 · 178 秒后自动刷新',
+                key: const ValueKey<String>('relay_pair_countdown'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  FilledButton.icon(
+                    key: const ValueKey<String>('relay_pair_scan_btn'),
+                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('请将另一台设备的二维码置于取景框内')),
+                    ),
+                    icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                    label: const Text('📷 扫码配对'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('relay_pair_code_btn'),
+                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('请输入 6 位配对码')),
+                    ),
+                    icon: const Icon(Icons.keyboard_outlined, size: 18),
+                    label: const Text('⌨️ 输入 6 位配对码'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '已配对设备 · $pairedDeviceCount 台',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: tokens.bgElevated,
+                  borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.phone_iphone, color: tokens.accentPrimary, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'iPhone 16 Pro · 刚刚 · 端到端加密已同步',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: const ValueKey<String>('relay_device_unlink_0'),
+                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已解除配对')),
+                      ),
+                      child: const Text('解除'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         actions: <Widget>[
-          FilledButton(
+          TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(),
             child: const Text('关闭'),
           ),
@@ -181,8 +253,8 @@ class ProfileHomeView extends ConsumerWidget {
                   title: const Text('Relay 跨端配对'),
                   subtitle: Text(
                     flags.cloudRelayEnabled
-                        ? '已连接多端设备'
-                        : '扫码或输入 6 位配对码即可同步设备',
+                        ? '已配对 1 台设备 · 可继续同步学习进度'
+                        : '已配对 1 台设备 · 扫码或输入 6 位配对码',
                     style: TextStyle(color: tokens.textSecondary, fontSize: 12),
                   ),
                   trailing: const Row(

@@ -238,8 +238,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView> {
                                 ),
                               ),
                               const SizedBox(width: 16),
-                              Expanded(
-                                flex: 2,
+                              SizedBox(
+                                width: 290,
                                 child: _QueueListPanel(
                                   items: items,
                                   selectedIndex: _selectedListIndex,
@@ -301,148 +301,212 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView> {
     required bool isCardMode,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+      child: Row(
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                '闪卡',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const Spacer(),
-              IconButton(
-                key: const ValueKey<String>('flashcard_view_mode_toggle'),
-                tooltip: isCardMode ? '切换列表视图' : '切换卡片视图',
-                onPressed: () {
-                  ref.read(flashcardIsCardModeProvider.notifier).state =
-                      !isCardMode;
-                },
-                icon: Icon(
-                  isCardMode ? Icons.view_list_outlined : Icons.style_outlined,
-                  color: tokens.textPrimary,
-                ),
-              ),
-              IconButton(
-                key: const ValueKey<String>('flashcard_settings_btn'),
-                tooltip: '闪卡设置',
-                onPressed: () => showFlashcardSettingsSheet(context, ref),
-                icon: Icon(Icons.tune, color: tokens.textPrimary),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              ChoiceChip(
+          PopupMenuButton<FlashcardStatusFilter>(
+            key: const ValueKey<String>('fc_filter_menu'),
+            initialValue: statusFilter,
+            tooltip: '筛选',
+            padding: EdgeInsets.zero,
+            onSelected: (next) {
+              setState(() {
+                _selectedListIndex = 0;
+                _isFlipped = false;
+              });
+              ref.read(flashcardStatusFilterProvider.notifier).state = next;
+            },
+            itemBuilder: (_) => <PopupMenuEntry<FlashcardStatusFilter>>[
+              PopupMenuItem<FlashcardStatusFilter>(
                 key: const ValueKey<String>('fc_filter_due'),
-                label: const Text('今日待复习'),
-                selected: statusFilter == FlashcardStatusFilter.dueToday,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardStatusFilterProvider.notifier).state =
-                      FlashcardStatusFilter.dueToday;
-                },
+                value: FlashcardStatusFilter.dueToday,
+                child: Text(
+                  '${statusFilter == FlashcardStatusFilter.dueToday ? '✓ ' : ''}今日待复习',
+                ),
               ),
-              ChoiceChip(
+              PopupMenuItem<FlashcardStatusFilter>(
                 key: const ValueKey<String>('fc_filter_all'),
-                label: const Text('全部'),
-                selected: statusFilter == FlashcardStatusFilter.all,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardStatusFilterProvider.notifier).state =
-                      FlashcardStatusFilter.all;
-                },
+                value: FlashcardStatusFilter.all,
+                child: Text(
+                  '${statusFilter == FlashcardStatusFilter.all ? '✓ ' : ''}全部',
+                ),
               ),
-              ChoiceChip(
+              PopupMenuItem<FlashcardStatusFilter>(
                 key: const ValueKey<String>('fc_filter_archived'),
-                label: const Text('已归档'),
-                selected: statusFilter == FlashcardStatusFilter.archived,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardStatusFilterProvider.notifier).state =
-                      FlashcardStatusFilter.archived;
-                },
+                value: FlashcardStatusFilter.archived,
+                child: Text(
+                  '${statusFilter == FlashcardStatusFilter.archived ? '✓ ' : ''}已归档',
+                ),
               ),
             ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: tokens.bgElevated,
+                borderRadius: BorderRadius.circular(tokens.pillRadius),
+                border: Border.all(
+                  color: tokens.borderSubtle,
+                  width: tokens.borderWidth,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '筛选',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.expand_more,
+                    size: 16,
+                    color: tokens.textSecondary,
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: <Widget>[
-              ChoiceChip(
-                key: const ValueKey<String>('fc_cat_all'),
-                label: const Text('全部分类'),
-                selected: category == null,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardCategoryProvider.notifier).state = null;
-                },
+          const SizedBox(width: 8),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  _buildCategoryPill(
+                    tokens: tokens,
+                    key: const ValueKey<String>('fc_cat_all'),
+                    label: '全部',
+                    selected: category == null,
+                    onTap: () {
+                      setState(() {
+                        _selectedListIndex = 0;
+                        _isFlipped = false;
+                      });
+                      ref.read(flashcardCategoryProvider.notifier).state = null;
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCategoryPill(
+                    tokens: tokens,
+                    key: const ValueKey<String>('fc_cat_word'),
+                    label: '单词',
+                    selected: category == FlashcardCategory.word,
+                    onTap: () {
+                      setState(() {
+                        _selectedListIndex = 0;
+                        _isFlipped = false;
+                      });
+                      ref.read(flashcardCategoryProvider.notifier).state =
+                          FlashcardCategory.word;
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCategoryPill(
+                    tokens: tokens,
+                    key: const ValueKey<String>('fc_cat_subtitle'),
+                    label: '字幕',
+                    selected: category == FlashcardCategory.subtitle,
+                    onTap: () {
+                      setState(() {
+                        _selectedListIndex = 0;
+                        _isFlipped = false;
+                      });
+                      ref.read(flashcardCategoryProvider.notifier).state =
+                          FlashcardCategory.subtitle;
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCategoryPill(
+                    tokens: tokens,
+                    key: const ValueKey<String>('fc_cat_clip'),
+                    label: '片段',
+                    selected: category == FlashcardCategory.clip,
+                    onTap: () {
+                      setState(() {
+                        _selectedListIndex = 0;
+                        _isFlipped = false;
+                      });
+                      ref.read(flashcardCategoryProvider.notifier).state =
+                          FlashcardCategory.clip;
+                    },
+                  ),
+                ],
               ),
-              ChoiceChip(
-                key: const ValueKey<String>('fc_cat_word'),
-                label: const Text('单词'),
-                selected: category == FlashcardCategory.word,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardCategoryProvider.notifier).state =
-                      FlashcardCategory.word;
-                },
-              ),
-              ChoiceChip(
-                key: const ValueKey<String>('fc_cat_subtitle'),
-                label: const Text('字幕'),
-                selected: category == FlashcardCategory.subtitle,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardCategoryProvider.notifier).state =
-                      FlashcardCategory.subtitle;
-                },
-              ),
-              ChoiceChip(
-                key: const ValueKey<String>('fc_cat_clip'),
-                label: const Text('片段'),
-                selected: category == FlashcardCategory.clip,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedListIndex = 0;
-                    _isFlipped = false;
-                  });
-                  ref.read(flashcardCategoryProvider.notifier).state =
-                      FlashcardCategory.clip;
-                },
-              ),
-            ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            key: const ValueKey<String>('flashcard_view_mode_toggle'),
+            tooltip: isCardMode ? '切换列表视图' : '切换卡片视图',
+            padding: EdgeInsets.zero,
+            onPressed: () {
+              ref.read(flashcardIsCardModeProvider.notifier).state = !isCardMode;
+            },
+            icon: Icon(
+              isCardMode ? Icons.view_list_outlined : Icons.style_outlined,
+              color: tokens.textPrimary,
+            ),
+          ),
+          IconButton(
+            key: const ValueKey<String>('flashcard_settings_btn'),
+            tooltip: '闪卡设置',
+            padding: EdgeInsets.zero,
+            onPressed: () => showFlashcardSettingsSheet(context, ref),
+            icon: Icon(Icons.more_horiz, color: tokens.textPrimary),
           ),
         ],
       ),
     );
+  }
+
+  Widget _buildCategoryPill({
+    required EchoStyleTokens tokens,
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? tokens.accentPrimarySoft : tokens.bgElevated,
+            borderRadius: BorderRadius.circular(tokens.pillRadius),
+            border: Border.all(
+              color: selected ? tokens.accentPrimary : tokens.borderSubtle,
+              width: tokens.borderWidth,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? tokens.accentPrimary : tokens.textSecondary,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatFsrsInterval(FlashcardViewItem item) {
+    final card = item.card;
+    if (card.reps == 0) return '新卡';
+    final days = card.fsrsStability.round();
+    return days <= 0 ? '<1 天' : '$days 天';
   }
 
   Widget _buildCardStage({
@@ -452,128 +516,163 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView> {
     required String positionLabel,
   }) {
     final card = item.card;
-    final categoryLabel = switch (card.cardType) {
-      'word' => '单词',
-      'clip' => '片段',
-      _ => '字幕',
-    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Expanded(
-          child: Card(
-            key: const ValueKey<String>('flashcard_stage_card'),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(tokens.cardRadius),
-              side: BorderSide(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
+          child: GestureDetector(
+            onTap: () => setState(() => _isFlipped = !_isFlipped),
+            child: Card(
+              key: const ValueKey<String>('flashcard_stage_card'),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                side: BorderSide(
+                  color: tokens.borderSubtle,
+                  width: tokens.borderWidth,
+                ),
               ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Chip(label: Text(categoryLabel)),
-                        if (card.cefrLevel != null) ...<Widget>[
-                          const SizedBox(width: 6),
-                          Chip(label: Text(card.cefrLevel!)),
-                        ],
-                        if (item.isSourceDetached) ...<Widget>[
-                          const SizedBox(width: 6),
-                          Chip(
-                            label: Text(
-                              '离线音频已保留',
-                              style: TextStyle(color: tokens.accentPrimary),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 340),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 28,
+                  ),
+                  child: SingleChildScrollView(
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: <Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accentPrimarySoft,
+                              borderRadius:
+                                  BorderRadius.circular(tokens.pillRadius),
+                            ),
+                            child: Text(
+                              'FSRS 间隔 · ${_formatFsrsInterval(item)}',
+                              style: TextStyle(
+                                color: tokens.accentPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ],
-                        const Spacer(),
-                        Text(
-                          positionLabel,
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      card.frontText,
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (settings.showContextSentence &&
-                        card.contextSentence != null &&
-                        card.contextSentence!.trim().isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 12),
-                      Text(
-                        card.contextSentence!,
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontFamily: tokens.subtitleFontFamily,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 10,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        OutlinedButton.icon(
-                          key: const ValueKey<String>('flashcard_play_audio_btn'),
-                          onPressed: () => _playCardAudio(item, settings),
-                          icon: const Icon(Icons.volume_up_outlined, size: 18),
-                          label: Text(
-                            card.audioBlobHash != null ? '播放切片音频' : '播放发音',
-                          ),
-                        ),
-                        if (_lastPlayedSummary != null)
+                          const SizedBox(height: 18),
                           Text(
-                            _lastPlayedSummary!,
+                            card.frontText,
+                            textAlign: TextAlign.center,
                             style: TextStyle(
-                              color: tokens.accentPrimary,
+                              color: tokens.textPrimary,
+                              fontSize: 24,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          OutlinedButton.icon(
+                            key: const ValueKey<String>(
+                              'flashcard_play_audio_btn',
+                            ),
+                            onPressed: () => _playCardAudio(item, settings),
+                            icon: const Icon(
+                              Icons.volume_up_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('🔊 播放剥离原声'),
+                          ),
+                          if (_lastPlayedSummary != null) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Text(
+                              _lastPlayedSummary!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: tokens.accentPrimary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          if (item.isSourceDetached) ...<Widget>[
+                            const SizedBox(height: 6),
+                            Text(
+                              '离线切片音频已保留',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                          if (_isFlipped || settings.showTranslationOnFront) ...<Widget>[
+                            const Divider(height: 28),
+                            Text(
+                              card.backMeaning?.trim().isNotEmpty == true
+                                  ? card.backMeaning!
+                                  : '（暂无释义）',
+                              key: const ValueKey<String>(
+                                'flashcard_back_meaning',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: tokens.accentPrimary,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (settings.showContextSentence &&
+                                card.contextSentence != null &&
+                                card.contextSentence!.trim().isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 10),
+                              Text(
+                                card.contextSentence!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontFamily: tokens.subtitleFontFamily,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ],
+                            if (card.contextTrans != null &&
+                                card.contextTrans!.trim().isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 6),
+                              Text(
+                                card.contextTrans!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ] else
+                            Padding(
+                              padding: const EdgeInsets.only(top: 14),
+                              child: Text(
+                                '点击卡片或下方「翻转」核对释义与语境',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 10),
+                          Text(
+                            positionLabel,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
                               fontSize: 12,
                             ),
                           ),
-                      ],
-                    ),
-                    if (_isFlipped || settings.showTranslationOnFront) ...<Widget>[
-                      const Divider(height: 24),
-                      Text(
-                        card.backMeaning?.trim().isNotEmpty == true
-                            ? card.backMeaning!
-                            : '（暂无释义）',
-                        key: const ValueKey<String>('flashcard_back_meaning'),
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
+                        ],
                       ),
-                      if (card.contextTrans != null &&
-                          card.contextTrans!.trim().isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Text(
-                          card.contextTrans!,
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -733,6 +832,9 @@ class _QueueListPanel extends StatelessWidget {
         separatorBuilder: (_, __) => const SizedBox(height: 6),
         itemBuilder: (_, idx) {
           final entry = items[idx];
+          final intervalLabel = entry.card.reps == 0
+              ? '新卡'
+              : '${entry.card.fsrsStability.round()} 天';
           final selected = idx == selectedIndex;
           return ListTile(
             key: ValueKey<String>('fc_queue_item_${entry.card.id}'),
@@ -747,7 +849,7 @@ class _QueueListPanel extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(
-              entry.card.backMeaning ?? '',
+              '$intervalLabel · ${entry.card.backMeaning ?? '待复习'}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
@@ -776,7 +878,7 @@ class _EmptyQueueState extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final headline = switch (statusFilter) {
-      FlashcardStatusFilter.dueToday => '今日待复习已全部完成',
+      FlashcardStatusFilter.dueToday => '今日复习已完成，知识已扎根',
       FlashcardStatusFilter.all => '暂无闪卡记录',
       FlashcardStatusFilter.archived => '暂无已归档闪卡',
     };

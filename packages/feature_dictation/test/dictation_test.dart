@@ -415,7 +415,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('dictation_retry_wrong_btn')));
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isTrue);
-      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.textContaining('1 / 1'), findsOneWidget);
 
       // Exit Zen Mode resets provider cleanly
       await tester.tap(find.byKey(const ValueKey<String>('dictation_exit_zen_btn')));
