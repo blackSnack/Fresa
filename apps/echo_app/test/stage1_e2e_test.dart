@@ -14,8 +14,10 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   late Directory tempDir;
   late EchoDatabase db;
+  late List<Uint8List> playedAudio;
 
   setUp(() {
+    playedAudio = <Uint8List>[];
     tempDir = Directory.systemTemp.createTempSync('echo_stage1_e2e_');
     db = EchoDatabase.inMemory();
   });
@@ -27,13 +29,17 @@ void main() {
     }
   });
 
-  Widget pumpApp({FakeMediaEngine? engine}) {
+  Widget pumpApp({
+    FakeMediaEngine? engine,
+    Future<void> Function(Uint8List, double)? onPlayCasAudioBytes,
+  }) {
     return ProviderScope(
       overrides: buildRootProviderOverrides(
         database: db,
         storageRoot: tempDir,
         assetStringLoader: (path) async => File(path).readAsStringSync(),
         mediaEngine: engine ?? FakeMediaEngine(),
+         onPlayCasAudioBytes: onPlayCasAudioBytes,
         animateDictationBreathing: false,
       ),
       child: const EchoApp(),
@@ -60,7 +66,13 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(390, 844));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        await tester.pumpWidget(pumpApp());
+        await tester.pumpWidget(
+           pumpApp(
+             onPlayCasAudioBytes: (bytes, speed) async {
+               playedAudio.add(bytes);
+             },
+           ),
+         );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -74,7 +86,8 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('dictation_start_btn')),
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
 
         expect(
           find.byKey(const ValueKey<String>('echo_bottom_nav')),
@@ -101,7 +114,8 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('dictation_start_btn')),
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
         expect(
           find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
           findsNothing,
@@ -126,7 +140,8 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-        final casStore = CasAssetStore(db: db, rootDir: tempDir);
+        
+         final casStore = CasAssetStore(db: db, rootDir: tempDir);
         final blob = (await casStore.putBytes(
           bytes: Uint8List.fromList(<int>[11, 22, 33, 44, 55]),
           mimeType: 'audio/mp4',
@@ -174,7 +189,13 @@ void main() {
               ),
             );
 
-        await tester.pumpWidget(pumpApp());
+        await tester.pumpWidget(
+           pumpApp(
+             onPlayCasAudioBytes: (bytes, speed) async {
+               playedAudio.add(bytes);
+             },
+           ),
+         );
         await tester.pumpAndSettle();
 
         // Open MediaDetail -> Smart Delete keeping learning records
@@ -205,19 +226,27 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Saved Adrenaline Clip'), findsWidgets);
+        await tester.tap(find.byKey(const ValueKey<String>('fc_cat_clip')));
+         await tester.pumpAndSettle();
+         expect(find.text('Saved Adrenaline Clip'), findsWidgets);
         await tester.tap(
           find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
         );
         await tester.pumpAndSettle();
-        expect(find.textContaining('已播放离线切片音频 (5 B)'), findsOneWidget);
+        await tester.pump();
+         await tester.pump(const Duration(milliseconds: 250));
+         expect(playedAudio, hasLength(1));
+         expect(
+           playedAudio.single,
+           orderedEquals(<int>[11, 22, 33, 44, 55]),
+         );
 
         await tester.tap(
           find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
         );
         await tester.pumpAndSettle();
         expect(find.byType(FlashcardsView), findsOneWidget);
-        expect(find.text('原资源已从资料库移除，已保留离线切片音频'), findsOneWidget);
+        expect(find.text('原资源已移除，当前为独立音频'), findsOneWidget);
       },
     );
 
@@ -228,7 +257,13 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        await tester.pumpWidget(pumpApp());
+        await tester.pumpWidget(
+           pumpApp(
+             onPlayCasAudioBytes: (bytes, speed) async {
+               playedAudio.add(bytes);
+             },
+           ),
+         );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -245,10 +280,21 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_lang_row_en')),
+          find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
+         );
+         await tester.pumpAndSettle();
+         await tester.tap(
+           find.byKey(const ValueKey<String>('settings_lang_row_en')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey<String>('settings_cefr_B2')));
+         await tester.pumpAndSettle();
+         if (find.byKey(const ValueKey<String>('settings_cefr_done_btn')).evaluate().isNotEmpty) {
+           await tester.tap(
+             find.byKey(const ValueKey<String>('settings_cefr_done_btn')),
+           );
+           await tester.pumpAndSettle();
+         }
         await tester.pumpAndSettle();
 
         final langBadgeFinder =
@@ -305,7 +351,13 @@ void main() {
               ),
             );
 
-        await tester.pumpWidget(pumpApp());
+        await tester.pumpWidget(
+           pumpApp(
+             onPlayCasAudioBytes: (bytes, speed) async {
+               playedAudio.add(bytes);
+             },
+           ),
+         );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -316,6 +368,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        await tester.tap(find.byKey(const ValueKey<String>('fc_cat_word')));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
         );

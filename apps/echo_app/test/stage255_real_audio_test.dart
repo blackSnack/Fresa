@@ -443,14 +443,19 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
+        find.byKey(const ValueKey<String>('fc_cat_clip')),
+       );
+       await tester.pumpAndSettle();
+
+       await tester.tap(
+         find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
       );
       await pumpUntilPlaybackCount(1);
       expect(playbackLog, hasLength(1));
       expect(playbackLog.first.bytes, casBytes);
       expect(playbackLog.first.speed, 1.0);
 
-      // 2. Dictation offline CAS playback (entry auto-play + 0.8x replay)
+      // 2. Dictation offline CAS playback (entry auto-play + 0.75x replay)
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
@@ -461,23 +466,29 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
       await pumpUntilPlaybackCount(2);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       expect(
-        find.byKey(const ValueKey<String>('dictation_tb_replay')),
+        find.byKey(const ValueKey<String>('dictation_replay_pill')),
         findsOneWidget,
       );
       expect(playbackLog, hasLength(2));
       expect(playbackLog[1].bytes, casBytes);
       expect(playbackLog[1].speed, 1.0);
 
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_slow')));
+      await tester.tap(
+         find.byKey(const ValueKey<String>('dictation_zen_more_btn')),
+       );
+       await tester.pump();
+       await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_slow')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_replay')));
+      await tester.tap(find.byKey(const ValueKey<String>('dictation_replay_pill')));
       await pumpUntilPlaybackCount(3);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       expect(playbackLog, hasLength(3));
       expect(playbackLog[2].bytes, casBytes);
-      expect(playbackLog[2].speed, 0.8);
+      expect(playbackLog[2].speed, 0.75);
     });
   });
 }

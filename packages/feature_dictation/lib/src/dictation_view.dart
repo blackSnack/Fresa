@@ -238,7 +238,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final speed = _isSlowRate ? 0.75 : 1.0;
     if (mounted) {
       setState(() => _audioPlaying = true);
-      unawaited(_waveController.repeat(reverse: true));
+      if (widget.animateBreathing) {
+        unawaited(_waveController.repeat(reverse: true));
+      }
     }
 
     try {
@@ -258,8 +260,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             accent: PronunciationAccent.uk,
           );
     } finally {
-      _waveController.stop();
       if (mounted) {
+        _waveController.stop();
         setState(() => _audioPlaying = false);
       }
     }
@@ -444,11 +446,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _exitZenMode() {
+    _waveController.stop();
     ref.read(dictationZenModeProvider.notifier).state = false;
     setState(() {
       _stage = _DictationStage.entry;
       _prefsOpen = false;
       _poolEmpty = false;
+      _audioPlaying = false;
     });
     _syncBreathing();
     unawaited(_refreshPoolAvailability());
@@ -798,14 +802,16 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                 const Spacer(),
                 _speedButton(
                   tokens: tokens,
-                  label: '0.75x',
+                  key: const ValueKey<String>('dictation_tb_slow'),
+                   label: '0.75x',
                   selected: isSlow,
                   onTap: () => setState(() => _isSlowRate = true),
                 ),
                 const SizedBox(width: 4),
                 _speedButton(
                   tokens: tokens,
-                  label: '1.0x',
+                  key: const ValueKey<String>('dictation_tb_normal'),
+                   label: '1.0x',
                   selected: !isSlow,
                   onTap: () => setState(() => _isSlowRate = false),
                 ),
@@ -846,12 +852,14 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Widget _speedButton({
+    Key? key,
     required EchoStyleTokens tokens,
     required String label,
     required bool selected,
     required VoidCallback onTap,
   }) {
     return InkWell(
+      key: key,
       borderRadius: BorderRadius.circular(tokens.controlRadius),
       onTap: onTap,
       child: Container(

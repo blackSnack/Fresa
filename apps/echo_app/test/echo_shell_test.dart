@@ -112,7 +112,12 @@ void main() {
       );
 
       // Mutate filter state on Library tab
-      await tester.tap(find.text('视频'));
+      final videoFilterFinder = find.descendant(
+         of: find.byType(SingleChildScrollView).first,
+         matching: find.text('视频'),
+       );
+       expect(videoFilterFinder, findsOneWidget);
+       await tester.tap(videoFilterFinder);
       await tester.pumpAndSettle();
       expect(find.textContaining('Sprite Fright 2021'), findsOneWidget);
 
@@ -145,7 +150,11 @@ void main() {
         find.byKey(const ValueKey<String>('profile_open_settings_btn')),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(
+      await tester.tap(
+         find.byKey(const ValueKey<String>('settings_nav_appearance_btn')),
+       );
+       await tester.pumpAndSettle();
+       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('settings_theme_dark')),
       );
       await tester.tap(

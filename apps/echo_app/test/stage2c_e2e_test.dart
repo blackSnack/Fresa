@@ -181,11 +181,19 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+         );
+         await tester.pumpAndSettle();
+         await tester.tap(
+           find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
         );
         await tester.pumpAndSettle();
         expect(translateCalls, 1);
 
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
         );
@@ -206,7 +214,11 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+         );
+         await tester.pumpAndSettle();
+         await tester.tap(
+           find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
         );
         await tester.pumpAndSettle();
         expect(translateCalls, 1);

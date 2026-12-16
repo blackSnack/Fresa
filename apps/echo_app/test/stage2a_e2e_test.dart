@@ -106,7 +106,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Switch to Kyoto Paper -> tokens switch to brush & Kyoto palette
+        await tester.tap(
+           find.byKey(const ValueKey<String>('settings_nav_appearance_btn')),
+         );
+         await tester.pumpAndSettle();
+
+         // Switch to Kyoto Paper -> tokens switch to brush & Kyoto palette
         await tester.ensureVisible(
           find.byKey(const ValueKey<String>('settings_style_kyoto')),
         );
@@ -131,7 +136,14 @@ void main() {
         expect(braunTokens.bgCanvas, EchoStyleRegistry.braunLight.bgCanvas);
         expect(braunTokens.vocabHighlightStyle, VocabHighlightStyle.bracket);
 
-        // Replay onboarding CTA brings back OnboardingFlowView cleanly
+        await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+         await tester.pumpAndSettle();
+         await tester.tap(
+           find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+         );
+         await tester.pumpAndSettle();
+
+         // Replay onboarding CTA brings back OnboardingFlowView cleanly
         await tester.ensureVisible(
           find.byKey(const ValueKey<String>('settings_replay_onboarding_btn')),
         );

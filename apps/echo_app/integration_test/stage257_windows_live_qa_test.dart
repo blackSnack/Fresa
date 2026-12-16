@@ -41,7 +41,7 @@ String _stemOf(String fileName) {
 const String _defaultFixtureRoot =
     'D:/orca-workspace/Fresa/.swarm/w-257-qa/build/test_fixtures';
 const String _defaultScreenshotDir =
-    r'C:\Users\Administrator\.gemini\antigravity\brain\de46b0d4-72c3-47ea-a282-910dc816d7c9\qa_screenshots';
+    r'C:\Users\Administrator\.gemini\antigravity\brain\de46b0d4-72c3-47ea-a282-910dc816d7c9\qa_screenshots_v6';
 
 Future<void> _pumpFrames(
   WidgetTester tester, {
@@ -263,7 +263,32 @@ void main() {
         }
       }
 
-      // Case D: Non-recursive folder scan, natural sort (Ep1 -> Ep2 -> Ep10), duplicate series block
+      const caseCTrackFileName = 'styled.vtt';
+       final caseCTrackBytes =
+           File(_joinPath(caseCDir, caseCTrackFileName)).readAsBytesSync();
+       final caseCBind = await subRepo.bindLocalSubtitle(
+         mediaId: caseBMediaId,
+         slot: SubtitleSlot.primaryTarget,
+         languageCode: 'en',
+         bytes: caseCTrackBytes,
+         fileName: caseCTrackFileName,
+       );
+       expect(caseCBind.isOk, isTrue);
+       final caseCAligned = await subRepo.loadAlignedTrack(caseBMediaId);
+       expect(caseCAligned.isOk, isTrue);
+       expect(caseCAligned.valueOrNull!.primaryBindingId, isNotNull);
+       expect(caseCAligned.valueOrNull!.cues, isNotEmpty);
+       await (db.delete(db.subtitleBindings)
+             ..where((t) => t.mediaId.equals(caseBMediaId)))
+           .go();
+       expect(
+         (await subRepo.loadAlignedTrack(caseBMediaId))
+             .valueOrNull!
+             .primaryBindingId,
+         isNull,
+       );
+
+       // Case D: Non-recursive folder scan, natural sort (Ep1 -> Ep2 -> Ep10), duplicate series block
       final caseDDir = _joinPath(fixtureRoot.path, 'CaseD_SeriesNaturalSort');
       final scannedD = LocalMediaScanner.scanDirectoryNonRecursive(caseDDir);
       final sortedD = List<ScannedMediaFile>.from(scannedD)
@@ -335,6 +360,10 @@ void main() {
       // Original file on disk MUST remain untouched
       expect(caseEMp4.existsSync(), isTrue);
 
+       final uiCasPlayer = CasAudioBytesPlayer(storageRoot: tempDir);
+       final uiCasPlayback = <({int byteLength, double speed})>[];
+       addTearDown(uiCasPlayer.dispose);
+
       // Seed one word card with `cartographer` & one subtitle cue for rich visuals
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await db.into(db.flashcards).insert(
@@ -380,6 +409,12 @@ void main() {
                       storageRoot: tempDir,
                       onboardingCompleted: false,
                       animateDictationBreathing: false,
+                       onPlayCasAudioBytes: (bytes, speed) async {
+                         uiCasPlayback.add(
+                           (byteLength: bytes.length, speed: speed),
+                         );
+                         await uiCasPlayer.playBytes(bytes, speed);
+                       },
                     ),
                     child: const EchoApp(),
                   ),
@@ -541,7 +576,7 @@ void main() {
       for (var i = 0;
           i < 30 &&
               find
-                  .byKey(const ValueKey<String>('dictation_tb_replay'))
+                  .byKey(const ValueKey<String>('dictation_replay_pill'))
                   .evaluate()
                   .isEmpty;
           i++) {
@@ -549,7 +584,7 @@ void main() {
       }
       await _pumpFrames(tester, count: 8);
       expect(
-        find.byKey(const ValueKey<String>('dictation_tb_replay')),
+        find.byKey(const ValueKey<String>('dictation_replay_pill')),
         findsOneWidget,
       );
       await _captureScreenshot(
@@ -566,17 +601,32 @@ void main() {
       // (6) Flashcards + Real CAS Audio Playback + FSRS Rating
       container.read(activeTabProvider.notifier).state = EchoNavTab.flashcards;
       await _pumpFrames(tester, count: 10);
+      final wordCategory =
+          find.byKey(const ValueKey<String>('fc_cat_word'));
+      if (wordCategory.evaluate().isNotEmpty) {
+        await tester.tap(wordCategory);
+        await _pumpFrames(tester, count: 6);
+      }
       await _captureScreenshot(
         tester,
         boundaryKey,
         screenshotDir,
         '07_flashcards_cobalt_light.png',
       );
-      if (find.byKey(const ValueKey<String>('flashcard_play_audio_btn')).evaluate().isNotEmpty) {
-        await tester.tap(
-          find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
-        );
+
+      final clipCategory =
+          find.byKey(const ValueKey<String>('fc_cat_clip'));
+      if (clipCategory.evaluate().isNotEmpty) {
+        await tester.tap(clipCategory);
+        await _pumpFrames(tester, count: 6);
+        final clipPlayButton =
+            find.byKey(const ValueKey<String>('flashcard_play_audio_btn'));
+        expect(clipPlayButton, findsOneWidget);
+        await tester.tap(clipPlayButton);
         await _pumpFrames(tester, count: 8);
+        expect(uiCasPlayback, isNotEmpty);
+        expect(uiCasPlayback.last.byteLength, greaterThan(0));
+        expect(uiCasPlayback.last.speed, 1.0);
       }
 
       // (7) Import Center (7 compact cards, zero language badges, SMB never NAS)
@@ -591,9 +641,22 @@ void main() {
         '08_import_center_cobalt_light.png',
       );
 
-      // (8) Profile & Settings (open Settings in Kyoto Dark to verify 3rd theme/mode)
-      container.read(profileOpenSettingsRequestProvider.notifier).state = true;
+      // (8) Profile & Settings (Profile Cobalt Light + Settings/Appearance Kyoto Dark + CEFR Cobalt Light)
+      container.read(styleIdProvider.notifier).state = EchoStyleRegistry.defaultStyleId;
+      container.read(themeModeProvider.notifier).state = ThemeMode.light;
+      container.read(profileOpenSettingsRequestProvider.notifier).state = false;
       container.read(activeTabProvider.notifier).state = EchoNavTab.profile;
+      await _pumpFrames(tester, count: 10);
+      await _captureScreenshot(
+        tester,
+        boundaryKey,
+        screenshotDir,
+        '09a_profile_cobalt_light.png',
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('profile_open_settings_btn')),
+      );
       container.read(styleIdProvider.notifier).state = EchoStyleRegistry.kyotoStyleId;
       container.read(themeModeProvider.notifier).state = ThemeMode.dark;
       await _pumpFrames(tester, count: 10);
@@ -602,6 +665,36 @@ void main() {
         boundaryKey,
         screenshotDir,
         '09_settings_kyoto_dark.png',
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_appearance_btn')),
+      );
+      await _pumpFrames(tester, count: 8);
+      await _captureScreenshot(
+        tester,
+        boundaryKey,
+        screenshotDir,
+        '09b_appearance_kyoto_dark.png',
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      container.read(styleIdProvider.notifier).state = EchoStyleRegistry.defaultStyleId;
+      container.read(themeModeProvider.notifier).state = ThemeMode.light;
+      await _pumpFrames(tester, count: 8);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
+      );
+      await _pumpFrames(tester, count: 8);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_lang_row_en')),
+      );
+      await _pumpFrames(tester, count: 8);
+      await _captureScreenshot(
+        tester,
+        boundaryKey,
+        screenshotDir,
+        '09c_cefr_picker_cobalt_light.png',
       );
 
       // (9) Mobile Narrow Breakpoint (390x844) Bottom 5-Tab Bar in Cobalt Light
