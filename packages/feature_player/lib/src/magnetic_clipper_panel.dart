@@ -224,53 +224,103 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
 
     return Card(
       key: const ValueKey<String>('magnetic_clipper_panel'),
+      color: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: BorderSide(
+          color: tokens.accentAcoustic,
+          width: tokens.borderWidth * 1.5,
+        ),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                Icon(Icons.content_cut, size: 17, color: tokens.accentAcoustic),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '磁吸切片剪辑器 (${inSec}s – ${outSec}s)',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13.5,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.content_cut,
+                      size: 17,
+                      color: tokens.accentAcoustic,
                     ),
-                  ),
+                    const SizedBox(width: 6),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '✂️ 可缩放磁吸切片剪辑器',
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        Text(
+                          '${inSec}s – ${outSec}s · 磁吸字幕边界',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                IconButton(
-                  key: const ValueKey<String>('clipper_zoom_out_btn'),
-                  tooltip: '缩小时间轴',
-                  onPressed: () => _setZoom(_zoom - 1.0),
-                  icon: const Icon(Icons.remove_circle_outline, size: 18),
-                ),
-                Text(
-                  '${_zoom.toStringAsFixed(1)}x',
-                  key: const ValueKey<String>('clipper_zoom_label'),
-                  style: TextStyle(
-                    fontFamily: tokens.monoFontFamily,
-                    color: tokens.textPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('clipper_zoom_in_btn'),
-                  tooltip: '放大时间轴',
-                  onPressed: () => _setZoom(_zoom + 1.0),
-                  icon: const Icon(Icons.add_circle_outline, size: 18),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('clipper_close_btn'),
-                  tooltip: '收起剪辑器',
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.close, size: 18),
+                Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    IconButton(
+                      key: const ValueKey<String>('clipper_zoom_out_btn'),
+                      tooltip: '缩小时间轴',
+                      onPressed: () => _setZoom(_zoom - 1.0),
+                      icon: const Icon(Icons.remove, size: 18),
+                    ),
+                    Text(
+                      '${_zoom.toStringAsFixed(1)}x',
+                      key: const ValueKey<String>('clipper_zoom_label'),
+                      style: TextStyle(
+                        fontFamily: tokens.monoFontFamily,
+                        color: tokens.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey<String>('clipper_zoom_in_btn'),
+                      tooltip: '放大时间轴',
+                      onPressed: () => _setZoom(_zoom + 1.0),
+                      icon: const Icon(Icons.add, size: 18),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('clipper_audition_btn'),
+                      onPressed: _auditionRange,
+                      icon: const Icon(Icons.loop, size: 16),
+                      label: const Text('试听'),
+                    ),
+                    FilledButton.icon(
+                      key: const ValueKey<String>('clipper_save_btn'),
+                      onPressed: _saving ? null : _saveClip,
+                      icon: const Icon(Icons.save_alt, size: 16),
+                      label: Text(_saving ? '保存中...' : '保存切片'),
+                    ),
+                    IconButton(
+                      key: const ValueKey<String>('clipper_close_btn'),
+                      tooltip: '收起剪辑器',
+                      onPressed: widget.onClose,
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -326,20 +376,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('clipper_audition_btn'),
-                  onPressed: _auditionRange,
-                  icon: const Icon(Icons.loop, size: 16),
-                  label: const Text('试听'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  key: const ValueKey<String>('clipper_save_btn'),
-                  onPressed: _saving ? null : _saveClip,
-                  icon: const Icon(Icons.save_alt, size: 16),
-                  label: Text(_saving ? '保存中...' : '保存切片'),
-                ),
+
               ],
             ),
             if (_statusMessage != null) ...<Widget>[
@@ -378,10 +415,11 @@ class _MagneticTimelinePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final bgPaint = Paint()..color = tokens.bgElevated;
+    final border = tokens.subtleBorderSide;
     final borderPaint = Paint()
-      ..color = tokens.borderSubtle
+      ..color = border.color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = tokens.borderWidth;
+      ..strokeWidth = border.width;
 
     final trackRect = Rect.fromLTWH(0, 0, size.width, size.height);
     canvas.drawRRect(
@@ -399,7 +437,7 @@ class _MagneticTimelinePainter extends CustomPainter {
     // Upper track: downsampled waveform bars + keyframe ticks
     final wavePaint = Paint()
       ..color = tokens.accentAcoustic
-      ..strokeWidth = 2.0
+      ..strokeWidth = tokens.borderWidth * 2
       ..strokeCap = StrokeCap.round;
     if (peaks.isNotEmpty) {
       final step = size.width / peaks.length;
@@ -432,18 +470,32 @@ class _MagneticTimelinePainter extends CustomPainter {
       );
     }
 
-    // Active [In, Out] magnetic selection overlay + draggable boundary bars
+    // Active [In, Out] magnetic selection overlay + draggable boundary bars.
     final selLeft = (selection.startMs / durationMs) * size.width;
     final selRight = (selection.endMs / durationMs) * size.width;
     final selRect = Rect.fromLTRB(selLeft, 0, selRight, size.height);
     canvas.drawRect(
       selRect,
-      Paint()..color = tokens.accentPrimarySoft.withValues(alpha: 0.45),
+      Paint()..color = tokens.accentAcousticSoft,
+    );
+
+    final selectionEdgePaint = Paint()
+      ..color = tokens.accentAcoustic
+      ..strokeWidth = tokens.borderWidth * 2;
+    canvas.drawLine(
+      Offset(selLeft, 0),
+      Offset(selRight, 0),
+      selectionEdgePaint,
+    );
+    canvas.drawLine(
+      Offset(selLeft, size.height),
+      Offset(selRight, size.height),
+      selectionEdgePaint,
     );
 
     final handlePaint = Paint()
-      ..color = tokens.accentPrimary
-      ..strokeWidth = 3.0;
+      ..color = tokens.accentAcoustic
+      ..strokeWidth = tokens.borderWidth * 12;
     canvas.drawLine(
       Offset(selLeft, 0),
       Offset(selLeft, size.height),

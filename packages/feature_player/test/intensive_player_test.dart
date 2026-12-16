@@ -104,7 +104,13 @@ void main() {
       await tester.tap(find.text('cartographer.'));
       await tester.pump();
       expect(fakeEngine.currentState.isPlaying, isFalse);
-      expect(find.text('已选中单词：cartographer'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('player_dict_card')),
+          matching: find.text('cartographer'),
+        ),
+        findsOneWidget,
+      );
       expect(tester.getSize(videoStage).height, initialHeight);
     });
 

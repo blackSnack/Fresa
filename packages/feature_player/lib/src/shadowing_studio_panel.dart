@@ -102,6 +102,11 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
 
     return Card(
       key: const ValueKey<String>('shadowing_studio_panel'),
+      color: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -137,24 +142,48 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                   spacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    Chip(
+                    DecoratedBox(
                       key: const ValueKey<String>('shadow_route_badge'),
-                      avatar: Icon(
-                        route.hasHfpWarning
-                            ? Icons.warning_amber_rounded
-                            : Icons.bluetooth_audio,
-                        size: 15,
+                      decoration: BoxDecoration(
                         color: route.hasHfpWarning
-                            ? tokens.danger
-                            : tokens.accentPrimary,
-                      ),
-                      label: Text(
-                        routeText,
-                        style: TextStyle(
+                            ? tokens.bgElevated
+                            : tokens.accentPrimarySoft,
+                        borderRadius: BorderRadius.circular(tokens.pillRadius),
+                        border: Border.all(
                           color: route.hasHfpWarning
                               ? tokens.danger
-                              : tokens.textSecondary,
-                          fontSize: 11.5,
+                              : tokens.borderSubtle,
+                          width: tokens.borderWidth,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              route.hasHfpWarning
+                                  ? Icons.warning_amber_rounded
+                                  : Icons.bluetooth_audio,
+                              size: 15,
+                              color: route.hasHfpWarning
+                                  ? tokens.danger
+                                  : tokens.accentPrimary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              routeText,
+                              style: TextStyle(
+                                color: route.hasHfpWarning
+                                    ? tokens.danger
+                                    : tokens.textSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -209,6 +238,7 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                   referenceColor: tokens.accentPrimary,
                   selfColor: tokens.accentAcoustic,
                   idleColor: tokens.borderSubtle,
+                   lineWidth: tokens.borderWidth,
                 ),
                 child: const SizedBox.expand(),
               ),
@@ -288,7 +318,7 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
               ],
             ),
             const SizedBox(height: 10),
-            Divider(height: 1, color: tokens.borderSubtle),
+            Divider(height: tokens.borderWidth, color: tokens.borderSubtle),
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -352,6 +382,7 @@ class _DualWaveformPainter extends CustomPainter {
     required this.referenceColor,
     required this.selfColor,
     required this.idleColor,
+    required this.lineWidth,
   });
 
   final List<double> referenceBars;
@@ -359,13 +390,14 @@ class _DualWaveformPainter extends CustomPainter {
   final Color referenceColor;
   final Color selfColor;
   final Color idleColor;
+  final double lineWidth;
 
   @override
   void paint(Canvas canvas, Size size) {
     final midY = size.height / 2;
     final dividerPaint = Paint()
       ..color = idleColor
-      ..strokeWidth = 1;
+      ..strokeWidth = lineWidth;
     canvas.drawLine(Offset(0, midY), Offset(size.width, midY), dividerPaint);
 
     _paintBars(
@@ -413,7 +445,9 @@ class _DualWaveformPainter extends CustomPainter {
     if (bars.isEmpty || width <= 0 || maxBarHeight <= 0) return;
     final paint = Paint()
       ..color = color
-      ..strokeWidth = (width / (bars.length * 1.6)).clamp(2.0, 6.0)
+      ..strokeWidth = (width / (bars.length * 1.6))
+          .clamp(lineWidth * 2, lineWidth * 6)
+          .toDouble()
       ..strokeCap = StrokeCap.round;
 
     final step = width / bars.length;
