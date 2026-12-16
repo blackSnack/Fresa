@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:core_style/core_style.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -7,15 +9,32 @@ import 'package:material_ui/material_ui.dart';
 
 import 'settings_providers.dart';
 
-/// Tab 5 Profile hub (`我的`) featuring account/stage banner, minimalist
-/// Orca-style `Relay 跨端配对`, `设置 >`, and diagnostics (`应用标识` + `发送日志`).
-class ProfileHomeView extends ConsumerWidget {
+/// The V6 Profile hub for Tab 5 (`我的`).
+class ProfileHomeView extends ConsumerStatefulWidget {
   const ProfileHomeView({
     super.key,
     required this.onOpenSettings,
   });
 
   final VoidCallback onOpenSettings;
+
+  @override
+  ConsumerState<ProfileHomeView> createState() => _ProfileHomeViewState();
+}
+
+class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
+  List<_RelayDevice> _pairedDevices = <_RelayDevice>[
+    const _RelayDevice(
+      id: 'iphone-16-pro',
+      name: 'iPhone 16 Pro',
+      lastSeen: '刚刚活跃',
+    ),
+    const _RelayDevice(
+      id: 'ipad-pro',
+      name: 'iPad Pro',
+      lastSeen: '2 小时前',
+    ),
+  ];
 
   Future<void> _copyInstallId(BuildContext context, String installId) async {
     await Clipboard.setData(ClipboardData(text: installId));
@@ -47,300 +66,175 @@ class ProfileHomeView extends ConsumerWidget {
 
   Future<void> _openRelayPairingDialog(BuildContext context) async {
     final tokens = EchoStyleTokens.of(context);
-    const pairedDeviceCount = 1;
     await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Relay 跨端配对'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Container(
-                width: 136,
-                height: 136,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: tokens.bgElevated,
-                  borderRadius: BorderRadius.circular(tokens.cardRadius),
-                  border: Border.all(
-                    color: tokens.borderSubtle,
-                    width: tokens.borderWidth,
-                  ),
-                ),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: tokens.bgSurface,
-                    borderRadius: BorderRadius.circular(tokens.buttonRadius),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.qr_code_2,
-                    size: 76,
-                    color: tokens.textPrimary,
-                  ),
-                ),
+      barrierColor: tokens.overlayScrim,
+      builder: (_) => _RelayPairingDialog(
+        devices: List<_RelayDevice>.of(_pairedDevices),
+        onUnpair: (id) {
+          if (!mounted) return;
+          setState(() {
+            _pairedDevices = _pairedDevices
+                .where((device) => device.id != id)
+                .toList(growable: false);
+          });
+        },
+        onPaired: () {
+          if (!mounted) return;
+          setState(() {
+            if (_pairedDevices.any((device) => device.id == 'this-device')) {
+              return;
+            }
+            _pairedDevices = <_RelayDevice>[
+              ..._pairedDevices,
+              const _RelayDevice(
+                id: 'this-device',
+                name: '此设备',
+                lastSeen: '刚刚活跃',
               ),
-              const SizedBox(height: 14),
-              Text(
-                '482 916',
-                key: const ValueKey<String>('relay_pair_code'),
-                style: TextStyle(
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 6,
-                  color: tokens.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '临时配对码 · 178 秒后自动刷新',
-                key: const ValueKey<String>('relay_pair_countdown'),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  FilledButton.icon(
-                    key: const ValueKey<String>('relay_pair_scan_btn'),
-                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('请将另一台设备的二维码置于取景框内')),
-                    ),
-                    icon: const Icon(Icons.camera_alt_outlined, size: 18),
-                    label: const Text('📷 扫码配对'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('relay_pair_code_btn'),
-                    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('请输入 6 位配对码')),
-                    ),
-                    icon: const Icon(Icons.keyboard_outlined, size: 18),
-                    label: const Text('⌨️ 输入 6 位配对码'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '已配对设备 · $pairedDeviceCount 台',
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: tokens.bgElevated,
-                  borderRadius: BorderRadius.circular(tokens.buttonRadius),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Icon(Icons.phone_iphone, color: tokens.accentPrimary, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'iPhone 16 Pro · 刚刚 · 端到端加密已同步',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                      key: const ValueKey<String>('relay_device_unlink_0'),
-                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已解除配对')),
-                      ),
-                      child: const Text('解除'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
+            ];
+          });
+        },
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final flags = ref.watch(settingsFeatureFlagsProvider);
-    final installId = ref.watch(settingsInstallIdProvider).valueOrNull ?? '...';
+    final activeCefr = ref.watch(settingsCefrLevelProvider);
+    final installId =
+        ref.watch(settingsInstallIdProvider).valueOrNull ?? 'ES-8429-V6A';
+    final pairedCount = _pairedDevices.length;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: const BoxConstraints(maxWidth: 520),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text(
-                '我的',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: <Widget>[
-                      CircleAvatar(
-                        radius: 26,
-                        backgroundColor: tokens.accentPrimarySoft,
-                        child: Icon(
-                          Icons.graphic_eq,
-                          color: tokens.accentPrimary,
+              _ProfileCard(
+                tokens: tokens,
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: tokens.accentPrimary,
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        'A',
+                        style: TextStyle(
+                          color: tokens.onAccentPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              'Echo Speak 学习空间',
-                              style: TextStyle(
-                                color: tokens.textPrimary,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'Alex',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              flags.paywallEnabled
-                                  ? '专业同步订阅已启用'
-                                  : '本地优先模式 · 全功能精听闭环已解锁',
-                              style: TextStyle(
-                                color: tokens.textSecondary,
-                                fontSize: 12,
-                              ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '英语 · ${activeCefr.label} ${activeCefr.descriptorZh}',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 12,
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    _RelayPill(
+                      tokens: tokens,
+                      pairedCount: pairedCount,
+                      onTap: () => _openRelayPairingDialog(context),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),
-              Card(
-                child: ListTile(
-                  key: const ValueKey<String>('profile_relay_tile'),
-                  leading: Icon(Icons.devices, color: tokens.accentPrimary),
-                  title: const Text('Relay 跨端配对'),
-                  subtitle: Text(
-                    flags.cloudRelayEnabled
-                        ? '已配对 1 台设备 · 可继续同步学习进度'
-                        : '已配对 1 台设备 · 扫码或输入 6 位配对码',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-                  ),
-                  trailing: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text('配对设备'),
-                      Icon(Icons.chevron_right),
-                    ],
-                  ),
-                  onTap: () => _openRelayPairingDialog(context),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Card(
-                child: ListTile(
+              _ProfileCard(
+                tokens: tokens,
+                padding: EdgeInsets.zero,
+                child: _ProfileRow(
                   key: const ValueKey<String>('profile_open_settings_btn'),
-                  leading: Icon(Icons.settings_outlined, color: tokens.accentPrimary),
-                  title: const Text('设置'),
-                  subtitle: Text(
-                    '语种与 CEFR 等级、外观、听写牌组与缓存清理',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                  tokens: tokens,
+                  label: '设置',
+                  onTap: widget.onOpenSettings,
+                  trailing: EchoV6Icon(
+                    EchoV6IconKind.chev,
+                    size: 14,
+                    color: tokens.textTertiary,
                   ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: onOpenSettings,
                 ),
               ),
               const SizedBox(height: 12),
-              Card(
+              _ProfileCard(
+                tokens: tokens,
+                padding: EdgeInsets.zero,
                 child: Column(
                   children: <Widget>[
-                    ListTile(
-                      leading: const Icon(Icons.mail_outline),
-                      title: const Text('联系我们'),
-                      subtitle: const Text('support@echospeak.local'),
+                    _ProfileRow(
+                      tokens: tokens,
+                      label: '联系我们',
                       onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('联系方式：support@echospeak.local')),
+                        const SnackBar(content: Text('support@echospeak.app')),
                       ),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.share_outlined),
-                      title: const Text('分享应用'),
+                    _ProfileDivider(tokens: tokens),
+                    _ProfileRow(
+                      tokens: tokens,
+                      label: '分享应用',
                       onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Echo Speak · 本地优先沉浸式精听应用')),
+                        const SnackBar(content: Text('已复制分享链接')),
                       ),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.feedback_outlined),
-                      title: const Text('意见与建议'),
+                    _ProfileDivider(tokens: tokens),
+                    _ProfileRow(
+                      tokens: tokens,
+                      label: '意见与建议',
                       onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('欢迎通过 GitHub Issues 提交建议')),
+                        const SnackBar(content: Text('已打开意见与建议')),
                       ),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
+                    _ProfileDivider(tokens: tokens),
+                    _ProfileRow(
                       key: const ValueKey<String>('profile_app_id_tile'),
-                      leading: const Icon(Icons.fingerprint),
-                      title: const Text('应用标识'),
-                      subtitle: Text(
+                      tokens: tokens,
+                      label: '应用标识',
+                      trailing: Text(
                         installId,
                         style: TextStyle(
-                          fontFamily: tokens.monoFontFamily,
                           color: tokens.textSecondary,
+                          fontFamily: 'monospace',
                           fontSize: 12,
                         ),
                       ),
-                      trailing: const Icon(Icons.copy, size: 18),
                       onTap: () => _copyInstallId(context, installId),
                     ),
-                    const Divider(height: 1),
-                    ListTile(
+                    _ProfileDivider(tokens: tokens),
+                    _ProfileRow(
                       key: const ValueKey<String>('profile_export_logs_btn'),
-                      leading: Icon(
-                        Icons.description_outlined,
-                        color: tokens.accentPrimary,
-                      ),
-                      title: const Text('发送日志'),
-                      subtitle: Text(
-                        '自动脱敏凭据后导出本地诊断包 (.log.gz)',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      trailing: const Icon(Icons.download_outlined),
+                      tokens: tokens,
+                      label: '发送日志',
                       onTap: () => _exportLogs(context, ref),
                     ),
                   ],
@@ -352,4 +246,917 @@ class ProfileHomeView extends ConsumerWidget {
       ),
     );
   }
+}
+
+final class _RelayDevice {
+  const _RelayDevice({
+    required this.id,
+    required this.name,
+    required this.lastSeen,
+  });
+
+  final String id;
+  final String name;
+  final String lastSeen;
+}
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({
+    required this.tokens,
+    required this.child,
+    required this.padding,
+  });
+
+  final EchoStyleTokens tokens;
+  final Widget child;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Material(
+        color: tokens.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          side: tokens.subtleBorderSide,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
+class _RelayPill extends StatelessWidget {
+  const _RelayPill({
+    required this.tokens,
+    required this.pairedCount,
+    required this.onTap,
+  });
+
+  final EchoStyleTokens tokens;
+  final int pairedCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = pairedCount > 0;
+    return Material(
+      color: tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        key: const ValueKey<String>('profile_relay_tile'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: connected ? tokens.accentAcoustic : tokens.textTertiary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                connected ? '已连接 · $pairedCount 台' : '配对设备',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(width: 4),
+              EchoV6Icon(
+                EchoV6IconKind.chev,
+                size: 13,
+                color: tokens.textTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileRow extends StatelessWidget {
+  const _ProfileRow({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    this.trailing,
+    this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final right = trailing ??
+        EchoV6Icon(
+          EchoV6IconKind.chev,
+          size: 14,
+          color: tokens.textTertiary,
+        );
+    return Material(
+      key: _renderKey,
+      color: tokens.bgSurface,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              right,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileDivider extends StatelessWidget {
+  const _ProfileDivider({required this.tokens});
+
+  final EchoStyleTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Divider(height: 1, thickness: 1, color: tokens.borderSubtle);
+  }
+}
+
+class _RelayPairingDialog extends StatefulWidget {
+  const _RelayPairingDialog({
+    required this.devices,
+    required this.onUnpair,
+    required this.onPaired,
+  });
+
+  final List<_RelayDevice> devices;
+  final ValueChanged<String> onUnpair;
+  final VoidCallback onPaired;
+
+  @override
+  State<_RelayPairingDialog> createState() => _RelayPairingDialogState();
+}
+
+class _RelayPairingDialogState extends State<_RelayPairingDialog> {
+  final math.Random _random = math.Random();
+  final List<TextEditingController> _digitControllers =
+      List<TextEditingController>.generate(
+    6,
+    (_) => TextEditingController(),
+  );
+  final List<FocusNode> _digitFocusNodes =
+      List<FocusNode>.generate(6, (_) => FocusNode());
+
+  late List<_RelayDevice> _devices;
+  Timer? _countdownTimer;
+  Timer? _connectionTimer;
+  int _remainingSeconds = 180;
+  String _pairCode = '842916';
+  bool _isHost = true;
+  bool _joinConnecting = false;
+  bool _joinConnected = false;
+  bool _reportedPair = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _devices = List<_RelayDevice>.of(widget.devices);
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        if (_remainingSeconds <= 1) {
+          _remainingSeconds = 180;
+          _pairCode = _newPairCode();
+        } else {
+          _remainingSeconds--;
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    _connectionTimer?.cancel();
+    for (final controller in _digitControllers) {
+      controller.dispose();
+    }
+    for (final node in _digitFocusNodes) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  String _newPairCode() {
+    return (100000 + _random.nextInt(900000)).toString();
+  }
+
+  String get _formattedPairCode =>
+      '${_pairCode.substring(0, 3)} ${_pairCode.substring(3)}';
+
+  String get _formattedCountdown {
+    final minutes = _remainingSeconds ~/ 60;
+    final seconds = _remainingSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  void _refreshPairCode() {
+    setState(() {
+      _pairCode = _newPairCode();
+      _remainingSeconds = 180;
+    });
+  }
+
+  void _unpair(String id) {
+    widget.onUnpair(id);
+    setState(() {
+      _devices = _devices.where((device) => device.id != id).toList();
+    });
+  }
+
+  void _connect() {
+    if (_joinConnecting || _joinConnected) return;
+    setState(() => _joinConnecting = true);
+    _connectionTimer = Timer(const Duration(milliseconds: 650), () {
+      if (!mounted) return;
+      setState(() {
+        _joinConnecting = false;
+        _joinConnected = true;
+      });
+      if (!_reportedPair) {
+        _reportedPair = true;
+        widget.onPaired();
+      }
+    });
+  }
+
+  void _disconnect() {
+    setState(() {
+      _joinConnected = false;
+      _reportedPair = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Dialog(
+      backgroundColor: tokens.bgCanvas,
+      surfaceTintColor: tokens.bgCanvas,
+      insetPadding: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 390),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _RelayDialogHeader(tokens: tokens),
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: <Widget>[
+                    _RelayRoleSwitcher(
+                      tokens: tokens,
+                      isHost: _isHost,
+                      onHost: () => setState(() => _isHost = true),
+                      onJoin: () => setState(() => _isHost = false),
+                    ),
+                    const SizedBox(height: 16),
+                    if (_isHost)
+                      _buildHost(tokens)
+                    else
+                      _buildJoin(tokens),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHost(EchoStyleTokens tokens) {
+    return Column(
+      children: <Widget>[
+        Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: tokens.bgSurface,
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+            boxShadow: tokens.cardShadows,
+          ),
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: <Widget>[
+              Container(
+                width: 160,
+                height: 160,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: tokens.bgSurface,
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  border: Border.fromBorderSide(tokens.subtleBorderSide),
+                ),
+                child: CustomPaint(
+                  painter: _RelayQrPainter(
+                    foreground: tokens.textPrimary,
+                    background: tokens.bgSurface,
+                  ),
+                  size: const Size.square(136),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    _formattedPairCode,
+                    key: const ValueKey<String>('relay_pair_code'),
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontFamily: 'monospace',
+                      fontSize: 23,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 4,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Material(
+                    color: tokens.bgElevated,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      key: const ValueKey<String>('relay_refresh_code_btn'),
+                      onTap: _refreshPairCode,
+                      customBorder: const CircleBorder(),
+                      child: Padding(
+                        padding: const EdgeInsets.all(7),
+                        child: EchoV6Icon(
+                          EchoV6IconKind.refresh,
+                          size: 14,
+                          color: tokens.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '有效期 $_formattedCountdown',
+                key: const ValueKey<String>('relay_pair_countdown'),
+                style: TextStyle(
+                  color: tokens.textTertiary,
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _RelayDeviceList(
+          tokens: tokens,
+          devices: _devices,
+          onUnpair: _unpair,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildJoin(EchoStyleTokens tokens) {
+    if (_joinConnected) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Column(
+          children: <Widget>[
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: tokens.accentPrimarySoft,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: EchoV6Icon(
+                EchoV6IconKind.check,
+                size: 20,
+                color: tokens.accentPrimary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '已配对',
+              key: const ValueKey<String>('relay_join_status'),
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 16),
+            _RelaySecondaryButton(
+              key: const ValueKey<String>('relay_disconnect_btn'),
+              tokens: tokens,
+              label: '断开配对',
+              onTap: _disconnect,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        children: <Widget>[
+          _RelayPrimaryButton(
+            key: const ValueKey<String>('relay_pair_scan_btn'),
+            tokens: tokens,
+            label: '扫码配对',
+            onTap: _connect,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '或输入 6 位配对码',
+            style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              for (var index = 0; index < _digitControllers.length; index++)
+                SizedBox(
+                  width: 42,
+                  height: 48,
+                  child: TextField(
+                    key: ValueKey<String>('relay_join_digit_$index'),
+                    controller: _digitControllers[index],
+                    focusNode: _digitFocusNodes[index],
+                    maxLength: 1,
+                    textAlign: TextAlign.center,
+                    keyboardType: TextInputType.number,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontFamily: 'monospace',
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    decoration: InputDecoration(
+                      counterText: '',
+                      filled: true,
+                      fillColor: tokens.bgElevated,
+                      contentPadding: EdgeInsets.zero,
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                        borderSide: tokens.subtleBorderSide,
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                        borderSide: BorderSide(
+                          color: tokens.accentPrimary,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                    onChanged: (value) {
+                      if (value.isNotEmpty && index < 5) {
+                        _digitFocusNodes[index + 1].requestFocus();
+                      }
+                    },
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _RelaySecondaryButton(
+            key: const ValueKey<String>('relay_join_btn'),
+            tokens: tokens,
+            label: _joinConnecting ? '正在建立安全连接…' : '连接',
+            onTap: _connect,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RelayDialogHeader extends StatelessWidget {
+  const _RelayDialogHeader({required this.tokens});
+
+  final EchoStyleTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(tokens.sheetRadius),
+          topRight: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              'Relay 跨端配对',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Material(
+            color: tokens.bgElevated,
+            shape: const CircleBorder(),
+            child: InkWell(
+              key: const ValueKey<String>('relay_close_btn'),
+              onTap: () => Navigator.of(context).pop(),
+              customBorder: const CircleBorder(),
+              child: Padding(
+                padding: const EdgeInsets.all(7),
+                child: EchoV6Icon(
+                  EchoV6IconKind.close,
+                  size: 15,
+                  color: tokens.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RelayRoleSwitcher extends StatelessWidget {
+  const _RelayRoleSwitcher({
+    required this.tokens,
+    required this.isHost,
+    required this.onHost,
+    required this.onJoin,
+  });
+
+  final EchoStyleTokens tokens;
+  final bool isHost;
+  final VoidCallback onHost;
+  final VoidCallback onJoin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: _RelayRoleButton(
+              key: const ValueKey<String>('relay_role_host_btn'),
+              tokens: tokens,
+              label: '添加新设备',
+              selected: isHost,
+              onTap: onHost,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _RelayRoleButton(
+              key: const ValueKey<String>('relay_role_join_btn'),
+              tokens: tokens,
+              label: '加入配对',
+              selected: !isHost,
+              onTap: onJoin,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RelayRoleButton extends StatelessWidget {
+  const _RelayRoleButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: selected ? tokens.bgSurface : tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RelayDeviceList extends StatelessWidget {
+  const _RelayDeviceList({
+    required this.tokens,
+    required this.devices,
+    required this.onUnpair,
+  });
+
+  final EchoStyleTokens tokens;
+  final List<_RelayDevice> devices;
+  final ValueChanged<String> onUnpair;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+      ),
+      child: devices.isEmpty
+          ? Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                '暂无配对设备',
+                style: TextStyle(color: tokens.textTertiary, fontSize: 12),
+              ),
+            )
+          : Column(
+              children: <Widget>[
+                for (var index = 0; index < devices.length; index++) ...<Widget>[
+                  if (index > 0)
+                    Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                devices[index].name,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                devices[index].lastSeen,
+                                style: TextStyle(
+                                  color: tokens.textTertiary,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        GestureDetector(
+                          key: ValueKey<String>('relay_device_unlink_$index'),
+                          onTap: () => onUnpair(devices[index].id),
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Text(
+                              '解除配对',
+                              style: TextStyle(
+                                color: tokens.danger,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+    );
+  }
+}
+
+class _RelayPrimaryButton extends StatelessWidget {
+  const _RelayPrimaryButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: tokens.accentPrimary,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: SizedBox(
+          width: double.infinity,
+          height: 42,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: tokens.onAccentPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RelaySecondaryButton extends StatelessWidget {
+  const _RelaySecondaryButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: SizedBox(
+          width: double.infinity,
+          height: 40,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RelayQrPainter extends CustomPainter {
+  const _RelayQrPainter({
+    required this.foreground,
+    required this.background,
+  });
+
+  final Color foreground;
+  final Color background;
+
+  bool _inFinder(int x, int y, int left, int top) {
+    if (x < left || x >= left + 7 || y < top || y >= top + 7) {
+      return false;
+    }
+    final localX = x - left;
+    final localY = y - top;
+    return localX == 0 ||
+        localX == 6 ||
+        localY == 0 ||
+        localY == 6 ||
+        (localX >= 2 && localX <= 4 && localY >= 2 && localY <= 4);
+  }
+
+  bool _isFinderCell(int x, int y) =>
+      (x >= 2 && x < 9 && y >= 2 && y < 9) ||
+      (x >= 20 && x < 27 && y >= 2 && y < 9) ||
+      (x >= 2 && x < 9 && y >= 20 && y < 27);
+
+  bool _isDark(int x, int y) {
+    if (_isFinderCell(x, y)) {
+      return _inFinder(x, y, 2, 2) ||
+          _inFinder(x, y, 20, 2) ||
+          _inFinder(x, y, 2, 20);
+    }
+    return ((x * 13 + y * 7 + x * y) % 11) < 3;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cell = math.min(size.width, size.height) / 29;
+    final backgroundPaint = Paint()..color = background;
+    final foregroundPaint = Paint()..color = foreground;
+    canvas.drawRect(Offset.zero & size, backgroundPaint);
+    for (var y = 0; y < 29; y++) {
+      for (var x = 0; x < 29; x++) {
+        if (!_isDark(x, y)) continue;
+        canvas.drawRect(
+          Rect.fromLTWH(x * cell, y * cell, cell + 0.2, cell + 0.2),
+          foregroundPaint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RelayQrPainter oldDelegate) =>
+      oldDelegate.foreground != foreground || oldDelegate.background != background;
 }

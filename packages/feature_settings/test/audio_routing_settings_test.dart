@@ -55,6 +55,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+        );
+        await tester.pumpAndSettle();
+
         final routingCard = find.byKey(
           const ValueKey<String>('settings_audio_routing_card'),
         );
