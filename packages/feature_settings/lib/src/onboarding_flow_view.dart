@@ -92,6 +92,11 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
     final locale = ref.watch(settingsLocaleProvider);
     final cefr = ref.watch(settingsCefrLevelProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
+    final stepBadgeSuffix = switch (_step) {
+      0 => '语言基准',
+      1 => '生词过滤预览',
+      _ => '核心能力',
+    };
 
     return SafeArea(
       child: Center(
@@ -114,7 +119,7 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
                         borderRadius: BorderRadius.circular(tokens.pillRadius),
                       ),
                       child: Text(
-                        '欢迎使用 Echo Speak · ${_step + 1} / 3',
+                        '引导 ${_step + 1} / 3 · $stepBadgeSuffix',
                         key: const ValueKey<String>('onboarding_step_badge'),
                         style: TextStyle(
                           color: tokens.accentPrimary,
@@ -203,6 +208,15 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
         Text(
           '界面语言随时可切，CEFR 阈值决定字幕中哪些单词会优先提示。',
           style: TextStyle(color: tokens.textSecondary, fontSize: 13),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '母语（译文语言）：简体中文 · 首个学习语种：英语',
+          style: TextStyle(
+            color: tokens.textSecondary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
         ),
         const SizedBox(height: 16),
         Card(
@@ -445,7 +459,10 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
             padding: const EdgeInsets.only(bottom: 1),
             decoration: BoxDecoration(
               border: Border(
-                bottom: BorderSide(color: tokens.accentPrimary, width: 2),
+                bottom: BorderSide(
+                  color: tokens.accentPrimary,
+                  width: tokens.borderWidth,
+                ),
               ),
             ),
             child: Text(
@@ -475,18 +492,18 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
     const cards = <({IconData icon, String title, String desc})>[
       (
         icon: Icons.video_library_outlined,
-        title: '统一资料库与内置演示片',
-        desc: '零拷贝引入本地视频、音频与分集剧集；内置 Sprite Fright 双语演示短片开箱可练。',
+        title: '1. 双轨精听与磁吸切片',
+        desc: '自动剥离 80KB 独立音频，删原片仍可随时复习',
       ),
       (
         icon: Icons.content_cut,
-        title: '精听点词与 80KB 磁吸切片',
-        desc: '三态字幕、UK/US 双口音词典、毫秒级 A-B 循环与可缩放磁吸剪辑器，删原片仍保留切片音频。',
+        title: '2. 零干扰呼吸打字机听写',
+        desc: '逐词即时反馈与整句盲打 Diff 双模式',
       ),
       (
         icon: Icons.auto_awesome,
-        title: '专注听写与 FSRS 间隔闪卡',
-        desc: '无打扰 Zen 模式支持逐词/整句批改，遗忘句自动回流错题池并与闪卡联动巩固。',
+        title: '3. FSRS 间隔重复闪卡与跨端同步',
+        desc: '桌面切剧、手机通勤无缝衔接',
       ),
     ];
 

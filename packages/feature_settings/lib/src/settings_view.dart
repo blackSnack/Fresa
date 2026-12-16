@@ -545,7 +545,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 ),
               ),
               const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '听写牌组配置'),
+              _SectionTitle(
+                tokens: tokens,
+                title: '听写题库配置（入口页已保持纯净，配置全部收口于此）',
+              ),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -647,36 +650,34 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               _SectionTitle(tokens: tokens, title: '存储空间与离线缓存'),
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              '临时缓存：${storageStats?.tempCacheBytes ?? 0} B · '
-                              '孤儿条目：${storageStats?.orphanBlobCount ?? 0}',
-                              style: TextStyle(
-                                color: tokens.textPrimary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '离线切片音频资产：${storageStats?.persistentAssetBytes ?? 0} B（受保护，绝不误删）',
-                              style: TextStyle(
-                                color: tokens.textSecondary,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
+                      Text(
+                        '临时缓存：${storageStats?.tempCacheBytes ?? 0} B · '
+                        '孤儿条目：${storageStats?.orphanBlobCount ?? 0}',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      FilledButton.tonal(
-                        key: const ValueKey<String>('settings_clean_cache_btn'),
-                        onPressed: _cleanCache,
-                        child: const Text('清理缓存'),
+                      const SizedBox(height: 4),
+                      Text(
+                        '离线切片音频资产：${storageStats?.persistentAssetBytes ?? 0} B（受保护，绝不误删）',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton.tonal(
+                          key: const ValueKey<String>('settings_clean_cache_btn'),
+                          onPressed: _cleanCache,
+                          child: const Text('清理缓存'),
+                        ),
                       ),
                     ],
                   ),
@@ -721,8 +722,9 @@ class _SectionTitle extends StatelessWidget {
         title,
         style: TextStyle(
           color: tokens.textSecondary,
-          fontSize: 13,
-          fontWeight: FontWeight.w600,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
         ),
       ),
     );

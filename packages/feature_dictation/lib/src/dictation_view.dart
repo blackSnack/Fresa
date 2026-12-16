@@ -356,54 +356,70 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: tokens.bgSurface,
-              borderRadius: BorderRadius.circular(tokens.pillRadius),
-              border: Border.all(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
-              ),
-            ),
-            child: Text(
-              langBadgeText,
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
+          Text(
+            langBadgeText,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
             ),
           ),
           const SizedBox(height: 44),
           AnimatedBuilder(
             animation: _breathController,
             builder: (context, child) {
-              final scale = 1.0 + (_breathController.value * 0.05);
-              return Transform.scale(scale: scale, child: child);
+              final progress = widget.animateBreathing
+                  ? _breathController.value
+                  : 0.0;
+              final haloScale = 1.0 + (progress * 0.18);
+              final haloOpacity = 0.28 * (1.0 - progress);
+              return SizedBox(
+                width: 196,
+                height: 196,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    if (widget.animateBreathing)
+                      Transform.scale(
+                        scale: haloScale,
+                        child: Container(
+                          width: 152,
+                          height: 152,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: tokens.accentPrimarySoft
+                                  .withValues(alpha: haloOpacity),
+                              width: tokens.borderWidth,
+                            ),
+                          ),
+                        ),
+                      ),
+                    child!,
+                  ],
+                ),
+              );
             },
             child: InkWell(
               key: const ValueKey<String>('dictation_start_btn'),
               customBorder: const CircleBorder(),
               onTap: _startSession,
               child: Container(
-                width: 148,
-                height: 148,
+                width: 152,
+                height: 152,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: tokens.accentPrimary,
-                  border: Border.all(
-                    color: tokens.accentPrimarySoft,
-                    width: 6,
-                  ),
                 ),
                 alignment: Alignment.center,
                 child: Text(
                   '开始',
                   style: TextStyle(
                     color: tokens.onAccentPrimary,
-                    fontSize: 24,
+                    fontSize: 22,
                     fontWeight: FontWeight.w700,
+                    letterSpacing: 2,
                   ),
                 ),
               ),
@@ -453,6 +469,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final item = _batch[_itemIndex];
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.tab):
+            _playCurrentSentenceAudio,
         const SingleActivator(LogicalKeyboardKey.keyH, control: true):
             _triggerHint,
       },
@@ -466,24 +484,48 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
                 child: Row(
                   children: <Widget>[
-                    TextButton.icon(
+                    TextButton(
                       key: const ValueKey<String>('dictation_exit_zen_btn'),
                       onPressed: _exitZenMode,
-                      icon: const Icon(Icons.close, size: 18),
-                      label: const Text('退出专注'),
+                      child: Text(
+                        '× 退出专注',
+                        style: TextStyle(color: tokens.textPrimary),
+                      ),
                     ),
                     const Spacer(),
                     Text(
-                      '${_itemIndex + 1} / ${_batch.length}',
+                      '句 ${_itemIndex + 1} / ${_batch.length}',
                       style: TextStyle(
                         color: tokens.textSecondary,
-                        fontWeight: FontWeight.w600,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 13,
                       ),
                     ),
                     const SizedBox(width: 8),
                     PopupMenuButton<DictationInputMode>(
                       key: const ValueKey<String>('dictation_zen_more_btn'),
-                      icon: Icon(Icons.more_horiz, color: tokens.textPrimary),
+                      tooltip: '切换听写模式',
+                      padding: EdgeInsets.zero,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            _inputMode == DictationInputMode.wordByWord
+                                ? '逐词即时'
+                                : '整句盲打',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Icon(
+                            Icons.expand_more,
+                            size: 18,
+                            color: tokens.textSecondary,
+                          ),
+                        ],
+                      ),
                       onSelected: (mode) => setState(() {
                         _inputMode = mode;
                         _fullDiffSegments = null;
@@ -519,18 +561,51 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 720),
-                      child: _inputMode == DictationInputMode.wordByWord
-                          ? _buildWordByWordStage(tokens, item)
-                          : _buildFullSentenceStage(tokens, item),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          _buildReplayCta(tokens),
+                          const SizedBox(height: 20),
+                          _inputMode == DictationInputMode.wordByWord
+                              ? _buildWordByWordStage(tokens, item)
+                              : _buildFullSentenceStage(tokens, item),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
               _buildZenToolbar(tokens),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Text(
+                  '宽松判分已开启（忽略大小写与标点，容错 dont == don\'t） · 快捷键：Tab 重播 · Ctrl+H 提示',
+                  key: const ValueKey<String>('dictation_loose_grading_hint'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildReplayCta(EchoStyleTokens tokens) {
+    return FilledButton(
+      key: const ValueKey<String>('dictation_replay_cta'),
+      onPressed: _playCurrentSentenceAudio,
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+        ),
+      ),
+      child: const Text('🔊 点击波形重播本句 (Tab)'),
     );
   }
 
@@ -564,7 +639,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     border: Border(
                       bottom: BorderSide(
                         color: tokens.success,
-                        width: 2,
+                        width: tokens.borderWidth,
                       ),
                     ),
                   ),
@@ -572,9 +647,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     '${_slots[i].leadingPunctuation}${_slots[i].word}${_slots[i].trailingPunctuation}',
                     style: TextStyle(
                       fontFamily: tokens.monoFontFamily,
-                      fontSize: 18,
-                      color: tokens.textPrimary,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 20,
+                      color: tokens.success,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 )
@@ -596,12 +671,28 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                           _slots[i].leadingPunctuation,
                           style: TextStyle(
                             fontFamily: tokens.monoFontFamily,
-                            fontSize: 18,
+                            fontSize: 20,
                             color: tokens.textPrimary,
                           ),
                         ),
-                      SizedBox(
+                      Container(
                         width: 140,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.accentPrimarySoft,
+                          borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                          border: Border(
+                            bottom: BorderSide(
+                              color: _wordError
+                                  ? tokens.danger
+                                  : tokens.accentPrimary,
+                              width: tokens.borderWidth,
+                            ),
+                          ),
+                        ),
                         child: TextField(
                           key: const ValueKey<String>(
                             'dictation_word_input_field',
@@ -612,7 +703,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontFamily: tokens.monoFontFamily,
-                            fontSize: 18,
+                            fontSize: 20,
                             color: _wordError
                                 ? tokens.danger
                                 : tokens.textPrimary,
@@ -621,22 +712,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                           decoration: InputDecoration(
                             isDense: true,
                             hintText: hintText ?? '____',
-                            enabledBorder: UnderlineInputBorder(
-                              borderSide: BorderSide(
-                                color: _wordError
-                                    ? tokens.danger
-                                    : tokens.accentPrimary,
-                                width: 2,
-                              ),
-                            ),
-                            focusedBorder: UnderlineInputBorder(
-                              borderSide: BorderSide(
-                                color: _wordError
-                                    ? tokens.danger
-                                    : tokens.accentPrimary,
-                                width: 2.5,
-                              ),
-                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: EdgeInsets.zero,
                           ),
                           onChanged: _onWordInputChanged,
                           onSubmitted: (v) => _evaluateWordInput(v),
@@ -647,7 +726,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                           _slots[i].trailingPunctuation,
                           style: TextStyle(
                             fontFamily: tokens.monoFontFamily,
-                            fontSize: 18,
+                            fontSize: 20,
                             color: tokens.textPrimary,
                           ),
                         ),
@@ -664,7 +743,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     border: Border(
                       bottom: BorderSide(
                         color: tokens.borderSubtle,
-                        width: 1.5,
+                        width: tokens.borderWidth,
                       ),
                     ),
                   ),
@@ -672,7 +751,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     '${_slots[i].leadingPunctuation}____${_slots[i].trailingPunctuation}',
                     style: TextStyle(
                       fontFamily: tokens.monoFontFamily,
-                      fontSize: 18,
+                      fontSize: 20,
                       color: tokens.textSecondary,
                     ),
                   ),
@@ -707,7 +786,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
           textInputAction: TextInputAction.done,
           style: TextStyle(
             fontFamily: tokens.monoFontFamily,
-            fontSize: 18,
+            fontSize: 20,
             color: tokens.textPrimary,
           ),
           decoration: const InputDecoration(
