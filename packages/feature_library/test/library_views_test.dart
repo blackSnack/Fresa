@@ -111,9 +111,23 @@ To take on board our new dark matter cartographer.
       expect(openedEntry?.id, DemoSeeder.demoMediaId);
 
       // Open the overflow menu before creating a custom group.
-      await tester.tap(find.byKey(const ValueKey<String>('library_overflow_menu')));
+      await tester.tap(find.byKey(const ValueKey<String>('library_more_menu_btn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('library_new_group_btn')));
+      expect(
+         find.byKey(const ValueKey<String>('library_menu_toggle_view')),
+         findsOneWidget,
+       );
+       expect(
+         find.byKey(const ValueKey<String>('library_menu_toggle_sort')),
+         findsOneWidget,
+       );
+       expect(
+         find.byKey(const ValueKey<String>('library_menu_new_group')),
+         findsOneWidget,
+       );
+       await tester.tap(
+         find.byKey(const ValueKey<String>('library_menu_new_group')),
+       );
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey<String>('new_group_name_input')),
@@ -330,11 +344,15 @@ To take on board our new dark matter cartographer.
       expect(find.text('Cosmos Series'), findsWidgets);
       expect(find.text('共 2 集'), findsOneWidget);
       expect(find.text('继续学习'), findsOneWidget);
+       expect(
+         find.byKey(const ValueKey<String>('series_play_cta')),
+         findsOneWidget,
+       );
       expect(find.text('分集 (2)'), findsOneWidget);
       expect(find.text('单词 (1)'), findsOneWidget);
       expect(find.text('切片 (1)'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey<String>('series_resume_btn')));
+      await tester.tap(find.byKey(const ValueKey<String>('series_play_cta')));
       await tester.pump();
       expect(openedEpId, 'ser_ep_1');
 

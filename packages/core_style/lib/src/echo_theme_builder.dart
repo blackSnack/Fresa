@@ -35,10 +35,82 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
   );
   final buttonTextStyle = TextStyle(
     fontFamily: tokens.uiFontFamily,
+    fontFamilyFallback: tokens.uiFontFamilyFallback,
     fontSize: 13,
     fontWeight: FontWeight.w600,
   );
   final inputRadius = BorderRadius.circular(tokens.controlRadius);
+  final textTheme = TextTheme(
+    titleLarge: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 22,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.3,
+    ),
+    titleMedium: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 16,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.3,
+    ),
+    titleSmall: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -0.1,
+    ),
+    bodyLarge: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 16,
+      fontWeight: FontWeight.w400,
+    ),
+    bodyMedium: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 14,
+      fontWeight: FontWeight.w400,
+    ),
+    bodySmall: TextStyle(
+      color: tokens.textSecondary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 12,
+      fontWeight: FontWeight.w400,
+    ),
+    labelLarge: TextStyle(
+      color: tokens.textPrimary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.1,
+    ),
+    labelMedium: TextStyle(
+      color: tokens.textSecondary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.1,
+    ),
+    labelSmall: TextStyle(
+      color: tokens.textSecondary,
+      fontFamily: tokens.uiFontFamily,
+      fontFamilyFallback: tokens.uiFontFamilyFallback,
+      fontSize: 11,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.1,
+    ),
+  );
 
   return ThemeData(
     useMaterial3: true,
@@ -47,6 +119,8 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
     scaffoldBackgroundColor: tokens.bgCanvas,
     canvasColor: tokens.bgSurface,
     fontFamily: tokens.uiFontFamily,
+    fontFamilyFallback: tokens.uiFontFamilyFallback,
+    textTheme: textTheme,
     dividerColor: tokens.borderSubtle,
     cardTheme: CardThemeData(
       color: tokens.bgSurface,
@@ -146,12 +220,14 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
           return tokens.textPrimary;
         }),
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 12,
         fontWeight: FontWeight.w600,
       ),
       secondaryLabelStyle: TextStyle(
         color: tokens.onAccentPrimary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 12,
         fontWeight: FontWeight.w600,
       ),
@@ -168,11 +244,13 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
       hintStyle: TextStyle(
         color: tokens.textSecondary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 13,
       ),
       labelStyle: TextStyle(
         color: tokens.textSecondary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 13,
       ),
       border: OutlineInputBorder(
@@ -216,12 +294,14 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
       titleTextStyle: TextStyle(
         color: tokens.textPrimary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 17,
         fontWeight: FontWeight.w700,
       ),
       contentTextStyle: TextStyle(
         color: tokens.textPrimary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 13.5,
       ),
     ),
@@ -239,6 +319,7 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
         color:
             brightness == Brightness.light ? tokens.bgSurface : tokens.textPrimary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 13,
         fontWeight: FontWeight.w500,
       ),
@@ -254,6 +335,7 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
       textStyle: TextStyle(
         color: tokens.textPrimary,
         fontFamily: tokens.uiFontFamily,
+        fontFamilyFallback: tokens.uiFontFamilyFallback,
         fontSize: 13,
       ),
     ),

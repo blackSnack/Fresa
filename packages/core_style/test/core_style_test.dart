@@ -121,7 +121,7 @@ void main() {
       expect(cobaltLight.controlRadius, 12.0);
       expect(cobaltLight.sheetRadius, 24.0);
       expect(cobaltLight.pillRadius, 999.0);
-      expect(cobaltLight.subtitleFontFamily, 'Segoe UI');
+      expect(cobaltLight.subtitleFontFamily, 'Inter');
       expect(cobaltLight.cardShadows, hasLength(1));
       _expectShadow(
         cobaltLight.cardShadows.single,
@@ -169,7 +169,7 @@ void main() {
       expect(kyotoLight.dangerSoft, const Color(0x1FB85D43));
       expect(kyotoLight.cardRadius, 14.0);
       expect(kyotoLight.pillRadius, 999.0);
-      expect(kyotoLight.subtitleFontFamily, 'Georgia');
+      expect(kyotoLight.subtitleFontFamily, 'Inter');
       expect(kyotoLight.cardShadows, hasLength(1));
       _expectShadow(
         kyotoLight.cardShadows.single,

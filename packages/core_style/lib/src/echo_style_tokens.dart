@@ -79,9 +79,34 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   final List<BoxShadow> cardShadows;
 
   // Dimension 3: Typography
+  static const List<String> defaultUiFontFamilyFallback = <String>[
+    'PingFang SC',
+    'Microsoft YaHei UI',
+    'Segoe UI',
+    'sans-serif',
+  ];
+  static const List<String> defaultMonoFontFamilyFallback = <String>[
+    'SF Mono',
+    'Consolas',
+    'Cascadia Mono',
+    'monospace',
+  ];
+
   final String uiFontFamily;
   final String subtitleFontFamily;
   final String monoFontFamily;
+
+  /// Fallback stack used by all UI text styles in the V6 theme.
+  List<String> get uiFontFamilyFallback => defaultUiFontFamilyFallback;
+
+  /// Subtitle text follows the same crisp UI stack as the V6 shell.
+  List<String> get subtitleFontFamilyFallback => defaultUiFontFamilyFallback;
+
+  /// Fallback stack for timestamps, counters, and other mono UI text.
+  List<String> get monoFontFamilyFallback => defaultMonoFontFamilyFallback;
+
+  /// Convenience alias for callers constructing a general UI [TextStyle].
+  List<String> get fontFamilyFallback => uiFontFamilyFallback;
 
   // Dimension 4: Vocabulary highlight style
   final VocabHighlightStyle vocabHighlightStyle;
@@ -94,6 +119,9 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
         color: borderSubtle,
         width: borderWidth,
       );
+
+  /// V6 floating surfaces reuse the preset's calibrated elevation language.
+  List<BoxShadow> get popupShadows => cardShadows;
 
   /// Convenience accessor from [BuildContext].
   static EchoStyleTokens of(BuildContext context) {
