@@ -20,6 +20,29 @@ final class ExtractedClipMedia {
   final Uint8List? thumbJpegBytes;
 }
 
+/// Pure-Dart ISO-BMFF container header validator for stripped `audio/mp4` M4A segments.
+final class AudioContainerValidator {
+  const AudioContainerValidator._();
+
+  /// Returns `true` when [bytes] begins with a structurally valid ISO-BMFF `ftyp` box.
+  static bool isValidMp4FtypHeader(Uint8List bytes) {
+    if (bytes.length < 12) return false;
+    final boxSize =
+        (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+    if (boxSize < 16 || boxSize > bytes.length) return false;
+    return bytes[4] == 0x66 && // 'f'
+        bytes[5] == 0x74 && // 't'
+        bytes[6] == 0x79 && // 'y'
+        bytes[7] == 0x70; // 'p'
+  }
+
+  /// Reads the 4-byte major brand from an ISO-BMFF `ftyp` box (`M4A `, `mp42`, `isom`, ...).
+  static String? readMajorBrand(Uint8List bytes) {
+    if (!isValidMp4FtypHeader(bytes)) return null;
+    return String.fromCharCodes(bytes.sublist(8, 12));
+  }
+}
+
 /// Abstract audio stripping contract (`M4A / AAC-LC 64kbps`, `audio/mp4`).
 abstract interface class AudioExtractor {
   Future<Result<ExtractedClipMedia, EchoError>> extractClip({

@@ -98,6 +98,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     final animateBreathing = ref.watch(dictationAnimateBreathingProvider) &&
         activeTab == EchoNavTab.dictation;
     final openSettingsDirect = ref.watch(profileOpenSettingsRequestProvider);
+    final onPlayAudioBytes = ref.watch(casAudioPlayBytesProvider);
 
     final destinations = <_NavDestination>[
       _NavDestination(
@@ -146,6 +147,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
             ref.read(profileOpenSettingsRequestProvider.notifier).state = true;
             ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
           },
+          onPlayAudioBytes: onPlayAudioBytes,
         ),
         FlashcardsView(
           onJumpToSource: (mediaId, timestampMs) {
@@ -155,6 +157,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
             );
             ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
           },
+          onPlayAudioBytes: onPlayAudioBytes,
         ),
         const ImportCenterView(),
         ProfileTabView(initialShowSettings: openSettingsDirect),

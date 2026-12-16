@@ -37,6 +37,7 @@ Future<void> main() async {
         initialLocale: initial.locale,
         initialCefrLevel: initial.cefrLevel,
         initialVocabPrefs: initial.vocabPrefs,
+        initialSubtitleGatewayBaseUrl: initial.subtitleGatewayBaseUrl,
         onboardingCompleted: initial.onboardingCompleted,
       ),
       child: const EchoApp(),
@@ -51,6 +52,7 @@ Future<
       Locale locale,
       CefrLevel cefrLevel,
       VocabRecognitionPrefs vocabPrefs,
+      String subtitleGatewayBaseUrl,
       bool onboardingCompleted,
     })> _hydrateStartupPrefs(EchoDatabase db) async {
   var themeMode = ThemeMode.light;
@@ -58,6 +60,7 @@ Future<
   var locale = const Locale('zh');
   var cefrLevel = CefrLevel.b1;
   var vocabPrefs = const VocabRecognitionPrefs.defaults();
+  var subtitleGatewayBaseUrl = '';
   var onboardingCompleted = false;
 
   try {
@@ -86,6 +89,7 @@ Future<
     }
 
     onboardingCompleted = await settingsRepo.loadOnboardingCompleted();
+    subtitleGatewayBaseUrl = await settingsRepo.loadSubtitleGatewayBaseUrl();
 
     final profileSvc = LanguageProfileService(db: db);
     final profileRes = await profileSvc.loadProfile('en');
@@ -108,6 +112,7 @@ Future<
     locale: locale,
     cefrLevel: cefrLevel,
     vocabPrefs: vocabPrefs,
+    subtitleGatewayBaseUrl: subtitleGatewayBaseUrl,
     onboardingCompleted: onboardingCompleted,
   );
 }

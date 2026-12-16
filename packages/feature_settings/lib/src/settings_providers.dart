@@ -62,6 +62,68 @@ final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1
 final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
   (ref) => const VocabRecognitionPrefs.defaults(),
 );
+final settingsSubtitleGatewayUrlProvider = StateProvider<String>((ref) => '');
+
+/// Connectivity probe signature used by Settings to verify the configured gateway.
+typedef GatewayConnectivityChecker = Future<Result<bool, EchoError>> Function(
+  String baseUrl,
+);
+
+/// Probing hook for subtitle/translation gateway `/health` endpoint.
+final settingsGatewayHealthCheckProvider = Provider<GatewayConnectivityChecker>(
+  (ref) => _defaultProbeGatewayHealth,
+);
+
+Future<Result<bool, EchoError>> _defaultProbeGatewayHealth(
+  String baseUrl,
+) async {
+  final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+  if (normalized.isEmpty) {
+    return const Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '尚未配置字幕与智能翻译网关地址，请填写后重试',
+      ),
+    );
+  }
+  final uri = Uri.tryParse('$normalized/health');
+  if (uri == null ||
+      !uri.hasScheme ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return const Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '网关地址格式无效，请输入以 http:// 或 https:// 开头的服务地址',
+      ),
+    );
+  }
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  try {
+    final request = await client.getUrl(uri);
+    final response = await request.close().timeout(const Duration(seconds: 5));
+    await response.drain<void>();
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return const Ok<bool, EchoError>(true);
+    }
+    return Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.networkError,
+        message: '网关返回 HTTP ${response.statusCode}，请确认已部署 Echo Speak Gateway',
+      ),
+    );
+  } catch (e) {
+    return Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.networkError,
+        message: '网关不可达（$normalized），请检查网络连接或确认服务已启动',
+        cause: e,
+      ),
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
 
 /// Optional app-root synchronization callbacks wired in `apps/echo_app`.
 final settingsOnThemeModeChangedProvider =
@@ -76,6 +138,8 @@ final settingsOnVocabPrefsChangedProvider =
     Provider<ValueChanged<VocabRecognitionPrefs>?>((ref) => null);
 final settingsOnReplayOnboardingProvider =
     Provider<VoidCallback?>((ref) => null);
+final settingsOnSubtitleGatewayUrlChangedProvider =
+    Provider<ValueChanged<String>?>((ref) => null);
 
 final settingsRefreshTickProvider = StateProvider<int>((ref) => 0);
 

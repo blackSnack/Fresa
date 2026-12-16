@@ -199,5 +199,19 @@ void main() {
       engine.stopComparison();
       expect(engine.state.comparisonTarget, ShadowComparisonTarget.none);
     });
+
+    test('PcmWaveformMeter.decodeInt16LittleEndian handles unaligned byte views and signed samples', () {
+      final raw = Uint8List.fromList(<int>[
+        0xAA, // odd offset byte to force unaligned sublistView
+        0x00, 0x00, // 0
+        0xFF, 0x7F, // 32767
+        0x00, 0x80, // -32768
+        0x34, 0x12, // 0x1234 = 4660
+        0xFF, // trailing odd byte ignored safely
+      ]);
+      final sub = Uint8List.sublistView(raw, 1);
+      final decoded = PcmWaveformMeter.decodeInt16LittleEndian(sub);
+      expect(decoded, <int>[0, 32767, -32768, 4660]);
+    });
   });
 }

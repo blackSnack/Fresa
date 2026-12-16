@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
@@ -34,6 +36,41 @@ void main() {
       );
       expect(aborted.isErr, isTrue);
       expect(aborted.errorOrNull?.code, EchoErrorCode.cancelled);
+    });
+
+    test('AudioContainerValidator validates ISO-BMFF ftyp M4A/MP4 headers and rejects invalid bytes', () {
+      final validM4a = Uint8List.fromList(<int>[
+        0x00, 0x00, 0x00, 0x18,
+        0x66, 0x74, 0x79, 0x70, // ftyp
+        0x4D, 0x34, 0x41, 0x20, // M4A 
+        0x00, 0x00, 0x00, 0x00,
+        0x4D, 0x34, 0x41, 0x20,
+        0x6D, 0x70, 0x34, 0x32,
+      ]);
+      expect(AudioContainerValidator.isValidMp4FtypHeader(validM4a), isTrue);
+      expect(AudioContainerValidator.readMajorBrand(validM4a), 'M4A ');
+
+      final validMp42 = Uint8List.fromList(<int>[
+        0x00, 0x00, 0x00, 0x14,
+        0x66, 0x74, 0x79, 0x70, // ftyp
+        0x6D, 0x70, 0x34, 0x32, // mp42
+        0x00, 0x00, 0x00, 0x00,
+        0x69, 0x73, 0x6F, 0x6D,
+      ]);
+      expect(AudioContainerValidator.isValidMp4FtypHeader(validMp42), isTrue);
+      expect(AudioContainerValidator.readMajorBrand(validMp42), 'mp42');
+
+      expect(
+        AudioContainerValidator.isValidMp4FtypHeader(Uint8List.fromList(<int>[1, 2, 3])),
+        isFalse,
+      );
+      expect(
+        AudioContainerValidator.isValidMp4FtypHeader(
+          Uint8List.fromList(<int>[0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+        isFalse,
+      );
+      expect(AudioContainerValidator.readMajorBrand(Uint8List(16)), isNull);
     });
   });
 

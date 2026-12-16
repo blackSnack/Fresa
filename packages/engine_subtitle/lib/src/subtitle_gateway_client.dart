@@ -99,6 +99,10 @@ final class GatewayTranslationResponse {
 
 /// Contract for Echo Speak cloud subtitle aggregation & batch translation gateway.
 abstract interface class SubtitleGatewayClient {
+  Future<Result<bool, EchoError>> checkHealth({
+    CancelToken? cancelToken,
+  });
+
   Future<Result<OnlineSubtitleSearchResponse, EchoError>> searchSubtitles({
     required String query,
     String? language,
@@ -143,6 +147,65 @@ final class HttpSubtitleGatewayClient implements SubtitleGatewayClient {
     }
   }
 
+  Result<Uri, EchoError> _buildEndpointUri(String path) {
+    if (baseUrl.isEmpty) {
+      return const Err<Uri, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '尚未配置字幕与智能翻译网关地址，请前往「设置」填写已部署的网关 URL',
+        ),
+      );
+    }
+    final uri = Uri.tryParse('$baseUrl$path');
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return const Err<Uri, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '网关地址配置无效，请输入以 http:// 或 https:// 开头的服务地址',
+        ),
+      );
+    }
+    return Ok<Uri, EchoError>(uri);
+  }
+
+  @override
+  Future<Result<bool, EchoError>> checkHealth({
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<bool, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+      );
+    }
+    final uriRes = _buildEndpointUri('/health');
+    if (uriRes.isErr) return Err<bool, EchoError>(uriRes.errorOrNull!);
+    try {
+      final resp = await _client
+          .get(uriRes.valueOrNull!)
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        return const Ok<bool, EchoError>(true);
+      }
+      return Err<bool, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: '网关健康检查返回 HTTP ${resp.statusCode}，请确认已部署 Echo Speak Gateway',
+        ),
+      );
+    } catch (e) {
+      return Err<bool, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: '无法连接网关（$baseUrl），请检查网络或确认后端服务地址已部署且可访问',
+          cause: e.runtimeType.toString(),
+        ),
+      );
+    }
+  }
+
   Future<Result<Map<String, dynamic>, EchoError>> _postJson(
     String path,
     Map<String, dynamic> payload, {
@@ -154,14 +217,11 @@ final class HttpSubtitleGatewayClient implements SubtitleGatewayClient {
       );
     }
 
-    final uri = Uri.tryParse('$baseUrl$path');
-    if (uri == null ||
-        !uri.hasScheme ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return const Err<Map<String, dynamic>, EchoError>(
-        EchoError(code: EchoErrorCode.invalidInput, message: '网关地址配置无效'),
-      );
+    final uriRes = _buildEndpointUri(path);
+    if (uriRes.isErr) {
+      return Err<Map<String, dynamic>, EchoError>(uriRes.errorOrNull!);
     }
+    final uri = uriRes.valueOrNull!;
 
     try {
       final req = http.Request('POST', uri)
@@ -224,7 +284,7 @@ final class HttpSubtitleGatewayClient implements SubtitleGatewayClient {
       return Err<Map<String, dynamic>, EchoError>(
         EchoError(
           code: EchoErrorCode.networkError,
-          message: '连接云端网关失败',
+          message: '无法连接云端网关（$baseUrl），请检查网络或在「设置」中确认网关服务已部署且可达',
           cause: e.runtimeType.toString(),
         ),
       );

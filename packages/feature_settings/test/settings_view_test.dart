@@ -434,5 +434,92 @@ void main() {
         isTrue,
       );
     });
+
+    testWidgets(
+        'SettingsView configures, validates, probes, and persists subtitleGatewayBaseUrl (#33)',
+        timeout: const Timeout(Duration(seconds: 30)),
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String? syncedUrl;
+      String? probedUrl;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            settingsDatabaseProvider.overrideWithValue(db),
+            settingsEventBusProvider.overrideWithValue(eventBus),
+            settingsLoggerProvider.overrideWithValue(logger),
+            settingsStorageRootProvider.overrideWithValue(tempDir),
+            settingsOnSubtitleGatewayUrlChangedProvider.overrideWithValue(
+              (url) => syncedUrl = url,
+            ),
+            settingsGatewayHealthCheckProvider.overrideWithValue((url) async {
+              probedUrl = url.trim();
+              if (url.contains('offline')) {
+                return const Err<bool, EchoError>(
+                  EchoError(
+                    code: EchoErrorCode.networkError,
+                    message: '网关不可达，请检查网络',
+                  ),
+                );
+              }
+              return const Ok<bool, EchoError>(true);
+            }),
+          ],
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[
+                EchoStyleRegistry.cobaltLight,
+              ],
+            ),
+            home: const Scaffold(
+              body: ProfileTabView(initialShowSettings: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final gwTile = find.byKey(const ValueKey<String>('settings_gateway_url_tile'));
+      await tester.ensureVisible(gwTile);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('未配置'), findsWidgets);
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings_gateway_config_btn')));
+      await tester.pumpAndSettle();
+
+      // Reject invalid URL format cleanly
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('settings_gateway_url_input')),
+        'not-a-valid-url',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('settings_gateway_save_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('settings_gateway_dialog_status')),
+        findsOneWidget,
+      );
+
+      // Probe valid gateway URL & save
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('settings_gateway_url_input')),
+        'https://gw.echospeak.example/',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('settings_gateway_test_btn')));
+      await tester.pumpAndSettle();
+      expect(probedUrl, 'https://gw.echospeak.example/');
+      expect(find.textContaining('网关连通正常'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings_gateway_save_btn')));
+      await tester.pumpAndSettle();
+
+      expect(syncedUrl, 'https://gw.echospeak.example');
+      expect(
+        await SettingsRepository(db: db).loadSubtitleGatewayBaseUrl(),
+        'https://gw.echospeak.example',
+      );
+    });
   });
 }

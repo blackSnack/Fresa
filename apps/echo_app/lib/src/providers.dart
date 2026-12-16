@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -19,9 +20,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'cas_audio_player.dart';
+import 'platform_audio_extractor.dart';
 import 'platform_audio_session.dart';
 import 'platform_bookmarks.dart';
 import 'platform_file_pickers.dart';
+import 'platform_pronunciation_speaker.dart';
+import 'platform_shadow_recorder.dart';
 
 /// Primary 5-Tab navigation destinations (frozen product invariant).
 enum EchoNavTab {
@@ -108,6 +113,25 @@ final dictationAnimateBreathingProvider = Provider<bool>((ref) => true);
 /// Defaults to `true` in isolated test harnesses unless explicitly overridden.
 final onboardingCompletedProvider = StateProvider<bool>((ref) => true);
 
+/// Dedicated `media_kit`-backed CAS byte-buffer audio player shared by
+/// Dictation and Flashcards offline playback.
+final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
+  final player = CasAudioBytesPlayer(
+    storageRoot: ref.watch(appStorageRootProvider),
+  );
+  ref.onDispose(() {
+    unawaited(player.dispose());
+  });
+  return player;
+});
+
+/// Playback callback wired into [DictationTabView] and [FlashcardsView].
+final casAudioPlayBytesProvider =
+    Provider<Future<void> Function(Uint8List m4aBytes, double speed)>((ref) {
+  final player = ref.watch(casAudioBytesPlayerProvider);
+  return player.playBytes;
+});
+
 /// Wires root database, CAS store, logger, settings callbacks, and event bus into
 /// all feature packages in a single top-level [ProviderScope].
 List<Override> buildRootProviderOverrides({
@@ -122,18 +146,21 @@ List<Override> buildRootProviderOverrides({
   LocalFolderPicker? localFolderPicker,
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
+  AudioExtractor? audioExtractor,
   http.Client? vfsHttpClient,
   SubtitleGatewayClient? subtitleGatewayClient,
   SmbTransport? smbTransport,
   SecurityBookmarkService? securityBookmarkService,
   AudioSessionPlatformBridge? audioSessionBridge,
   ShadowAudioRecorder? shadowAudioRecorder,
+  Future<void> Function(Uint8List m4aBytes, double speed)? onPlayCasAudioBytes,
   bool animateDictationBreathing = true,
   ThemeMode? initialThemeMode,
   String? initialStyleId,
   Locale? initialLocale,
   CefrLevel? initialCefrLevel,
   VocabRecognitionPrefs? initialVocabPrefs,
+  String? initialSubtitleGatewayBaseUrl,
   bool onboardingCompleted = true,
 }) {
   final effectiveBookmarks =
@@ -173,6 +200,16 @@ List<Override> buildRootProviderOverrides({
       vocabRecognitionPrefsProvider.overrideWith((_) => initialVocabPrefs),
       settingsVocabPrefsProvider.overrideWith((_) => initialVocabPrefs),
     ],
+    if (initialSubtitleGatewayBaseUrl != null) ...<Override>[
+      subtitleGatewayBaseUrlProvider.overrideWith(
+        (_) => initialSubtitleGatewayBaseUrl,
+      ),
+      settingsSubtitleGatewayUrlProvider.overrideWith(
+        (_) => initialSubtitleGatewayBaseUrl,
+      ),
+    ],
+    if (onPlayCasAudioBytes != null)
+      casAudioPlayBytesProvider.overrideWithValue(onPlayCasAudioBytes),
     dictationAnimateBreathingProvider.overrideWithValue(
       animateDictationBreathing,
     ),
@@ -196,8 +233,24 @@ List<Override> buildRootProviderOverrides({
     securityBookmarkServiceProvider.overrideWithValue(effectiveBookmarks),
     audioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
     settingsAudioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
-    if (shadowAudioRecorder != null)
-      shadowAudioRecorderProvider.overrideWithValue(shadowAudioRecorder),
+    shadowAudioRecorderProvider.overrideWith((ref) {
+      if (shadowAudioRecorder != null) return shadowAudioRecorder;
+      final recorder = PlatformShadowAudioRecorder();
+      ref.onDispose(() {
+        unawaited(recorder.dispose());
+      });
+      return recorder;
+    }),
+    audioExtractorProvider.overrideWith((ref) {
+      if (audioExtractor != null) return audioExtractor;
+      final root = ref.watch(appStorageRootProvider);
+      return PlatformAudioExtractor(
+        tempDirectory: root != null
+            ? Directory('${root.path}${Platform.pathSeparator}TempCache')
+            : null,
+        bookmarkService: effectiveBookmarks,
+      );
+    }),
     sourceExistsCheckProvider.overrideWithValue(
       (scheme, uri) async {
         if (scheme == 'asset') return true;
@@ -210,11 +263,20 @@ List<Override> buildRootProviderOverrides({
         return true;
       },
     ),
-    if (pronunciationSpeaker != null) ...<Override>[
-      pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
-      flashcardsPronunciationProvider.overrideWithValue(pronunciationSpeaker),
-      dictationPronunciationProvider.overrideWithValue(pronunciationSpeaker),
-    ],
+    pronunciationSpeakerProvider.overrideWith((ref) {
+      if (pronunciationSpeaker != null) return pronunciationSpeaker;
+      final speaker = PlatformPronunciationSpeaker();
+      ref.onDispose(() {
+        unawaited(speaker.stop());
+      });
+      return speaker;
+    }),
+    flashcardsPronunciationProvider.overrideWith(
+      (ref) => ref.watch(pronunciationSpeakerProvider),
+    ),
+    dictationPronunciationProvider.overrideWith(
+      (ref) => ref.watch(pronunciationSpeakerProvider),
+    ),
     // Tab 1: Library
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
@@ -286,6 +348,10 @@ List<Override> buildRootProviderOverrides({
         ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
         ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
       },
+    ),
+    settingsOnSubtitleGatewayUrlChangedProvider.overrideWith(
+      (ref) => (url) =>
+          ref.read(subtitleGatewayBaseUrlProvider.notifier).state = url,
     ),
   ];
 }

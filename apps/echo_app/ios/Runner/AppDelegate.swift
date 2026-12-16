@@ -21,5 +21,11 @@ import UIKit
     if let audioRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "AudioSessionPlugin") {
       AudioSessionPlugin.register(with: audioRegistrar)
     }
+    if let recorderRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "ShadowRecorderPlugin") {
+      ShadowRecorderPlugin.register(with: recorderRegistrar)
+    }
+    if let extractorRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaExtractorPlugin") {
+      MediaExtractorPlugin.register(with: extractorRegistrar)
+    }
   }
 }
