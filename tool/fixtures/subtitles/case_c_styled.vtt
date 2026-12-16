@@ -1,0 +1,15 @@
+WEBVTT
+Kind: captions
+Language: en
+
+NOTE
+The cue body intentionally includes WebVTT styling tags.
+
+00:00:00.500 --> 00:00:04.000 align:start position:12% size:76%
+<c.yellow><i>Listen</i></c> carefully; the old gate is open.
+
+00:00:04.500 --> 00:00:08.500
+<v Maya><c.green>We can cross before sunrise.</c>
+
+00:00:09.000 --> 00:00:12.500
+<ruby>river<rt>waterway</rt></ruby> sounds calm tonight.

@@ -1,0 +1,38 @@
+{
+  "case": "D",
+  "title": "Series natural sort and non-recursive scan",
+  "mediaDirectory": "CaseD_SeriesNaturalSort",
+  "recursive": false,
+  "sort": "natural",
+  "expectedOrder": [
+    "Ep1.mp4",
+    "Ep2.mp4",
+    "Ep10.mp4"
+  ],
+  "episodes": [
+    {
+      "file": "Ep1.mp4",
+      "sidecars": ["Ep1.en.srt", "Ep1.zh.srt"]
+    },
+    {
+      "file": "Ep2.mp4",
+      "sidecars": ["Ep2.en.srt", "Ep2.zh.srt"]
+    },
+    {
+      "file": "Ep10.mp4",
+      "sidecars": ["Ep10.en.srt", "Ep10.zh.srt"]
+    }
+  ],
+  "nestedDirectories": [
+    {
+      "path": "Extras",
+      "includedByRecursiveScan": false,
+      "files": ["Trailer.mp4", "Trailer.en.srt"]
+    }
+  ],
+  "qa": {
+    "scanCurrentDirectoryOnly": true,
+    "pairSidecarsByEpisodeStem": true,
+    "naturalSortComparesNumericRuns": true
+  }
+}

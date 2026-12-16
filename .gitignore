@@ -4,6 +4,8 @@
 .flutter-plugins
 .flutter-plugins-dependencies
 build/
+# Downloaded scenario media is reproducible and must stay untracked.
+build/test_fixtures/
 pubspec_overrides.yaml
 .pub-cache/
 .pub/
