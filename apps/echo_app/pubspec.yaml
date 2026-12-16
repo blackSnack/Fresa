@@ -1,7 +1,7 @@
 name: echo_app
 description: Echo Speak cross-platform intensive listening, clipping, dictation & FSRS flashcard app.
 publish_to: 'none'
-version: 1.0.0+1
+version: 0.1.0+1
 resolution: workspace
 
 environment:
@@ -43,6 +43,7 @@ dependencies:
   intl: any
   material_ui: ^1.1.0
   media_kit: ^1.2.5
+  path_provider: ^2.1.5
 
 dev_dependencies:
   drift: ^2.26.0

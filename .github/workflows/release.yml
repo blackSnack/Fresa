@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release version tag (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Generate l10n
+        working-directory: apps/echo_app
+        run: flutter gen-l10n
+      - name: Architecture dependency guard
+        run: |
+          dart run tool/check_architecture.dart
+          dart test tool/arch_guard_test.dart
+      - name: Static analysis
+        run: dart run melos run analyze
+      - name: Unit & widget tests
+        run: dart run melos run test:unit
+
+  package-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Resolve release metadata
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag_name }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          $buildName = ($tag -replace '^v', '') -replace '-.*$', ''
+          if ($buildName -notmatch '^\d+\.\d+\.\d+$') { $buildName = '0.1.0' }
+          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_TAG=$tag"
+          Add-Content -Path $env:GITHUB_ENV -Value "BUILD_NAME=$buildName"
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Build Windows release
+        working-directory: apps/echo_app
+        run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
+      - name: Archive Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-${{ env.RELEASE_TAG }}-windows-x64.zip" -Force
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+          retention-days: 7
+
+  package-ios:
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Resolve release metadata
+        run: |
+          tag="${{ github.event.inputs.tag_name }}"
+          if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
+          clean="${tag#v}"
+          build_name="${clean%%-*}"
+          if ! echo "$build_name" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            build_name="0.1.0"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=$build_name" >> "$GITHUB_ENV"
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Build iOS release (no codesign)
+        working-directory: apps/echo_app
+        run: flutter build ios --release --no-codesign --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist apps/echo_app/build/ipa/Payload
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-${RELEASE_TAG}-ios-unsigned.ipa" Payload)
+      - name: Upload iOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist/*.ipa
+          retention-days: 7
+
+  publish-release:
+    needs: [package-windows, package-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Compute checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ github.event.inputs.tag_name }}"
+          if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
+          (cd dist && sha256sum EchoSpeak-* > SHA256SUMS.txt)
+
+          printf '%s\n' \
+            "## 安装说明" \
+            "" \
+            "### Windows (x64 免安装便携版)" \
+            "1. 下载 \`EchoSpeak-${tag}-windows-x64.zip\` 并解压到任意文件夹。" \
+            "2. 双击运行 \`echo_app.exe\`（本地数据库、精听切片与设置持久化保存在用户 \`AppData\` 目录）。" \
+            "" \
+            "### iPhone / iPad (unsigned \`.ipa\`)" \
+            "1. 下载 \`EchoSpeak-${tag}-ios-unsigned.ipa\`。" \
+            "2. 在电脑通过 **Sideloadly** 或 **AltStore / SideStore**（免费 Apple ID 即可，7 天续签）安装到真机即可体验。" \
+            "" \
+            "---" > release_notes.md
+
+          prerelease_flag=""
+          if echo "$tag" | grep -q '-'; then
+            prerelease_flag="--prerelease"
+          fi
+
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$tag" dist/* \
+              --repo "${{ github.repository }}" \
+              --title "Echo Speak $tag" \
+              --notes-file release_notes.md \
+              --generate-notes \
+              $prerelease_flag
+          fi
