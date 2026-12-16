@@ -340,9 +340,9 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isMobile = constraints.maxWidth < 600;
-        final crossAxisCount = constraints.maxWidth > 960
-            ? 4
-            : (constraints.maxWidth >= 600 ? 2 : 1);
+        
+            
+            
 
         return SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -350,7 +350,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Text(
-                '导入中心',
+                '导入',
                 style: TextStyle(
                   color: tokens.textPrimary,
                   fontSize: 22,
@@ -359,7 +359,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
               ),
               const SizedBox(height: 4),
               Text(
-                '零拷贝引用本地路径或安全直连远程源，所有学习资料自动由字幕语种归类。',
+                '本地大文件引用不占双倍空间',
                 style: TextStyle(
                   color: tokens.textSecondary,
                   fontSize: 13,
@@ -397,13 +397,25 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                 ),
               ),
               const SizedBox(height: 10),
-              GridView.count(
+              GridView(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: crossAxisCount == 4 ? 3 : crossAxisCount,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: isMobile ? 3.2 : 2.1,
+                gridDelegate: isMobile
+                     ? const SliverGridDelegateWithFixedCrossAxisCount(
+                         crossAxisCount: 2,
+                         mainAxisSpacing: 12,
+                         crossAxisSpacing: 12,
+                         childAspectRatio: 1.1,
+                       )
+                     : const SliverGridDelegateWithMaxCrossAxisExtent(
+                         maxCrossAxisExtent: 210,
+                         mainAxisSpacing: 12,
+                         crossAxisSpacing: 12,
+                         childAspectRatio: 1.1,
+                       ),
+                
+                
+                
                 children: <Widget>[
                   _ImportActionCard(
                     key: const ValueKey<String>('import_video_card'),
@@ -430,7 +442,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
               ),
               const SizedBox(height: 22),
               Text(
-                '远程挂载与流式媒体',
+                '远程与流式',
                 style: TextStyle(
                   color: tokens.textPrimary,
                   fontSize: 15,
@@ -438,18 +450,35 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                 ),
               ),
               const SizedBox(height: 10),
-              GridView.count(
+              GridView(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: crossAxisCount,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: isMobile ? 3.2 : 2.1,
+                gridDelegate: isMobile
+                     ? const SliverGridDelegateWithFixedCrossAxisCount(
+                         crossAxisCount: 2,
+                         mainAxisSpacing: 12,
+                         crossAxisSpacing: 12,
+                         childAspectRatio: 1.1,
+                       )
+                     : const SliverGridDelegateWithMaxCrossAxisExtent(
+                         maxCrossAxisExtent: 210,
+                         mainAxisSpacing: 12,
+                         crossAxisSpacing: 12,
+                         childAspectRatio: 1.1,
+                       ),
+                
+                
+                
                 children: <Widget>[
                   _ImportActionCard(
                     key: const ValueKey<String>('import_smb_card'),
                     icon: Icons.dns_outlined,
                     title: 'SMB',
+                     connectionCount: ref
+                         .watch(remoteConnectionsProvider(VfsProtocol.smb))
+                         .valueOrNull
+                         ?.length ??
+                         0,
                     subtitle: '局域网共享目录浏览与安全直连播放',
                     onTap: () => setState(
                       () => _activeRemoteManagerProtocol = VfsProtocol.smb,
@@ -459,6 +488,11 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                     key: const ValueKey<String>('import_webdav_card'),
                     icon: Icons.cloud_queue_outlined,
                     title: 'WebDAV',
+                     connectionCount: ref
+                         .watch(remoteConnectionsProvider(VfsProtocol.webdav))
+                         .valueOrNull
+                         ?.length ??
+                         0,
                     subtitle: '网盘与个人 WebDAV 目录浏览、安全直连播放',
                     onTap: () => setState(
                       () => _activeRemoteManagerProtocol = VfsProtocol.webdav,
@@ -495,56 +529,95 @@ class _ImportActionCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
+    this.connectionCount,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
+  final int? connectionCount;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(tokens.cardRadius),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: <Widget>[
-              Icon(icon, color: tokens.accentPrimary, size: 26),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+        child: Stack(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: tokens.accentPrimarySoft,
+                      borderRadius: BorderRadius.circular(
+                        tokens.cardRadius * 0.8,
                       ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontSize: 11.5,
-                      ),
+                    child: Icon(
+                      icon,
+                      color: tokens.accentPrimary,
+                      size: 21,
                     ),
-                  ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (connectionCount != null)
+              Positioned(
+                top: 10,
+                right: 10,
+                child: Container(
+                  key: ValueKey<String>('import_${title.toLowerCase()}_conn_count'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.bgElevated,
+                    borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  ),
+                  child: Text(
+                    '$connectionCount',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );

@@ -140,37 +140,50 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
         final ep = series.episodes[idx];
+        final episodeNumber = ep.episodeOrder > 0 ? ep.episodeOrder : idx + 1;
+        final progressPct = ep.durationMs <= 0
+            ? 0
+            : ((ep.lastPositionMs / ep.durationMs) * 100)
+                .clamp(0, 100)
+                .round();
+        final sourceLabel = ep.sourceLabel.isEmpty ? '本地' : ep.sourceLabel;
+        final durationLabel = _fmtMs(ep.durationMs);
         return Card(
           child: ListTile(
             key: ValueKey<String>('series_episode_${ep.id}'),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             leading: CircleAvatar(
               backgroundColor: tokens.accentPrimarySoft,
               child: Text(
-                '${idx + 1}',
+                '$episodeNumber',
                 style: TextStyle(
                   color: tokens.accentPrimary,
                   fontWeight: FontWeight.w700,
                 ),
               ),
             ),
-            title: Text(ep.title),
+            title: Text(
+              '第 $episodeNumber 集 · ${ep.title}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
             subtitle: Text(
-              ep.primaryLanguageCode != null
-                  ? '字幕语种：${ep.primaryLanguageCode}'
-                  : '未绑定主字幕',
+              '来源：$sourceLabel · 时长：$durationLabel${ep.sourceStatus == MediaSourceStatus.missing ? ' · 文件缺失' : ''}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: tokens.textSecondary,
+                color: ep.sourceStatus == MediaSourceStatus.missing
+                    ? tokens.danger
+                    : tokens.textSecondary,
                 fontSize: 12,
               ),
             ),
-            trailing: ep.sourceStatus == MediaSourceStatus.missing
-                ? Chip(
-                    label: Text(
-                      '源文件丢失',
-                      style: TextStyle(color: tokens.danger),
-                    ),
-                  )
-                : const Icon(Icons.chevron_right),
+            trailing: _SeriesProgressBadge(
+              percent: progressPct,
+              isMissing: ep.sourceStatus != MediaSourceStatus.available,
+            ),
             onTap: () => widget.onOpenEpisode(ep.id),
           ),
         );
@@ -316,7 +329,11 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                               subtitle: Text(w.meaning),
                               trailing: w.cefrLevel == null
                                   ? null
-                                  : Chip(label: Text(w.cefrLevel!)),
+                                  : _SeriesBadge(
+                                      text: w.cefrLevel!,
+                                      bgColor: tokens.accentPrimarySoft,
+                                      fgColor: tokens.accentPrimary,
+                                    ),
                             ),
                           );
                         },
@@ -338,8 +355,12 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                             child: ListTile(
                               title: Text(c.title),
                               subtitle: Text(
-                                '${(c.startMs / 1000).toStringAsFixed(1)}s - '
-                                '${(c.endMs / 1000).toStringAsFixed(1)}s',
+                                '${_fmtMs(c.startMs)} - ${_fmtMs(c.endMs)}',
+                              ),
+                              trailing: _SeriesBadge(
+                                text: '80KB 独立音频',
+                                bgColor: tokens.accentAcousticSoft,
+                                fgColor: tokens.accentAcoustic,
                               ),
                             ),
                           );
@@ -349,6 +370,66 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  static String _fmtMs(int ms) {
+    final totalSec = (ms / 1000).floor();
+    final mins = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final secs = (totalSec % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+}
+
+class _SeriesProgressBadge extends StatelessWidget {
+  const _SeriesProgressBadge({
+    required this.percent,
+    required this.isMissing,
+  });
+
+  final int percent;
+  final bool isMissing;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return _SeriesBadge(
+      text: '$percent%',
+      bgColor: isMissing ? tokens.bgElevated : tokens.accentPrimarySoft,
+      fgColor: isMissing ? tokens.danger : tokens.accentPrimary,
+    );
+  }
+}
+
+class _SeriesBadge extends StatelessWidget {
+  const _SeriesBadge({
+    required this.text,
+    required this.bgColor,
+    required this.fgColor,
+  });
+
+  final String text;
+  final Color bgColor;
+  final Color fgColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: fgColor,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          fontFamily: tokens.monoFontFamily,
+        ),
       ),
     );
   }
