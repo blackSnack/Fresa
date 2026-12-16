@@ -116,7 +116,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _syncBreathing() {
     if (widget.animateBreathing && _stage == _DictationStage.entry) {
       if (!_breathController.isAnimating) {
-        unawaited(_breathController.repeat(reverse: true));
+        unawaited(_breathController.repeat());
       }
     } else {
       _breathController.stop();
@@ -136,6 +136,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   @override
   void dispose() {
+    _breathController.stop();
     _breathController.dispose();
     _shakeController.dispose();
     _waveController.dispose();
@@ -515,30 +516,30 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
           AnimatedBuilder(
             animation: _breathController,
             builder: (context, child) {
-              final progress = widget.animateBreathing
-                  ? _breathController.value
-                  : 0.0;
-              final scale = 1.0 + progress * 0.16;
-              final opacity = 0.45 - progress * 0.33;
+              if (!widget.animateBreathing) {
+                return SizedBox(
+                  width: 177,
+                  height: 177,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      _buildStaticHalo(tokens),
+                      child!,
+                    ],
+                  ),
+                );
+              }
+
+              final progress = _breathController.value;
+              final staggeredProgress = (progress + 0.5) % 1.0;
               return SizedBox(
-                width: 144,
-                height: 144,
+                width: 177,
+                height: 177,
                 child: Stack(
                   alignment: Alignment.center,
                   children: <Widget>[
-                    Transform.scale(
-                      scale: scale,
-                      child: Container(
-                        width: 144,
-                        height: 144,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: tokens.accentPrimarySoft.withValues(
-                            alpha: opacity,
-                          ),
-                        ),
-                      ),
-                    ),
+                    _buildRadarRing(tokens, progress),
+                    _buildRadarRing(tokens, staggeredProgress),
                     child!,
                   ],
                 ),
@@ -563,6 +564,40 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     );
   }
 
+  Widget _buildStaticHalo(EchoStyleTokens tokens) {
+    return Container(
+      width: 112,
+      height: 112,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: tokens.accentPrimary.withValues(alpha: 0.08),
+          width: 1.5,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRadarRing(EchoStyleTokens tokens, double phase) {
+    final easedPhase = Curves.easeOutCubic.transform(phase);
+    final scale = 1.0 + (0.58 * easedPhase);
+    final opacity = 0.18 * (1.0 - easedPhase);
+    return Transform.scale(
+      scale: scale,
+      child: Container(
+        width: 112,
+        height: 112,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: tokens.accentPrimary.withValues(alpha: opacity),
+            width: 1.5,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildStartButton(EchoStyleTokens tokens) {
     var pressed = false;
     return StatefulBuilder(
@@ -579,8 +614,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             curve: Curves.easeOut,
             child: Material(
               color: tokens.accentPrimary,
-              elevation: 8,
-              shadowColor: tokens.accentPrimary.withValues(alpha: 0.28),
+              elevation: 6,
+              shadowColor: tokens.accentPrimary.withValues(alpha: 0.18),
               shape: const CircleBorder(),
               child: SizedBox(
                 width: 112,
@@ -1050,6 +1085,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
               style: TextStyle(
                 color: tokens.textSecondary,
                 fontFamily: tokens.monoFontFamily,
+               fontFamilyFallback: tokens.monoFontFamilyFallback,
                 fontSize: 18,
               ),
             ),
@@ -1141,6 +1177,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                       ? tokens.accentAcoustic
                       : tokens.danger,
                   fontFamily: tokens.monoFontFamily,
+               fontFamilyFallback: tokens.monoFontFamilyFallback,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1182,6 +1219,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     style: TextStyle(
                       color: tokens.textTertiary,
                       fontFamily: tokens.monoFontFamily,
+               fontFamilyFallback: tokens.monoFontFamilyFallback,
                       fontSize: 11,
                     ),
                   ),
@@ -1298,6 +1336,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                                   style: TextStyle(
                                     color: tokens.textPrimary,
                                     fontFamily: tokens.monoFontFamily,
+               fontFamilyFallback: tokens.monoFontFamilyFallback,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
                                   ),

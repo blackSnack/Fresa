@@ -3,7 +3,14 @@ import 'dart:convert';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
+
+/// Controls what happens when the intensive player is dismissed.
+enum SettingsExitBehavior {
+  pauseAndClose,
+  miniFloatingPlayer,
+}
 
 /// Shared JSON contract under `app_settings` key `'dictation.config.<lang>'`.
 final class DictationDeckSettings {
@@ -133,8 +140,19 @@ final class SettingsRepository {
   static const String onboardingCompletedKey = 'app.onboardingCompleted';
   static const String studyAutoPauseKey = 'study.autoPauseOnWordTap';
   static const String studyBackgroundKey = 'study.backgroundPlayback';
+  static const String studyExitBehaviorKey = 'study.exitBehavior';
+  static const String studyShadowAutoCompareKey = 'study.shadowAutoCompare';
+  static const String studyClipMaxDurationSecKey = 'study.clipMaxDurationSec';
+  static const List<int> clipMaxDurationOptions = <int>[10, 20, 30];
   static const String audioPreferredInputKey = 'audio.preferredInputDeviceId';
   static const String audioPreferredOutputKey = 'audio.preferredOutputDeviceId';
+  static const String audioEchoAutoPauseKey = 'audio.echoAutoPause';
+  static const String audioSkipSilenceKey = 'audio.skipSilence';
+  static const String audioRepeatCountKey = 'audio.repeatCount';
+  static const String audioAntiHfpEnabledKey = 'audio.antiHfpEnabled';
+  static const String audioEchoPauseDurationMsKey =
+      'audio.echoPauseDurationMs';
+  static const String audioMinSilenceGapMsKey = 'audio.minSilenceGapMs';
   static const String subtitleGatewayBaseUrlKey =
       'cloud.subtitleGatewayBaseUrl';
 
@@ -193,6 +211,113 @@ final class SettingsRepository {
     await db.setSetting(
       studyBackgroundKey,
       jsonEncode(settings.backgroundPlayback),
+    );
+  }
+
+  Future<SettingsExitBehavior> loadExitBehavior() async {
+    final raw = await db.getSetting(studyExitBehaviorKey);
+    final value = _decodeString(raw);
+    return value == SettingsExitBehavior.miniFloatingPlayer.name
+        ? SettingsExitBehavior.miniFloatingPlayer
+        : SettingsExitBehavior.pauseAndClose;
+  }
+
+  Future<void> saveExitBehavior(SettingsExitBehavior behavior) => db.setSetting(
+        studyExitBehaviorKey,
+        jsonEncode(behavior.name),
+      );
+
+  Future<bool> loadShadowAutoCompare() async {
+    final raw = await db.getSetting(studyShadowAutoCompareKey);
+    return _decodeBool(raw) ?? true;
+  }
+
+  Future<void> saveShadowAutoCompare(bool enabled) => db.setSetting(
+        studyShadowAutoCompareKey,
+        jsonEncode(enabled),
+      );
+
+  Future<int> loadClipMaxDurationSec() async {
+    final raw = await db.getSetting(studyClipMaxDurationSecKey);
+    final value = _decodeInt(raw);
+    return clipMaxDurationOptions.contains(value) ? value! : 20;
+  }
+
+  Future<void> saveClipMaxDurationSec(int seconds) => db.setSetting(
+        studyClipMaxDurationSecKey,
+        jsonEncode(
+          clipMaxDurationOptions.contains(seconds) ? seconds : 20,
+        ),
+      );
+
+  Future<ShadowingConfig> loadShadowingConfig() async {
+    final audioPrefs = await loadAudioDevicePrefs();
+    final repeatCount = _decodeInt(
+      await db.getSetting(audioRepeatCountKey),
+    );
+    final echoPauseDurationMs = _decodeInt(
+      await db.getSetting(audioEchoPauseDurationMsKey),
+    );
+    final minSilenceGapMs = _decodeInt(
+      await db.getSetting(audioMinSilenceGapMsKey),
+    );
+    final safeRepeatCount = const <int>[1, 2, 3, 5].contains(repeatCount)
+        ? repeatCount!
+        : 1;
+    final safeEchoPauseDurationMs =
+        echoPauseDurationMs != null && echoPauseDurationMs > 0
+            ? echoPauseDurationMs
+            : 2500;
+    final safeMinSilenceGapMs =
+        minSilenceGapMs != null && minSilenceGapMs > 0
+            ? minSilenceGapMs
+            : 1500;
+    return ShadowingConfig(
+      repeatCount: safeRepeatCount,
+      echoAutoPause:
+          _decodeBool(await db.getSetting(audioEchoAutoPauseKey)) ?? false,
+      echoPauseDurationMs: safeEchoPauseDurationMs,
+      skipSilence:
+          _decodeBool(await db.getSetting(audioSkipSilenceKey)) ?? false,
+      minSilenceGapMs: safeMinSilenceGapMs,
+      antiHfpEnabled:
+          _decodeBool(await db.getSetting(audioAntiHfpEnabledKey)) ?? true,
+      preferredInputDeviceId: audioPrefs.preferredInputDeviceId,
+      preferredOutputDeviceId: audioPrefs.preferredOutputDeviceId,
+    );
+  }
+
+  Future<void> saveShadowingConfig(ShadowingConfig config) async {
+    await db.setSetting(
+      audioEchoAutoPauseKey,
+      jsonEncode(config.echoAutoPause),
+    );
+    await db.setSetting(audioSkipSilenceKey, jsonEncode(config.skipSilence));
+    await db.setSetting(
+      audioRepeatCountKey,
+      jsonEncode(
+        const <int>[1, 2, 3, 5].contains(config.repeatCount)
+            ? config.repeatCount
+            : 1,
+      ),
+    );
+    await db.setSetting(
+      audioAntiHfpEnabledKey,
+      jsonEncode(config.antiHfpEnabled),
+    );
+    await db.setSetting(
+      audioEchoPauseDurationMsKey,
+      jsonEncode(config.echoPauseDurationMs),
+    );
+    await db.setSetting(
+      audioMinSilenceGapMsKey,
+      jsonEncode(config.minSilenceGapMs),
+    );
+    await saveAudioDevicePrefs(
+      AudioDevicePrefs(
+        preferredInputDeviceId: config.preferredInputDeviceId,
+        preferredOutputDeviceId: config.preferredOutputDeviceId,
+      ),
     );
   }
 
@@ -359,5 +484,35 @@ final class SettingsRepository {
         )
         .map((m) => DictationMediaOption(id: m.id, title: m.title))
         .toList(growable: false);
+  }
+
+  static String? _decodeString(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is String ? decoded : decoded?.toString();
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  static bool? _decodeBool(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is bool ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static int? _decodeInt(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is num ? decoded.toInt() : int.tryParse(decoded.toString());
+    } catch (_) {
+      return int.tryParse(raw);
+    }
   }
 }

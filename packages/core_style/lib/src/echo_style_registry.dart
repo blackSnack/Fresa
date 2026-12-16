@@ -114,9 +114,9 @@ final class EchoStyleRegistry {
         offset: Offset(0, 1),
       ),
     ],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Segoe UI',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.underline,
   );
 
@@ -154,9 +154,9 @@ final class EchoStyleRegistry {
         offset: Offset(0, 1),
       ),
     ],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Segoe UI',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.underline,
   );
 
@@ -194,9 +194,9 @@ final class EchoStyleRegistry {
         offset: Offset(0, 2),
       ),
     ],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Georgia',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.brush,
   );
 
@@ -234,9 +234,9 @@ final class EchoStyleRegistry {
         offset: Offset(0, 2),
       ),
     ],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Georgia',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.brush,
   );
 
@@ -268,9 +268,9 @@ final class EchoStyleRegistry {
     sheetRadius: 24.0,
     pillRadius: 999.0,
     cardShadows: <BoxShadow>[],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Segoe UI',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.bracket,
   );
 
@@ -302,9 +302,9 @@ final class EchoStyleRegistry {
     sheetRadius: 24.0,
     pillRadius: 999.0,
     cardShadows: <BoxShadow>[],
-    uiFontFamily: 'Segoe UI',
-    subtitleFontFamily: 'Segoe UI',
-    monoFontFamily: 'Consolas',
+    uiFontFamily: 'Inter',
+    subtitleFontFamily: 'Inter',
+    monoFontFamily: 'SF Mono',
     vocabHighlightStyle: VocabHighlightStyle.bracket,
   );
 

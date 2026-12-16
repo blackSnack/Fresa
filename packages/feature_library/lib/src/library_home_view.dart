@@ -28,6 +28,7 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
+  bool _menuOpen = false;
 
   @override
   void dispose() {
@@ -45,101 +46,112 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     final groupsAsync = ref.watch(libraryCustomGroupsProvider);
     final entriesAsync = ref.watch(libraryEntriesProvider);
     final inputBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderRadius: BorderRadius.circular(12),
       borderSide: tokens.subtleBorderSide,
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Stack(
+      clipBehavior: Clip.none,
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-          child: Row(
-            children: <Widget>[
-              Text(
-                '资料库',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: SizedBox(
-                  height: 36,
-                  child: TextField(
-                    key: const ValueKey<String>('library_search_input'),
-                    controller: _searchController,
-                    decoration: InputDecoration(
-                      hintText: '搜索标题...',
-                      isDense: true,
-                      filled: true,
-                      fillColor: tokens.bgSurface,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final searchWidth = constraints.maxWidth >= 600 ? 192.0 : 144.0;
+                  return Row(
+                    children: <Widget>[
+                      Text(
+                        '资料库',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontFamily: tokens.uiFontFamily,
+                          fontFamilyFallback: tokens.uiFontFamilyFallback,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                        ),
                       ),
-                      border: inputBorder,
-                      enabledBorder: inputBorder,
-                      focusedBorder: inputBorder.copyWith(
-                        borderSide: BorderSide(color: tokens.accentPrimary),
+                      const Spacer(),
+                      SizedBox(
+                        width: searchWidth,
+                        height: 34,
+                        child: TextField(
+                          key: const ValueKey<String>('library_search_input'),
+                          controller: _searchController,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: tokens.uiFontFamily,
+                            fontFamilyFallback: tokens.uiFontFamilyFallback,
+                            fontSize: 12,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '搜索标题...',
+                            hintStyle: TextStyle(
+                              color: tokens.textSecondary,
+                              fontFamily: tokens.uiFontFamily,
+                              fontFamilyFallback: tokens.uiFontFamilyFallback,
+                              fontSize: 12,
+                            ),
+                            isDense: true,
+                            filled: true,
+                            fillColor: tokens.bgSurface,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            border: inputBorder,
+                            enabledBorder: inputBorder,
+                            focusedBorder: inputBorder.copyWith(
+                              borderSide: BorderSide(
+                                color: tokens.accentPrimary,
+                                width: tokens.borderWidth + 0.5,
+                              ),
+                            ),
+                          ),
+                          onChanged: (value) => ref
+                              .read(librarySearchQueryProvider.notifier)
+                              .state = value,
+                        ),
                       ),
-                    ),
-                    onChanged: (value) => ref
-                        .read(librarySearchQueryProvider.notifier)
-                        .state = value,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 32,
-                height: 32,
-                child: PopupMenuButton<String>(
-                  key: const ValueKey<String>('library_overflow_menu'),
-                  padding: EdgeInsets.zero,
-                  tooltip: '更多',
-                  icon: EchoV6Icon(
-                    EchoV6IconKind.more,
-                    size: 16,
-                    color: tokens.textPrimary,
-                  ),
-                  onSelected: (value) {
-                    if (value == 'toggle_view') {
-                      ref.read(libraryIsGridViewProvider.notifier).state =
-                          !isGrid;
-                    } else if (value == 'toggle_sort') {
-                      ref.read(librarySortProvider.notifier).state =
-                          sort == LibrarySort.title
-                              ? LibrarySort.recent
-                              : LibrarySort.title;
-                    } else if (value == 'new_group') {
-                      unawaited(_openCreateGroupDialog(context));
-                    }
-                  },
-                  itemBuilder: (_) => <PopupMenuEntry<String>>[
-                    PopupMenuItem<String>(
-                      value: 'toggle_view',
-                      child: Text(isGrid ? '切换列表视图' : '切换网格视图'),
-                    ),
-                    PopupMenuItem<String>(
-                      value: 'toggle_sort',
-                      child: Text(
-                        sort == LibrarySort.title ? '按最近学习排序' : '按名称排序',
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        key: const ValueKey<String>('library_overflow_menu'),
+                        width: 32,
+                        height: 32,
+                        child: Tooltip(
+                          message: '更多',
+                          child: Material(
+                            key: const ValueKey<String>('library_more_menu_btn'),
+                            color: tokens.bgSurface,
+                            shape: CircleBorder(
+                              side: tokens.subtleBorderSide,
+                            ),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              hoverColor: tokens.bgElevated,
+                              splashColor: tokens.accentPrimarySoft,
+                              onTap: () => setState(
+                                () => _menuOpen = !_menuOpen,
+                              ),
+                              child: Center(
+                                child: EchoV6Icon(
+                                  EchoV6IconKind.more,
+                                  size: 16,
+                                  color: tokens.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                    const PopupMenuItem<String>(
-                      key: ValueKey<String>('library_new_group_btn'),
-                      value: 'new_group',
-                      child: Text('+ 新建分组'),
-                    ),
-                  ],
-                ),
+                    ],
+                  );
+                },
               ),
-            ],
-          ),
-        ),
+            ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: groupsAsync.when(
@@ -256,14 +268,158 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
             },
           ),
         ),
+          ],
+        ),
+        if (_menuOpen) ...<Widget>[
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _closeMenu,
+              child: const SizedBox.expand(),
+            ),
+          ),
+          Positioned(
+            top: 58,
+            right: 16,
+            child: _LibraryMorePopover(
+              isGrid: isGrid,
+              sort: sort,
+              onToggleView: () {
+                _closeMenu();
+                ref.read(libraryIsGridViewProvider.notifier).state = !isGrid;
+              },
+              onToggleSort: () {
+                _closeMenu();
+                ref.read(librarySortProvider.notifier).state =
+                    sort == LibrarySort.title
+                        ? LibrarySort.recent
+                        : LibrarySort.title;
+              },
+              onNewGroup: () {
+                _closeMenu();
+                unawaited(_openCreateGroupDialog(context));
+              },
+            ),
+          ),
+        ],
       ],
     );
+  }
+
+  void _closeMenu() {
+    if (_menuOpen && mounted) {
+      setState(() => _menuOpen = false);
+    }
   }
 
   Future<void> _openCreateGroupDialog(BuildContext context) async {
     await showDialog<void>(
       context: context,
       builder: (_) => const _NewCustomGroupDialog(),
+    );
+  }
+}
+
+class _LibraryMorePopover extends StatelessWidget {
+  const _LibraryMorePopover({
+    required this.isGrid,
+    required this.sort,
+    required this.onToggleView,
+    required this.onToggleSort,
+    required this.onNewGroup,
+  });
+
+  final bool isGrid;
+  final LibrarySort sort;
+  final VoidCallback onToggleView;
+  final VoidCallback onToggleSort;
+  final VoidCallback onNewGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return SizedBox(
+      width: 176,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.popupShadows,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _LibraryMenuItem(
+                  key: const ValueKey<String>('library_menu_toggle_view'),
+                  label: isGrid ? '切换列表视图' : '切换网格视图',
+                  onTap: onToggleView,
+                ),
+                const SizedBox(height: 2),
+                _LibraryMenuItem(
+                  key: const ValueKey<String>('library_menu_toggle_sort'),
+                  label: sort == LibrarySort.title ? '按最近学习排序' : '按名称排序',
+                  onTap: onToggleSort,
+                ),
+                const SizedBox(height: 2),
+                KeyedSubtree(
+                  key: const ValueKey<String>('library_new_group_btn'),
+                  child: _LibraryMenuItem(
+                    key: const ValueKey<String>('library_menu_new_group'),
+                    label: '+ 新建分组',
+                    onTap: onNewGroup,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryMenuItem extends StatelessWidget {
+  const _LibraryMenuItem({
+    super.key,
+    required this.label,
+    required this.onTap,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return SizedBox(
+      width: double.infinity,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: tokens.bgElevated,
+        splashColor: tokens.accentPrimarySoft,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontFamily: tokens.uiFontFamily,
+                fontFamilyFallback: tokens.uiFontFamilyFallback,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

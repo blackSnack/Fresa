@@ -214,4 +214,37 @@ void main() {
       expect(decoded, <int>[0, 32767, -32768, 4660]);
     });
   });
+
+  group('PcmWavEncoder', () {
+    test('writes a RIFF PCM16 mono header and little-endian samples', () {
+      final wav = PcmWavEncoder.encodePcm16MonoWav(
+        Int16List.fromList(<int>[0, 32767, -32768, 0x1234]),
+        sampleRateHz: 16000,
+      );
+
+      expect(wav.length, 44 + 8);
+      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
+      expect(String.fromCharCodes(wav.sublist(12, 16)), 'fmt ');
+      expect(wav[20], 1); // PCM format, little-endian uint16.
+      expect(wav[21], 0);
+      expect(wav[22], 1); // Mono.
+      expect(wav[23], 0);
+      expect(wav[24], 0x80); // 16000 Hz.
+      expect(wav[25], 0x3e);
+      expect(wav[26], 0);
+      expect(wav[27], 0);
+      expect(String.fromCharCodes(wav.sublist(36, 40)), 'data');
+      expect(wav[40], 8);
+      expect(wav[41], 0);
+      expect(wav[42], 0);
+      expect(wav[43], 0);
+      expect(wav.sublist(44), <int>[
+        0x00, 0x00,
+        0xff, 0x7f,
+        0x00, 0x80,
+        0x34, 0x12,
+      ]);
+    });
+  });
 }

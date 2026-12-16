@@ -371,21 +371,45 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                     ),
                   ),
                 ),
-                TabBar(
-                  labelColor: tokens.textPrimary,
-                  unselectedLabelColor: tokens.textSecondary,
-                  indicator: UnderlineTabIndicator(
-                    borderSide: BorderSide(
-                      color: tokens.accentPrimary,
-                      width: 2,
+                SizedBox(
+                  height: 40,
+                  child: TabBar(
+                    labelColor: tokens.textPrimary,
+                    unselectedLabelColor: tokens.textSecondary,
+                    labelStyle: TextStyle(
+                      color: tokens.textPrimary,
+                      fontFamily: tokens.uiFontFamily,
+                      fontFamilyFallback: tokens.uiFontFamilyFallback,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
+                    unselectedLabelStyle: TextStyle(
+                      color: tokens.textSecondary,
+                      fontFamily: tokens.uiFontFamily,
+                      fontFamilyFallback: tokens.uiFontFamilyFallback,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+                    indicator: UnderlineTabIndicator(
+                      borderSide: BorderSide(
+                        color: tokens.accentPrimary,
+                        width: 2,
+                      ),
+                    ),
+                    indicatorSize: TabBarIndicatorSize.label,
+                    dividerColor: tokens.borderSubtle,
+                    dividerHeight: tokens.borderWidth,
+                    splashFactory: NoSplash.splashFactory,
+                    overlayColor: WidgetStatePropertyAll<Color>(
+                      tokens.accentPrimarySoft.withValues(alpha: 0.08),
+                    ),
+                    tabs: <Widget>[
+                      Tab(text: '分集 (${series.episodes.length})'),
+                      Tab(text: '单词 (${series.words.length})'),
+                      Tab(text: '切片 (${series.clips.length})'),
+                    ],
                   ),
-                  indicatorSize: TabBarIndicatorSize.label,
-                  tabs: <Widget>[
-                    Tab(text: '分集 (${series.episodes.length})'),
-                    Tab(text: '单词 (${series.words.length})'),
-                    Tab(text: '切片 (${series.clips.length})'),
-                  ],
                 ),
                 Expanded(
                   child: TabBarView(
@@ -404,33 +428,55 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
               ],
             ),
           ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  tokens.bgCanvas.withValues(alpha: 0),
+                  tokens.bgCanvas,
+                ],
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: SizedBox(
                       key: const ValueKey<String>('series_resume_btn'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: tokens.accentPrimary,
-                        foregroundColor: tokens.onAccentPrimary,
-                        disabledBackgroundColor: tokens.bgElevated,
-                        disabledForegroundColor: tokens.textTertiary,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                      width: double.infinity,
+                      height: 46,
+                      child: FilledButton(
+                        key: const ValueKey<String>('series_play_cta'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accentPrimary,
+                          foregroundColor: tokens.onAccentPrimary,
+                          disabledBackgroundColor: tokens.bgElevated,
+                          disabledForegroundColor: tokens.textTertiary,
+                          minimumSize: Size.zero,
+                          padding: EdgeInsets.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          textStyle: TextStyle(
+                            fontFamily: tokens.uiFontFamily,
+                            fontFamilyFallback: tokens.uiFontFamilyFallback,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
                         ),
+                        onPressed: resumeEp == null ||
+                                resumeEp.sourceStatus !=
+                                    MediaSourceStatus.available
+                            ? null
+                            : () => widget.onOpenEpisode(resumeEp.id),
+                        child: const Text('继续学习'),
                       ),
-                      onPressed: resumeEp == null ||
-                              resumeEp.sourceStatus !=
-                                  MediaSourceStatus.available
-                          ? null
-                          : () => widget.onOpenEpisode(resumeEp.id),
-                      child: const Text('继续学习'),
                     ),
                   ),
                 ),
@@ -561,6 +607,7 @@ class _SeriesClipsTab extends StatelessWidget {
                       style: TextStyle(
                         color: tokens.textSecondary,
                         fontFamily: tokens.monoFontFamily,
+                     fontFamilyFallback: tokens.monoFontFamilyFallback,
                         fontSize: 11,
                       ),
                     ),

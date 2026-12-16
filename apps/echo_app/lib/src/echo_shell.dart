@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
@@ -32,15 +33,26 @@ class EchoShell extends ConsumerStatefulWidget {
 }
 
 class _EchoShellState extends ConsumerState<EchoShell> {
+  final GlobalKey<_LibraryTabHostState> _libraryHostKey =
+      GlobalKey<_LibraryTabHostState>();
   StreamSubscription<LanguageChangedEvent>? _langSub;
   StreamSubscription<ClipCreatedEvent>? _clipSub;
   StreamSubscription<MediaDetachedEvent>? _detachSub;
   StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
   StreamSubscription<MediaLibraryChangedEvent>? _libSub;
+  StreamSubscription<MediaPlaybackState>? _mediaStateSub;
+  PlayerLaunchRequest? _miniPlayerRequest;
+  MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
 
   @override
   void initState() {
     super.initState();
+    final mediaEngine = ref.read(playerMediaEngineProvider);
+    _miniPlaybackState = mediaEngine.currentState;
+    _mediaStateSub = mediaEngine.stateStream.listen((next) {
+      if (!mounted || _miniPlayerRequest == null) return;
+      setState(() => _miniPlaybackState = next);
+    });
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
       if (!mounted) return;
@@ -84,6 +96,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     unawaited(_detachSub?.cancel());
     unawaited(_reviewSub?.cancel());
     unawaited(_libSub?.cancel());
+    unawaited(_mediaStateSub?.cancel());
     super.dispose();
   }
 
@@ -131,7 +144,10 @@ class _EchoShellState extends ConsumerState<EchoShell> {
       key: const ValueKey<String>('echo_tab_stack'),
       index: activeTab.index,
       children: <Widget>[
-        const _LibraryTabHost(),
+        _LibraryTabHost(
+          key: _libraryHostKey,
+          onMiniPlayerChanged: _handleMiniPlayerChanged,
+        ),
         DictationTabView(
           animateBreathing: animateBreathing,
           onOpenLibrary: () {
@@ -165,20 +181,35 @@ class _EchoShellState extends ConsumerState<EchoShell> {
         if (isWideDesktop) {
           return Scaffold(
             backgroundColor: tokens.bgCanvas,
-            body: Row(
+            body: Stack(
+              fit: StackFit.expand,
               children: <Widget>[
-                if (!isZenMode)
-                  _DesktopSidebar(
-                    key: const ValueKey<String>('echo_desktop_sidebar'),
-                    destinations: destinations,
-                    activeTab: activeTab,
-                    
-                    activeCefr: activeCefr,
-                    onSelectTab: (tab) => _selectTab(ref, tab),
-                    onTapLanguageBadge: () => _openLanguageSettings(ref),
-                    
+                Row(
+                  children: <Widget>[
+                    if (!isZenMode)
+                      _DesktopSidebar(
+                        key: const ValueKey<String>('echo_desktop_sidebar'),
+                        destinations: destinations,
+                        activeTab: activeTab,
+                        activeCefr: activeCefr,
+                        onSelectTab: (tab) => _selectTab(ref, tab),
+                        onTapLanguageBadge: () => _openLanguageSettings(ref),
+                      ),
+                    Expanded(child: content),
+                  ],
+                ),
+                if (_miniPlayerRequest != null)
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: _EchoMiniPlayerBar(
+                      request: _miniPlayerRequest!,
+                      isPlaying: _miniPlaybackState.isPlaying,
+                      onTogglePlayback: _toggleMiniPlayback,
+                      onReopen: _reopenMiniPlayer,
+                      onClose: _closeMiniPlayer,
+                    ),
                   ),
-                Expanded(child: content),
               ],
             ),
           );
@@ -186,7 +217,24 @@ class _EchoShellState extends ConsumerState<EchoShell> {
 
         return Scaffold(
           backgroundColor: tokens.bgCanvas,
-          body: SafeArea(bottom: false, child: content),
+          body: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              SafeArea(bottom: false, child: content),
+              if (_miniPlayerRequest != null)
+                Positioned(
+                  right: 16,
+                  bottom: 68,
+                  child: _EchoMiniPlayerBar(
+                    request: _miniPlayerRequest!,
+                    isPlaying: _miniPlaybackState.isPlaying,
+                    onTogglePlayback: _toggleMiniPlayback,
+                    onReopen: _reopenMiniPlayer,
+                    onClose: _closeMiniPlayer,
+                  ),
+                ),
+            ],
+          ),
           bottomNavigationBar: isZenMode
               ? null
               : _EchoBottomNav(
@@ -222,6 +270,157 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
   }
 
+  void _handleMiniPlayerChanged(PlayerLaunchRequest? request) {
+    if (!mounted) return;
+    setState(() {
+      _miniPlayerRequest = request;
+      _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
+    });
+  }
+
+  void _toggleMiniPlayback() {
+    final engine = ref.read(playerMediaEngineProvider);
+    unawaited(
+      _miniPlaybackState.isPlaying ? engine.pause() : engine.play(),
+    );
+  }
+
+  void _reopenMiniPlayer() {
+    final request = _miniPlayerRequest;
+    if (request == null) return;
+    setState(() {
+      _miniPlayerRequest = null;
+      _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
+    });
+    ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+    _libraryHostKey.currentState?.reopenPlayer(request);
+  }
+
+  void _closeMiniPlayer() {
+    unawaited(ref.read(playerMediaEngineProvider).pause());
+    if (!mounted) return;
+    setState(() => _miniPlayerRequest = null);
+  }
+
+}
+
+class _EchoMiniPlayerBar extends StatelessWidget {
+  const _EchoMiniPlayerBar({
+    required this.request,
+    required this.isPlaying,
+    required this.onTogglePlayback,
+    required this.onReopen,
+    required this.onClose,
+  });
+
+  final PlayerLaunchRequest request;
+  final bool isPlaying;
+  final VoidCallback onTogglePlayback;
+  final VoidCallback onReopen;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Material(
+          key: const ValueKey<String>('echo_mini_player_bar'),
+          color: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onReopen,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          request.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          isPlaying ? '正在播放 · 点击打开播放器' : '已暂停 · 点击打开播放器',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>(
+                      'echo_mini_player_play_pause_btn',
+                    ),
+                    tooltip: isPlaying ? '暂停' : '播放',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onTogglePlayback,
+                    icon: EchoV6Icon(
+                      isPlaying ? EchoV6IconKind.pause : EchoV6IconKind.play,
+                      size: 17,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>('echo_mini_player_reopen_btn'),
+                    tooltip: '打开播放器',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onReopen,
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.chev,
+                      size: 17,
+                      color: tokens.accentPrimary,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>('echo_mini_player_close_btn'),
+                    tooltip: '关闭',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onClose,
+                    icon: Text(
+                      '×',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 20,
+                        height: 1,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 final class _NavDestination {
@@ -452,7 +651,7 @@ class _SidebarItem extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Material(
-        color: selected ? tokens.accentPrimarySoft : Colors.transparent,
+        color: selected ? tokens.accentPrimarySoft : tokens.bgSurface,
         borderRadius: BorderRadius.circular(tokens.controlRadius),
         child: InkWell(
           onTap: onTap,
@@ -488,7 +687,12 @@ class _SidebarItem extends StatelessWidget {
 }
 
 class _LibraryTabHost extends ConsumerStatefulWidget {
-  const _LibraryTabHost();
+  const _LibraryTabHost({
+    super.key,
+    this.onMiniPlayerChanged,
+  });
+
+  final ValueChanged<PlayerLaunchRequest?>? onMiniPlayerChanged;
 
   @override
   ConsumerState<_LibraryTabHost> createState() => _LibraryTabHostState();
@@ -498,6 +702,11 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   String? _selectedContainerId;
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
+
+  void reopenPlayer(PlayerLaunchRequest request) {
+    if (!mounted) return;
+    setState(() => _activePlayerRequest = request);
+  }
 
   Future<void> _relinkMediaSource(String mediaId) async {
     final picker = ref.read(localMediaPickerProvider);
@@ -670,6 +879,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       }
     }
 
+    widget.onMiniPlayerChanged?.call(null);
     setState(() {
       _selectedMediaId = mediaId;
       _activePlayerRequest = PlayerLaunchRequest(
@@ -698,6 +908,23 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     });
   }
 
+  void _handlePlayerBack() {
+    final request = _activePlayerRequest;
+    if (request == null) return;
+    final engine = ref.read(playerMediaEngineProvider);
+    final shouldKeepMiniPlayer =
+        ref.read(playerExitBehaviorProvider) ==
+            PlayerExitBehavior.miniFloatingPlayer &&
+        engine.currentState.isPlaying;
+    if (shouldKeepMiniPlayer) {
+      widget.onMiniPlayerChanged?.call(request);
+    } else {
+      widget.onMiniPlayerChanged?.call(null);
+      unawaited(engine.pause());
+    }
+    setState(() => _activePlayerRequest = null);
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen<({String mediaId, int timestampMs})?>(
@@ -720,7 +947,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (_activePlayerRequest != null) {
       return IntensivePlayerView(
         request: _activePlayerRequest!,
-        onBack: () => setState(() => _activePlayerRequest = null),
+        onBack: _handlePlayerBack,
         onTrackUpdated: (_) =>
             ref.read(libraryRefreshTickProvider.notifier).state++,
       );

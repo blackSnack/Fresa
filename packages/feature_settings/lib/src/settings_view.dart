@@ -17,6 +17,7 @@ enum _SettingsSubView {
   appearance,
   dictation,
   models,
+  audio,
 }
 
 class SettingsView extends ConsumerStatefulWidget {
@@ -117,7 +118,29 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final prefsResult = await repository.loadVocabPrefs(activeLanguage);
     final savedStyleId = await repository.loadStyleId();
     final savedGatewayUrl = await repository.loadSubtitleGatewayBaseUrl();
+    final savedExitBehavior = await repository.loadExitBehavior();
+    final savedShadowAutoCompare = await repository.loadShadowAutoCompare();
+    final savedClipMaxDurationSec = await repository.loadClipMaxDurationSec();
+    final savedShadowingConfig = await repository.loadShadowingConfig();
     if (!mounted) return;
+
+    ref.read(settingsExitBehaviorProvider.notifier).state = savedExitBehavior;
+    ref.read(settingsOnExitBehaviorChangedProvider)?.call(savedExitBehavior);
+    ref.read(settingsShadowAutoCompareProvider.notifier).state =
+        savedShadowAutoCompare;
+    ref.read(settingsOnShadowAutoCompareChangedProvider)?.call(
+          savedShadowAutoCompare,
+        );
+    ref.read(settingsClipMaxDurationSecProvider.notifier).state =
+        savedClipMaxDurationSec;
+    ref.read(settingsOnClipMaxDurationSecChangedProvider)?.call(
+          savedClipMaxDurationSec,
+        );
+    ref.read(settingsShadowingConfigProvider.notifier).state =
+        savedShadowingConfig;
+    ref.read(settingsOnShadowingConfigChangedProvider)?.call(
+          savedShadowingConfig,
+        );
 
     if (savedStyleId != null && savedStyleId.isNotEmpty) {
       ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
@@ -292,7 +315,52 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
   }
 
+  Future<void> _updateExitBehavior(SettingsExitBehavior next) async {
+    ref.read(settingsExitBehaviorProvider.notifier).state = next;
+    ref.read(settingsOnExitBehaviorChangedProvider)?.call(next);
+    await ref.read(settingsRepositoryProvider).saveExitBehavior(next);
+  }
+
+  Future<void> _updateShadowAutoCompare(bool enabled) async {
+    ref.read(settingsShadowAutoCompareProvider.notifier).state = enabled;
+    ref.read(settingsOnShadowAutoCompareChangedProvider)?.call(enabled);
+    await ref.read(settingsRepositoryProvider).saveShadowAutoCompare(enabled);
+  }
+
+  Future<void> _updateClipMaxDurationSec(int seconds) async {
+    if (!SettingsRepository.clipMaxDurationOptions.contains(seconds)) return;
+    ref.read(settingsClipMaxDurationSecProvider.notifier).state = seconds;
+    ref.read(settingsOnClipMaxDurationSecChangedProvider)?.call(seconds);
+    await ref.read(settingsRepositoryProvider).saveClipMaxDurationSec(seconds);
+  }
+
+  Future<void> _updateShadowingConfig(ShadowingConfig next) async {
+    ref.read(settingsShadowingConfigProvider.notifier).state = next;
+    ref.read(settingsOnShadowingConfigChangedProvider)?.call(next);
+    await ref.read(settingsRepositoryProvider).saveShadowingConfig(next);
+  }
+
+  ShadowingConfig _shadowingConfigWithDevicePrefs(
+    ShadowingConfig current,
+    AudioDevicePrefs prefs,
+  ) {
+    return ShadowingConfig(
+      repeatCount: current.repeatCount,
+      echoAutoPause: current.echoAutoPause,
+      echoPauseDurationMs: current.echoPauseDurationMs,
+      skipSilence: current.skipSilence,
+      minSilenceGapMs: current.minSilenceGapMs,
+      antiHfpEnabled: current.antiHfpEnabled,
+      preferredInputDeviceId: prefs.preferredInputDeviceId,
+      preferredOutputDeviceId: prefs.preferredOutputDeviceId,
+    );
+  }
+
   Future<void> _updateAudioDevicePrefs(AudioDevicePrefs next) async {
+    final currentConfig = ref.read(settingsShadowingConfigProvider);
+    final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
+    ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
+    ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
     await ref.read(settingsRepositoryProvider).saveAudioDevicePrefs(next);
     await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
           inputDeviceId: next.preferredInputDeviceId,
@@ -397,6 +465,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _SettingsSubView.appearance => '外观与皮肤',
       _SettingsSubView.dictation => '听写配置与题库',
       _SettingsSubView.models => 'AI 字幕模型管理',
+      _SettingsSubView.audio => '跟读与音频',
     };
   }
 
@@ -430,6 +499,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
     final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
         const StudyPlaybackSettings();
+    final exitBehavior = ref.watch(settingsExitBehaviorProvider);
+    final shadowAutoCompare = ref.watch(settingsShadowAutoCompareProvider);
+    final clipMaxDurationSec = ref.watch(settingsClipMaxDurationSecProvider);
+    final shadowingConfig = ref.watch(settingsShadowingConfigProvider);
+    final isDesktopPlatform = ref.watch(settingsIsDesktopPlatformProvider);
     final audioDevices = ref.watch(settingsAudioDevicesProvider).valueOrNull ??
         const <AudioDeviceInfo>[];
     final audioPrefs =
@@ -509,6 +583,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               _SettingsSubView.models => _buildModels(
                   tokens,
                   gatewayUrl,
+                ),
+              _SettingsSubView.audio => _buildAudioSettingsSubpage(
+                  tokens,
+                  exitBehavior,
+                  shadowAutoCompare,
+                  clipMaxDurationSec,
+                  shadowingConfig,
                   studyPrefs,
                   inputDevices,
                   outputDevices,
@@ -517,6 +598,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   selectedInput,
                   showHfpWarning,
                   audioPrefs,
+                  isDesktopPlatform,
                 ),
             },
           ),
@@ -647,6 +729,17 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 tokens: tokens,
                 label: 'AI 字幕模型管理',
                 onTap: () => setState(() => _subView = _SettingsSubView.models),
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_nav_audio_btn'),
+                tokens: tokens,
+                label: '跟读与音频',
+                trailing: Text(
+                  '播放、录音与设备 ›',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: () => setState(() => _subView = _SettingsSubView.audio),
               ),
               _SettingsDivider(tokens: tokens),
               _SettingsRow(
@@ -919,14 +1012,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Widget _buildModels(
     EchoStyleTokens tokens,
     String gatewayUrl,
-    StudyPlaybackSettings studyPrefs,
-    List<AudioDeviceInfo> inputDevices,
-    List<AudioDeviceInfo> outputDevices,
-    String? effectiveInputId,
-    String? effectiveOutputId,
-    AudioDeviceInfo? selectedInput,
-    bool showHfpWarning,
-    AudioDevicePrefs audioPrefs,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -949,20 +1034,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           onTap: () => _toggleModel(false),
         ),
         const SizedBox(height: 24),
-        _SettingsCaption(tokens: tokens, text: '高级服务与设备路由'),
+        _SettingsCaption(tokens: tokens, text: '高级服务'),
         _buildGatewayCard(tokens, gatewayUrl),
-        const SizedBox(height: 12),
-        _buildAudioRoutingCard(
-          tokens,
-          studyPrefs,
-          inputDevices,
-          outputDevices,
-          effectiveInputId,
-          effectiveOutputId,
-          selectedInput,
-          showHfpWarning,
-          audioPrefs,
-        ),
         const SizedBox(height: 12),
         _V6Card(
           tokens: tokens,
@@ -1066,8 +1139,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  Widget _buildAudioRoutingCard(
+  Widget _buildAudioSettingsSubpage(
     EchoStyleTokens tokens,
+    SettingsExitBehavior exitBehavior,
+    bool shadowAutoCompare,
+    int clipMaxDurationSec,
+    ShadowingConfig shadowingConfig,
     StudyPlaybackSettings studyPrefs,
     List<AudioDeviceInfo> inputDevices,
     List<AudioDeviceInfo> outputDevices,
@@ -1076,6 +1153,227 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     AudioDeviceInfo? selectedInput,
     bool showHfpWarning,
     AudioDevicePrefs audioPrefs,
+    bool isDesktopPlatform,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SettingsCaption(tokens: tokens, text: '播放与退出'),
+        _V6Card(
+          tokens: tokens,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '退出播放页时',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _SegmentBar(
+                tokens: tokens,
+                children: <Widget>[
+                  _SegmentButton(
+                    key: const ValueKey<String>(
+                      'settings_exit_behavior_pause',
+                    ),
+                    tokens: tokens,
+                    label: '退出即暂停关闭',
+                    selected:
+                        exitBehavior == SettingsExitBehavior.pauseAndClose,
+                    onTap: () => _updateExitBehavior(
+                      SettingsExitBehavior.pauseAndClose,
+                    ),
+                  ),
+                  _SegmentButton(
+                    key: const ValueKey<String>(
+                      'settings_exit_behavior_mini',
+                    ),
+                    tokens: tokens,
+                    label: '应用内悬浮小窗',
+                    selected: exitBehavior ==
+                        SettingsExitBehavior.miniFloatingPlayer,
+                    onTap: () => _updateExitBehavior(
+                      SettingsExitBehavior.miniFloatingPlayer,
+                    ),
+                  ),
+                ],
+              ),
+              _SettingsHelperText(
+                tokens: tokens,
+                text: '控制播放过程中返回时立即暂停关闭，或保留软件内迷你浮窗继续播放。',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        _SettingsCaption(tokens: tokens, text: '跟读体验'),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_shadow_auto_compare_switch',
+                ),
+                tokens: tokens,
+                title: '录完自动原声与自录对比',
+                helper: '停录后自动先播一遍当前句原声，再播一遍你的跟读录音。',
+                value: shadowAutoCompare,
+                onChanged: _updateShadowAutoCompare,
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_shadow_echo_auto_pause_switch',
+                ),
+                tokens: tokens,
+                title: '回声自动暂停',
+                helper: '每句播完自动停下，留出开口跟读时间，按空格或继续继续播放。',
+                value: shadowingConfig.echoAutoPause,
+                onChanged: (value) => _updateShadowingConfig(
+                  shadowingConfig.copyWith(echoAutoPause: value),
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_shadow_skip_silence_switch',
+                ),
+                tokens: tokens,
+                title: '跳过静音空白',
+                helper: '自动跳过台词之间过长的无声停顿，跟读节奏更紧凑。',
+                value: shadowingConfig.skipSilence,
+                onChanged: (value) => _updateShadowingConfig(
+                  shadowingConfig.copyWith(skipSilence: value),
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      '单句连读次数',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '每句台词连续重复播放的遍数，默认 1x。',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 11,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final count in const <int>[1, 2, 3, 5])
+                          ChoiceChip(
+                            key: ValueKey<String>(
+                              'settings_shadow_repeat_$count',
+                            ),
+                            label: Text('${count}x'),
+                            selected: shadowingConfig.repeatCount == count,
+                            onSelected: (_) => _updateShadowingConfig(
+                              shadowingConfig.copyWith(repeatCount: count),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Text(
+                      '切片最大时长上限',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '时间轴单次截取允许框选的最大秒数。',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 11,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        for (final seconds in SettingsRepository
+                            .clipMaxDurationOptions)
+                          ChoiceChip(
+                            key: ValueKey<String>(
+                              'settings_clip_max_${seconds}s',
+                            ),
+                            label: Text('${seconds}s'),
+                            selected: clipMaxDurationSec == seconds,
+                            onSelected: (_) =>
+                                _updateClipMaxDurationSec(seconds),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        _SettingsCaption(tokens: tokens, text: '蓝牙与音频设备'),
+        _buildAudioRoutingCard(
+          tokens,
+          studyPrefs,
+          shadowingConfig,
+          inputDevices,
+          outputDevices,
+          effectiveInputId,
+          effectiveOutputId,
+          selectedInput,
+          showHfpWarning,
+          audioPrefs,
+          isDesktopPlatform,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAudioRoutingCard(
+    EchoStyleTokens tokens,
+    StudyPlaybackSettings studyPrefs,
+    ShadowingConfig shadowingConfig,
+    List<AudioDeviceInfo> inputDevices,
+    List<AudioDeviceInfo> outputDevices,
+    String? effectiveInputId,
+    String? effectiveOutputId,
+    AudioDeviceInfo? selectedInput,
+    bool showHfpWarning,
+    AudioDevicePrefs audioPrefs,
+    bool isDesktopPlatform,
   ) {
     return KeyedSubtree(
       key: const ValueKey<String>('audio_routing_card'),
@@ -1087,7 +1385,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(
-              '跟读音频路由与设备',
+              '蓝牙与音频设备',
               style: TextStyle(
                 color: tokens.textPrimary,
                 fontSize: 13,
@@ -1100,73 +1398,103 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
             ),
             const SizedBox(height: 12),
-            SwitchListTile(
+            _SettingsSwitchTile(
+              key: const ValueKey<String>('settings_shadow_anti_hfp_switch'),
+              tokens: tokens,
+              title: '蓝牙防降质',
+              helper: '开启后优先保持蓝牙耳机高音质输出，避免通话降频变糊。',
+              value: shadowingConfig.antiHfpEnabled,
+              onChanged: (value) => _updateShadowingConfig(
+                shadowingConfig.copyWith(antiHfpEnabled: value),
+              ),
+            ),
+            _SettingsDivider(tokens: tokens),
+            _SettingsSwitchTile(
               key: const ValueKey<String>('audio_routing_auto_pause_switch'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('点词查词时自动暂停'),
+              tokens: tokens,
+              title: '点词查词时自动暂停',
+              helper: '查词时先暂停当前音频，方便阅读释义，关闭后会继续播放。',
               value: studyPrefs.autoPauseOnWordTap,
               onChanged: (value) => _updateStudyPlayback(
                 studyPrefs.copyWith(autoPauseOnWordTap: value),
               ),
             ),
-            SwitchListTile(
+            _SettingsDivider(tokens: tokens),
+            _SettingsSwitchTile(
               key: const ValueKey<String>('audio_routing_background_switch'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('允许后台连续播放音频'),
+              tokens: tokens,
+              title: '允许后台连续播放音频',
+              helper: '切到其他应用或锁屏后仍可继续播放，关闭后离开应用即停止。',
               value: studyPrefs.backgroundPlayback,
               onChanged: (value) => _updateStudyPlayback(
                 studyPrefs.copyWith(backgroundPlayback: value),
               ),
             ),
             const SizedBox(height: 8),
-            KeyedSubtree(
-              key: const ValueKey<String>('audio_routing_input_dropdown'),
-              child: _AudioDropdown(
-                tokens: tokens,
-                label: '麦克风输入设备（独立于耳机输出）',
-                value: effectiveInputId,
-                settingKey: 'settings_audio_input_dropdown',
-                emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
-                devices: inputDevices,
-                onChanged: (value) => _updateAudioDevicePrefs(
-                  value == null
-                      ? audioPrefs.copyWith(clearInput: true)
-                      : audioPrefs.copyWith(preferredInputDeviceId: value),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            KeyedSubtree(
-              key: const ValueKey<String>('audio_routing_output_dropdown'),
-              child: _AudioDropdown(
-                tokens: tokens,
-                label: '音频输出设备',
-                value: effectiveOutputId,
-                settingKey: 'settings_audio_output_dropdown',
-                emptyLabel: '跟随系统默认高音质输出',
-                devices: outputDevices,
-                onChanged: (value) => _updateAudioDevicePrefs(
-                  value == null
-                      ? audioPrefs.copyWith(clearOutput: true)
-                      : audioPrefs.copyWith(preferredOutputDeviceId: value),
-                ),
-              ),
-            ),
-            if (showHfpWarning && selectedInput != null) ...<Widget>[
-              const SizedBox(height: 10),
+            if (isDesktopPlatform) ...<Widget>[
               KeyedSubtree(
-                key: const ValueKey<String>('audio_routing_hfp_warning'),
-                child: Text(
-                  '警告：所选麦克风「${selectedInput.name}」为蓝牙通话模式 (HFP)，可能将耳机音质降级为 8kHz 单声道。',
-                  key: const ValueKey<String>('settings_audio_hfp_warning'),
-                  style: TextStyle(
-                    color: tokens.danger,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                key: const ValueKey<String>('audio_routing_input_dropdown'),
+                child: _AudioDropdown(
+                  tokens: tokens,
+                  label: '麦克风输入设备（独立于耳机输出）',
+                  value: effectiveInputId,
+                  settingKey: 'settings_audio_input_dropdown',
+                  emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
+                  devices: inputDevices,
+                  onChanged: (value) => _updateAudioDevicePrefs(
+                    value == null
+                        ? audioPrefs.copyWith(clearInput: true)
+                        : audioPrefs.copyWith(preferredInputDeviceId: value),
                   ),
                 ),
               ),
-            ],
+              const SizedBox(height: 10),
+              KeyedSubtree(
+                key: const ValueKey<String>('audio_routing_output_dropdown'),
+                child: _AudioDropdown(
+                  tokens: tokens,
+                  label: '音频输出设备',
+                  value: effectiveOutputId,
+                  settingKey: 'settings_audio_output_dropdown',
+                  emptyLabel: '跟随系统默认高音质输出',
+                  devices: outputDevices,
+                  onChanged: (value) => _updateAudioDevicePrefs(
+                    value == null
+                        ? audioPrefs.copyWith(clearOutput: true)
+                        : audioPrefs.copyWith(preferredOutputDeviceId: value),
+                  ),
+                ),
+              ),
+              if (showHfpWarning && selectedInput != null) ...<Widget>[
+                const SizedBox(height: 10),
+                KeyedSubtree(
+                  key: const ValueKey<String>('audio_routing_hfp_warning'),
+                  child: Text(
+                    '警告：所选麦克风「${selectedInput.name}」为蓝牙通话模式 (HFP)，可能将耳机音质降级为 8kHz 单声道。',
+                    key: const ValueKey<String>('settings_audio_hfp_warning'),
+                    style: TextStyle(
+                      color: tokens.danger,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ] else
+              KeyedSubtree(
+                key: const ValueKey<String>('audio_routing_mobile_info'),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '手机端由系统音频路由自动托管蓝牙耳机与机身麦克风',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 11,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -1374,6 +1702,65 @@ class _SettingsCaption extends StatelessWidget {
           fontWeight: FontWeight.w600,
         ),
       ),
+    );
+  }
+}
+
+class _SettingsHelperText extends StatelessWidget {
+  const _SettingsHelperText({required this.tokens, required this.text});
+
+  final EchoStyleTokens tokens;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: tokens.textSecondary,
+          fontSize: 11,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSwitchTile extends StatelessWidget {
+  const _SettingsSwitchTile({
+    Key? key,
+    required this.tokens,
+    required this.title,
+    required this.helper,
+    required this.value,
+    required this.onChanged,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String title;
+  final String helper;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      key: _renderKey,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      title: Text(title),
+      subtitle: Text(
+        helper,
+        style: TextStyle(
+          color: tokens.textSecondary,
+          fontSize: 11,
+          height: 1.35,
+        ),
+      ),
+      value: value,
+      onChanged: onChanged,
     );
   }
 }

@@ -49,8 +49,16 @@ enum _DragHandleMode {
 class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   late ClipSelection _selection;
   double _zoom = 1.0;
+  late int _viewStartMs;
+  late int _viewEndMs;
+  late int _baseViewportSpanMs;
   WaveformData? _waveform;
   _DragHandleMode _dragMode = _DragHandleMode.none;
+  StreamSubscription<MediaPlaybackState>? _auditionSub;
+  Timer? _auditionTimer;
+  Completer<void>? _auditionDone;
+  int _auditionGeneration = 0;
+  bool _auditioning = false;
 
   int get _safeDurationMs {
     final cueMax = widget.request.cues.fold<int>(
@@ -59,6 +67,11 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     );
     return math.max(10000, math.max(widget.totalDurationMs, cueMax));
   }
+
+  int get _maxClipDurationMs => math.max(
+        MagneticSnapMath.minSpanMs,
+        ref.read(playerClipMaxDurationSecProvider) * 1000,
+      );
 
   List<CueTimeSpan> get _cueSpans => widget.request.cues
       .map(
@@ -70,28 +83,72 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       )
       .toList(growable: false);
 
+  ClipSelection _clampSelectionDuration(ClipSelection selection) {
+    final safeDuration = _safeDurationMs;
+    final maxSpan = math.min(safeDuration, _maxClipDurationMs);
+    if (selection.durationMs <= maxSpan) return selection;
+    var end = selection.endMs;
+    var start = end - maxSpan;
+    if (start < 0) {
+      start = 0;
+      end = maxSpan;
+    }
+    if (end > safeDuration) {
+      end = safeDuration;
+      start = math.max(0, end - maxSpan);
+    }
+    return ClipSelection(startMs: start, endMs: end);
+  }
+
+  ClipSelection _selectionForCue(PlayerCueItem? cue) {
+    final start = cue?.startMs ?? 0;
+    final proposedEnd = cue == null
+        ? math.min(5000, _safeDurationMs)
+        : math.max(start + MagneticSnapMath.minSpanMs, cue.endMs);
+    return _clampSelectionDuration(
+      ClipSelection(
+        startMs: start.clamp(0, _safeDurationMs).toInt(),
+        endMs: proposedEnd,
+      ),
+    );
+  }
+
+  void _resetViewport() {
+    final cue = widget.activeCue;
+    final cueLength = cue == null ? _selection.durationMs : cue.endMs - cue.startMs;
+    _baseViewportSpanMs = math.min(
+      _safeDurationMs,
+      math.max(30000, cueLength * 4),
+    );
+    final center = cue == null
+        ? (_selection.startMs + _selection.endMs) / 2
+        : (cue.startMs + cue.endMs) / 2;
+    final maxStart = math.max(0, _safeDurationMs - _baseViewportSpanMs);
+    _viewStartMs = (center - _baseViewportSpanMs / 2)
+        .round()
+        .clamp(0, maxStart)
+        .toInt();
+    _viewEndMs = _viewStartMs + _baseViewportSpanMs;
+    _zoom = 1.0;
+  }
+
   @override
   void initState() {
     super.initState();
-    final cue = widget.activeCue;
-    final start = cue?.startMs ?? 0;
-    final end = cue == null
-        ? math.min(5000, _safeDurationMs)
-        : math.max(start + MagneticSnapMath.minSpanMs, cue.endMs);
-    _selection = ClipSelection(startMs: start, endMs: end);
+    _selection = _selectionForCue(widget.activeCue);
+    _resetViewport();
     unawaited(_loadWaveform());
   }
 
   @override
   void didUpdateWidget(covariant MagneticClipperPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.activeCue?.index != widget.activeCue?.index) {
-      final cue = widget.activeCue;
-      final start = cue?.startMs ?? 0;
-      final end = cue == null
-          ? math.min(5000, _safeDurationMs)
-          : math.max(start + MagneticSnapMath.minSpanMs, cue.endMs);
-      setState(() => _selection = ClipSelection(startMs: start, endMs: end));
+    if (oldWidget.activeCue?.index != widget.activeCue?.index ||
+        oldWidget.totalDurationMs != widget.totalDurationMs) {
+      setState(() {
+        _selection = _selectionForCue(widget.activeCue);
+        _resetViewport();
+      });
     }
   }
 
@@ -109,17 +166,117 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   void _setZoom(double nextZoom) {
-    setState(() => _zoom = MagneticSnapMath.clampZoom(nextZoom));
+    final next = MagneticSnapMath.clampZoom(nextZoom);
+    final center = (_viewStartMs + _viewEndMs) / 2;
+    final span = math.max(
+      MagneticSnapMath.minSpanMs,
+      (_baseViewportSpanMs / next).round(),
+    ).clamp(MagneticSnapMath.minSpanMs, _safeDurationMs).toInt();
+    final maxStart = math.max(0, _safeDurationMs - span);
+    final nextStart = (center - span / 2).round().clamp(0, maxStart).toInt();
+    setState(() {
+      _zoom = next;
+      _viewStartMs = nextStart;
+      _viewEndMs = nextStart + span;
+    });
+  }
+
+  double _timeToX(int timeMs, double viewportWidth) {
+    final span = math.max(1, _viewEndMs - _viewStartMs);
+    return ((timeMs - _viewStartMs) / span * viewportWidth)
+        .clamp(0.0, viewportWidth)
+        .toDouble();
+  }
+
+  void _autoPanForPointer(double pointerX, double viewportWidth) {
+    if (viewportWidth <= 0) return;
+    final edge = viewportWidth * 0.12;
+    final span = _viewEndMs - _viewStartMs;
+    var shift = 0;
+    if (pointerX < edge) {
+      shift = -math.max(1, (span * 0.08).round());
+    } else if (pointerX > viewportWidth - edge) {
+      shift = math.max(1, (span * 0.08).round());
+    }
+    if (shift == 0) return;
+    final maxStart = math.max(0, _safeDurationMs - span);
+    final nextStart = (_viewStartMs + shift).clamp(0, maxStart).toInt();
+    _viewStartMs = nextStart;
+    _viewEndMs = nextStart + span;
   }
 
   Future<void> _auditionRange() async {
+    if (_auditioning) {
+      await _cancelAudition();
+      return;
+    }
     final engine = ref.read(playerMediaEngineProvider);
-    await engine.setAbLoop(
-      Duration(milliseconds: _selection.startMs),
-      Duration(milliseconds: _selection.endMs),
+    final generation = ++_auditionGeneration;
+    final done = Completer<void>();
+    _auditionDone = done;
+    _auditioning = true;
+    if (mounted) setState(() {});
+
+    void finishWhenAtEnd(MediaPlaybackState next) {
+      if (generation == _auditionGeneration &&
+          next.position.inMilliseconds >= _selection.endMs &&
+          !done.isCompleted) {
+        done.complete();
+      }
+    }
+
+    final sub = engine.stateStream.listen(finishWhenAtEnd);
+    _auditionSub = sub;
+    final timer = Timer(
+      Duration(milliseconds: math.max(150, _selection.durationMs) + 150),
+      () {
+        if (!done.isCompleted) done.complete();
+      },
     );
-    await engine.seek(Duration(milliseconds: _selection.startMs));
-    await engine.play();
+    _auditionTimer = timer;
+
+    try {
+      await engine.clearAbLoop();
+      if (generation != _auditionGeneration) return;
+      await engine.seek(Duration(milliseconds: _selection.startMs));
+      await engine.play();
+      if (engine.currentState.position.inMilliseconds >= _selection.endMs &&
+          !done.isCompleted) {
+        done.complete();
+      }
+      await done.future;
+      if (generation == _auditionGeneration) {
+        await engine.pause();
+      }
+    } finally {
+      timer.cancel();
+      await sub.cancel();
+      if (identical(_auditionSub, sub)) _auditionSub = null;
+      if (identical(_auditionTimer, timer)) _auditionTimer = null;
+      if (identical(_auditionDone, done)) _auditionDone = null;
+      if (generation == _auditionGeneration) {
+        await engine.clearAbLoop();
+        _auditioning = false;
+        if (mounted) setState(() {});
+      }
+    }
+  }
+
+  Future<void> _cancelAudition() async {
+    ++_auditionGeneration;
+    _auditionTimer?.cancel();
+    _auditionTimer = null;
+    final sub = _auditionSub;
+    _auditionSub = null;
+    final done = _auditionDone;
+    _auditionDone = null;
+    if (done != null && !done.isCompleted) done.complete();
+    await sub?.cancel();
+    final engine = ref.read(playerMediaEngineProvider);
+    unawaited(engine.clearAbLoop());
+    await engine.pause();
+    _auditioning = false;
+    if (mounted) setState(() {});
   }
 
   Future<String?> _saveNamedClip(String rawTitle) async {
@@ -171,13 +328,14 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     );
   }
 
-  void _onDragStart(Offset localPos, double trackWidth) {
-    final duration = _safeDurationMs;
-    final startX = (_selection.startMs / duration) * trackWidth;
-    final endX = (_selection.endMs / duration) * trackWidth;
-    if ((localPos.dx - startX).abs() <= 16) {
+  void _onDragStart(Offset localPos, double viewportWidth) {
+    final startX = _timeToX(_selection.startMs, viewportWidth);
+    final endX = _timeToX(_selection.endMs, viewportWidth);
+    final startDistance = (localPos.dx - startX).abs();
+    final endDistance = (localPos.dx - endX).abs();
+    if (startDistance <= 16 && startDistance <= endDistance) {
       _dragMode = _DragHandleMode.start;
-    } else if ((localPos.dx - endX).abs() <= 16) {
+    } else if (endDistance <= 16) {
       _dragMode = _DragHandleMode.end;
     } else if (localPos.dx >= startX && localPos.dx <= endX) {
       _dragMode = _DragHandleMode.pan;
@@ -186,40 +344,69 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     }
   }
 
-  void _onDragUpdate(double deltaX, double trackWidth) {
-    if (_dragMode == _DragHandleMode.none || trackWidth <= 0) return;
-    final deltaMs = ((deltaX / trackWidth) * (_safeDurationMs / _zoom)).round();
+  void _onDragUpdate(
+    double deltaX,
+    double pointerX,
+    double viewportWidth,
+  ) {
+    if (_dragMode == _DragHandleMode.none || viewportWidth <= 0) return;
+    final deltaMs =
+        ((deltaX / viewportWidth) * (_viewEndMs - _viewStartMs)).round();
     setState(() {
       switch (_dragMode) {
         case _DragHandleMode.start:
-          _selection = MagneticSnapMath.adjustStart(
-            current: _selection,
-            rawStartMs: _selection.startMs + deltaMs,
-            durationMs: _safeDurationMs,
-            cues: _cueSpans,
+          _selection = _clampSelectionDuration(
+            MagneticSnapMath.adjustStart(
+              current: _selection,
+              rawStartMs: _selection.startMs + deltaMs,
+              durationMs: _safeDurationMs,
+              cues: _cueSpans,
+            ),
           );
         case _DragHandleMode.end:
-          _selection = MagneticSnapMath.adjustEnd(
-            current: _selection,
-            rawEndMs: _selection.endMs + deltaMs,
-            durationMs: _safeDurationMs,
-            cues: _cueSpans,
+          _selection = _clampSelectionDuration(
+            MagneticSnapMath.adjustEnd(
+              current: _selection,
+              rawEndMs: _selection.endMs + deltaMs,
+              durationMs: _safeDurationMs,
+              cues: _cueSpans,
+            ),
           );
         case _DragHandleMode.pan:
-          _selection = MagneticSnapMath.panSelection(
-            current: _selection,
-            deltaMs: deltaMs,
-            durationMs: _safeDurationMs,
+          _selection = _clampSelectionDuration(
+            MagneticSnapMath.panSelection(
+              current: _selection,
+              deltaMs: deltaMs,
+              durationMs: _safeDurationMs,
+            ),
           );
         case _DragHandleMode.none:
           break;
       }
+      _autoPanForPointer(pointerX, viewportWidth);
     });
+  }
+
+  @override
+  void dispose() {
+    ++_auditionGeneration;
+    _auditionTimer?.cancel();
+    unawaited(_auditionSub?.cancel());
+    final done = _auditionDone;
+    if (done != null && !done.isCompleted) done.complete();
+    final engine = ref.read(playerMediaEngineProvider);
+    unawaited(engine.pause());
+    unawaited(engine.clearAbLoop());
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final configuredMaxDurationMs = math.max(
+      MagneticSnapMath.minSpanMs,
+      ref.watch(playerClipMaxDurationSecProvider) * 1000,
+    );
     final inText = _fmtMs(_selection.startMs);
     final outText = _fmtMs(_selection.endMs);
 
@@ -275,98 +462,104 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           const SizedBox(height: 8),
           LayoutBuilder(
             builder: (context, constraints) {
-              final trackWidth = constraints.maxWidth * _zoom;
-              final duration = _safeDurationMs;
-              final selectionLeft = (_selection.startMs / duration) * trackWidth;
-              final selectionWidth = math.max(
-                12,
-                ((_selection.endMs - _selection.startMs) / duration) * trackWidth,
-              ).toDouble();
+              final viewportWidth = constraints.maxWidth;
+              final selectionLeft = _timeToX(_selection.startMs, viewportWidth);
+              final selectionRight = _timeToX(_selection.endMs, viewportWidth);
+              final maxHandleLeft = math.max(0.0, viewportWidth - 14).toDouble();
               return Listener(
                 onPointerSignal: (event) {
                   if (event is PointerScrollEvent) {
                     _setZoom(_zoom + (event.scrollDelta.dy < 0 ? 0.5 : -0.5));
                   }
                 },
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: GestureDetector(
-                    onHorizontalDragStart: (details) =>
-                        _onDragStart(details.localPosition, trackWidth),
-                    onHorizontalDragUpdate: (details) =>
-                        _onDragUpdate(details.delta.dx, trackWidth),
-                    onHorizontalDragEnd: (_) =>
-                        _dragMode = _DragHandleMode.none,
-                    child: SizedBox(
-                      width: trackWidth,
-                      height: 92,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: <Widget>[
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _MagneticTimelinePainter(
-                                tokens: tokens,
-                                durationMs: duration,
-                                selection: _selection,
-                                peaks: _waveform?.peaks ?? const <double>[],
-                                cues: _cueSpans,
-                              ),
+                child: GestureDetector(
+                  onHorizontalDragStart: (details) =>
+                      _onDragStart(details.localPosition, viewportWidth),
+                  onHorizontalDragUpdate: (details) => _onDragUpdate(
+                    details.delta.dx,
+                    details.localPosition.dx,
+                    viewportWidth,
+                  ),
+                  onHorizontalDragEnd: (_) =>
+                      _dragMode = _DragHandleMode.none,
+                  child: SizedBox(
+                    width: viewportWidth,
+                    height: 92,
+                    child: Stack(
+                      children: <Widget>[
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: _MagneticTimelinePainter(
+                              tokens: tokens,
+                              viewStartMs: _viewStartMs,
+                              viewEndMs: _viewEndMs,
+                              selection: _selection,
+                              peaks: _waveform?.peaks ?? const <double>[],
+                              cues: _cueSpans,
                             ),
                           ),
-                          Positioned(
-                            left: selectionLeft,
-                            top: 0,
-                            width: selectionWidth,
-                            bottom: 0,
-                            child: IgnorePointer(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: tokens.accentPrimarySoft,
-                                  border: Border.all(
-                                    color: tokens.accentPrimary,
-                                    width: 2,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: <Widget>[
-                                    _SelectionHandle(
-                                      label: '‹',
-                                      color: tokens.accentPrimary,
-                                      foreground: tokens.onAccentPrimary,
-                                    ),
-                                    _SelectionHandle(
-                                      label: '›',
-                                      color: tokens.accentPrimary,
-                                      foreground: tokens.onAccentPrimary,
-                                    ),
-                                  ],
-                                ),
-                              ),
+                        ),
+                        Positioned(
+                          left: (selectionLeft - 7)
+                              .clamp(0.0, maxHandleLeft)
+                              .toDouble(),
+                          top: 24,
+                          child: IgnorePointer(
+                            child: _SelectionHandle(
+                              label: '‹',
+                              color: tokens.accentPrimary,
+                              foreground: tokens.onAccentPrimary,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        Positioned(
+                          left: (selectionRight - 7)
+                              .clamp(0.0, maxHandleLeft)
+                              .toDouble(),
+                          top: 24,
+                          child: IgnorePointer(
+                            child: _SelectionHandle(
+                              label: '›',
+                              color: tokens.accentPrimary,
+                              foreground: tokens.onAccentPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               );
             },
           ),
+          if (_selection.durationMs >= configuredMaxDurationMs)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  '已达到片段上限 ${_fmtMs(configuredMaxDurationMs)}',
+                  key: const ValueKey<String>('clipper_max_duration_badge'),
+                  style: TextStyle(
+                    color: tokens.textTertiary,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 10,
+                  ),
+                ),
+              ),
+            ),
           const SizedBox(height: 8),
           Row(
             children: <Widget>[
               OutlinedButton.icon(
                 key: const ValueKey<String>('clipper_audition_btn'),
-                onPressed: _auditionRange,
+                onPressed: () => unawaited(_auditionRange()),
                 icon: EchoV6Icon(
-                  EchoV6IconKind.play,
+                  _auditioning ? EchoV6IconKind.pause : EchoV6IconKind.play,
                   size: 14,
                   color: tokens.textPrimary,
                 ),
-                label: const Text('试听'),
+                label: Text(_auditioning ? '停止' : '试听'),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   minimumSize: Size.zero,
@@ -376,7 +569,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
               const Spacer(),
               TextButton(
                 key: const ValueKey<String>('clipper_cancel_btn'),
-                onPressed: widget.onClose,
+                onPressed: () {
+                  unawaited(_cancelAudition());
+                  widget.onClose();
+                },
                 child: const Text('取消'),
               ),
               const SizedBox(width: 6),
@@ -561,17 +757,24 @@ class _SelectionHandle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 12,
-      height: double.infinity,
-      alignment: Alignment.center,
-      color: color,
-      child: Text(
-        label,
-        style: TextStyle(
-          color: foreground,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(color: foreground, width: 1),
+      ),
+      child: SizedBox(
+        width: 14,
+        height: 44,
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              color: foreground,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ),
       ),
     );
@@ -581,17 +784,24 @@ class _SelectionHandle extends StatelessWidget {
 class _MagneticTimelinePainter extends CustomPainter {
   const _MagneticTimelinePainter({
     required this.tokens,
-    required this.durationMs,
+    required this.viewStartMs,
+    required this.viewEndMs,
     required this.selection,
     required this.peaks,
     required this.cues,
   });
 
   final EchoStyleTokens tokens;
-  final int durationMs;
+  final int viewStartMs;
+  final int viewEndMs;
   final ClipSelection selection;
   final List<double> peaks;
   final List<CueTimeSpan> cues;
+
+  double _mapTime(int timeMs, double width) {
+    final span = math.max(1, viewEndMs - viewStartMs);
+    return ((timeMs - viewStartMs) / span * width).clamp(0.0, width).toDouble();
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -621,7 +831,8 @@ class _MagneticTimelinePainter extends CustomPainter {
       if (peaks.isEmpty) {
         return (0.25 + ((index * 17) % 70) / 100).clamp(0.2, 0.95);
       }
-      final sourceIndex = (index * peaks.length / 64).floor().clamp(0, peaks.length - 1);
+      final sourceIndex =
+          (index * peaks.length / 64).floor().clamp(0, peaks.length - 1);
       return peaks[sourceIndex].clamp(0.2, 1.0);
     });
     final barWidth = size.width / 64;
@@ -637,8 +848,8 @@ class _MagneticTimelinePainter extends CustomPainter {
 
     final cuePaint = Paint()..color = tokens.bgElevated;
     for (final cue in cues) {
-      final left = (cue.startMs / durationMs) * size.width;
-      final right = (cue.endMs / durationMs) * size.width;
+      final left = _mapTime(cue.startMs, size.width);
+      final right = _mapTime(cue.endMs, size.width);
       if (right <= left) continue;
       final rect = Rect.fromLTRB(left, splitY + 8, right, size.height - 8);
       canvas.drawRRect(
@@ -651,23 +862,27 @@ class _MagneticTimelinePainter extends CustomPainter {
       );
     }
 
-    final selectionLeft = (selection.startMs / durationMs) * size.width;
-    final selectionRight = (selection.endMs / durationMs) * size.width;
+    final selectionLeft = _mapTime(selection.startMs, size.width);
+    final selectionRight = _mapTime(selection.endMs, size.width);
     final selectionRect = Rect.fromLTRB(
-      selectionLeft,
+      math.min(selectionLeft, selectionRight),
       0,
-      selectionRight,
+      math.max(selectionLeft, selectionRight),
       size.height,
     );
-    canvas.drawRect(
+    final selectionRRect = RRect.fromRectAndRadius(
       selectionRect,
-      Paint()..color = tokens.accentPrimarySoft,
+      Radius.circular(tokens.cardRadius),
+    );
+    canvas.drawRRect(
+      selectionRRect,
+      Paint()..color = tokens.accentPrimary.withValues(alpha: 0.14),
     );
     final selectionPaint = Paint()
       ..color = tokens.accentPrimary
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
-    canvas.drawRect(selectionRect, selectionPaint);
+    canvas.drawRRect(selectionRRect, selectionPaint);
 
     canvas.drawRRect(
       RRect.fromRectAndRadius(trackRect, Radius.circular(tokens.cardRadius)),
@@ -678,6 +893,8 @@ class _MagneticTimelinePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MagneticTimelinePainter oldDelegate) {
     return oldDelegate.selection != selection ||
+        oldDelegate.viewStartMs != viewStartMs ||
+        oldDelegate.viewEndMs != viewEndMs ||
         oldDelegate.peaks.length != peaks.length ||
         oldDelegate.cues.length != cues.length ||
         oldDelegate.tokens != tokens;

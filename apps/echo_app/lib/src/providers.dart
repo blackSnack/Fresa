@@ -210,6 +210,9 @@ List<Override> buildRootProviderOverrides({
     ],
     if (onPlayCasAudioBytes != null)
       casAudioPlayBytesProvider.overrideWithValue(onPlayCasAudioBytes),
+    playerPlayAudioBytesProvider.overrideWith(
+      (ref) => ref.watch(casAudioPlayBytesProvider),
+    ),
     dictationAnimateBreathingProvider.overrideWithValue(
       animateDictationBreathing,
     ),
@@ -347,6 +350,29 @@ List<Override> buildRootProviderOverrides({
       (ref) => (inputId, outputId) {
         ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
         ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+      },
+    ),
+    settingsOnExitBehaviorChangedProvider.overrideWith(
+      (ref) => (behavior) {
+        ref.read(playerExitBehaviorProvider.notifier).state =
+            behavior == SettingsExitBehavior.miniFloatingPlayer
+                ? PlayerExitBehavior.miniFloatingPlayer
+                : PlayerExitBehavior.pauseAndClose;
+      },
+    ),
+    settingsOnShadowAutoCompareChangedProvider.overrideWith(
+      (ref) => (enabled) {
+        ref.read(playerShadowAutoCompareProvider.notifier).state = enabled;
+      },
+    ),
+    settingsOnClipMaxDurationSecChangedProvider.overrideWith(
+      (ref) => (seconds) {
+        ref.read(playerClipMaxDurationSecProvider.notifier).state = seconds;
+      },
+    ),
+    settingsOnShadowingConfigChangedProvider.overrideWith(
+      (ref) => (config) {
+        ref.read(shadowingConfigProvider.notifier).state = config;
       },
     ),
     settingsOnSubtitleGatewayUrlChangedProvider.overrideWith(
