@@ -228,6 +228,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                       const SizedBox(width: 8),
                       _FilterPill(
                         label: g.title,
+                        icon: Icons.folder_outlined,
                         selected: selectedGroup == g.id,
                         onTap: () => ref
                             .read(librarySelectedGroupIdProvider.notifier)
@@ -288,17 +289,22 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
               }
               return LayoutBuilder(
                 builder: (context, constraints) {
-                  final crossAxisCount = constraints.maxWidth >= 960
-                      ? 4
-                      : (constraints.maxWidth >= 600 ? 3 : 2);
+                  final gridDelegate = constraints.maxWidth < 600
+                      ? const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 1,
+                          mainAxisSpacing: 14,
+                          crossAxisSpacing: 14,
+                          childAspectRatio: 1.25,
+                        )
+                      : const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 260,
+                          mainAxisSpacing: 14,
+                          crossAxisSpacing: 14,
+                          childAspectRatio: 1.25,
+                        );
                   return GridView.builder(
                     padding: const EdgeInsets.all(20),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: crossAxisCount,
-                      mainAxisSpacing: 14,
-                      crossAxisSpacing: 14,
-                      childAspectRatio: 1.25,
-                    ),
+                    gridDelegate: gridDelegate,
                     itemCount: entries.length,
                     itemBuilder: (_, idx) => _LibraryGridCard(
                       entry: entries[idx],
@@ -383,11 +389,13 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
 class _FilterPill extends StatelessWidget {
   const _FilterPill({
     required this.label,
+    this.icon,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
+  final IconData? icon;
   final bool selected;
   final VoidCallback onTap;
 
@@ -409,13 +417,26 @@ class _FilterPill extends StatelessWidget {
               width: tokens.borderWidth,
             ),
           ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? tokens.onAccentPrimary : tokens.textPrimary,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (icon != null) ...<Widget>[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: selected ? tokens.onAccentPrimary : tokens.textPrimary,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  color: selected ? tokens.onAccentPrimary : tokens.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -443,22 +464,45 @@ class _LibraryGridCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Expanded(
+            SizedBox(
+              height: 118,
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  Container(
-                    color: tokens.bgElevated,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.all(10),
-                    child: Icon(
-                      entry.isContainer
-                          ? Icons.collections_bookmark_outlined
-                          : (entry.mediaType == 'audio'
-                              ? Icons.headphones_outlined
-                              : Icons.play_circle_outline),
-                      size: 32,
-                      color: tokens.accentPrimary,
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: <Color>[
+                          tokens.bgElevated,
+                          tokens.accentPrimarySoft,
+                        ],
+                      ),
+                      border: Border.all(
+                        color: tokens.borderSubtle,
+                        width: tokens.borderWidth,
+                      ),
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                        child: ExcludeSemantics(
+                          child: RichText(
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            text: TextSpan(
+                              text: entry.title,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   if (entry.isContainer)
@@ -501,15 +545,30 @@ class _LibraryGridCard extends StatelessWidget {
                       fontSize: 13.5,
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    entry.sourceLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 11.5,
-                    ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          entry.sourceLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${(entry.progressFraction * 100).round()}%',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontFamily: tokens.monoFontFamily,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -595,11 +654,12 @@ class _CornerBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
       ),
       child: Text(
         text,

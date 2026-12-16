@@ -20,6 +20,7 @@ class MediaDetailView extends ConsumerWidget {
     required this.onOpenPlayer,
     this.onRelinkSource,
     this.onSmartDelete,
+    this.onSpeakWord,
   });
 
   final String mediaId;
@@ -27,6 +28,7 @@ class MediaDetailView extends ConsumerWidget {
   final OpenPlayerFromDetailCallback onOpenPlayer;
   final ValueChanged<String>? onRelinkSource;
   final ValueChanged<String>? onSmartDelete;
+  final ValueChanged<String>? onSpeakWord;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -61,6 +63,7 @@ class MediaDetailView extends ConsumerWidget {
           onOpenPlayer: onOpenPlayer,
           onRelinkSource: onRelinkSource,
           onSmartDelete: onSmartDelete,
+          onSpeakWord: onSpeakWord,
         ),
       ),
     );
@@ -74,6 +77,7 @@ class _DetailBody extends StatelessWidget {
     required this.onOpenPlayer,
     this.onRelinkSource,
     this.onSmartDelete,
+    this.onSpeakWord,
   });
 
   final MediaDetailSnapshot detail;
@@ -81,6 +85,7 @@ class _DetailBody extends StatelessWidget {
   final OpenPlayerFromDetailCallback onOpenPlayer;
   final ValueChanged<String>? onRelinkSource;
   final ValueChanged<String>? onSmartDelete;
+  final ValueChanged<String>? onSpeakWord;
 
   @override
   Widget build(BuildContext context) {
@@ -179,44 +184,66 @@ class _DetailBody extends StatelessWidget {
             child: Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(
-                        color: tokens.bgElevated,
-                        borderRadius: BorderRadius.circular(tokens.cardRadius),
-                      ),
-                      child: Icon(
-                        detail.mediaType == 'audio'
-                            ? Icons.headphones
-                            : Icons.movie_outlined,
-                        color: tokens.accentPrimary,
-                      ),
+                    Row(
+                      children: <Widget>[
+                        Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            color: tokens.bgElevated,
+                            borderRadius:
+                                BorderRadius.circular(tokens.cardRadius),
+                          ),
+                          child: Icon(
+                            detail.mediaType == 'audio'
+                                ? Icons.headphones
+                                : Icons.movie_outlined,
+                            color: tokens.accentPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                detail.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '来源：${detail.sourceLabel} · 时长：${_fmtMs(detail.durationMs)} · 进度 $progressPct%',
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            detail.title,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '来源：${detail.sourceLabel} · 时长：${_fmtMs(detail.durationMs)} · 进度 $progressPct%',
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                      child: LinearProgressIndicator(
+                        value: detail.durationMs <= 0
+                            ? 0
+                            : detail.lastPositionMs / detail.durationMs,
+                        minHeight: 3,
+                        backgroundColor: tokens.bgElevated,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          tokens.accentPrimary,
+                        ),
                       ),
                     ),
                   ],
@@ -224,30 +251,80 @@ class _DetailBody extends StatelessWidget {
               ),
             ),
           ),
-          TabBar(
-            labelColor: tokens.accentPrimary,
-            unselectedLabelColor: tokens.textSecondary,
-            indicatorColor: tokens.accentPrimary,
-            tabs: <Widget>[
-              Tab(text: '字幕 (${detail.cues.length})'),
-              Tab(text: '单词 (${detail.words.length})'),
-              Tab(text: '切片 (${detail.clips.length})'),
-            ],
-          ),
           Expanded(
-            child: TabBarView(
-              children: <Widget>[
-                _CuesTab(
-                  cues: detail.cues,
-                  canPlay: detail.canPlay,
-                  onTapCue: (cue) => onOpenPlayer(
-                    detail.id,
-                    initialPositionMs: cue.startMs,
-                  ),
-                ),
-                _WordsTab(words: detail.words),
-                _ClipsTab(clips: detail.clips),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 1024;
+                if (isWide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Expanded(
+                        child: _WideDetailPanel(
+                          title: '字幕 (${detail.cues.length})',
+                          child: _CuesTab(
+                            cues: detail.cues,
+                            canPlay: detail.canPlay,
+                            onTapCue: (cue) => onOpenPlayer(
+                              detail.id,
+                              initialPositionMs: cue.startMs,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: _WideDetailPanel(
+                          title: '单词 (${detail.words.length})',
+                          child: _WordsTab(
+                            words: detail.words,
+                            onSpeakWord: onSpeakWord,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: _WideDetailPanel(
+                          title: '切片 (${detail.clips.length})',
+                          child: _ClipsTab(clips: detail.clips),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                return Column(
+                  children: <Widget>[
+                    TabBar(
+                      labelColor: tokens.accentPrimary,
+                      unselectedLabelColor: tokens.textSecondary,
+                      indicatorColor: tokens.accentPrimary,
+                      tabs: <Widget>[
+                        Tab(text: '字幕 (${detail.cues.length})'),
+                        Tab(text: '单词 (${detail.words.length})'),
+                        Tab(text: '切片 (${detail.clips.length})'),
+                      ],
+                    ),
+                    Expanded(
+                      child: TabBarView(
+                        children: <Widget>[
+                          _CuesTab(
+                            cues: detail.cues,
+                            canPlay: detail.canPlay,
+                            onTapCue: (cue) => onOpenPlayer(
+                              detail.id,
+                              initialPositionMs: cue.startMs,
+                            ),
+                          ),
+                          _WordsTab(
+                            words: detail.words,
+                            onSpeakWord: onSpeakWord,
+                          ),
+                          _ClipsTab(clips: detail.clips),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           SafeArea(
@@ -279,6 +356,41 @@ class _DetailBody extends StatelessWidget {
   }
 }
 
+class _WideDetailPanel extends StatelessWidget {
+  const _WideDetailPanel({
+    required this.title,
+    required this.child,
+  });
+
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+            child: Text(
+              title,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}
+
 class _CuesTab extends StatelessWidget {
   const _CuesTab({
     required this.cues,
@@ -295,9 +407,13 @@ class _CuesTab extends StatelessWidget {
     final tokens = EchoStyleTokens.of(context);
     if (cues.isEmpty) {
       return Center(
-        child: Text(
-          '暂无字幕内容，可在播放器内挂载外挂字幕',
-          style: TextStyle(color: tokens.textSecondary),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '暂无字幕内容，可在播放器内挂载外挂字幕',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: tokens.textSecondary),
+          ),
         ),
       );
     }
@@ -322,7 +438,7 @@ class _CuesTab extends StatelessWidget {
             trailing: Text(
               _DetailBody._fmtMs(cue.startMs),
               style: TextStyle(
-                color: tokens.textSecondary,
+                color: tokens.accentPrimary,
                 fontFamily: tokens.monoFontFamily,
                 fontSize: 12,
               ),
@@ -335,18 +451,26 @@ class _CuesTab extends StatelessWidget {
 }
 
 class _WordsTab extends StatelessWidget {
-  const _WordsTab({required this.words});
+  const _WordsTab({
+    required this.words,
+    this.onSpeakWord,
+  });
 
   final List<MediaVocabItem> words;
+  final ValueChanged<String>? onSpeakWord;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     if (words.isEmpty) {
       return Center(
-        child: Text(
-          '暂无已收藏生词，可在精听点词时手动收入闪卡',
-          style: TextStyle(color: tokens.textSecondary),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '暂无已收藏生词，可在精听点词时手动收入闪卡',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: tokens.textSecondary),
+          ),
         ),
       );
     }
@@ -356,14 +480,33 @@ class _WordsTab extends StatelessWidget {
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
         final w = words[idx];
+        final trailing = <Widget>[
+          if (w.cefrLevel != null)
+            _DetailBadge(
+              text: w.cefrLevel!,
+              bgColor: tokens.accentPrimarySoft,
+              fgColor: tokens.accentPrimary,
+            ),
+          if (onSpeakWord != null)
+            IconButton(
+              key: ValueKey<String>('detail_word_speak_${w.id}'),
+              tooltip: '朗读 ${w.word}',
+              onPressed: () => onSpeakWord!(w.word),
+              icon: const Icon(Icons.volume_up_outlined, size: 18),
+              color: tokens.accentPrimary,
+            ),
+        ];
         return Card(
           key: ValueKey<String>('detail_word_${w.id}'),
           child: ListTile(
             title: Text(w.word),
             subtitle: Text(w.meaning),
-            trailing: w.cefrLevel != null
-                ? Chip(label: Text(w.cefrLevel!))
-                : null,
+            trailing: trailing.isEmpty
+                ? null
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: trailing,
+                  ),
           ),
         );
       },
@@ -381,9 +524,13 @@ class _ClipsTab extends StatelessWidget {
     final tokens = EchoStyleTokens.of(context);
     if (clips.isEmpty) {
       return Center(
-        child: Text(
-          '暂无已保存切片',
-          style: TextStyle(color: tokens.textSecondary),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            '暂无切片，在播放器中点击 ◄▢► 即可截取',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: tokens.textSecondary),
+          ),
         ),
       );
     }
@@ -401,16 +548,46 @@ class _ClipsTab extends StatelessWidget {
             subtitle: Text(
               '${_DetailBody._fmtMs(c.startMs)} - ${_DetailBody._fmtMs(c.endMs)}',
             ),
-            trailing: Text(
-              c.isSourceDetached ? '独立切片' : '已剥离 80KB',
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontSize: 12,
-              ),
+            trailing: _DetailBadge(
+              text: '80KB 独立音频',
+              bgColor: tokens.accentAcousticSoft,
+              fgColor: tokens.accentAcoustic,
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _DetailBadge extends StatelessWidget {
+  const _DetailBadge({
+    required this.text,
+    required this.bgColor,
+    required this.fgColor,
+  });
+
+  final String text;
+  final Color bgColor;
+  final Color fgColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: fgColor,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 }

@@ -60,6 +60,17 @@ final remoteConnectionRepositoryProvider =
   );
 });
 
+/// Live saved connection list used by Import Center count badges.
+final remoteConnectionsProvider =
+    FutureProvider.family<List<VfsConnectionConfig>, VfsProtocol>(
+  (ref, protocol) async {
+    final result = await ref
+        .watch(remoteConnectionRepositoryProvider)
+        .listConnections(protocol: protocol);
+    return result.valueOrNull ?? const <VfsConnectionConfig>[];
+  },
+);
+
 /// Factory producing protocol-specific [VfsAdapter] instances.
 final vfsAdapterFactoryProvider = Provider<VfsAdapterFactory>((ref) {
   final client = ref.watch(vfsHttpClientProvider);

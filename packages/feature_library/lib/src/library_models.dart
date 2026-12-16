@@ -152,6 +152,7 @@ final class SeriesEpisodeSummary {
     required this.lastPositionMs,
     required this.sourceStatus,
     this.primaryLanguageCode,
+    this.sourceLabel = '',
   });
 
   final String id;
@@ -161,6 +162,7 @@ final class SeriesEpisodeSummary {
   final int lastPositionMs;
   final MediaSourceStatus sourceStatus;
   final String? primaryLanguageCode;
+  final String sourceLabel;
 }
 
 /// Complete snapshot for [SeriesDetailView] (`分集 | 单词 | 切片`).
