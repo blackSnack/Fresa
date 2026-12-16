@@ -35,3 +35,9 @@ apps/*/build/
 *.pem
 *.p12
 *.mobileprovision
+
+# Node / Cloudflare Workers backend
+node_modules/
+.wrangler/
+apps/echo_backend/dist/
+coverage/

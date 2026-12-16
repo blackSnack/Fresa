@@ -26,7 +26,7 @@ final class LibraryRepository {
 
   static Future<bool> _defaultSourceExists(String scheme, String uri) async {
     if (scheme == 'asset') return true;
-    if (scheme == 'local') return File(uri).exists();
+    if (scheme == 'local') return File(uri).existsSync();
     return true;
   }
 

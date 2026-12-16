@@ -1,7 +1,7 @@
 name: echo_app
 description: Echo Speak cross-platform intensive listening, clipping, dictation & FSRS flashcard app.
 publish_to: 'none'
-version: 0.2.0+3
+version: 0.2.0+4
 resolution: workspace
 
 environment:
@@ -22,6 +22,8 @@ dependencies:
     path: ../../packages/engine_media
   engine_srs:
     path: ../../packages/engine_srs
+  engine_subtitle:
+    path: ../../packages/engine_subtitle
   engine_vfs:
     path: ../../packages/engine_vfs
   feature_dictation:

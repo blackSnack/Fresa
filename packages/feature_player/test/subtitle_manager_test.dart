@@ -8,6 +8,8 @@ import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -28,6 +30,7 @@ void main() {
     required PlayerLaunchRequest request,
     EchoDatabase? overrideDb,
     LocalSubtitlePicker? picker,
+    SubtitleGatewayClient? gatewayClient,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -37,6 +40,8 @@ void main() {
           playerDatabaseProvider.overrideWithValue(overrideDb),
         if (picker != null)
           localSubtitlePickerProvider.overrideWithValue(picker),
+        if (gatewayClient != null)
+          subtitleGatewayClientProvider.overrideWithValue(gatewayClient),
       ],
       child: MaterialApp(
         theme: buildEchoTheme(tokens, Brightness.light),
@@ -368,6 +373,179 @@ Welcome aboard our explorer.
 
       expect(find.text('Snail!'), findsOneWidget);
       expect(find.text('你好，蜗牛先生！'), findsWidgets);
+    });
+
+    testWidgets(
+        'online search from empty guide & cached secondary Smart Translation (#24)',
+        timeout: const Timeout(Duration(seconds: 30)), (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'm-online-24',
+              mediaType: 'video',
+              title: 'Inception_2010.mp4',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/inception.mp4',
+              updatedAt: now,
+            ),
+          );
+
+      var translateRequests = 0;
+      String? lastSearchQuery;
+      final client = MockClient((req) async {
+        if (req.url.path == '/v1/subtitles/search') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          lastSearchQuery = body['query'] as String?;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'items': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'os-20',
+                    'provider': 'opensubtitles',
+                    'title': 'Inception.S01E01.srt',
+                    'language': 'en',
+                    'format': 'srt',
+                    'downloadCount': 4200,
+                    'releaseName': 'Inception.1080p',
+                    'downloadToken': 'tok-os-20',
+                  },
+                ],
+                'cached': false,
+                'warnings': <String>[],
+              }),
+            ),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        if (req.url.path == '/v1/subtitles/download') {
+          const onlineSrt =
+              '1\n00:00:00,500 --> 00:00:04,500\nDreams feel real while asleep.\n';
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'fileName': 'Inception.S01E01.srt',
+                'format': 'srt',
+                'encoding': 'base64',
+                'contentBase64': base64Encode(utf8.encode(onlineSrt)),
+                'cached': false,
+              }),
+            ),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        if (req.url.path == '/v1/translate') {
+          translateRequests++;
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final items =
+              (body['items'] as List<dynamic>).cast<Map<String, dynamic>>();
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'translations': items
+                    .map(
+                      (i) => <String, dynamic>{
+                        'index': i['index'],
+                        'text': '熟睡时梦境很真实。',
+                      },
+                    )
+                    .toList(growable: false),
+                'cachedCount': 0,
+                'translatedCount': items.length,
+              }),
+            ),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final gateway = HttpSubtitleGatewayClient(
+        baseUrl: 'https://api.echospeak.app',
+        httpClient: client,
+      );
+
+      const request = PlayerLaunchRequest(
+        mediaId: 'm-online-24',
+        title: 'Inception_2010.mp4',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/inception.mp4',
+        cues: <PlayerCueItem>[],
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideDb: db,
+          gatewayClient: gateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Open Online Search from unsubtitled empty guide, edit query, search & bind
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+      );
+      await tester.pumpAndSettle();
+      assertNoWhisperCopy(tester);
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('online_sub_query_input')),
+        'Inception S01E01',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('online_sub_search_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(lastSearchQuery, 'Inception S01E01');
+      await tester.tap(
+        find.byKey(const ValueKey<String>('online_sub_bind_os-20')),
+      );
+      await tester.pumpAndSettle();
+
+      // Player stage updates & FTS5 indexes online_dl subtitle
+      expect(find.text('asleep.'), findsOneWidget);
+      expect(await db.searchSubtitleFts('Dreams'), hasLength(1));
+
+      // 2. Open Track Manager & run Smart Translation
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(translateRequests, 1);
+      expect(find.text('智能翻译已完成并永久缓存本地'), findsOneWidget);
+
+      // Re-tapping hits local permanent cache with 0 extra network requests!
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(translateRequests, 1);
+      expect(find.text('已命中本地智能翻译缓存（零网络请求）'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('熟睡时梦境很真实。'), findsWidgets);
     });
   });
 }

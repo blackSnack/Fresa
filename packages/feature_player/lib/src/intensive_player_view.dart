@@ -11,6 +11,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import 'magnetic_clipper_panel.dart';
 import 'media_kit_engine_adapter.dart';
+import 'online_subtitle_search_dialog.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
@@ -95,6 +96,69 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     );
   }
 
+  void _applyAlignedTrack(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+    AlignedSubtitleTrack aligned,
+  ) {
+    controller.updateCues(
+      PlayerLaunchRequest(
+        mediaId: currentRequest.mediaId,
+        title: currentRequest.title,
+        sourceScheme: currentRequest.sourceScheme,
+        sourceUri: currentRequest.sourceUri,
+        initialPositionMs: currentRequest.initialPositionMs,
+        primaryLanguageCode: aligned.primaryLanguageCode,
+        primarySlotLabel: aligned.primaryLanguageCode != null
+            ? '主字幕 · ${aligned.primaryLanguageCode}'
+            : '未绑定主字幕',
+        secondarySlotLabel: aligned.secondaryLanguageCode != null
+            ? '副字幕 · ${aligned.secondaryLanguageCode}'
+            : '未绑定副字幕',
+        secondaryOffsetMs: aligned.secondaryOffsetMs,
+        httpHeaders: currentRequest.httpHeaders,
+        cues: aligned.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      ),
+    );
+    widget.onTrackUpdated?.call(aligned);
+  }
+
+  Future<void> _openDefaultOnlineSearch(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+  ) async {
+    final repo = ref.read(subtitleRepositoryProvider);
+    if (repo == null) {
+      _showSnack('当前环境未挂载字幕仓库');
+      return;
+    }
+    final gateway = ref.read(subtitleGatewayClientProvider);
+    await showDialog<AlignedSubtitleTrack>(
+      context: context,
+      builder: (_) => OnlineSubtitleSearchDialog(
+        mediaId: currentRequest.mediaId,
+        repository: repo,
+        initialQuery: currentRequest.title,
+        gatewayClient: gateway,
+        onBound: (aligned) => _applyAlignedTrack(
+          controller,
+          currentRequest,
+          aligned,
+        ),
+      ),
+    );
+  }
+
   Future<void> _openDefaultTrackManager(
     IntensivePlayerController controller,
     PlayerLaunchRequest currentRequest,
@@ -109,37 +173,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         mediaId: currentRequest.mediaId,
         repository: repo,
         pickLocalSubtitle: picker,
-        onTrackUpdated: (aligned) {
-          controller.updateCues(
-            PlayerLaunchRequest(
-              mediaId: currentRequest.mediaId,
-              title: currentRequest.title,
-              sourceScheme: currentRequest.sourceScheme,
-              sourceUri: currentRequest.sourceUri,
-              initialPositionMs: currentRequest.initialPositionMs,
-              primaryLanguageCode: aligned.primaryLanguageCode,
-              primarySlotLabel: aligned.primaryLanguageCode != null
-                  ? '主字幕 · ${aligned.primaryLanguageCode}'
-                  : '未绑定主字幕',
-              secondarySlotLabel: aligned.secondaryLanguageCode != null
-                  ? '副字幕 · ${aligned.secondaryLanguageCode}'
-                  : '未绑定副字幕',
-              secondaryOffsetMs: aligned.secondaryOffsetMs,
-              cues: aligned.cues
-                  .map(
-                    (c) => PlayerCueItem(
-                      index: c.index,
-                      startMs: c.startMs,
-                      endMs: c.endMs,
-                      text: c.text,
-                      translation: c.translation,
-                    ),
-                  )
-                  .toList(growable: false),
-            ),
-          );
-          widget.onTrackUpdated?.call(aligned);
-        },
+        initialSearchQuery: currentRequest.title,
+        onTrackUpdated: (aligned) => _applyAlignedTrack(
+          controller,
+          currentRequest,
+          aligned,
+        ),
       ),
     );
   }
@@ -160,7 +199,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     final effectiveLocalSubImport =
         widget.onOpenLocalSubtitleImport ?? effectiveTrackManager;
     final effectiveOnlineSubNotice = widget.onOpenOnlineSubtitleNotice ??
-        () => _showSnack('在线检索字幕将在 Stage 2 接入云端多源聚合网关');
+        (subtitleRepo == null
+            ? () => _showSnack('当前环境未挂载字幕仓库')
+            : () => _openDefaultOnlineSearch(controller, uiState.launchRequest));
     final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
         () => _showSnack('AI 生成字幕将在 Stage 3 接入端侧离线识别引擎');
 

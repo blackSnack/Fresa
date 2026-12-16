@@ -1,0 +1,217 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:core_database/core_database.dart';
+import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/providers.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  late Directory tempDir;
+  late EchoDatabase db;
+
+  setUp(() {
+    tempDir = Directory.systemTemp.createTempSync('echo_stage2c_e2e_');
+    db = EchoDatabase.inMemory();
+  });
+
+  tearDown(() async {
+    await db.close();
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  });
+
+  group('Stage 2C E2E (#23, #24)', () {
+    testWidgets(
+      'online search binds subtitle from empty guide and Smart Translation caches permanently across reopen',
+      timeout: const Timeout(Duration(seconds: 30)),
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final videoFile = File('${tempDir.path}/Horizon_S01E01.mp4')
+          ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        await db.into(db.mediaItems).insert(
+              MediaItemsCompanion.insert(
+                id: 'm-e2e-2c',
+                mediaType: 'video',
+                title: 'Horizon_S01E01',
+                sourceScheme: 'local',
+                sourceUri: videoFile.path,
+                updatedAt: now,
+              ),
+            );
+
+        var translateCalls = 0;
+        final mockClient = MockClient((req) async {
+          if (req.url.path == '/v1/subtitles/search') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, dynamic>{
+                  'items': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'id': 'os-30',
+                      'provider': 'opensubtitles',
+                      'title': 'Horizon.S01E01.EN.srt',
+                      'language': 'en',
+                      'format': 'srt',
+                      'downloadCount': 12500,
+                      'releaseName': 'Horizon.S01E01',
+                      'downloadToken': 'tok-horizon-1',
+                    },
+                  ],
+                  'cached': true,
+                  'warnings': <String>[],
+                }),
+              ),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json; charset=utf-8',
+              },
+            );
+          }
+          if (req.url.path == '/v1/subtitles/download') {
+            const srt =
+                '1\n00:00:00,500 --> 00:00:05,000\nHorizon shimmers beyond the bright dawn.\n';
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, dynamic>{
+                  'fileName': 'Horizon.S01E01.EN.srt',
+                  'format': 'srt',
+                  'encoding': 'base64',
+                  'contentBase64': base64Encode(utf8.encode(srt)),
+                  'cached': false,
+                }),
+              ),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json; charset=utf-8',
+              },
+            );
+          }
+          if (req.url.path == '/v1/translate') {
+            translateCalls++;
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            final items =
+                (body['items'] as List<dynamic>).cast<Map<String, dynamic>>();
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode(<String, dynamic>{
+                  'translations': items
+                      .map(
+                        (i) => <String, dynamic>{
+                          'index': i['index'],
+                          'text': '地平线在晨光中闪烁。',
+                        },
+                      )
+                      .toList(growable: false),
+                  'cachedCount': 0,
+                  'translatedCount': items.length,
+                }),
+              ),
+              200,
+              headers: const <String, String>{
+                'content-type': 'application/json; charset=utf-8',
+              },
+            );
+          }
+          return http.Response('Not Found', 404);
+        });
+
+        final gateway = HttpSubtitleGatewayClient(
+          baseUrl: 'https://api.echospeak.app',
+          httpClient: mockClient,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: buildRootProviderOverrides(
+              database: db,
+              storageRoot: tempDir,
+              assetStringLoader: (path) async => File(path).readAsStringSync(),
+              mediaEngine: FakeMediaEngine(),
+              subtitleGatewayClient: gateway,
+              animateDictationBreathing: false,
+            ),
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open unsubtitled video in Library -> Detail -> Player
+        await tester.tap(find.text('Horizon_S01E01'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await tester.pumpAndSettle();
+        expect(find.byType(IntensivePlayerView), findsOneWidget);
+
+        // 2. Search & bind online subtitle from empty guide
+        await tester.tap(
+          find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('online_sub_query_input')),
+          'Horizon S01E01',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('online_sub_search_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('online_sub_bind_os-30')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('shimmers'), findsOneWidget);
+        expect(await db.searchSubtitleFts('Horizon'), hasLength(1));
+
+        // 3. Generate Smart Translation secondary track
+        await tester.tap(
+          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(translateCalls, 1);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('地平线在晨光中闪烁。'), findsWidgets);
+
+        // 4. Exit back to detail and reopen player -> zero network calls & cache hit
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('地平线在晨光中闪烁。'), findsWidgets);
+        expect(translateCalls, 1);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(translateCalls, 1);
+        expect(find.text('已命中本地智能翻译缓存（零网络请求）'), findsOneWidget);
+      },
+    );
+  });
+}

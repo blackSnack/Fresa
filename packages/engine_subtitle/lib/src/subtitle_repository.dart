@@ -27,6 +27,7 @@ final class SubtitleRepository {
     String? fileName,
     bool splitBilingual = false,
     String secondaryLanguageCode = 'zh',
+    SubtitleOriginType originType = SubtitleOriginType.localFile,
   }) async {
     try {
       final decodedRes = EncodingDetector.detectAndDecode(bytes);
@@ -57,7 +58,7 @@ final class SubtitleRepository {
           await _upsertBinding(
             mediaId: mediaId,
             slot: SubtitleSlot.primaryTarget,
-            originType: SubtitleOriginType.localFile,
+            originType: originType,
             languageCode: languageCode,
             fileBlobHash: pHash,
             now: now,
@@ -65,7 +66,7 @@ final class SubtitleRepository {
           await _upsertBinding(
             mediaId: mediaId,
             slot: SubtitleSlot.secondaryNative,
-            originType: SubtitleOriginType.localFile,
+            originType: originType,
             languageCode: secondaryLanguageCode,
             fileBlobHash: sHash,
             now: now,
@@ -89,7 +90,7 @@ final class SubtitleRepository {
       await _upsertBinding(
         mediaId: mediaId,
         slot: slot,
-        originType: SubtitleOriginType.localFile,
+        originType: originType,
         languageCode: languageCode,
         fileBlobHash: blobHash,
         now: now,
@@ -160,6 +161,108 @@ final class SubtitleRepository {
       );
     }
   }
+
+  /// Loads primary subtitle binding hash + normalized cues for [mediaId].
+  Future<
+      Result<
+          ({
+            String? bindingId,
+            String? languageCode,
+            String? fileBlobHash,
+            List<ParsedSubtitleCue> cues,
+          }),
+          EchoError>> loadPrimaryBindingInfo(String mediaId) async {
+    try {
+      final primary = await (db.select(db.subtitleBindings)
+            ..where(
+              (t) =>
+                  t.mediaId.equals(mediaId) &
+                  t.slot.equals(SubtitleSlot.primaryTarget.dbValue),
+            ))
+          .getSingleOrNull();
+      if (primary == null) {
+        return const Ok((
+          bindingId: null,
+          languageCode: null,
+          fileBlobHash: null,
+          cues: <ParsedSubtitleCue>[],
+        ));
+      }
+      final cues = await _readCuePayload(primary.fileBlobHash);
+      return Ok((
+        bindingId: primary.id,
+        languageCode: primary.languageCode,
+        fileBlobHash: primary.fileBlobHash,
+        cues: cues,
+      ));
+    } catch (e) {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to inspect primary subtitle binding',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Reads permanent local Smart Translation cache for ([primaryBlobHash], [targetLanguageCode]).
+  Future<List<ParsedSubtitleCue>?> loadCachedSmartTranslation({
+    required String primaryBlobHash,
+    required String targetLanguageCode,
+  }) async {
+    final hash = await db.getSetting(
+      _smartTransPointerKey(primaryBlobHash, targetLanguageCode),
+    );
+    if (hash == null || hash.isEmpty) return null;
+    final cues = await _readCuePayload(hash);
+    return cues.isEmpty ? null : cues;
+  }
+
+  /// Binds a batch-translated secondary subtitle track (`ai_translate`) and caches
+  /// it permanently keyed by `(primaryBlobHash, targetLanguageCode)`.
+  Future<Result<AlignedSubtitleTrack, EchoError>> bindSmartTranslationTrack({
+    required String mediaId,
+    required String primaryBlobHash,
+    required String targetLanguageCode,
+    required List<ParsedSubtitleCue> translatedCues,
+  }) async {
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final normalized = SubtitleNormalizer.normalize(translatedCues);
+      final blobHash = _payloadHash(normalized);
+      await _writeCuePayload(blobHash, normalized, now);
+      await db.setSetting(
+        _smartTransPointerKey(primaryBlobHash, targetLanguageCode),
+        blobHash,
+        updatedAtMs: now,
+      );
+      await _upsertBinding(
+        mediaId: mediaId,
+        slot: SubtitleSlot.secondaryNative,
+        originType: SubtitleOriginType.aiTranslate,
+        languageCode: targetLanguageCode.toLowerCase(),
+        fileBlobHash: blobHash,
+        now: now,
+      );
+      await _rebuildTrackAndFts(mediaId);
+      return await loadAlignedTrack(mediaId);
+    } catch (e) {
+      return Err<AlignedSubtitleTrack, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to persist smart translation track',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  static String _smartTransPointerKey(
+    String primaryBlobHash,
+    String targetLanguageCode,
+  ) =>
+      'subtitle.smart_trans.$primaryBlobHash.${targetLanguageCode.trim().toLowerCase()}';
 
   /// Persists a non-destructive single-cue patch without modifying original files.
   Future<Result<void, EchoError>> saveCuePatch({
