@@ -8,38 +8,273 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
     brightness: brightness,
     primary: tokens.accentPrimary,
     onPrimary: tokens.onAccentPrimary,
+    primaryContainer: tokens.accentPrimarySoft,
+    onPrimaryContainer: tokens.accentPrimary,
     secondary: tokens.accentAcoustic,
     onSecondary: tokens.onAccentAcoustic,
+    secondaryContainer: tokens.bgElevated,
+    onSecondaryContainer: tokens.textPrimary,
     error: tokens.danger,
     onError: tokens.onAccentPrimary,
     surface: tokens.bgSurface,
     onSurface: tokens.textPrimary,
+    onSurfaceVariant: tokens.textSecondary,
+    outline: tokens.borderSubtle,
+    outlineVariant: tokens.borderSubtle,
+    surfaceContainerLowest: tokens.bgCanvas,
+    surfaceContainerLow: tokens.bgSurface,
+    surfaceContainer: tokens.bgSurface,
+    surfaceContainerHigh: tokens.bgElevated,
+    surfaceContainerHighest: tokens.bgElevated,
+    shadow: Colors.transparent,
+    surfaceTint: Colors.transparent,
   );
+
+  final buttonShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(tokens.buttonRadius),
+  );
+  final buttonTextStyle = TextStyle(
+    fontFamily: tokens.uiFontFamily,
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+  );
+  final inputRadius = BorderRadius.circular(8);
 
   return ThemeData(
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
     scaffoldBackgroundColor: tokens.bgCanvas,
+    canvasColor: tokens.bgSurface,
     fontFamily: tokens.uiFontFamily,
     dividerColor: tokens.borderSubtle,
     cardTheme: CardThemeData(
       color: tokens.bgSurface,
+      surfaceTintColor: Colors.transparent,
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: BorderSide(
-          color: tokens.borderSubtle,
+        side: tokens.subtleBorderSide,
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: ButtonStyle(
+        elevation: const WidgetStatePropertyAll<double>(0),
+        shadowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+        padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+          EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        ),
+        minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 36)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+        textStyle: WidgetStatePropertyAll<TextStyle>(buttonTextStyle),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        backgroundColor: WidgetStatePropertyAll<Color>(tokens.bgSurface),
+        foregroundColor: WidgetStateProperty.resolveWith<Color>(
+          (states) => states.contains(WidgetState.disabled)
+              ? tokens.textSecondary
+              : tokens.textPrimary,
+        ),
+        overlayColor: WidgetStatePropertyAll<Color>(tokens.bgElevated),
+        elevation: const WidgetStatePropertyAll<double>(0),
+        shadowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+        side: WidgetStatePropertyAll<BorderSide>(tokens.subtleBorderSide),
+        padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+          EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        ),
+        minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 36)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+        textStyle: WidgetStatePropertyAll<TextStyle>(buttonTextStyle),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        foregroundColor: WidgetStateProperty.resolveWith<Color>(
+          (states) => states.contains(WidgetState.disabled)
+              ? tokens.textSecondary
+              : tokens.accentPrimary,
+        ),
+        overlayColor: WidgetStatePropertyAll<Color>(tokens.accentPrimarySoft),
+        padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+          EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        ),
+        minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 34)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(buttonShape),
+        textStyle: WidgetStatePropertyAll<TextStyle>(buttonTextStyle),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      color: WidgetStateProperty.resolveWith<Color>(
+        (states) => states.contains(WidgetState.selected)
+            ? tokens.accentPrimary
+            : tokens.bgSurface,
+      ),
+      backgroundColor: tokens.bgSurface,
+      selectedColor: tokens.accentPrimary,
+      disabledColor: tokens.bgElevated,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      pressElevation: 0,
+      showCheckmark: false,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      side: WidgetStateBorderSide.resolveWith(
+        (states) => BorderSide(
+          color: states.contains(WidgetState.selected)
+              ? tokens.accentPrimary
+              : tokens.borderSubtle,
           width: tokens.borderWidth,
         ),
       ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      labelStyle: WidgetStateTextStyle.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        final disabled = states.contains(WidgetState.disabled);
+        return TextStyle(
+          color: disabled
+              ? tokens.textSecondary
+              : selected
+                  ? tokens.onAccentPrimary
+                  : tokens.textPrimary,
+          fontFamily: tokens.uiFontFamily,
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        );
+      }),
+      iconTheme: IconThemeData(
+        color: tokens.textSecondary,
+        size: 16,
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: tokens.bgCanvas,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      hintStyle: TextStyle(
+        color: tokens.textSecondary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 13,
+      ),
+      labelStyle: TextStyle(
+        color: tokens.textSecondary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 13,
+      ),
+      border: OutlineInputBorder(
+        borderRadius: inputRadius,
+        borderSide: tokens.subtleBorderSide,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: inputRadius,
+        borderSide: tokens.subtleBorderSide,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: inputRadius,
+        borderSide: BorderSide(
+          color: tokens.accentPrimary,
+          width: tokens.borderWidth + 0.5,
+        ),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: inputRadius,
+        borderSide: BorderSide(
+          color: tokens.danger,
+          width: tokens.borderWidth,
+        ),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: inputRadius,
+        borderSide: BorderSide(
+          color: tokens.danger,
+          width: tokens.borderWidth + 0.5,
+        ),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: tokens.bgSurface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      titleTextStyle: TextStyle(
+        color: tokens.textPrimary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 17,
+        fontWeight: FontWeight.w700,
+      ),
+      contentTextStyle: TextStyle(
+        color: tokens.textPrimary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 13.5,
+      ),
+    ),
+    dividerTheme: DividerThemeData(
+      color: tokens.borderSubtle,
+      thickness: tokens.borderWidth,
+      space: 1,
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.fixed,
+      elevation: 0,
+      backgroundColor:
+          brightness == Brightness.light ? tokens.textPrimary : tokens.bgElevated,
+      contentTextStyle: TextStyle(
+        color:
+            brightness == Brightness.light ? tokens.bgSurface : tokens.textPrimary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: tokens.bgSurface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.buttonRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      textStyle: TextStyle(
+        color: tokens.textPrimary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 13,
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith<Color>(
+        (states) => states.contains(WidgetState.selected)
+            ? tokens.onAccentPrimary
+            : tokens.textSecondary,
+      ),
+      trackColor: WidgetStateProperty.resolveWith<Color>(
+        (states) => states.contains(WidgetState.selected)
+            ? tokens.accentPrimary
+            : tokens.bgElevated,
+      ),
+      trackOutlineColor: WidgetStateProperty.resolveWith<Color>(
+        (states) => states.contains(WidgetState.selected)
+            ? tokens.accentPrimary
+            : tokens.borderSubtle,
+      ),
+      trackOutlineWidth: WidgetStatePropertyAll<double>(tokens.borderWidth),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: tokens.bgSurface,
       indicatorColor: tokens.accentPrimarySoft,
       labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
       surfaceTintColor: Colors.transparent,
+      elevation: 0,
     ),
     navigationRailTheme: NavigationRailThemeData(
       backgroundColor: tokens.bgSurface,

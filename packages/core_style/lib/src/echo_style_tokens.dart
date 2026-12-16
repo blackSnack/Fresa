@@ -70,6 +70,15 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   // Dimension 4: Vocabulary highlight style
   final VocabHighlightStyle vocabHighlightStyle;
 
+  /// V6 button corner radius (`cardRadius * 0.75`).
+  double get buttonRadius => cardRadius * 0.75;
+
+  /// Convenience border side derived from [borderSubtle] and [borderWidth].
+  BorderSide get subtleBorderSide => BorderSide(
+        color: borderSubtle,
+        width: borderWidth,
+      );
+
   /// Convenience accessor from [BuildContext].
   static EchoStyleTokens of(BuildContext context) {
     final tokens = Theme.of(context).extension<EchoStyleTokens>();

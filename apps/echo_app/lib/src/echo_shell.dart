@@ -25,7 +25,7 @@ class EchoShell extends ConsumerStatefulWidget {
   const EchoShell({super.key});
 
   static const double desktopBreakpoint = 1024.0;
-  static const double sidebarWidth = 224.0;
+  static const double sidebarWidth = 208.0;
 
   @override
   ConsumerState<EchoShell> createState() => _EchoShellState();
@@ -177,14 +177,8 @@ class _EchoShellState extends ConsumerState<EchoShell> {
                     activeTab: activeTab,
                     themeMode: themeMode,
                     languageBadge: '英语 · ${activeCefr.label}',
-                    onSelectTab: (tab) {
-                      if (tab != EchoNavTab.profile) {
-                        ref
-                            .read(profileOpenSettingsRequestProvider.notifier)
-                            .state = false;
-                      }
-                      ref.read(activeTabProvider.notifier).state = tab;
-                    },
+                    onSelectTab: (tab) => _selectTab(ref, tab),
+                    onTapLanguageBadge: () => _openLanguageSettings(ref),
                     onToggleTheme: () => _toggleTheme(ref, themeMode),
                   ),
                 Expanded(child: content),
@@ -198,31 +192,37 @@ class _EchoShellState extends ConsumerState<EchoShell> {
           body: SafeArea(bottom: false, child: content),
           bottomNavigationBar: isZenMode
               ? null
-              : NavigationBar(
+              : _EchoBottomNav(
                   key: const ValueKey<String>('echo_bottom_nav'),
-                  selectedIndex: activeTab.index,
-                  onDestinationSelected: (idx) {
-                    final next = EchoNavTab.values[idx];
-                    if (next != EchoNavTab.profile) {
-                      ref
-                          .read(profileOpenSettingsRequestProvider.notifier)
-                          .state = false;
-                    }
-                    ref.read(activeTabProvider.notifier).state = next;
-                  },
-                  destinations: destinations
-                      .map(
-                        (d) => NavigationDestination(
-                          icon: Icon(d.icon),
-                          selectedIcon: Icon(d.selectedIcon),
-                          label: d.label,
-                        ),
-                      )
-                      .toList(growable: false),
+                  destinations: destinations,
+                  activeTab: activeTab,
+                  onSelectTab: (tab) => _selectTab(ref, tab),
                 ),
         );
       },
     );
+  }
+
+  void _selectTab(WidgetRef ref, EchoNavTab tab) {
+    if (tab != EchoNavTab.profile) {
+      ref.read(profileOpenSettingsRequestProvider.notifier).state = false;
+    }
+    ref.read(activeTabProvider.notifier).state = tab;
+  }
+
+  void _openLanguageSettings(WidgetRef ref) {
+    final notifier = ref.read(profileOpenSettingsRequestProvider.notifier);
+    if (notifier.state) {
+      notifier.state = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          notifier.state = true;
+        }
+      });
+    } else {
+      notifier.state = true;
+    }
+    ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
   }
 
   void _toggleTheme(WidgetRef ref, ThemeMode current) {
@@ -254,6 +254,7 @@ class _DesktopSidebar extends StatelessWidget {
     required this.themeMode,
     required this.languageBadge,
     required this.onSelectTab,
+    required this.onTapLanguageBadge,
     required this.onToggleTheme,
   });
 
@@ -262,6 +263,7 @@ class _DesktopSidebar extends StatelessWidget {
   final ThemeMode themeMode;
   final String languageBadge;
   final ValueChanged<EchoNavTab> onSelectTab;
+  final VoidCallback onTapLanguageBadge;
   final VoidCallback onToggleTheme;
 
   @override
@@ -274,71 +276,91 @@ class _DesktopSidebar extends StatelessWidget {
       decoration: BoxDecoration(
         color: tokens.bgSurface,
         border: Border(
-          right: BorderSide(
-            color: tokens.borderSubtle,
-            width: tokens.borderWidth,
-          ),
+          right: tokens.subtleBorderSide,
         ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: tokens.accentPrimary,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  'E',
-                  style: TextStyle(
-                    color: tokens.onAccentPrimary,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 2, 6, 12),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: tokens.accentPrimary,
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    'E',
+                    style: TextStyle(
+                      color: tokens.onAccentPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  l10n.appTitle,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    l10n.appTitle,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
+              ],
+            ),
+          ),
+          Material(
+            key: const ValueKey<String>('sidebar_lang_badge'),
+            color: tokens.bgElevated,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(tokens.cardRadius),
+              side: tokens.subtleBorderSide,
+            ),
+            child: InkWell(
+              onTap: onTapLanguageBadge,
+              borderRadius: BorderRadius.circular(tokens.cardRadius),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        languageBadge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '切换 ▾',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ],
+            ),
           ),
           const SizedBox(height: 14),
-          Container(
-            key: const ValueKey<String>('sidebar_lang_badge'),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: tokens.bgElevated,
-              borderRadius: BorderRadius.circular(tokens.cardRadius),
-              border: Border.all(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
-              ),
-            ),
-            child: Text(
-              languageBadge,
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
           for (final item in destinations.take(4))
             _SidebarItem(
               destination: item,
@@ -355,16 +377,6 @@ class _DesktopSidebar extends StatelessWidget {
           OutlinedButton.icon(
             key: const ValueKey<String>('sidebar_theme_toggle'),
             onPressed: onToggleTheme,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.textPrimary,
-              side: BorderSide(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(tokens.cardRadius),
-              ),
-            ),
             icon: Icon(
               themeMode == ThemeMode.dark
                   ? Icons.light_mode_outlined
@@ -378,6 +390,106 @@ class _DesktopSidebar extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _EchoBottomNav extends StatelessWidget {
+  const _EchoBottomNav({
+    super.key,
+    required this.destinations,
+    required this.activeTab,
+    required this.onSelectTab,
+  });
+
+  static const double barHeight = 64.0;
+
+  final List<_NavDestination> destinations;
+  final EchoNavTab activeTab;
+  final ValueChanged<EchoNavTab> onSelectTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgSurface,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: tokens.subtleBorderSide),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: barHeight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (final destination in destinations)
+                    _BottomNavItem(
+                      destination: destination,
+                      selected: destination.tab == activeTab,
+                      onTap: () => onSelectTab(destination.tab),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomNavItem extends StatelessWidget {
+  const _BottomNavItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _NavDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final color = selected ? tokens.accentPrimary : tokens.textSecondary;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: destination.label,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(tokens.buttonRadius),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                selected ? destination.selectedIcon : destination.icon,
+                size: 20,
+                color: color,
+              ),
+              const SizedBox(height: 3),
+              Text(
+                destination.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 11,
+                  height: 1.15,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -421,10 +533,11 @@ class _SidebarItem extends StatelessWidget {
                     destination.label,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color:
-                          selected ? tokens.accentPrimary : tokens.textPrimary,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                      fontSize: 14,
+                      color: selected
+                          ? tokens.accentPrimary
+                          : tokens.textSecondary,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      fontSize: 13.5,
                     ),
                   ),
                 ),
