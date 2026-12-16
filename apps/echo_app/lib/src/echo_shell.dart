@@ -564,40 +564,55 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   }) async {
     final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
     if (!mounted) return;
-    detailRes.fold(
-      onOk: (detail) {
-        setState(() {
-          _selectedMediaId = mediaId;
-          _activePlayerRequest = PlayerLaunchRequest(
-            mediaId: detail.id,
-            title: detail.title,
-            sourceScheme: detail.sourceScheme,
-            sourceUri: detail.sourceUri,
-            initialPositionMs: initialPositionMs,
-            primaryLanguageCode: detail.primaryLanguageCode,
-            primarySlotLabel: detail.primaryLanguageCode != null
-                ? '主字幕 · ${detail.primaryLanguageCode}'
-                : '未绑定主字幕',
-            cues: detail.cues
-                .map(
-                  (c) => PlayerCueItem(
-                    index: c.index,
-                    startMs: c.startMs,
-                    endMs: c.endMs,
-                    text: c.text,
-                    translation: c.translation,
-                  ),
-                )
-                .toList(growable: false),
-          );
-        });
-      },
-      onErr: (err) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err.message)),
-        );
-      },
-    );
+    if (detailRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(detailRes.errorOrNull!.message)),
+      );
+      return;
+    }
+
+    final detail = detailRes.valueOrNull!;
+    Map<String, String>? playbackHeaders;
+    if (detail.sourceScheme == 'webdav' && detail.sourceConnId != null) {
+      final credsRes = await ref
+          .read(remoteConnectionRepositoryProvider)
+          .loadCredentials(detail.sourceConnId!);
+      if (!mounted) return;
+      final creds = credsRes.valueOrNull;
+      if (creds != null &&
+          (creds.username.isNotEmpty || creds.password.isNotEmpty)) {
+        playbackHeaders = <String, String>{
+          'Authorization': creds.toBasicAuthHeader(),
+        };
+      }
+    }
+
+    setState(() {
+      _selectedMediaId = mediaId;
+      _activePlayerRequest = PlayerLaunchRequest(
+        mediaId: detail.id,
+        title: detail.title,
+        sourceScheme: detail.sourceScheme,
+        sourceUri: detail.sourceUri,
+        initialPositionMs: initialPositionMs,
+        primaryLanguageCode: detail.primaryLanguageCode,
+        primarySlotLabel: detail.primaryLanguageCode != null
+            ? '主字幕 · ${detail.primaryLanguageCode}'
+            : '未绑定主字幕',
+        httpHeaders: playbackHeaders,
+        cues: detail.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+    });
   }
 
   @override
@@ -647,6 +662,20 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         onBack: () => setState(() => _selectedContainerId = null),
         onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
         onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+        onRefreshPodcast: (containerId) async {
+          final res = await ref
+              .read(rssPodcastServiceProvider)
+              .refreshPodcastContainer(containerId);
+          if (!mounted) {
+            return const Err<int, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: '页面已关闭'),
+            );
+          }
+          if (res.isOk) {
+            ref.read(libraryRefreshTickProvider.notifier).state++;
+          }
+          return res.map((r) => r.addedCount);
+        },
         onSmartDelete: _handleSmartDeleteSeries,
       );
     }

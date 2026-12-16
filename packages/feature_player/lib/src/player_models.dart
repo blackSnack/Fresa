@@ -45,6 +45,7 @@ final class PlayerLaunchRequest {
     this.primarySlotLabel = '未绑定主字幕',
     this.secondarySlotLabel = '未绑定副字幕',
     this.secondaryOffsetMs = 0,
+    this.httpHeaders,
   });
 
   final String mediaId;
@@ -57,6 +58,7 @@ final class PlayerLaunchRequest {
   final String primarySlotLabel;
   final String secondarySlotLabel;
   final int secondaryOffsetMs;
+  final Map<String, String>? httpHeaders;
 
   String get playableUri {
     if (sourceScheme == 'asset') {

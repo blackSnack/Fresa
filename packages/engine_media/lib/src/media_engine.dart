@@ -15,6 +15,7 @@ abstract interface class IMediaEngine {
   Future<Result<void, EchoError>> open(
     String uri, {
     Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
   });
 
   Future<Result<void, EchoError>> play();

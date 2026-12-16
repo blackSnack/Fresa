@@ -190,6 +190,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       engine.open(
         request.playableUri,
         initialPosition: Duration(milliseconds: request.initialPositionMs),
+        httpHeaders: request.httpHeaders,
       ),
     );
   }

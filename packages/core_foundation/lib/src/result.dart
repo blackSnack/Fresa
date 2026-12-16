@@ -6,6 +6,9 @@ enum EchoErrorCode {
   unsupportedImageTrack,
   invalidInput,
   storageError,
+  networkError,
+  authFailed,
+  notFound,
   cancelled,
   unknown,
 }

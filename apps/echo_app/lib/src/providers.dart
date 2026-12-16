@@ -13,6 +13,7 @@ import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'platform_file_pickers.dart';
@@ -116,6 +117,7 @@ List<Override> buildRootProviderOverrides({
   LocalFolderPicker? localFolderPicker,
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
+  http.Client? vfsHttpClient,
   bool animateDictationBreathing = true,
   ThemeMode? initialThemeMode,
   String? initialStyleId,
@@ -170,6 +172,8 @@ List<Override> buildRootProviderOverrides({
     ),
     if (localGalleryPicker != null)
       localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
+    if (vfsHttpClient != null)
+      vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
     if (pronunciationSpeaker != null) ...<Override>[
       pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
       flashcardsPronunciationProvider.overrideWithValue(pronunciationSpeaker),

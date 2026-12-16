@@ -28,6 +28,10 @@ final class FakeMediaEngine implements IMediaEngine {
   final AbLoopController _loopController = AbLoopController();
 
   MediaPlaybackState _state;
+  Map<String, String>? _lastHttpHeaders;
+
+  /// Captures the most recent `httpHeaders` passed into [open] for tests.
+  Map<String, String>? get lastHttpHeaders => _lastHttpHeaders;
 
   @override
   MediaPlaybackState get currentState => _state;
@@ -42,6 +46,7 @@ final class FakeMediaEngine implements IMediaEngine {
   Future<Result<void, EchoError>> open(
     String uri, {
     Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
   }) async {
     if (uri.trim().isEmpty) {
       return const Err<void, EchoError>(
@@ -51,6 +56,8 @@ final class FakeMediaEngine implements IMediaEngine {
         ),
       );
     }
+    _lastHttpHeaders =
+        httpHeaders == null ? null : Map<String, String>.unmodifiable(httpHeaders);
     _emitState(
       _state.copyWith(
         sourceUri: uri,

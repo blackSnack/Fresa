@@ -1,6 +1,8 @@
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
 import 'import_repository.dart';
 
@@ -11,6 +13,10 @@ typedef LocalMediaPicker = Future<PickedLocalFiles?> Function({
 
 typedef LocalFolderPicker = Future<String?> Function();
 typedef LocalGalleryPicker = Future<PickedLocalFiles?> Function();
+typedef VfsAdapterFactory = VfsAdapter Function(
+  VfsConnectionConfig config,
+  VfsCredentials? credentials,
+);
 
 /// Shared database provider overridden at app root or in feature tests.
 final importDatabaseProvider = Provider<EchoDatabase>((ref) {
@@ -25,6 +31,48 @@ final importEventBusProvider = Provider<DomainEventBus>((ref) {
 final importRepositoryProvider = Provider<ImportRepository>((ref) {
   return ImportRepository(
     db: ref.watch(importDatabaseProvider),
+    eventBus: ref.watch(importEventBusProvider),
+  );
+});
+
+/// Injectable HTTP client seam shared across VFS, RSS, and Stream validation.
+final vfsHttpClientProvider = Provider<http.Client>((ref) {
+  final client = http.Client();
+  ref.onDispose(client.close);
+  return client;
+});
+
+/// Encrypted remote connection repository persisted in `remote_connections`.
+final remoteConnectionRepositoryProvider =
+    Provider<RemoteConnectionRepository>((ref) {
+  return RemoteConnectionRepository(
+    db: ref.watch(importDatabaseProvider),
+  );
+});
+
+/// Factory producing protocol-specific [VfsAdapter] instances.
+final vfsAdapterFactoryProvider = Provider<VfsAdapterFactory>((ref) {
+  final client = ref.watch(vfsHttpClientProvider);
+  return (config, credentials) => WebDavVfsAdapter(
+        config: config,
+        credentials: credentials,
+        httpClient: client,
+      );
+});
+
+/// Direct stream URL prober for `.m3u8` / `.mp4` / audio HTTP links.
+final streamUrlValidatorProvider = Provider<StreamUrlValidator>((ref) {
+  return StreamUrlValidator(
+    httpClient: ref.watch(vfsHttpClientProvider),
+  );
+});
+
+/// RSS 2.0 / Atom podcast parser, subscriber, and incremental refresher.
+final rssPodcastServiceProvider = Provider<RssPodcastService>((ref) {
+  return RssPodcastService(
+    db: ref.watch(importDatabaseProvider),
+    connections: ref.watch(remoteConnectionRepositoryProvider),
+    httpClient: ref.watch(vfsHttpClientProvider),
     eventBus: ref.watch(importEventBusProvider),
   );
 });

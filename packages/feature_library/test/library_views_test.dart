@@ -343,5 +343,72 @@ To take on board our new dark matter cartographer.
       await tester.pumpAndSettle();
       expect(find.text('Nebula Clip'), findsOneWidget);
     });
+
+    testWidgets(
+        'SeriesDetailView shows 刷新更新 button for podcast containers and reports added episodes',
+        timeout: const Timeout(Duration(seconds: 30)), (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.remoteConnections).insert(
+            RemoteConnectionsCompanion.insert(
+              id: 'rss_conn_1',
+              protocol: 'rss',
+              name: 'Daily Cast',
+              endpointUrl: 'https://cast.example.com/feed.xml',
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: 'pod_ui_1',
+              kind: 'podcast',
+              title: 'Daily Cast',
+              rssConnId: const Value('rss_conn_1'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'pod_ep_1',
+              mediaType: 'audio',
+              title: 'Ep1 Coffee',
+              containerId: const Value('pod_ui_1'),
+              episodeOrder: const Value(1),
+              sourceScheme: 'rss',
+              sourceUri: 'https://cast.example.com/ep1.mp3',
+              sourceConnId: const Value('rss_conn_1'),
+              updatedAt: now,
+            ),
+          );
+
+      var refreshedContainerId = '';
+      await tester.pumpWidget(
+        buildHarness(
+          existsCheck: (scheme, uri) async => true,
+          child: SeriesDetailView(
+            containerId: 'pod_ui_1',
+            onBack: () {},
+            onOpenEpisode: (_) {},
+            onRefreshPodcast: (id) async {
+              refreshedContainerId = id;
+              return const Ok<int, EchoError>(2);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('播客订阅 · 共 1 集'), findsOneWidget);
+      final refreshBtn = find.byKey(
+        const ValueKey<String>('series_refresh_podcast_btn'),
+      );
+      expect(refreshBtn, findsOneWidget);
+
+      await tester.tap(refreshBtn);
+      await tester.pumpAndSettle();
+
+      expect(refreshedContainerId, 'pod_ui_1');
+      expect(find.text('已更新新增 2 集'), findsOneWidget);
+    });
   });
 }
