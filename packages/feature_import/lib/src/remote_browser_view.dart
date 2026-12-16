@@ -52,6 +52,12 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
 
   bool get _isPickMode => widget.onEpisodesPicked != null;
 
+  String get _protocolLabel => switch (widget.connection.protocol) {
+        VfsProtocol.smb => 'SMB',
+        VfsProtocol.webdav => 'WebDAV',
+        VfsProtocol.rss => 'RSS 播客',
+      };
+
   @override
   void initState() {
     super.initState();
@@ -282,7 +288,7 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
         final dirSegments =
             _currentDir.split('/').where((s) => s.isNotEmpty).toList();
         final title = NaturalSort.inferSeriesTitle(
-          drafts.map((e) => e.title).toList(growable: false),
+          drafts.map((d) => d.title).toList(growable: false),
           folderName: dirSegments.isNotEmpty ? dirSegments.last : null,
         );
         widget.onCreateSeries?.call(
@@ -301,6 +307,14 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
     return dot > 0 ? fileName.substring(0, dot) : fileName;
   }
 
+  static String _sizeLabel(int? sizeBytes) {
+    if (sizeBytes == null) return '远程文件';
+    if (sizeBytes >= 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(sizeBytes / 1024).toStringAsFixed(0)} KB';
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
@@ -308,220 +322,217 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
         ? const <String>[]
         : _currentDir.substring(1).split('/');
 
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
-            children: <Widget>[
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('remote_browser_back_btn'),
-                    onPressed: widget.onBack,
-                    icon: const Icon(Icons.arrow_back, size: 16),
-                    label: const Text('返回'),
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: <Widget>[
+                _BrowserCircleButton(
+                  key: const ValueKey<String>('remote_browser_back_btn'),
+                  icon: EchoV6IconKind.back,
+                  onTap: widget.onBack,
+                ),
+                Expanded(
+                  child: Center(
                     child: Text(
-                      widget.connection.name,
+                      '$_protocolLabel 远程浏览',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: _isPickMode
-                    ? <Widget>[
-                        FilledButton.icon(
-                          key: const ValueKey<String>(
-                            'remote_browser_confirm_pick_btn',
-                          ),
-                          onPressed: _busyAction || _selectedPaths.isEmpty
-                              ? null
-                              : () => _handleSelectedDrafts(true),
-                          icon: const Icon(Icons.check, size: 16),
-                          label: Text('确认添加 (${_selectedPaths.length})'),
-                        ),
-                      ]
-                    : <Widget>[
-                        OutlinedButton.icon(
-                          key: const ValueKey<String>(
-                            'remote_browser_import_folder_btn',
-                          ),
-                          onPressed: _busyAction || _loading
-                              ? null
-                              : _handleFolderSeriesImport,
-                          icon: const Icon(Icons.playlist_add_outlined, size: 16),
-                          label: const Text('整目录导入剧集'),
-                        ),
-                        OutlinedButton(
-                          key: const ValueKey<String>(
-                            'remote_browser_multiselect_btn',
-                          ),
-                          onPressed: _busyAction
-                              ? null
-                              : () => setState(() {
-                                    _multiSelect = !_multiSelect;
-                                    _selectedPaths.clear();
-                                  }),
-                          child: Text(_multiSelect ? '取消多选' : '多选建剧集'),
-                        ),
-                        if (_multiSelect && _selectedPaths.isNotEmpty)
-                          FilledButton(
-                            key: const ValueKey<String>(
-                              'remote_browser_create_series_btn',
-                            ),
-                            onPressed: _busyAction
-                                ? null
-                                : () => _handleSelectedDrafts(false),
-                            child: Text('创建剧集 (${_selectedPaths.length})'),
-                          ),
-                      ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          // Breadcrumb path navigation
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: <Widget>[
-                ActionChip(
-                  key: const ValueKey<String>('remote_breadcrumb_root'),
-                  label: const Text('根目录'),
-                  onPressed: () =>
-                      _initAndLoad('/', persistLastDir: true),
                 ),
-                for (var i = 0; i < segments.length; i++) ...<Widget>[
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4),
-                    child: Icon(Icons.chevron_right, size: 16),
-                  ),
-                  ActionChip(
-                    key: ValueKey<String>('remote_breadcrumb_$i'),
-                    label: Text(segments[i]),
-                    onPressed: () {
-                      final target = '/${segments.take(i + 1).join('/')}';
-                      unawaited(_initAndLoad(target, persistLastDir: true));
-                    },
-                  ),
-                ],
+                _BrowserPillButton(
+                  key: const ValueKey<String>('remote_browser_multiselect_btn'),
+                  label: _multiSelect ? '取消' : '多选',
+                  primary: true,
+                  onTap: _busyAction
+                      ? null
+                      : () => setState(() {
+                            _multiSelect = !_multiSelect;
+                            _selectedPaths.clear();
+                          }),
+                ),
               ],
             ),
           ),
-          if (_statusMessage != null) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(
-              _statusMessage!,
-              key: const ValueKey<String>('remote_browser_status'),
-              style: TextStyle(
-                color: _isError ? tokens.danger : tokens.accentPrimary,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _entries.isEmpty
-                    ? Center(
-                        child: Text(
-                          '当前目录为空',
-                          style: TextStyle(color: tokens.textSecondary),
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: _entries.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 6),
-                        itemBuilder: (_, idx) {
-                          final entry = _entries[idx];
-                          final mediaType = LocalMediaScanner.classifyMediaType(
-                            entry.name,
-                          );
-                          final isSub = LocalMediaScanner.isSubtitleFile(entry.name);
-
-                          if (entry.isDirectory) {
-                            return Card(
-                              child: ListTile(
-                                key: ValueKey<String>('remote_entry_${entry.name}'),
-                                leading: Icon(
-                                  Icons.folder_outlined,
-                                  color: tokens.accentPrimary,
-                                ),
-                                title: Text(entry.name),
-                                trailing: const Icon(Icons.chevron_right),
-                                onTap: () => _initAndLoad(
-                                  entry.path,
-                                  persistLastDir: true,
-                                ),
+        ),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: <Widget>[
+                          TextButton(
+                            key: const ValueKey<String>('remote_breadcrumb_root'),
+                            onPressed: () =>
+                                _initAndLoad('/', persistLastDir: true),
+                            child: Text(
+                              '根目录',
+                              style: TextStyle(
+                                color: segments.isEmpty
+                                    ? tokens.textPrimary
+                                    : tokens.textSecondary,
+                                fontSize: 12,
+                                fontWeight: segments.isEmpty
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
                               ),
-                            );
-                          }
-
-                          final canCheck = _multiSelect && mediaType != null;
-                          final selected = _selectedPaths.contains(entry.path);
-                          return Card(
-                            child: ListTile(
-                              key: ValueKey<String>('remote_entry_${entry.name}'),
-                              leading: canCheck
-                                  ? Checkbox(
-                                      value: selected,
-                                      onChanged: (_) => setState(() {
-                                        if (selected) {
-                                          _selectedPaths.remove(entry.path);
-                                        } else {
-                                          _selectedPaths.add(entry.path);
-                                        }
-                                      }),
-                                    )
-                                  : Icon(
-                                      mediaType == 'video'
-                                          ? Icons.movie_outlined
-                                          : (mediaType == 'audio'
-                                              ? Icons.audiotrack_outlined
-                                              : Icons.subtitles_outlined),
-                                      color: mediaType != null
-                                          ? tokens.accentPrimary
-                                          : tokens.textSecondary,
-                                    ),
-                              title: Text(entry.name),
-                              subtitle: Text(
-                                mediaType != null
-                                    ? (_findMatchingRemoteSubtitle(entry) != null
-                                        ? '音视频 · 含同名外挂字幕'
-                                        : (entry.sizeBytes != null
-                                            ? '${(entry.sizeBytes! / 1024).toStringAsFixed(0)} KB'
-                                            : '远程媒体文件'))
-                                    : (isSub ? '外挂字幕文件（导入媒体时自动匹配）' : '其他文件'),
+                            ),
+                          ),
+                          for (var i = 0; i < segments.length; i++) ...<Widget>[
+                            Text(
+                              '/',
+                              style: TextStyle(color: tokens.textTertiary),
+                            ),
+                            TextButton(
+                              key: ValueKey<String>('remote_breadcrumb_$i'),
+                              onPressed: () {
+                                final target =
+                                    '/${segments.take(i + 1).join('/')}';
+                                unawaited(
+                                  _initAndLoad(
+                                    target,
+                                    persistLastDir: true,
+                                  ),
+                                );
+                              },
+                              child: Text(
+                                segments[i],
                                 style: TextStyle(
-                                  color: tokens.textSecondary,
+                                  color: i == segments.length - 1
+                                      ? tokens.textPrimary
+                                      : tokens.textSecondary,
                                   fontSize: 12,
+                                  fontWeight: i == segments.length - 1
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
                                 ),
                               ),
-                              trailing: (!canCheck && mediaType != null && !_isPickMode)
-                                  ? const Icon(Icons.download_outlined, size: 18)
-                                  : null,
-                              onTap: _busyAction || mediaType == null
-                                  ? null
-                                  : () {
-                                      if (canCheck) {
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (!_isPickMode) ...<Widget>[
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: _BrowserPillButton(
+                          key: const ValueKey<String>(
+                            'remote_browser_import_folder_btn',
+                          ),
+                          label: '导入为剧集',
+                          primary: false,
+                          onTap: _busyAction || _loading
+                              ? null
+                              : _handleFolderSeriesImport,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (_statusMessage != null) ...<Widget>[
+                      Container(
+                        key: const ValueKey<String>('remote_browser_status'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _isError
+                              ? tokens.dangerSoft
+                              : tokens.accentPrimarySoft,
+                          borderRadius: BorderRadius.circular(
+                            tokens.controlRadius,
+                          ),
+                        ),
+                        child: Text(
+                          _statusMessage!,
+                          style: TextStyle(
+                            color: _isError
+                                ? tokens.danger
+                                : tokens.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    Expanded(
+                      child: _loading
+                          ? const Center(child: CircularProgressIndicator())
+                          : _entries.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    '当前目录为空',
+                                    style: TextStyle(
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  itemCount: _entries.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 8),
+                                  itemBuilder: (_, idx) {
+                                    final entry = _entries[idx];
+                                    final mediaType =
+                                        LocalMediaScanner.classifyMediaType(
+                                      entry.name,
+                                    );
+                                    final isSub =
+                                        LocalMediaScanner.isSubtitleFile(
+                                      entry.name,
+                                    );
+                                    final canSelect = _multiSelect &&
+                                        !entry.isDirectory &&
+                                        mediaType != null;
+                                    final selected =
+                                        _selectedPaths.contains(entry.path);
+                                    final badge = entry.isDirectory
+                                        ? 'DIR'
+                                        : mediaType == 'video'
+                                            ? 'VIDEO'
+                                            : mediaType == 'audio'
+                                                ? 'AUDIO'
+                                                : 'FILE';
+                                    final detail = entry.isDirectory
+                                        ? '目录'
+                                        : mediaType != null
+                                            ? (_findMatchingRemoteSubtitle(
+                                                      entry,
+                                                    ) !=
+                                                    null
+                                                ? '含同名外挂字幕'
+                                                : _sizeLabel(entry.sizeBytes))
+                                            : (isSub
+                                                ? '外挂字幕文件'
+                                                : _sizeLabel(entry.sizeBytes));
+
+                                    Future<void> activate() async {
+                                      if (_busyAction) return;
+                                      if (entry.isDirectory) {
+                                        await _initAndLoad(
+                                          entry.path,
+                                          persistLastDir: true,
+                                        );
+                                      } else if (canSelect) {
                                         setState(() {
                                           if (selected) {
                                             _selectedPaths.remove(entry.path);
@@ -529,16 +540,251 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
                                             _selectedPaths.add(entry.path);
                                           }
                                         });
-                                      } else {
-                                        unawaited(_importSingleRemoteFile(entry));
+                                      } else if (mediaType != null) {
+                                        await _importSingleRemoteFile(entry);
                                       }
-                                    },
-                            ),
-                          );
-                        },
-                      ),
+                                    }
+
+                                    return Container(
+                                      key: ValueKey<String>(
+                                        'remote_entry_${entry.name}',
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: selected
+                                            ? tokens.accentPrimarySoft
+                                            : tokens.bgSurface,
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.cardRadius,
+                                        ),
+                                        border: Border.fromBorderSide(
+                                          tokens.subtleBorderSide,
+                                        ),
+                                      ),
+                                      child: InkWell(
+                                        onTap: activate,
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.cardRadius,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Row(
+                                            children: <Widget>[
+                                              if (canSelect)
+                                                Container(
+                                                  width: 20,
+                                                  height: 20,
+                                                  margin: const EdgeInsets.only(
+                                                    right: 10,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: selected
+                                                        ? tokens.accentPrimary
+                                                        : tokens.bgElevated,
+                                                    borderRadius:
+                                                        BorderRadius.circular(6),
+                                                    border: Border.fromBorderSide(
+                                                      tokens.subtleBorderSide,
+                                                    ),
+                                                  ),
+                                                  child: selected
+                                                      ? Center(
+                                                          child: EchoV6Icon(
+                                                            EchoV6IconKind.check,
+                                                            size: 13,
+                                                            color: tokens
+                                                                .onAccentPrimary,
+                                                          ),
+                                                        )
+                                                      : null,
+                                                ),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: tokens.bgElevated,
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  badge,
+                                                  style: TextStyle(
+                                                    color:
+                                                        tokens.textSecondary,
+                                                    fontFamily:
+                                                        tokens.monoFontFamily,
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: <Widget>[
+                                                    Text(
+                                                      entry.name,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color:
+                                                            tokens.textPrimary,
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 3),
+                                                    Text(
+                                                      detail,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        color:
+                                                            tokens.textSecondary,
+                                                        fontSize: 11,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              if (!entry.isDirectory &&
+                                                  mediaType != null &&
+                                                  !_multiSelect &&
+                                                  !_isPickMode)
+                                                _BrowserPillButton(
+                                                  label: '+ 导入',
+                                                  primary: true,
+                                                  onTap: () =>
+                                                      _importSingleRemoteFile(
+                                                    entry,
+                                                  ),
+                                                )
+                                              else if (entry.isDirectory)
+                                                EchoV6Icon(
+                                                  EchoV6IconKind.chev,
+                                                  size: 14,
+                                                  color: tokens.textTertiary,
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ],
+        ),
+        if (_multiSelect && _selectedPaths.isNotEmpty)
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              decoration: BoxDecoration(
+                color: tokens.bgSurface,
+                border: Border(top: tokens.subtleBorderSide),
+                boxShadow: tokens.cardShadows,
+              ),
+              child: Center(
+                child: _BrowserPillButton(
+                  key: ValueKey<String>(
+                    _isPickMode
+                        ? 'remote_browser_confirm_pick_btn'
+                        : 'remote_browser_create_series_btn',
+                  ),
+                  label: '创建剧集 (${_selectedPaths.length})',
+                  primary: true,
+                  onTap: _busyAction
+                      ? null
+                      : () => _handleSelectedDrafts(_isPickMode),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _BrowserCircleButton extends StatelessWidget {
+  const _BrowserCircleButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final EchoV6IconKind icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: 32,
+          child: Center(
+            child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BrowserPillButton extends StatelessWidget {
+  const _BrowserPillButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    required this.primary,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: primary ? tokens.accentPrimary : tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(tokens.pillRadius),
+            border: primary
+                ? null
+                : Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: primary ? tokens.onAccentPrimary : tokens.textPrimary,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ),
     );
   }

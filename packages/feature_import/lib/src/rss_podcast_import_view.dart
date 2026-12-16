@@ -145,134 +145,312 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final feed = _feed;
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
 
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const ValueKey<String>('rss_back_btn'),
-                onPressed: widget.onBack,
-                icon: const Icon(Icons.arrow_back, size: 16),
-                label: const Text('返回'),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                'RSS 播客订阅与导入',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: <Widget>[
+                _RssCircleButton(
+                  key: const ValueKey<String>('rss_back_btn'),
+                  onTap: widget.onBack,
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  key: const ValueKey<String>('rss_url_input'),
-                  controller: _urlController,
-                  decoration: const InputDecoration(
-                    labelText: '播客 RSS / Atom 地址',
-                    hintText: 'https://example.com/feed.xml',
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      'RSS 播客',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              FilledButton(
-                key: const ValueKey<String>('rss_parse_btn'),
-                onPressed: _fetching ? null : _parseFeed,
-                child: Text(_fetching ? '解析中...' : '解析订阅源'),
-              ),
-            ],
-          ),
-          if (_statusMessage != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Text(
-              _statusMessage!,
-              key: const ValueKey<String>('rss_status_message'),
-              style: TextStyle(
-                color: _isError ? tokens.danger : tokens.accentPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          const SizedBox(height: 14),
-          if (feed == null)
-            Expanded(
-              child: Center(
-                child: Text(
-                  '输入播客订阅源地址并点击解析，可一键订阅为音频剧集或仅勾选单集导入。',
-                  style: TextStyle(color: tokens.textSecondary),
-                ),
-              ),
-            )
-          else ...<Widget>[
-            TextField(
-              key: const ValueKey<String>('rss_series_title_input'),
-              controller: _titleController,
-              decoration: InputDecoration(
-                labelText: '播客剧集名称（共 ${feed.episodes.length} 集）',
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                FilledButton.icon(
-                  key: const ValueKey<String>('rss_subscribe_btn'),
-                  onPressed: _submitting ? null : _subscribePodcast,
-                  icon: const Icon(Icons.rss_feed, size: 16),
-                  label: const Text('订阅为音频剧集'),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('rss_import_selected_btn'),
-                  onPressed: _submitting || _selectedUrls.isEmpty
-                      ? null
-                      : _importSelectedSingles,
-                  icon: const Icon(Icons.download_outlined, size: 16),
-                  label: Text('仅导入选中单集 (${_selectedUrls.length})'),
-                ),
+                const SizedBox(width: 32),
               ],
             ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: ListView.separated(
-                itemCount: feed.episodes.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 6),
-                itemBuilder: (_, idx) {
-                  final ep = feed.episodes[idx];
-                  final checked = _selectedUrls.contains(ep.enclosureUrl);
-                  final mins = ep.durationMs > 0
-                      ? '${(ep.durationMs / 60000).ceil()} 分钟'
-                      : '未知时长';
-                  return Card(
-                    child: CheckboxListTile(
-                      key: ValueKey<String>('rss_ep_check_$idx'),
-                      value: checked,
-                      title: Text(ep.title),
-                      subtitle: Text('$mins · ${ep.mediaType}'),
-                      onChanged: (v) => setState(() {
-                        if (v == true) {
-                          _selectedUrls.add(ep.enclosureUrl);
-                        } else {
-                          _selectedUrls.remove(ep.enclosureUrl);
-                        }
-                      }),
+          ),
+        ),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 600),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            key: const ValueKey<String>('rss_url_input'),
+                            controller: _urlController,
+                            decoration: InputDecoration(
+                              labelText: '播客 RSS / Atom 地址',
+                              hintText: 'https://example.com/feed.xml',
+                              filled: true,
+                              fillColor: tokens.bgSurface,
+                              border: fieldBorder,
+                              enabledBorder: fieldBorder,
+                              focusedBorder: fieldBorder.copyWith(
+                                borderSide:
+                                    BorderSide(color: tokens.accentPrimary),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          key: const ValueKey<String>('rss_parse_btn'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: tokens.accentPrimary,
+                            foregroundColor: tokens.onAccentPrimary,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(tokens.controlRadius),
+                            ),
+                          ),
+                          onPressed: _fetching ? null : _parseFeed,
+                          child: Text(_fetching ? '解析中...' : '解析'),
+                        ),
+                      ],
                     ),
-                  );
-                },
+                    if (_statusMessage != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      Text(
+                        _statusMessage!,
+                        key: const ValueKey<String>('rss_status_message'),
+                        style: TextStyle(
+                          color: _isError
+                              ? tokens.danger
+                              : tokens.accentAcoustic,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    if (feed == null)
+                      Expanded(
+                        child: Center(
+                          child: Text(
+                            '输入播客订阅源地址并点击解析，可一键订阅为音频剧集或仅勾选单集导入。',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: tokens.textSecondary),
+                          ),
+                        ),
+                      )
+                    else ...<Widget>[
+                      TextField(
+                        key: const ValueKey<String>('rss_series_title_input'),
+                        controller: _titleController,
+                        decoration: InputDecoration(
+                          labelText: '播客剧集名称（共 ${feed.episodes.length} 集）',
+                          filled: true,
+                          fillColor: tokens.bgSurface,
+                          border: fieldBorder,
+                          enabledBorder: fieldBorder,
+                          focusedBorder: fieldBorder.copyWith(
+                            borderSide:
+                                BorderSide(color: tokens.accentPrimary),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: FilledButton(
+                              key: const ValueKey<String>('rss_subscribe_btn'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: tokens.accentPrimary,
+                                foregroundColor: tokens.onAccentPrimary,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.controlRadius,
+                                  ),
+                                ),
+                              ),
+                              onPressed: _submitting
+                                  ? null
+                                  : _subscribePodcast,
+                              child: const Text('订阅为音频剧集'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              key: const ValueKey<String>(
+                                'rss_import_selected_btn',
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: tokens.textPrimary,
+                                side: tokens.subtleBorderSide,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.controlRadius,
+                                  ),
+                                ),
+                              ),
+                              onPressed: _submitting || _selectedUrls.isEmpty
+                                  ? null
+                                  : _importSelectedSingles,
+                              child: Text('导入选中 (${_selectedUrls.length})'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: ListView.separated(
+                          itemCount: feed.episodes.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 6),
+                          itemBuilder: (_, idx) {
+                            final ep = feed.episodes[idx];
+                            final checked =
+                                _selectedUrls.contains(ep.enclosureUrl);
+                            final mins = ep.durationMs > 0
+                                ? '${(ep.durationMs / 60000).ceil()} 分钟'
+                                : '未知时长';
+                            return Material(
+                              color: tokens.bgSurface,
+                              borderRadius: BorderRadius.circular(
+                                tokens.cardRadius,
+                              ),
+                              child: InkWell(
+                                key: ValueKey<String>('rss_ep_check_$idx'),
+                                borderRadius: BorderRadius.circular(
+                                  tokens.cardRadius,
+                                ),
+                                onTap: () => setState(() {
+                                  if (checked) {
+                                    _selectedUrls.remove(ep.enclosureUrl);
+                                  } else {
+                                    _selectedUrls.add(ep.enclosureUrl);
+                                  }
+                                }),
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(
+                                      tokens.cardRadius,
+                                    ),
+                                    border: Border.fromBorderSide(
+                                      tokens.subtleBorderSide,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Container(
+                                        width: 20,
+                                        height: 20,
+                                        margin:
+                                            const EdgeInsets.only(right: 10),
+                                        decoration: BoxDecoration(
+                                          color: checked
+                                              ? tokens.accentPrimary
+                                              : tokens.bgElevated,
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                          border: Border.fromBorderSide(
+                                            tokens.subtleBorderSide,
+                                          ),
+                                        ),
+                                        child: checked
+                                            ? Center(
+                                                child: EchoV6Icon(
+                                                  EchoV6IconKind.check,
+                                                  size: 13,
+                                                  color:
+                                                      tokens.onAccentPrimary,
+                                                ),
+                                              )
+                                            : null,
+                                      ),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              ep.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: tokens.textPrimary,
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              '$mins · ${ep.mediaType}',
+                                              style: TextStyle(
+                                                color: tokens.textSecondary,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
-          ],
-        ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RssCircleButton extends StatelessWidget {
+  const _RssCircleButton({
+    super.key,
+    required this.onTap,
+  });
+
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: const SizedBox.square(
+          dimension: 32,
+          child: Center(
+            child: EchoV6Icon(EchoV6IconKind.back, size: 16),
+          ),
+        ),
       ),
     );
   }

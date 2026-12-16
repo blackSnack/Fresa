@@ -80,30 +80,41 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
     final choice = await showModalBottomSheet<String>(
       context: context,
-      builder: (sheetCtx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ListTile(
-                key: const ValueKey<String>('mobile_pick_files_tile'),
-                leading: const Icon(Icons.folder_open_outlined),
-                title: const Text('从「文件」选择'),
-                subtitle: const Text('支持同时多选视频与同名外挂字幕文件'),
-                onTap: () => Navigator.of(sheetCtx).pop('files'),
-              ),
-              ListTile(
-                key: const ValueKey<String>('mobile_pick_gallery_tile'),
-                leading: const Icon(Icons.photo_library_outlined),
-                title: const Text('从「相册」选择'),
-                subtitle: const Text('从系统媒体相册选取视频'),
-                onTap: () => Navigator.of(sheetCtx).pop('gallery'),
-              ),
-            ],
+      builder: (sheetCtx) {
+        final tokens = EchoStyleTokens.of(sheetCtx);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ListTile(
+                  key: const ValueKey<String>('mobile_pick_files_tile'),
+                  leading: EchoV6Icon(
+                    EchoV6IconKind.folderStack,
+                    size: 18,
+                    color: tokens.textSecondary,
+                  ),
+                  title: const Text('从「文件」选择'),
+                  subtitle: const Text('支持同时多选视频与同名外挂字幕文件'),
+                  onTap: () => Navigator.of(sheetCtx).pop('files'),
+                ),
+                ListTile(
+                  key: const ValueKey<String>('mobile_pick_gallery_tile'),
+                  leading: EchoV6Icon(
+                    EchoV6IconKind.film,
+                    size: 18,
+                    color: tokens.textSecondary,
+                  ),
+                  title: const Text('从「相册」选择'),
+                  subtitle: const Text('从系统媒体相册选取视频'),
+                  onTap: () => Navigator.of(sheetCtx).pop('gallery'),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
     if (!mounted || choice == null) return;
     if (choice == 'files') {
@@ -124,30 +135,41 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
     final choice = await showModalBottomSheet<String>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              ListTile(
-                key: const ValueKey<String>('series_pick_folder_tile'),
-                leading: const Icon(Icons.folder_outlined),
-                title: const Text('选择文件夹'),
-                subtitle: const Text('仅扫描当前文件夹内音视频，自动按数字自然排序'),
-                onTap: () => Navigator.of(ctx).pop('folder'),
-              ),
-              ListTile(
-                key: const ValueKey<String>('series_pick_files_tile'),
-                leading: const Icon(Icons.playlist_add_outlined),
-                title: const Text('多选文件'),
-                subtitle: const Text('直接勾选多集媒体文件与外挂字幕创建虚拟剧集'),
-                onTap: () => Navigator.of(ctx).pop('files'),
-              ),
-            ],
+      builder: (ctx) {
+        final tokens = EchoStyleTokens.of(ctx);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ListTile(
+                  key: const ValueKey<String>('series_pick_folder_tile'),
+                  leading: EchoV6Icon(
+                    EchoV6IconKind.folderStack,
+                    size: 18,
+                    color: tokens.textSecondary,
+                  ),
+                  title: const Text('选择文件夹'),
+                  subtitle: const Text('仅扫描当前文件夹内音视频，自动按数字自然排序'),
+                  onTap: () => Navigator.of(ctx).pop('folder'),
+                ),
+                ListTile(
+                  key: const ValueKey<String>('series_pick_files_tile'),
+                  leading: EchoV6Icon(
+                    EchoV6IconKind.library,
+                    size: 18,
+                    color: tokens.textSecondary,
+                  ),
+                  title: const Text('多选文件'),
+                  subtitle: const Text('直接勾选多集媒体文件与外挂字幕创建虚拟剧集'),
+                  onTap: () => Navigator.of(ctx).pop('files'),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
     if (!mounted || choice == null) return;
 
@@ -310,8 +332,6 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
           setState(() {
             _pendingSeriesTitle = suggestedTitle;
             _pendingSeriesEpisodes = episodes;
-            // Keep browseDir only for local filesystem last_browse_dir; remote
-            // browser already persists its directory per connection row.
             _pendingSeriesDir = null;
           });
         },
@@ -339,182 +359,163 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isMobile = constraints.maxWidth < 600;
-        
-            
-            
+        final width = constraints.maxWidth;
+        final isMobile = width < 600;
+        final localColumns = width > 1024 ? 3 : (width >= 600 ? 3 : 2);
+        final remoteColumns = width > 1024 ? 4 : (width >= 600 ? 2 : 2);
+        final smbCount = ref
+                .watch(remoteConnectionsProvider(VfsProtocol.smb))
+                .valueOrNull
+                ?.length ??
+            0;
+        final webdavCount = ref
+                .watch(remoteConnectionsProvider(VfsProtocol.webdav))
+                .valueOrNull
+                ?.length ??
+            0;
+
+        SliverGridDelegate grid(int columns) {
+          return SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: 12,
+            crossAxisSpacing: 12,
+            mainAxisExtent: 128,
+          );
+        }
 
         return SingleChildScrollView(
           padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                '导入',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '本地大文件引用不占双倍空间',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 13,
-                ),
-              ),
-              if (_statusMessage != null) ...<Widget>[
-                const SizedBox(height: 12),
-                Container(
-                  key: const ValueKey<String>('import_status_banner'),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: tokens.bgSurface,
-                    borderRadius: BorderRadius.circular(tokens.cardRadius),
-                    border: Border.all(
-                      color: _isError ? tokens.danger : tokens.accentPrimary,
-                      width: tokens.borderWidth,
-                    ),
-                  ),
-                  child: Text(
-                    _statusMessage!,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '导入',
                     style: TextStyle(
-                      color: _isError ? tokens.danger : tokens.textPrimary,
-                      fontSize: 13,
+                      color: tokens.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 18),
-              Text(
-                '本地导入',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              GridView(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: isMobile
-                     ? const SliverGridDelegateWithFixedCrossAxisCount(
-                         crossAxisCount: 2,
-                         mainAxisSpacing: 12,
-                         crossAxisSpacing: 12,
-                         childAspectRatio: 1.1,
-                       )
-                     : const SliverGridDelegateWithMaxCrossAxisExtent(
-                         maxCrossAxisExtent: 210,
-                         mainAxisSpacing: 12,
-                         crossAxisSpacing: 12,
-                         childAspectRatio: 1.1,
-                       ),
-                
-                
-                
-                children: <Widget>[
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_video_card'),
-                    icon: Icons.movie_outlined,
-                    title: '导入视频',
-                    subtitle: '支持 MP4 / MKV / MOV，自动关联同目录同名外挂字幕',
-                    onTap: () => _handleVideoTap(isMobile),
+                  if (_statusMessage != null) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Container(
+                      key: const ValueKey<String>('import_status_banner'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: tokens.bgSurface,
+                        borderRadius:
+                            BorderRadius.circular(tokens.cardRadius),
+                        border: Border.fromBorderSide(
+                          _isError
+                              ? BorderSide(color: tokens.danger)
+                              : tokens.subtleBorderSide,
+                        ),
+                      ),
+                      child: Text(
+                        _statusMessage!,
+                        style: TextStyle(
+                          color: _isError ? tokens.danger : tokens.textPrimary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  Text(
+                    '本地导入',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_audio_card'),
-                    icon: Icons.audiotrack_outlined,
-                    title: '导入音频',
-                    subtitle: '支持 MP3 / M4A / FLAC / WAV，直接选取本地文件',
-                    onTap: () => _handleDesktopOrDirectPick(mediaType: 'audio'),
+                  const SizedBox(height: 8),
+                  GridView(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: grid(localColumns),
+                    children: <Widget>[
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_video_card'),
+                        kind: EchoImportTileKind.video,
+                        title: '导入视频',
+                        onTap: () => _handleVideoTap(isMobile),
+                      ),
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_audio_card'),
+                        kind: EchoImportTileKind.audio,
+                        title: '导入音频',
+                        onTap: () =>
+                            _handleDesktopOrDirectPick(mediaType: 'audio'),
+                      ),
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_series_card'),
+                        kind: EchoImportTileKind.series,
+                        title: '导入剧集',
+                        onTap: _handleSeriesTap,
+                      ),
+                    ],
                   ),
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_series_card'),
-                    icon: Icons.video_library_outlined,
-                    title: '导入剧集',
-                    subtitle: '从文件夹（仅当前层级）或多选文件创建虚拟剧集',
-                    onTap: _handleSeriesTap,
+                  const SizedBox(height: 22),
+                  Text(
+                    '远程与流式',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  GridView(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: grid(remoteColumns),
+                    children: <Widget>[
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_smb_card'),
+                        kind: EchoImportTileKind.smb,
+                        title: 'SMB',
+                        connectionCount: smbCount,
+                        connectionCountKey: const ValueKey<String>(
+                          'import_smb_conn_count',
+                        ),
+                        onTap: () => setState(
+                          () => _activeRemoteManagerProtocol = VfsProtocol.smb,
+                        ),
+                      ),
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_webdav_card'),
+                        kind: EchoImportTileKind.webdav,
+                        title: 'WebDAV',
+                        connectionCount: webdavCount,
+                        connectionCountKey: const ValueKey<String>(
+                          'import_webdav_conn_count',
+                        ),
+                        onTap: () => setState(
+                          () =>
+                              _activeRemoteManagerProtocol = VfsProtocol.webdav,
+                        ),
+                      ),
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_rss_card'),
+                        kind: EchoImportTileKind.rss,
+                        title: 'RSS 播客',
+                        onTap: () => setState(() => _showingRssView = true),
+                      ),
+                      _ImportActionCard(
+                        key: const ValueKey<String>('import_url_card'),
+                        kind: EchoImportTileKind.url,
+                        title: '在线视频链接',
+                        onTap: _openStreamUrlDialog,
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 22),
-              Text(
-                '远程与流式',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              GridView(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: isMobile
-                     ? const SliverGridDelegateWithFixedCrossAxisCount(
-                         crossAxisCount: 2,
-                         mainAxisSpacing: 12,
-                         crossAxisSpacing: 12,
-                         childAspectRatio: 1.1,
-                       )
-                     : const SliverGridDelegateWithMaxCrossAxisExtent(
-                         maxCrossAxisExtent: 210,
-                         mainAxisSpacing: 12,
-                         crossAxisSpacing: 12,
-                         childAspectRatio: 1.1,
-                       ),
-                
-                
-                
-                children: <Widget>[
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_smb_card'),
-                    icon: Icons.dns_outlined,
-                    title: 'SMB',
-                     connectionCount: ref
-                         .watch(remoteConnectionsProvider(VfsProtocol.smb))
-                         .valueOrNull
-                         ?.length ??
-                         0,
-                    subtitle: '局域网共享目录浏览与安全直连播放',
-                    onTap: () => setState(
-                      () => _activeRemoteManagerProtocol = VfsProtocol.smb,
-                    ),
-                  ),
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_webdav_card'),
-                    icon: Icons.cloud_queue_outlined,
-                    title: 'WebDAV',
-                     connectionCount: ref
-                         .watch(remoteConnectionsProvider(VfsProtocol.webdav))
-                         .valueOrNull
-                         ?.length ??
-                         0,
-                    subtitle: '网盘与个人 WebDAV 目录浏览、安全直连播放',
-                    onTap: () => setState(
-                      () => _activeRemoteManagerProtocol = VfsProtocol.webdav,
-                    ),
-                  ),
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_rss_card'),
-                    icon: Icons.rss_feed_outlined,
-                    title: 'RSS 播客',
-                    subtitle: '订阅外语播客 RSS / Atom 与增量刷新单集',
-                    onTap: () => setState(() => _showingRssView = true),
-                  ),
-                  _ImportActionCard(
-                    key: const ValueKey<String>('import_url_card'),
-                    icon: Icons.link_outlined,
-                    title: '在线视频链接',
-                    subtitle: '校验导入 .m3u8 / .mp4 等流媒体直链',
-                    onTap: _openStreamUrlDialog,
-                  ),
-                ],
-              ),
-            ],
+            ),
           ),
         );
       },
@@ -525,99 +526,100 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 class _ImportActionCard extends StatelessWidget {
   const _ImportActionCard({
     super.key,
-    required this.icon,
+    required this.kind,
     required this.title,
-    required this.subtitle,
     required this.onTap,
     this.connectionCount,
+    this.connectionCountKey,
   });
 
-  final IconData icon;
+  final EchoImportTileKind kind;
   final String title;
-  final String subtitle;
   final VoidCallback onTap;
   final int? connectionCount;
+  final Key? connectionCountKey;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Card(
+    final tile = EchoV6Palettes.importTile(kind, Theme.of(context).brightness);
+    final radius = BorderRadius.circular(tokens.cardRadius);
+
+    return Material(
+      color: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: tokens.subtleBorderSide,
+      ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        child: Stack(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: tokens.accentPrimarySoft,
-                      borderRadius: BorderRadius.circular(
-                        tokens.cardRadius * 0.8,
+      child: Ink(
+        decoration: BoxDecoration(gradient: tile.bg, borderRadius: radius),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: radius,
+          child: Stack(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: tile.emblem,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Center(
+                        child: EchoV6Icon(
+                          tile.icon,
+                          size: 20,
+                          color: tokens.mediaOverlayForeground,
+                        ),
                       ),
                     ),
-                    child: Icon(
-                      icon,
-                      color: tokens.accentPrimary,
-                      size: 21,
+                    const Spacer(),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            if (connectionCount != null)
-              Positioned(
-                top: 10,
-                right: 10,
-                child: Container(
-                  key: ValueKey<String>('import_${title.toLowerCase()}_conn_count'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.bgElevated,
-                    borderRadius: BorderRadius.circular(tokens.pillRadius),
-                  ),
-                  child: Text(
-                    '$connectionCount',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontFamily: tokens.monoFontFamily,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+              if (connectionCount != null)
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Container(
+                    key: connectionCountKey,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tile.emblem,
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                    child: Text(
+                      '$connectionCount',
+                      style: TextStyle(
+                        color: tokens.mediaOverlayForeground,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

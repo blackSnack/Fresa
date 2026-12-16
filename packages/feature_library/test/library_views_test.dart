@@ -85,9 +85,7 @@ To take on board our new dark matter cartographer.
       // Demo video card appears on first render
       expect(find.textContaining('Sprite Fright 2021'), findsOneWidget);
 
-      // Search by subtitle keyword via FTS5
-      await tester.tap(find.byKey(const ValueKey<String>('library_search_toggle')));
-      await tester.pumpAndSettle();
+      // Search by subtitle keyword via the always-visible V6 input.
       await tester.enterText(
         find.byKey(const ValueKey<String>('library_search_input')),
         'cartographer',
@@ -102,14 +100,19 @@ To take on board our new dark matter cartographer.
       await tester.pumpAndSettle();
       expect(find.text('当前筛选条件下暂无资源'), findsOneWidget);
 
-      // Clear search and tap card
-      await tester.tap(find.byKey(const ValueKey<String>('library_search_toggle')));
+      // Clear search and tap card.
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('library_search_input')),
+        '',
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('library_card_demo-sprite-fright')));
       await tester.pumpAndSettle();
       expect(openedEntry?.id, DemoSeeder.demoMediaId);
 
-      // Create a custom group
+      // Open the overflow menu before creating a custom group.
+      await tester.tap(find.byKey(const ValueKey<String>('library_overflow_menu')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('library_new_group_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -324,9 +327,9 @@ To take on board our new dark matter cartographer.
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Cosmos Series'), findsOneWidget);
+      expect(find.text('Cosmos Series'), findsWidgets);
       expect(find.text('共 2 集'), findsOneWidget);
-      expect(find.text('继续学习（第 1 集）'), findsOneWidget);
+      expect(find.text('继续学习'), findsOneWidget);
       expect(find.text('分集 (2)'), findsOneWidget);
       expect(find.text('单词 (1)'), findsOneWidget);
       expect(find.text('切片 (1)'), findsOneWidget);

@@ -100,39 +100,76 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final probe = _probe;
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
 
     return Dialog(
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: const BoxConstraints(maxWidth: 420),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text(
-                '在线视频 / 音频流链接导入',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '在线视频链接',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.close,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               TextField(
                 key: const ValueKey<String>('stream_url_input'),
                 controller: _urlController,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: '流媒体地址（.m3u8 / .mp4 / .mp3 / .m4a）',
                   hintText: 'https://cdn.example.com/talk.m3u8',
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 key: const ValueKey<String>('stream_title_input'),
                 controller: _titleController,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: '标题（可选，检测后自动填充）',
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
                 ),
               ),
               if (probe != null) ...<Widget>[
@@ -141,12 +178,10 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
                   key: const ValueKey<String>('stream_probe_card'),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: tokens.bgElevated,
-                    borderRadius: BorderRadius.circular(tokens.cardRadius),
-                    border: Border.all(
-                      color: tokens.accentPrimary,
-                      width: tokens.borderWidth,
-                    ),
+                    color: tokens.accentAcousticSoft,
+                    borderRadius:
+                        BorderRadius.circular(tokens.controlRadius),
+                    border: Border.fromBorderSide(tokens.subtleBorderSide),
                   ),
                   child: Text(
                     probe.isHls
@@ -154,7 +189,7 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
                         : '校验通过 · 直链 ${probe.mediaType}'
                             '${probe.contentLength != null ? " (${(probe.contentLength! / (1024 * 1024)).toStringAsFixed(1)} MB)" : ""}',
                     style: TextStyle(
-                      color: tokens.accentPrimary,
+                      color: tokens.accentAcoustic,
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -169,23 +204,41 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
                 ),
               ],
               const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                alignment: WrapAlignment.end,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('取消'),
                   ),
+                  const SizedBox(width: 8),
                   OutlinedButton(
                     key: const ValueKey<String>('stream_validate_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: tokens.textPrimary,
+                      side: tokens.subtleBorderSide,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
+                    ),
                     onPressed: _probing ? null : _validateUrl,
                     child: Text(_probing ? '检测中...' : '检测并验证'),
                   ),
+                  const SizedBox(width: 8),
                   FilledButton(
                     key: const ValueKey<String>('stream_confirm_import_btn'),
-                    onPressed: (probe == null || _saving) ? null : _confirmImport,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tokens.accentPrimary,
+                      foregroundColor: tokens.onAccentPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
+                    ),
+                    onPressed: (probe == null || _saving)
+                        ? null
+                        : _confirmImport,
                     child: Text(_saving ? '导入中...' : '导入资料库'),
                   ),
                 ],

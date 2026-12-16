@@ -179,6 +179,11 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
     final activeConn = _activeRemoteConn;
     if (activeConn != null) {
       return Dialog(
+        backgroundColor: tokens.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.sheetRadius),
+          side: tokens.subtleBorderSide,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680, maxHeight: 540),
           child: RemoteBrowserView(
@@ -197,6 +202,11 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
     if (choices != null) {
       final label = _pickingProtocol == VfsProtocol.smb ? 'SMB' : 'WebDAV';
       return Dialog(
+        backgroundColor: tokens.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.sheetRadius),
+          side: tokens.subtleBorderSide,
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460, maxHeight: 420),
           child: Padding(
@@ -206,21 +216,25 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    OutlinedButton.icon(
+                    IconButton(
                       onPressed: () => setState(() {
                         _remoteChoices = null;
                         _pickingProtocol = null;
                       }),
-                      icon: const Icon(Icons.arrow_back, size: 16),
-                      label: const Text('返回'),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '选择 $label 连接',
-                      style: TextStyle(
+                      icon: EchoV6Icon(
+                        EchoV6IconKind.back,
+                        size: 16,
                         color: tokens.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        '选择 $label 连接',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -232,19 +246,70 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (_, idx) {
                       final c = choices[idx];
-                      return Card(
-                        child: ListTile(
-                          leading: Icon(
-                            c.protocol == VfsProtocol.smb
-                                ? Icons.dns_outlined
-                                : Icons.cloud_queue_outlined,
-                          ),
-                          title: Text(c.name),
-                          subtitle: Text(c.endpointUrl),
+                      return Material(
+                        color: tokens.bgElevated,
+                        borderRadius: BorderRadius.circular(tokens.cardRadius),
+                        child: InkWell(
+                          borderRadius:
+                              BorderRadius.circular(tokens.cardRadius),
                           onTap: () => setState(() {
                             _remoteChoices = null;
                             _activeRemoteConn = c;
                           }),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(tokens.cardRadius),
+                              border: Border.fromBorderSide(
+                                tokens.subtleBorderSide,
+                              ),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                EchoV6Icon(
+                                  c.protocol == VfsProtocol.smb
+                                      ? EchoV6IconKind.server
+                                      : EchoV6IconKind.cloud,
+                                  size: 18,
+                                  color: tokens.accentPrimary,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        c.name,
+                                        style: TextStyle(
+                                          color: tokens.textPrimary,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        c.endpointUrl,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: tokens.textSecondary,
+                                          fontFamily: tokens.monoFontFamily,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                EchoV6Icon(
+                                  EchoV6IconKind.chev,
+                                  size: 14,
+                                  color: tokens.textTertiary,
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       );
                     },
@@ -257,7 +322,13 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
       );
     }
 
+    final field = _V6SheetButtonTheme(tokens: tokens);
     return Dialog(
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
         child: Padding(
@@ -273,15 +344,19 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                       '+ 添加分集',
                       style: TextStyle(
                         color: tokens.textPrimary,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                   IconButton(
                     key: const ValueKey<String>('add_episodes_close_btn'),
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.close,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
                   ),
                 ],
               ),
@@ -290,33 +365,35 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                 Text(
                   _statusMessage!,
                   style: TextStyle(
-                    color: _isError ? tokens.danger : tokens.accentPrimary,
+                    color: _isError ? tokens.danger : tokens.accentAcoustic,
                     fontSize: 13,
                   ),
                 ),
               ],
               const SizedBox(height: 12),
-              FilledButton.icon(
+              FilledButton(
                 key: const ValueKey<String>('add_episodes_local_btn'),
-                onPressed: _pickAndAppendLocalFiles,
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: const Text('本地文件（自动去重与自然排序）'),
+                style: field.primaryStyle,
+                onPressed: _busy ? null : _pickAndAppendLocalFiles,
+                child: const Text('本地文件（自动去重与自然排序）'),
               ),
               const SizedBox(height: 8),
-              OutlinedButton.icon(
+              OutlinedButton(
                 key: const ValueKey<String>('add_episodes_webdav_btn'),
-                onPressed:
-                    _busy ? null : () => _openRemoteSelector(VfsProtocol.webdav),
-                icon: const Icon(Icons.cloud_queue_outlined, size: 18),
-                label: const Text('WebDAV（从已挂载源选择）'),
+                style: field.secondaryStyle,
+                onPressed: _busy
+                    ? null
+                    : () => _openRemoteSelector(VfsProtocol.webdav),
+                child: const Text('WebDAV（从已挂载源选择）'),
               ),
               const SizedBox(height: 8),
-              OutlinedButton.icon(
+              OutlinedButton(
                 key: const ValueKey<String>('add_episodes_smb_btn'),
-                onPressed:
-                    _busy ? null : () => _openRemoteSelector(VfsProtocol.smb),
-                icon: const Icon(Icons.dns_outlined, size: 18),
-                label: const Text('SMB（从已挂载源选择）'),
+                style: field.secondaryStyle,
+                onPressed: _busy
+                    ? null
+                    : () => _openRemoteSelector(VfsProtocol.smb),
+                child: const Text('SMB（从已挂载源选择）'),
               ),
             ],
           ),
@@ -324,4 +401,26 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
       ),
     );
   }
+}
+
+class _V6SheetButtonTheme {
+  const _V6SheetButtonTheme({required this.tokens});
+
+  final EchoStyleTokens tokens;
+
+  ButtonStyle get primaryStyle => FilledButton.styleFrom(
+        backgroundColor: tokens.accentPrimary,
+        foregroundColor: tokens.onAccentPrimary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+        ),
+      );
+
+  ButtonStyle get secondaryStyle => OutlinedButton.styleFrom(
+        foregroundColor: tokens.textPrimary,
+        side: tokens.subtleBorderSide,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+        ),
+      );
 }

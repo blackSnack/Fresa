@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:core_database/core_database.dart' hide Clip;
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,7 +28,6 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
-  bool _showSearch = false;
 
   @override
   void dispose() {
@@ -42,207 +44,141 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     final isGrid = ref.watch(libraryIsGridViewProvider);
     final groupsAsync = ref.watch(libraryCustomGroupsProvider);
     final entriesAsync = ref.watch(libraryEntriesProvider);
+    final inputBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+          child: Row(
             children: <Widget>[
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    '资料库',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    '统一影音库 · 自动随主字幕切换学习语种',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
+              Text(
+                '资料库',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              Wrap(
-                spacing: 4,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  IconButton(
-                    key: const ValueKey<String>('library_search_toggle'),
-                    tooltip: '搜索标题与字幕',
-                    onPressed: () {
-                      setState(() => _showSearch = !_showSearch);
-                      if (!_showSearch) {
-                        _searchController.clear();
-                        ref.read(librarySearchQueryProvider.notifier).state =
-                            '';
-                      }
-                    },
-                    icon: Icon(
-                      _showSearch ? Icons.close : Icons.search,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                  PopupMenuButton<String>(
-                    key: const ValueKey<String>('library_overflow_menu'),
-                    icon: Icon(Icons.more_horiz, color: tokens.textPrimary),
-                    onSelected: (value) {
-                      if (value == 'toggle_view') {
-                        ref.read(libraryIsGridViewProvider.notifier).state =
-                            !isGrid;
-                      } else if (value == 'sort_recent') {
-                        ref.read(librarySortProvider.notifier).state =
-                            LibrarySort.recent;
-                      } else if (value == 'sort_added') {
-                        ref.read(librarySortProvider.notifier).state =
-                            LibrarySort.added;
-                      } else if (value == 'sort_title') {
-                        ref.read(librarySortProvider.notifier).state =
-                            LibrarySort.title;
-                      }
-                    },
-                    itemBuilder: (_) => <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                        value: 'toggle_view',
-                        child: Text(isGrid ? '切换列表视图' : '切换网格视图'),
+              const SizedBox(width: 12),
+              Expanded(
+                child: SizedBox(
+                  height: 36,
+                  child: TextField(
+                    key: const ValueKey<String>('library_search_input'),
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      hintText: '搜索标题...',
+                      isDense: true,
+                      filled: true,
+                      fillColor: tokens.bgSurface,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
                       ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem<String>(
-                        value: 'sort_recent',
-                        child: Text(
-                          sort == LibrarySort.recent ? '✓ 最近学习' : '最近学习',
-                        ),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'sort_added',
-                        child: Text(
-                          sort == LibrarySort.added ? '✓ 添加时间' : '添加时间',
-                        ),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'sort_title',
-                        child: Text(
-                          sort == LibrarySort.title ? '✓ 名称' : '名称',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(width: 4),
-                  OutlinedButton(
-                    key: const ValueKey<String>('library_new_group_btn'),
-                    onPressed: () => _openCreateGroupDialog(context),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: tokens.textPrimary,
-                      side: BorderSide(
-                        color: tokens.borderSubtle,
-                        width: tokens.borderWidth,
+                      border: inputBorder,
+                      enabledBorder: inputBorder,
+                      focusedBorder: inputBorder.copyWith(
+                        borderSide: BorderSide(color: tokens.accentPrimary),
                       ),
                     ),
-                    child: const Text('+ 新建分组'),
+                    onChanged: (value) => ref
+                        .read(librarySearchQueryProvider.notifier)
+                        .state = value,
                   ),
-                  if (widget.onNavigateImport != null) ...<Widget>[
-                    const SizedBox(width: 6),
-                    FilledButton(
-                      key: const ValueKey<String>('library_import_cta'),
-                      onPressed: widget.onNavigateImport,
-                      child: const Text('+ 导入资源'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 32,
+                height: 32,
+                child: PopupMenuButton<String>(
+                  key: const ValueKey<String>('library_overflow_menu'),
+                  padding: EdgeInsets.zero,
+                  tooltip: '更多',
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.more,
+                    size: 16,
+                    color: tokens.textPrimary,
+                  ),
+                  onSelected: (value) {
+                    if (value == 'toggle_view') {
+                      ref.read(libraryIsGridViewProvider.notifier).state =
+                          !isGrid;
+                    } else if (value == 'toggle_sort') {
+                      ref.read(librarySortProvider.notifier).state =
+                          sort == LibrarySort.title
+                              ? LibrarySort.recent
+                              : LibrarySort.title;
+                    } else if (value == 'new_group') {
+                      unawaited(_openCreateGroupDialog(context));
+                    }
+                  },
+                  itemBuilder: (_) => <PopupMenuEntry<String>>[
+                    PopupMenuItem<String>(
+                      value: 'toggle_view',
+                      child: Text(isGrid ? '切换列表视图' : '切换网格视图'),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'toggle_sort',
+                      child: Text(
+                        sort == LibrarySort.title ? '按最近学习排序' : '按名称排序',
+                      ),
+                    ),
+                    const PopupMenuItem<String>(
+                      key: ValueKey<String>('library_new_group_btn'),
+                      value: 'new_group',
+                      child: Text('+ 新建分组'),
                     ),
                   ],
-                ],
+                ),
               ),
             ],
           ),
         ),
-        if (_showSearch)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-            child: TextField(
-              key: const ValueKey<String>('library_search_input'),
-              controller: _searchController,
-              decoration: InputDecoration(
-                hintText: '搜索影片标题或字幕全文关键词...',
-                prefixIcon: const Icon(Icons.search),
-                filled: true,
-                fillColor: tokens.bgSurface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(tokens.cardRadius),
-                  borderSide: BorderSide(color: tokens.borderSubtle),
-                ),
-              ),
-              onChanged: (val) =>
-                  ref.read(librarySearchQueryProvider.notifier).state = val,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: groupsAsync.when(
+            data: (groups) => _LibraryFilterRow(
+              filter: filter,
+              selectedGroup: selectedGroup,
+              groups: groups,
+              onFilter: (value) {
+                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
+                ref.read(libraryFilterProvider.notifier).state = value;
+              },
+              onGroup: (id) {
+                ref.read(libraryFilterProvider.notifier).state = MediaFilter.all;
+                ref.read(librarySelectedGroupIdProvider.notifier).state = id;
+              },
+            ),
+            loading: () => _LibraryFilterRow(
+              filter: filter,
+              selectedGroup: selectedGroup,
+              groups: const <CustomGroup>[],
+              onFilter: (value) {
+                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
+                ref.read(libraryFilterProvider.notifier).state = value;
+              },
+              onGroup: (_) {},
+            ),
+            error: (_, __) => _LibraryFilterRow(
+              filter: filter,
+              selectedGroup: selectedGroup,
+              groups: const <CustomGroup>[],
+              onFilter: (value) {
+                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
+                ref.read(libraryFilterProvider.notifier).state = value;
+              },
+              onGroup: (_) {},
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              for (final item in const <(MediaFilter, String)>[
-                (MediaFilter.all, '全部'),
-                (MediaFilter.series, '剧集'),
-                (MediaFilter.video, '视频'),
-                (MediaFilter.audio, '音频'),
-              ])
-                _FilterPill(
-                  label: item.$2,
-                  selected: filter == item.$1,
-                  onTap: () =>
-                      ref.read(libraryFilterProvider.notifier).state = item.$1,
-                ),
-            ],
-          ),
         ),
-        groupsAsync.when(
-          data: (groups) {
-            if (groups.isEmpty) return const SizedBox(height: 10);
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: <Widget>[
-                    _FilterPill(
-                      label: '全部资源',
-                      selected: selectedGroup == null,
-                      onTap: () => ref
-                          .read(librarySelectedGroupIdProvider.notifier)
-                          .state = null,
-                    ),
-                    for (final g in groups) ...<Widget>[
-                      const SizedBox(width: 8),
-                      _FilterPill(
-                        label: g.title,
-                        icon: Icons.folder_outlined,
-                        selected: selectedGroup == g.id,
-                        onTap: () => ref
-                            .read(librarySelectedGroupIdProvider.notifier)
-                            .state = g.id,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          },
-          loading: () => const SizedBox(height: 10),
-          error: (_, __) => const SizedBox(height: 10),
-        ),
+        const SizedBox(height: 10),
         Expanded(
           child: entriesAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
@@ -267,8 +203,16 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                       ),
                       if (widget.onNavigateImport != null) ...<Widget>[
                         const SizedBox(height: 12),
-                        FilledButton(
+                        OutlinedButton(
                           onPressed: widget.onNavigateImport,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: tokens.textPrimary,
+                            side: tokens.subtleBorderSide,
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(tokens.controlRadius),
+                            ),
+                          ),
                           child: const Text('前往导入中心'),
                         ),
                       ],
@@ -276,38 +220,34 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                   ),
                 );
               }
+
               if (!isGrid) {
-                return ListView.separated(
-                  padding: const EdgeInsets.all(20),
-                  itemCount: entries.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 10),
-                  itemBuilder: (_, idx) => _LibraryListTile(
-                    entry: entries[idx],
-                    onTap: () => widget.onOpenMedia(entries[idx]),
-                  ),
+                return _LibraryListView(
+                  entries: entries,
+                  onOpen: widget.onOpenMedia,
                 );
               }
+
               return LayoutBuilder(
                 builder: (context, constraints) {
-                  final gridDelegate = constraints.maxWidth < 600
-                      ? const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          mainAxisSpacing: 12,
-                          crossAxisSpacing: 12,
-                          mainAxisExtent: 204,
-                        )
-                      : const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 260,
-                          mainAxisSpacing: 14,
-                          crossAxisSpacing: 14,
-                          mainAxisExtent: 204,
-                        );
+                  final columns = constraints.maxWidth > 1024
+                      ? 4
+                      : constraints.maxWidth >= 600
+                          ? 3
+                          : 2;
                   return GridView.builder(
-                    padding: const EdgeInsets.all(20),
-                    gridDelegate: gridDelegate,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    gridDelegate:
+                        SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: columns,
+                      mainAxisSpacing: 12,
+                      crossAxisSpacing: 12,
+                      mainAxisExtent: 188,
+                    ),
                     itemCount: entries.length,
                     itemBuilder: (_, idx) => _LibraryGridCard(
                       entry: entries[idx],
+                      coverIndex: idx,
                       onTap: () => widget.onOpenMedia(entries[idx]),
                     ),
                   );
@@ -324,6 +264,54 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     await showDialog<void>(
       context: context,
       builder: (_) => const _NewCustomGroupDialog(),
+    );
+  }
+}
+
+class _LibraryFilterRow extends StatelessWidget {
+  const _LibraryFilterRow({
+    required this.filter,
+    required this.selectedGroup,
+    required this.groups,
+    required this.onFilter,
+    required this.onGroup,
+  });
+
+  final MediaFilter filter;
+  final String? selectedGroup;
+  final List<CustomGroup> groups;
+  final ValueChanged<MediaFilter> onFilter;
+  final ValueChanged<String> onGroup;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: <Widget>[
+          for (final item in const <(MediaFilter, String)>[
+            (MediaFilter.all, '全部'),
+            (MediaFilter.series, '剧集'),
+            (MediaFilter.video, '视频'),
+            (MediaFilter.audio, '音频'),
+          ]) ...<Widget>[
+            _FilterPill(
+              label: item.$2,
+              selected: selectedGroup == null && filter == item.$1,
+              onTap: () => onFilter(item.$1),
+            ),
+            const SizedBox(width: 6),
+          ],
+          for (final group in groups) ...<Widget>[
+            _FilterPill(
+              label: group.title,
+              selected: selectedGroup == group.id,
+              onTap: () => onGroup(group.id),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -348,40 +336,90 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('新建自定义分组'),
-      content: TextField(
-        key: const ValueKey<String>('new_group_name_input'),
-        controller: _controller,
-        autofocus: true,
-        decoration: InputDecoration(
-          hintText: '输入分组名称（如：美剧精听）',
-          errorText: _errText,
+    final tokens = EchoStyleTokens.of(context);
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
+    return Dialog(
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '新建自定义分组',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const ValueKey<String>('new_group_name_input'),
+                controller: _controller,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: '输入分组名称（如：美剧精听）',
+                  errorText: _errText,
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    key: const ValueKey<String>('confirm_new_group_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tokens.accentPrimary,
+                      foregroundColor: tokens.onAccentPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
+                    ),
+                    onPressed: () async {
+                      final repo = ref.read(libraryRepositoryProvider);
+                      final res = await repo.createCustomGroup(_controller.text);
+                      if (!mounted) return;
+                      if (res.isErr) {
+                        setState(() => _errText = res.errorOrNull!.message);
+                        return;
+                      }
+                      ref.read(librarySelectedGroupIdProvider.notifier).state =
+                          res.valueOrNull!.id;
+                      ref.read(libraryRefreshTickProvider.notifier).state++;
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('创建'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey<String>('confirm_new_group_btn'),
-          onPressed: () async {
-            final repo = ref.read(libraryRepositoryProvider);
-            final res = await repo.createCustomGroup(_controller.text);
-            if (!mounted) return;
-            if (res.isErr) {
-              setState(() => _errText = res.errorOrNull!.message);
-              return;
-            }
-            ref.read(librarySelectedGroupIdProvider.notifier).state =
-                res.valueOrNull!.id;
-            ref.read(libraryRefreshTickProvider.notifier).state++;
-            Navigator.of(context).pop();
-          },
-          child: const Text('创建'),
-        ),
-      ],
     );
   }
 }
@@ -389,54 +427,40 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
 class _FilterPill extends StatelessWidget {
   const _FilterPill({
     required this.label,
-    this.icon,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
-  final IconData? icon;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final bg = selected ? tokens.textPrimary : tokens.bgSurface;
+    final fg = selected ? tokens.bgSurface : tokens.textSecondary;
     return Material(
-      color: selected ? tokens.accentPrimary : tokens.bgSurface,
+      color: bg,
       borderRadius: BorderRadius.circular(tokens.pillRadius),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(tokens.pillRadius),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(tokens.pillRadius),
-            border: Border.all(
-              color: selected ? tokens.accentPrimary : tokens.borderSubtle,
-              width: tokens.borderWidth,
+            border: Border.fromBorderSide(
+              selected ? BorderSide(color: tokens.textPrimary) : tokens.subtleBorderSide,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (icon != null) ...<Widget>[
-                Icon(
-                  icon,
-                  size: 14,
-                  color: selected ? tokens.onAccentPrimary : tokens.textPrimary,
-                ),
-                const SizedBox(width: 4),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  color: selected ? tokens.onAccentPrimary : tokens.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+          child: Text(
+            label,
+            style: TextStyle(
+              color: fg,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ),
@@ -447,141 +471,166 @@ class _FilterPill extends StatelessWidget {
 class _LibraryGridCard extends StatelessWidget {
   const _LibraryGridCard({
     required this.entry,
+    required this.coverIndex,
     required this.onTap,
   });
 
   final LibraryEntry entry;
+  final int coverIndex;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Card(
+    final isCollection = entry.isContainer ||
+        entry.mediaType == 'series' ||
+        entry.mediaType == 'podcast';
+    final status = _statusLabel(entry.sourceStatus);
+    final radius = BorderRadius.circular(tokens.cardRadius);
+
+    return Material(
       key: ValueKey<String>('library_card_${entry.id}'),
+      color: tokens.bgSurface,
+      borderRadius: radius,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SizedBox(
-              height: 118,
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: <Color>[
-                          tokens.bgElevated,
-                          tokens.accentPrimarySoft,
-                        ],
-                      ),
-                      border: Border.all(
-                        color: tokens.borderSubtle,
-                        width: tokens.borderWidth,
-                      ),
-                    ),
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                        child: ExcludeSemantics(
-                          child: RichText(
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            text: TextSpan(
-                              text: entry.title,
-                              style: TextStyle(
-                                color: tokens.textPrimary,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+        borderRadius: radius,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+            boxShadow: tokens.cardShadows,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SizedBox(
+                height: 112,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: EchoV6Palettes.coverGradient(coverIndex),
                   ),
-                  if (entry.isContainer)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: _CornerBadge(
-                        text: '共 ${entry.episodeCount} 集',
-                        bgColor: tokens.accentPrimary,
-                        fgColor: tokens.onAccentPrimary,
-                      ),
-                    ),
-                  if (entry.sourceStatus != MediaSourceStatus.available)
-                    Positioned(
-                      bottom: 8,
-                      left: 8,
-                      child: _CornerBadge(
-                        text: entry.sourceStatus == MediaSourceStatus.missing
-                            ? '文件缺失'
-                            : '离线',
-                        bgColor: tokens.danger,
-                        fgColor: tokens.onAccentPrimary,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    entry.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
+                  child: Stack(
                     children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          entry.sourceLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 11.5,
-                          ),
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: _OverlayPill(
+                          text: _typeLabel(entry.mediaType),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${(entry.progressFraction * 100).round()}%',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontFamily: tokens.monoFontFamily,
-                          fontSize: 12,
+                      if (isCollection)
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: _OverlayPill(
+                            text: '${entry.episodeCount} 集',
+                          ),
+                        ),
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: SizedBox(
+                          height: 4,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              ColoredBox(color: tokens.mediaOverlayTrack),
+                              FractionallySizedBox(
+                                alignment: Alignment.centerLeft,
+                                widthFactor: entry.progressFraction,
+                                child: ColoredBox(
+                                  color: tokens.mediaOverlayForeground,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-            LinearProgressIndicator(
-              value: entry.progressFraction,
-              minHeight: 3,
-              backgroundColor: tokens.bgElevated,
-              valueColor: AlwaysStoppedAnimation<Color>(tokens.accentPrimary),
-            ),
-          ],
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        entry.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      if (status == null)
+                        Text(
+                          '${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 11,
+                          ),
+                        )
+                      else
+                        _StatusPill(text: status),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _LibraryListView extends StatelessWidget {
+  const _LibraryListView({
+    required this.entries,
+    required this.onOpen,
+  });
+
+  final List<LibraryEntry> entries;
+  final OpenMediaCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final radius = BorderRadius.circular(tokens.cardRadius);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      children: <Widget>[
+        Container(
+          decoration: BoxDecoration(
+            color: tokens.bgSurface,
+            borderRadius: radius,
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+            boxShadow: tokens.cardShadows,
+          ),
+          child: Column(
+            children: <Widget>[
+              for (var idx = 0; idx < entries.length; idx++) ...<Widget>[
+                _LibraryListTile(
+                  entry: entries[idx],
+                  onTap: () => onOpen(entries[idx]),
+                ),
+                if (idx < entries.length - 1)
+                  Divider(height: 1, color: tokens.borderSubtle),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -598,77 +647,145 @@ class _LibraryListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Card(
+    final status = _statusLabel(entry.sourceStatus);
+    return Material(
       key: ValueKey<String>('library_row_${entry.id}'),
-      child: ListTile(
+      color: tokens.bgSurface,
+      child: InkWell(
         onTap: onTap,
-        leading: Icon(
-          entry.isContainer
-              ? Icons.collections_bookmark_outlined
-              : (entry.mediaType == 'audio'
-                  ? Icons.headphones_outlined
-                  : Icons.play_circle_outline),
-          color: tokens.accentPrimary,
-        ),
-        title: Text(
-          entry.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          entry.isContainer
-              ? '${entry.sourceLabel} · 共 ${entry.episodeCount} 集'
-              : entry.sourceLabel,
-        ),
-        trailing: entry.sourceStatus != MediaSourceStatus.available
-            ? _CornerBadge(
-                text: entry.sourceStatus == MediaSourceStatus.missing
-                    ? '文件缺失'
-                    : '离线',
-                bgColor: tokens.danger,
-                fgColor: tokens.onAccentPrimary,
-              )
-            : Text(
-                '${(entry.progressFraction * 100).round()}%',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 12,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      entry.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if (status == null)
+                      Text(
+                        '${_typeLabel(entry.mediaType)} · ${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 11,
+                        ),
+                      )
+                    else
+                      Row(
+                        children: <Widget>[
+                          Text(
+                            '${_typeLabel(entry.mediaType)} · ${entry.sourceLabel}',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _StatusPill(text: status),
+                        ],
+                      ),
+                  ],
                 ),
               ),
+              const SizedBox(width: 10),
+              EchoV6Icon(
+                EchoV6IconKind.chev,
+                size: 14,
+                color: tokens.textTertiary,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-class _CornerBadge extends StatelessWidget {
-  const _CornerBadge({
-    required this.text,
-    required this.bgColor,
-    required this.fgColor,
-  });
+class _OverlayPill extends StatelessWidget {
+  const _OverlayPill({required this.text});
 
   final String text;
-  final Color bgColor;
-  final Color fgColor;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: tokens.overlayScrim,
         borderRadius: BorderRadius.circular(tokens.pillRadius),
       ),
       child: Text(
         text,
         style: TextStyle(
-          color: fgColor,
-          fontSize: 11,
+          color: tokens.mediaOverlayForeground,
+          fontSize: 10,
           fontWeight: FontWeight.w600,
         ),
       ),
     );
   }
+}
+
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: tokens.dangerSoft,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: tokens.danger,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+String _typeLabel(String mediaType) => switch (mediaType) {
+      'series' => '剧集',
+      'podcast' => '播客',
+      'audio' => '音频',
+      _ => '视频',
+    };
+
+String? _statusLabel(MediaSourceStatus status) => switch (status) {
+      MediaSourceStatus.available => null,
+      MediaSourceStatus.missing => '文件缺失',
+      MediaSourceStatus.offline => '离线',
+    };
+
+String _formatDuration(int durationMs) {
+  if (durationMs <= 0) return '--:--';
+  final totalSeconds = durationMs ~/ 1000;
+  final hours = totalSeconds ~/ 3600;
+  final minutes = (totalSeconds % 3600) ~/ 60;
+  final seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return '$hours:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+  return '$minutes:${seconds.toString().padLeft(2, '0')}';
 }

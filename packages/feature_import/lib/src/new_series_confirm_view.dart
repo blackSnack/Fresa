@@ -103,129 +103,260 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
         _duplicateError == null &&
         _titleController.text.trim().isNotEmpty &&
         _episodes.isNotEmpty;
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
 
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const ValueKey<String>('series_back_btn'),
-                onPressed: widget.onCancel,
-                icon: const Icon(Icons.arrow_back, size: 16),
-                label: const Text('返回'),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  '新建剧集确认（共 ${_episodes.length} 集）',
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: <Widget>[
+                _SeriesCircleButton(
+                  key: const ValueKey<String>('series_back_btn'),
+                  icon: EchoV6IconKind.back,
+                  onTap: widget.onCancel,
+                ),
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      '新建剧集确认',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              FilledButton(
-                key: const ValueKey<String>('series_confirm_btn'),
-                onPressed: canSubmit ? _submit : null,
-                child: Text(_submitting ? '创建中...' : '确认创建剧集'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            key: const ValueKey<String>('series_title_input'),
-            controller: _titleController,
-            onChanged: (value) => unawaited(_validateTitle(value)),
-            decoration: const InputDecoration(
-              labelText: '剧集名称',
-              hintText: '输入虚拟剧集名称',
-            ),
-          ),
-          if (_duplicateError != null) ...<Widget>[
-            const SizedBox(height: 6),
-            Text(
-              _duplicateError!,
-              key: const ValueKey<String>('series_duplicate_error'),
-              style: TextStyle(
-                color: tokens.danger,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-          if (_submitError != null && _submitError != _duplicateError) ...<Widget>[
-            const SizedBox(height: 6),
-            Text(
-              _submitError!,
-              style: TextStyle(color: tokens.danger, fontSize: 12.5),
-            ),
-          ],
-          const SizedBox(height: 14),
-          Text(
-            '分集预览（已按自然数字顺序排序，可上下调整或移除）：',
-            style: TextStyle(
-              color: tokens.textSecondary,
-              fontSize: 12.5,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: _episodes.isEmpty
-                ? Center(
-                    child: Text(
-                      '暂无可导入的分集',
-                      style: TextStyle(color: tokens.textSecondary),
+                FilledButton(
+                  key: const ValueKey<String>('series_confirm_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.accentPrimary,
+                    foregroundColor: tokens.onAccentPrimary,
+                    disabledBackgroundColor: tokens.bgElevated,
+                    disabledForegroundColor: tokens.textTertiary,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
                     ),
-                  )
-                : ReorderableListView.builder(
-                    itemCount: _episodes.length,
-                    onReorderItem: (oldIndex, newIndex) {
-                      setState(() {
-                        final moved = _episodes.removeAt(oldIndex);
-                        _episodes.insert(newIndex, moved);
-                      });
-                    },
-                    itemBuilder: (_, idx) {
-                      final ep = _episodes[idx];
-                      final hasSub = ep.sidecarSubtitlePath != null ||
-                          ep.preloadedSubtitleBytes != null;
-                      return Card(
-                        key: ValueKey<String>('series_ep_${ep.filePath}'),
-                        child: ListTile(
-                          leading: Text(
-                            '#${idx + 1}',
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                  ),
+                  onPressed: canSubmit ? _submit : null,
+                  child: Text(_submitting ? '创建中...' : '完成导入'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    TextField(
+                      key: const ValueKey<String>('series_title_input'),
+                      controller: _titleController,
+                      onChanged: (value) => unawaited(_validateTitle(value)),
+                      decoration: InputDecoration(
+                        labelText: '剧集名称',
+                        hintText: '输入虚拟剧集名称',
+                        filled: true,
+                        fillColor: tokens.bgSurface,
+                        border: fieldBorder,
+                        enabledBorder: fieldBorder,
+                        focusedBorder: fieldBorder.copyWith(
+                          borderSide: BorderSide(color: tokens.accentPrimary),
+                        ),
+                      ),
+                    ),
+                    if (_duplicateError != null) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        _duplicateError!,
+                        key: const ValueKey<String>('series_duplicate_error'),
+                        style: TextStyle(
+                          color: tokens.danger,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    if (_submitError != null &&
+                        _submitError != _duplicateError) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        _submitError!,
+                        style: TextStyle(color: tokens.danger, fontSize: 12.5),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '分集预览（已按自然数字顺序排序，可上下调整或移除）',
                             style: TextStyle(
-                              fontFamily: tokens.monoFontFamily,
-                              fontWeight: FontWeight.w700,
+                              color: tokens.textSecondary,
+                              fontSize: 12.5,
                             ),
-                          ),
-                          title: Text(ep.title),
-                          subtitle: Text(
-                            hasSub ? '已匹配同目录外挂字幕' : '未检测到同名外挂字幕',
-                            style: TextStyle(
-                              color: hasSub
-                                  ? tokens.accentPrimary
-                                  : tokens.textSecondary,
-                              fontSize: 12,
-                            ),
-                          ),
-                          trailing: IconButton(
-                            tooltip: '移除此集',
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () {
-                              setState(() => _episodes.removeAt(idx));
-                            },
                           ),
                         ),
-                      );
-                    },
-                  ),
+                        Text(
+                          '${_episodes.length} 集',
+                          style: TextStyle(
+                            color: tokens.textTertiary,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: _episodes.isEmpty
+                          ? Center(
+                              child: Text(
+                                '暂无可导入的分集',
+                                style:
+                                    TextStyle(color: tokens.textSecondary),
+                              ),
+                            )
+                          : ReorderableListView.builder(
+                              itemCount: _episodes.length,
+                              onReorderItem: (oldIndex, newIndex) {
+                                setState(() {
+                                  final moved = _episodes.removeAt(oldIndex);
+                                  _episodes.insert(newIndex, moved);
+                                });
+                              },
+                              itemBuilder: (_, idx) {
+                                final ep = _episodes[idx];
+                                final hasSub = ep.sidecarSubtitlePath != null ||
+                                    ep.preloadedSubtitleBytes != null;
+                                return Container(
+                                  key: ValueKey<String>('series_ep_${ep.filePath}'),
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: tokens.bgSurface,
+                                    borderRadius: BorderRadius.circular(
+                                      tokens.cardRadius,
+                                    ),
+                                    border: Border.fromBorderSide(
+                                      tokens.subtleBorderSide,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      SizedBox(
+                                        width: 28,
+                                        child: Text(
+                                          '#${idx + 1}',
+                                          style: TextStyle(
+                                            color: tokens.textSecondary,
+                                            fontFamily: tokens.monoFontFamily,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              ep.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: tokens.textPrimary,
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              hasSub
+                                                  ? '已匹配同目录外挂字幕'
+                                                  : '未检测到同名外挂字幕',
+                                              style: TextStyle(
+                                                color: hasSub
+                                                    ? tokens.accentAcoustic
+                                                    : tokens.textSecondary,
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: '移除此集',
+                                        onPressed: () {
+                                          setState(() => _episodes.removeAt(idx));
+                                        },
+                                        icon: EchoV6Icon(
+                                          EchoV6IconKind.close,
+                                          size: 16,
+                                          color: tokens.textTertiary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+class _SeriesCircleButton extends StatelessWidget {
+  const _SeriesCircleButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final EchoV6IconKind icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: 32,
+          child: Center(
+            child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
+          ),
+        ),
       ),
     );
   }

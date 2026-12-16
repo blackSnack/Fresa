@@ -7,8 +7,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'import_providers.dart';
 
-/// L1 Remote Connection Manager supporting CRUD, `libsodium`-ready encrypted
-/// credential storage, and connection diagnostics (`测试连接`).
+/// L1 Remote Connection Manager supporting CRUD, encrypted credential storage,
+/// and connection diagnostics (`测试连接`).
 class RemoteConnectionsView extends ConsumerStatefulWidget {
   const RemoteConnectionsView({
     super.key,
@@ -134,200 +134,222 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
-            children: <Widget>[
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('remote_conn_back_btn'),
-                    onPressed: widget.onBack,
-                    icon: const Icon(Icons.arrow_back, size: 16),
-                    label: const Text('返回'),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    '$_protocolLabel 连接管理',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: <Widget>[
+                _V6CircleButton(
+                  key: const ValueKey<String>('remote_conn_back_btn'),
+                  icon: EchoV6IconKind.back,
+                  onTap: widget.onBack,
+                ),
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      '$_protocolLabel 连接管理',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ],
-              ),
-              FilledButton.icon(
-                key: const ValueKey<String>('remote_conn_add_btn'),
-                onPressed: () => _openConnectionForm(),
-                icon: const Icon(Icons.add, size: 18),
-                label: Text('添加 $_protocolLabel 连接'),
-              ),
-            ],
-          ),
-          if (_errorMessage != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Text(
-              _errorMessage!,
-              style: TextStyle(color: tokens.danger, fontSize: 13),
+                ),
+                _V6PillButton(
+                  key: const ValueKey<String>('remote_conn_add_btn'),
+                  label: '+ 添加连接',
+                  onTap: () => _openConnectionForm(),
+                  primary: true,
+                ),
+              ],
             ),
-          ],
-          const SizedBox(height: 16),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _connections.isEmpty
-                    ? Center(
-                        child: Text(
-                          '暂无已保存的 $_protocolLabel 连接，点击右上角添加即可开始浏览。',
-                          style: TextStyle(color: tokens.textSecondary),
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: _connections.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (_, idx) {
-                          final conn = _connections[idx];
-                          final testMsg = _testStatusByConnId[conn.id];
-                          final testErr =
-                              _testIsErrorByConnId[conn.id] ?? false;
+          ),
+        ),
+        Expanded(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _errorMessage != null
+                        ? Center(
+                            child: Text(
+                              _errorMessage!,
+                              style: TextStyle(color: tokens.danger),
+                            ),
+                          )
+                        : _connections.isEmpty
+                            ? Center(
+                                child: Text(
+                                  '暂无已保存的 $_protocolLabel 连接，点击右上角添加即可开始浏览。',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: tokens.textSecondary),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: _connections.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (_, idx) {
+                                  final conn = _connections[idx];
+                                  final testMsg =
+                                      _testStatusByConnId[conn.id];
+                                  final testErr =
+                                      _testIsErrorByConnId[conn.id] ?? false;
+                                  final isOnline = testMsg == '连接成功';
 
-                          return Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[
-                                  Row(
-                                    children: <Widget>[
-                                      Icon(
-                                        Icons.cloud_queue_outlined,
-                                        color: tokens.accentPrimary,
+                                  return Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: tokens.bgSurface,
+                                      borderRadius: BorderRadius.circular(
+                                        tokens.cardRadius,
                                       ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
+                                      border: Border.fromBorderSide(
+                                        tokens.subtleBorderSide,
+                                      ),
+                                      boxShadow: tokens.cardShadows,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: <Widget>[
+                                        Row(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: <Widget>[
-                                            Text(
-                                              conn.name,
-                                              style: TextStyle(
-                                                color: tokens.textPrimary,
-                                                fontSize: 15,
-                                                fontWeight: FontWeight.w700,
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              margin: const EdgeInsets.only(
+                                                top: 6,
+                                                right: 10,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: isOnline
+                                                    ? tokens.accentAcoustic
+                                                    : tokens.textTertiary,
+                                                shape: BoxShape.circle,
                                               ),
                                             ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              conn.endpointUrl,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: tokens.textSecondary,
-                                                fontSize: 12,
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: <Widget>[
+                                                  Text(
+                                                    conn.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: tokens.textPrimary,
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 3),
+                                                  Text(
+                                                    conn.endpointUrl,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color:
+                                                          tokens.textSecondary,
+                                                      fontFamily:
+                                                          tokens.monoFontFamily,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
+                                            ),
+                                            EchoV6Icon(
+                                              EchoV6IconKind.chev,
+                                              size: 14,
+                                              color: tokens.textTertiary,
                                             ),
                                           ],
                                         ),
-                                      ),
-                                      if (conn.hasCredentials)
-                                        Chip(
-                                          label: Text(
-                                            '已加密凭据',
+                                        if (testMsg != null) ...<Widget>[
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            testMsg,
+                                            key: ValueKey<String>(
+                                              'remote_conn_status_${conn.id}',
+                                            ),
                                             style: TextStyle(
-                                              color: tokens.textSecondary,
-                                              fontSize: 11,
+                                              color: testErr
+                                                  ? tokens.danger
+                                                  : tokens.accentAcoustic,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
                                             ),
                                           ),
+                                        ],
+                                        const SizedBox(height: 12),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: <Widget>[
+                                            _V6CompactButton(
+                                              key: ValueKey<String>(
+                                                'remote_conn_test_${conn.id}',
+                                              ),
+                                              label: _testingId == conn.id
+                                                  ? '测试中...'
+                                                  : '测试连接',
+                                              onTap: _testingId == conn.id
+                                                  ? null
+                                                  : () =>
+                                                      _testConnection(conn),
+                                            ),
+                                            _V6CompactButton(
+                                              key: ValueKey<String>(
+                                                'remote_conn_edit_${conn.id}',
+                                              ),
+                                              label: '编辑',
+                                              onTap: () =>
+                                                  _openConnectionForm(conn),
+                                            ),
+                                            _V6CompactButton(
+                                              key: ValueKey<String>(
+                                                'remote_conn_delete_${conn.id}',
+                                              ),
+                                              label: '删除',
+                                              foreground: tokens.danger,
+                                              onTap: () =>
+                                                  _deleteConnection(conn),
+                                            ),
+                                            _V6CompactButton(
+                                              key: ValueKey<String>(
+                                                'remote_conn_open_${conn.id}',
+                                              ),
+                                              label: '浏览目录',
+                                              primary: true,
+                                              onTap: () => widget
+                                                  .onSelectConnection(conn),
+                                            ),
+                                          ],
                                         ),
-                                    ],
-                                  ),
-                                  if (testMsg != null) ...<Widget>[
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      testMsg,
-                                      key: ValueKey<String>(
-                                        'remote_conn_status_${conn.id}',
-                                      ),
-                                      style: TextStyle(
-                                        color: testErr
-                                            ? tokens.danger
-                                            : tokens.accentPrimary,
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                      ],
                                     ),
-                                  ],
-                                  const SizedBox(height: 10),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    alignment: WrapAlignment.end,
-                                    children: <Widget>[
-                                      OutlinedButton(
-                                        key: ValueKey<String>(
-                                          'remote_conn_test_${conn.id}',
-                                        ),
-                                        onPressed: _testingId == conn.id
-                                            ? null
-                                            : () => _testConnection(conn),
-                                        child: Text(
-                                          _testingId == conn.id
-                                              ? '测试中...'
-                                              : '测试连接',
-                                        ),
-                                      ),
-                                      OutlinedButton(
-                                        key: ValueKey<String>(
-                                          'remote_conn_edit_${conn.id}',
-                                        ),
-                                        onPressed: () =>
-                                            _openConnectionForm(conn),
-                                        child: const Text('编辑'),
-                                      ),
-                                      TextButton(
-                                        key: ValueKey<String>(
-                                          'remote_conn_delete_${conn.id}',
-                                        ),
-                                        onPressed: () =>
-                                            _deleteConnection(conn),
-                                        style: TextButton.styleFrom(
-                                          foregroundColor: tokens.danger,
-                                        ),
-                                        child: const Text('删除'),
-                                      ),
-                                      FilledButton.icon(
-                                        key: ValueKey<String>(
-                                          'remote_conn_open_${conn.id}',
-                                        ),
-                                        onPressed: () =>
-                                            widget.onSelectConnection(conn),
-                                        icon: const Icon(
-                                          Icons.folder_open_outlined,
-                                          size: 16,
-                                        ),
-                                        label: const Text('浏览目录'),
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                                  );
+                                },
                               ),
-                            ),
-                          );
-                        },
-                      ),
+              ),
+            ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -421,7 +443,16 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final isEdit = widget.existing != null;
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
     return Dialog(
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
         child: Padding(
@@ -430,15 +461,31 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Text(
-                isEdit
-                    ? '编辑 ${widget.protocolLabel} 连接'
-                    : '添加 ${widget.protocolLabel} 连接',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      isEdit
+                          ? '编辑 ${widget.protocolLabel} 连接'
+                          : '添加 ${widget.protocolLabel} 连接',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.close,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               TextField(
@@ -446,9 +493,14 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
                 controller: _nameCtrl,
                 decoration: InputDecoration(
                   labelText: '连接名称',
-                  hintText: _isSmb
-                      ? '例如：局域网媒体共享 SMB'
-                      : '例如：个人 WebDAV 媒体库',
+                  hintText: _isSmb ? '例如：局域网媒体共享 SMB' : '例如：个人 WebDAV 媒体库',
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
                 ),
               ),
               const SizedBox(height: 10),
@@ -460,6 +512,13 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
                   hintText: _isSmb
                       ? 'smb://192.168.1.10/media（默认端口 445）'
                       : 'https://dav.example.com/media',
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
                 ),
               ),
               if (_isSmb) ...<Widget>[
@@ -479,6 +538,13 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
                   controller: _userCtrl,
                   decoration: InputDecoration(
                     labelText: isEdit ? '用户名（留空保留原凭据）' : '用户名（可选）',
+                    filled: true,
+                    fillColor: tokens.bgElevated,
+                    border: fieldBorder,
+                    enabledBorder: fieldBorder,
+                    focusedBorder: fieldBorder.copyWith(
+                      borderSide: BorderSide(color: tokens.accentPrimary),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -488,6 +554,13 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
                   obscureText: true,
                   decoration: InputDecoration(
                     labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',
+                    filled: true,
+                    fillColor: tokens.bgElevated,
+                    border: fieldBorder,
+                    enabledBorder: fieldBorder,
+                    focusedBorder: fieldBorder.copyWith(
+                      borderSide: BorderSide(color: tokens.accentPrimary),
+                    ),
                   ),
                 ),
               ],
@@ -511,12 +584,141 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
                   const SizedBox(width: 8),
                   FilledButton(
                     key: const ValueKey<String>('webdav_form_save_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tokens.accentPrimary,
+                      foregroundColor: tokens.onAccentPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
+                    ),
                     onPressed: _saving ? null : _save,
                     child: Text(_saving ? '保存中...' : '保存连接'),
                   ),
                 ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _V6CircleButton extends StatelessWidget {
+  const _V6CircleButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final EchoV6IconKind icon;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: 32,
+          child: Center(
+            child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _V6PillButton extends StatelessWidget {
+  const _V6PillButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final foreground = primary ? tokens.onAccentPrimary : tokens.textPrimary;
+    return Material(
+      color: primary ? tokens.accentPrimary : tokens.bgSurface,
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(tokens.pillRadius),
+            border: primary
+                ? null
+                : Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: foreground,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _V6CompactButton extends StatelessWidget {
+  const _V6CompactButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+    this.foreground,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool primary;
+  final Color? foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final fg = foreground ??
+        (primary ? tokens.onAccentPrimary : tokens.textSecondary);
+    return Material(
+      color: primary ? tokens.accentPrimary : tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            border: primary
+                ? null
+                : Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: fg,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ),
