@@ -15,7 +15,6 @@ import 'online_subtitle_search_dialog.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
-import 'shadowing_studio_panel.dart';
 import 'subtitle_track_manager_sheet.dart';
 
 class _TogglePlayIntent extends Intent {
@@ -283,7 +282,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           ),
           _ToggleShadowingIntent: CallbackAction<_ToggleShadowingIntent>(
             onInvoke: (_) {
-              controller.toggleShadowingExpanded();
+              unawaited(controller.toggleShadowRecording());
               return null;
             },
           ),
@@ -298,7 +297,13 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             children: <Widget>[
               _PlayerHeader(
                 title: uiState.launchRequest.title,
-                onBack: widget.onBack,
+                onBack: () {
+                  unawaited(
+                    controller.handleExitPlayer().then((_) {
+                      if (mounted) widget.onBack();
+                    }),
+                  );
+                },
                 onOpenTrackManager: effectiveTrackManager,
               ),
               Expanded(
@@ -493,12 +498,37 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final VoidCallback? onOpenAiSubtitleNotice;
   final VoidCallback? onOpenSentenceStudy;
 
-  List<Widget> _leftChildren() => <Widget>[
-        _LockedVideoStage(
-          engine: engine,
-          uiState: uiState,
-          desktop: true,
-          onTogglePlay: controller.togglePlayPause,
+  Widget _bottomOrClipper() {
+    if (uiState.isClipperExpanded) {
+      return MagneticClipperPanel(
+        request: uiState.launchRequest,
+        activeCue: uiState.activeCue,
+        totalDurationMs: uiState.playback.duration.inMilliseconds,
+        onClose: controller.toggleClipperExpanded,
+      );
+    }
+    return _PlayerBottomArea(
+      uiState: uiState,
+      controller: controller,
+      onOpenTrackManager: onOpenTrackManager,
+      onOpenSentenceStudy: onOpenSentenceStudy,
+    );
+  }
+
+  Widget _leftWorkspace() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 280),
+            child: _LockedVideoStage(
+              engine: engine,
+              uiState: uiState,
+              desktop: true,
+              onTogglePlay: controller.togglePlayPause,
+            ),
+          ),
         ),
         const SizedBox(height: 12),
         _SubtitleStageCard(
@@ -511,33 +541,10 @@ class _DesktopPlayerLayout extends StatelessWidget {
           onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
         ),
         const SizedBox(height: 10),
-        _PlayerBottomArea(
-          uiState: uiState,
-          controller: controller,
-          onOpenTrackManager: onOpenTrackManager,
-          onOpenSentenceStudy: onOpenSentenceStudy,
-        ),
-        if (uiState.isClipperExpanded) ...<Widget>[
-          const SizedBox(height: 10),
-          MagneticClipperPanel(
-            request: uiState.launchRequest,
-            activeCue: uiState.activeCue,
-            totalDurationMs: uiState.playback.duration.inMilliseconds,
-            onClose: controller.toggleClipperExpanded,
-          ),
-        ],
-        if (uiState.isShadowingExpanded) ...<Widget>[
-          const SizedBox(height: 10),
-          ShadowingStudioPanel(
-            cueIndex: uiState.activeCueIndex,
-            cueText: uiState.activeCue?.text ?? '',
-            onToggleRecording: controller.toggleShadowRecording,
-            onPlayOriginal: controller.playOriginalForShadowComparison,
-            onResumeEcho: controller.resumeAfterEchoPause,
-            onClose: controller.toggleShadowingExpanded,
-          ),
-        ],
-      ];
+        _bottomOrClipper(),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -547,15 +554,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: _leftChildren(),
-              ),
-            ),
-          ),
+          Expanded(child: _leftWorkspace()),
           const SizedBox(width: 16),
           SizedBox(width: 1, child: ColoredBox(color: tokens.borderSubtle)),
           SizedBox(
@@ -633,37 +632,20 @@ class _TabletPortraitLayout extends StatelessWidget {
             onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           ),
           const SizedBox(height: 10),
-          _PlayerBottomArea(
-            uiState: uiState,
-            controller: controller,
-            onOpenTrackManager: onOpenTrackManager,
-            onOpenSentenceStudy: onOpenSentenceStudy,
-          ),
-          if (uiState.isClipperExpanded) ...<Widget>[
-            const SizedBox(height: 8),
+          if (uiState.isClipperExpanded)
             MagneticClipperPanel(
               request: uiState.launchRequest,
               activeCue: uiState.activeCue,
               totalDurationMs: uiState.playback.duration.inMilliseconds,
               onClose: controller.toggleClipperExpanded,
+            )
+          else
+            _PlayerBottomArea(
+              uiState: uiState,
+              controller: controller,
+              onOpenTrackManager: onOpenTrackManager,
+              onOpenSentenceStudy: onOpenSentenceStudy,
             ),
-          ],
-          if (uiState.isShadowingExpanded) ...<Widget>[
-            const SizedBox(height: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 220),
-              child: SingleChildScrollView(
-                child: ShadowingStudioPanel(
-                  cueIndex: uiState.activeCueIndex,
-                  cueText: uiState.activeCue?.text ?? '',
-                  onToggleRecording: controller.toggleShadowRecording,
-                  onPlayOriginal: controller.playOriginalForShadowComparison,
-                  onResumeEcho: controller.resumeAfterEchoPause,
-                  onClose: controller.toggleShadowingExpanded,
-                ),
-              ),
-            ),
-          ],
           const SizedBox(height: 10),
           Expanded(
             key: const ValueKey<String>('tablet_two_col_inspector'),
@@ -741,32 +723,20 @@ class _PhonePortraitLayout extends StatelessWidget {
             onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           ),
           const SizedBox(height: 10),
-          _PlayerBottomArea(
-            uiState: uiState,
-            controller: controller,
-            onOpenTrackManager: onOpenTrackManager,
-            onOpenSentenceStudy: onOpenSentenceStudy,
-          ),
-          if (uiState.isClipperExpanded) ...<Widget>[
-            const SizedBox(height: 8),
+          if (uiState.isClipperExpanded)
             MagneticClipperPanel(
               request: uiState.launchRequest,
               activeCue: uiState.activeCue,
               totalDurationMs: uiState.playback.duration.inMilliseconds,
               onClose: controller.toggleClipperExpanded,
+            )
+          else
+            _PlayerBottomArea(
+              uiState: uiState,
+              controller: controller,
+              onOpenTrackManager: onOpenTrackManager,
+              onOpenSentenceStudy: onOpenSentenceStudy,
             ),
-          ],
-          if (uiState.isShadowingExpanded) ...<Widget>[
-            const SizedBox(height: 8),
-            ShadowingStudioPanel(
-              cueIndex: uiState.activeCueIndex,
-              cueText: uiState.activeCue?.text ?? '',
-              onToggleRecording: controller.toggleShadowRecording,
-              onPlayOriginal: controller.playOriginalForShadowComparison,
-              onResumeEcho: controller.resumeAfterEchoPause,
-              onClose: controller.toggleShadowingExpanded,
-            ),
-          ],
         ],
       ),
     );
@@ -802,7 +772,10 @@ class _LockedVideoStage extends StatelessWidget {
         fit: StackFit.expand,
         children: <Widget>[
           if (engine is MediaKitEngineAdapter)
-            Video(controller: (engine as MediaKitEngineAdapter).videoController)
+            Video(
+              controller: (engine as MediaKitEngineAdapter).videoController,
+              controls: NoVideoControls,
+            )
           else
             Center(
               child: Text(
@@ -819,20 +792,25 @@ class _LockedVideoStage extends StatelessWidget {
           Center(
             child: Material(
               key: const ValueKey<String>('player_video_play_btn'),
-              color: tokens.overlayScrim,
+              color: uiState.playback.isPlaying
+                  ? tokens.overlayScrim
+                  : tokens.accentPrimary,
+              elevation: uiState.playback.isPlaying ? 0 : 2,
               shape: const CircleBorder(),
               child: InkWell(
                 onTap: () => unawaited(onTogglePlay()),
                 customBorder: const CircleBorder(),
                 child: SizedBox.square(
-                  dimension: 44,
+                  dimension: uiState.playback.isPlaying ? 46 : 56,
                   child: Center(
                     child: EchoV6Icon(
                       uiState.playback.isPlaying
                           ? EchoV6IconKind.pause
                           : EchoV6IconKind.play,
-                      size: 20,
-                      color: tokens.mediaOverlayForeground,
+                      size: uiState.playback.isPlaying ? 21 : 25,
+                      color: uiState.playback.isPlaying
+                          ? tokens.mediaOverlayForeground
+                          : tokens.onAccentPrimary,
                     ),
                   ),
                 ),
@@ -937,7 +915,10 @@ class _LockedVideoStage extends StatelessWidget {
       key: const ValueKey<String>('player_video_stage'),
       borderRadius: BorderRadius.circular(tokens.cardRadius),
       child: desktop
-          ? SizedBox(height: 240, child: stage)
+          ? ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 280),
+              child: stage,
+            )
           : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 210),
               child: AspectRatio(aspectRatio: 16 / 9, child: stage),
@@ -1002,8 +983,6 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
 }
 
 class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
-  bool _aiRequested = false;
-
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
@@ -1040,15 +1019,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
           boxShadow: tokens.cardShadows,
         ),
         child: cuesEmpty
-            ? _EmptySubtitleGuide(
-                aiRequested: _aiRequested,
-                onLocal: widget.onOpenLocalSubtitleImport,
-                onOnline: widget.onOpenOnlineSubtitleNotice,
-                onAi: () {
-                  setState(() => _aiRequested = true);
-                  widget.onOpenAiSubtitleNotice?.call();
-                },
-              )
+            ? const _EmptySubtitleGuide()
             : widget.uiState.isSubtitleHidden
                 ? Text(
                     '字幕已隐藏',
@@ -1116,88 +1087,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
 }
 
 class _EmptySubtitleGuide extends StatelessWidget {
-  const _EmptySubtitleGuide({
-    required this.aiRequested,
-    required this.onLocal,
-    required this.onOnline,
-    required this.onAi,
-  });
-
-  final bool aiRequested;
-  final VoidCallback? onLocal;
-  final VoidCallback? onOnline;
-  final VoidCallback onAi;
+  const _EmptySubtitleGuide();
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final pillShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(tokens.pillRadius),
-      side: tokens.subtleBorderSide,
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          '当前资源尚未绑定字幕',
-          style: TextStyle(color: tokens.textTertiary, fontSize: 13),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          alignment: WrapAlignment.center,
-          children: <Widget>[
-            OutlinedButton(
-              key: const ValueKey<String>('empty_sub_local_btn'),
-              onPressed: onLocal,
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: pillShape,
-              ),
-              child: const Text('本地外挂字幕'),
-            ),
-            OutlinedButton(
-              key: const ValueKey<String>('empty_sub_online_btn'),
-              onPressed: onOnline,
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: pillShape,
-              ),
-              child: const Text('在线检索字幕'),
-            ),
-            FilledButton(
-              key: const ValueKey<String>('empty_sub_ai_btn'),
-              onPressed: onAi,
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: tokens.accentPrimary,
-                foregroundColor: tokens.onAccentPrimary,
-                shape: pillShape,
-              ),
-              child: const Text('AI 生成字幕'),
-            ),
-          ],
-        ),
-        if (aiRequested) ...<Widget>[
-          const SizedBox(height: 10),
-          SizedBox(
-            width: 180,
-            child: LinearProgressIndicator(
-              key: const ValueKey<String>('empty_sub_ai_progress'),
-              value: 0.42,
-              color: tokens.accentAcoustic,
-              backgroundColor: tokens.bgElevated,
-            ),
-          ),
-        ],
-      ],
+    return Text(
+      '当前资源尚未绑定字幕',
+      textAlign: TextAlign.center,
+      style: TextStyle(color: tokens.textTertiary, fontSize: 13),
     );
   }
 }
@@ -1619,7 +1517,7 @@ class _PlayerBottomArea extends StatelessWidget {
                   background: uiState.shadowingState.isRecording
                       ? tokens.danger
                       : tokens.accentPrimary,
-                  onPressed: controller.toggleShadowingExpanded,
+                  onPressed: () => unawaited(controller.toggleShadowRecording()),
                   child: EchoV6Icon(
                     EchoV6IconKind.mic,
                     size: 18,
@@ -1728,14 +1626,17 @@ class _PlayerBottomArea extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _DockButton(
-                    key: const ValueKey<String>('player_subtitles_track_btn'),
-                    onPressed: onOpenTrackManager,
-                    color: tokens.textSecondary,
-                    child: EchoV6Icon(
-                      EchoV6IconKind.subtitles,
-                      size: 16,
+                  child: KeyedSubtree(
+                    key: const ValueKey<String>('player_dock_sub_btn'),
+                    child: _DockButton(
+                      key: const ValueKey<String>('player_subtitles_track_btn'),
+                      onPressed: onOpenTrackManager,
                       color: tokens.textSecondary,
+                      child: EchoV6Icon(
+                        EchoV6IconKind.subtitles,
+                        size: 16,
+                        color: tokens.textSecondary,
+                      ),
                     ),
                   ),
                 ),
