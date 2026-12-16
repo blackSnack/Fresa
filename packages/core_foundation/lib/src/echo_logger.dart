@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -30,7 +29,6 @@ final class EchoLogger {
     r'([A-Za-z]:\\Users\\[^\\\s]+|/Users/[^/\s]+|/home/[^/\s]+)',
   );
 
-  Future<void> _pendingWrite = Future<void>.value();
   bool _disposed = false;
 
   /// Sanitizes sensitive tokens, passwords, and OS user profile paths.
@@ -51,57 +49,56 @@ final class EchoLogger {
 
   Future<void> _enqueue(String level, String message) {
     if (_disposed) return Future<void>.value();
-    final next = _pendingWrite.then((_) => _writeLine(level, message));
-    _pendingWrite = next.catchError((_) {});
-    return next;
+    _writeLineSync(level, message);
+    return Future<void>.value();
   }
 
-  Future<void> _writeLine(String level, String message) async {
-    if (!await logDirectory.exists()) {
-      await logDirectory.create(recursive: true);
+  void _writeLineSync(String level, String message) {
+    if (!logDirectory.existsSync()) {
+      logDirectory.createSync(recursive: true);
     }
     final file = File(_join(logDirectory.path, _primaryFileName));
     final sanitized = sanitize(message);
-    final line = '${DateTime.now().toUtc().toIso8601String()} [$level] $sanitized\n';
+    final line =
+        '${DateTime.now().toUtc().toIso8601String()} [$level] $sanitized\n';
     final lineBytes = utf8.encode(line);
 
-    if (await file.exists()) {
-      final size = await file.length();
+    if (file.existsSync()) {
+      final size = file.lengthSync();
       if (size + lineBytes.length > maxFileBytes) {
-        await _rotate();
+        _rotateSync();
       }
     }
-    await file.writeAsBytes(lineBytes, mode: FileMode.append, flush: true);
+    file.writeAsBytesSync(lineBytes, mode: FileMode.append, flush: true);
   }
 
-  Future<void> _rotate() async {
+  void _rotateSync() {
     for (var i = maxBackupFiles; i >= 1; i--) {
       final srcName = i == 1 ? _primaryFileName : '$_primaryFileName.${i - 1}';
       final dstName = '$_primaryFileName.$i';
       final src = File(_join(logDirectory.path, srcName));
       final dst = File(_join(logDirectory.path, dstName));
-      if (await src.exists()) {
-        if (i == maxBackupFiles && await dst.exists()) {
-          await dst.delete();
+      if (src.existsSync()) {
+        if (i == maxBackupFiles && dst.existsSync()) {
+          dst.deleteSync();
         }
-        await src.rename(dst.path);
+        src.renameSync(dst.path);
       }
     }
   }
 
   /// Reads all active and rotated sanitized log files in chronological order.
   Future<String> readRecentLogs() async {
-    await _pendingWrite;
     final buffer = StringBuffer();
     for (var i = maxBackupFiles; i >= 1; i--) {
       final f = File(_join(logDirectory.path, '$_primaryFileName.$i'));
-      if (await f.exists()) {
-        buffer.write(await f.readAsString());
+      if (f.existsSync()) {
+        buffer.write(f.readAsStringSync());
       }
     }
     final primary = File(_join(logDirectory.path, _primaryFileName));
-    if (await primary.exists()) {
-      buffer.write(await primary.readAsString());
+    if (primary.existsSync()) {
+      buffer.write(primary.readAsStringSync());
     }
     return buffer.toString();
   }
@@ -112,8 +109,8 @@ final class EchoLogger {
   ) async {
     try {
       final contents = await readRecentLogs();
-      if (!await destinationDir.exists()) {
-        await destinationDir.create(recursive: true);
+      if (!destinationDir.existsSync()) {
+        destinationDir.createSync(recursive: true);
       }
       final stamp = DateTime.now()
           .toUtc()
@@ -124,7 +121,7 @@ final class EchoLogger {
         'echo_logs_$stamp.log.gz',
       );
       final compressed = gzip.encode(utf8.encode(contents));
-      await File(outPath).writeAsBytes(compressed, flush: true);
+      File(outPath).writeAsBytesSync(compressed, flush: true);
       return Ok<String, EchoError>(outPath);
     } catch (e) {
       return Err<String, EchoError>(
@@ -139,7 +136,6 @@ final class EchoLogger {
 
   Future<void> dispose() async {
     _disposed = true;
-    await _pendingWrite;
   }
 
   static String _join(String dir, String name) {

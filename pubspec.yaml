@@ -18,6 +18,7 @@ workspace:
   - packages/feature_import
   - packages/feature_library
   - packages/feature_player
+  - packages/feature_settings
 
 dev_dependencies:
   lints: ^6.0.0

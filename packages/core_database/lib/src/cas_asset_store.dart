@@ -50,8 +50,8 @@ final class CasAssetStore {
 
       if (persistFiles && rootDir != null) {
         final file = File('${rootDir!.path}/$relPath');
-        await file.parent.create(recursive: true);
-        await file.writeAsBytes(bytes, flush: true);
+        file.parent.createSync(recursive: true);
+        file.writeAsBytesSync(bytes, flush: true);
       } else {
         _memoryBlobs[hash] = bytes;
       }
@@ -97,7 +97,7 @@ final class CasAssetStore {
             .go();
         if (persistFiles && rootDir != null) {
           final file = File('${rootDir!.path}/${existing.localRelPath}');
-          if (await file.exists()) await file.delete();
+          if (file.existsSync()) file.deleteSync();
         }
         _memoryBlobs.remove(sha256Hash);
         return const Ok<int, EchoError>(0);
@@ -125,7 +125,7 @@ final class CasAssetStore {
     if (existing == null) return null;
     if (persistFiles && rootDir != null) {
       final file = File('${rootDir!.path}/${existing.localRelPath}');
-      if (await file.exists()) return file.readAsBytes();
+      if (file.existsSync()) return file.readAsBytesSync();
     }
     return _memoryBlobs[sha256Hash];
   }
