@@ -49,7 +49,7 @@ String _fmtDur(Duration duration) {
   return '$mins:$secs';
 }
 
-/// Collapse-free 3-breakpoint intensive listening player shell.
+/// Collapse-free V6 intensive listening player shell.
 class IntensivePlayerView extends ConsumerStatefulWidget {
   const IntensivePlayerView({
     super.key,
@@ -72,8 +72,11 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
   final VoidCallback? onOpenAiSubtitleNotice;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
   final ValueChanged<String>? onTapWord;
-  final Widget Function(BuildContext context, String? selectedWord, PlayerCueItem? cue)?
-      customWordLookupBuilder;
+  final Widget Function(
+    BuildContext context,
+    String? selectedWord,
+    PlayerCueItem? cue,
+  )? customWordLookupBuilder;
 
   @override
   ConsumerState<IntensivePlayerView> createState() =>
@@ -98,8 +101,17 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   Future<void> _openSentenceStudy(PlayerUiState uiState) async {
     final cue = uiState.activeCue;
     if (cue == null) return;
-    await showDialog<void>(
+    final tokens = EchoStyleTokens.of(context);
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.bgCanvas,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
       builder: (_) => SentenceStudySheet(
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
@@ -176,11 +188,23 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     PlayerLaunchRequest currentRequest,
   ) async {
     final repo = ref.read(subtitleRepositoryProvider);
-    if (repo == null) return;
+    if (repo == null) {
+      _showSnack('当前环境未挂载字幕仓库');
+      return;
+    }
     final picker = ref.read(localSubtitlePickerProvider);
+    final tokens = EchoStyleTokens.of(context);
 
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.bgCanvas,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
       builder: (_) => SubtitleTrackManagerSheet(
         mediaId: currentRequest.mediaId,
         repository: repo,
@@ -197,7 +221,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
     final engine = ref.watch(playerMediaEngineProvider);
     final subtitleRepo = ref.watch(subtitleRepositoryProvider);
     final uiState = ref.watch(intensivePlayerControllerProvider(widget.request));
@@ -215,7 +238,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             ? () => _showSnack('当前环境未挂载字幕仓库')
             : () => _openDefaultOnlineSearch(controller, uiState.launchRequest));
     final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
-        () => _showSnack('AI 生成字幕将在 Stage 3 接入端侧离线识别引擎');
+        () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始');
 
     return Shortcuts(
       shortcuts: const <ShortcutActivator, Intent>{
@@ -275,10 +298,8 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             children: <Widget>[
               _PlayerHeader(
                 title: uiState.launchRequest.title,
-                activeCue: uiState.activeCue,
                 onBack: widget.onBack,
                 onOpenTrackManager: effectiveTrackManager,
-                onOpenSentenceStudy: () => _openSentenceStudy(uiState),
               ),
               Expanded(
                 child: LayoutBuilder(
@@ -289,13 +310,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         engine: engine,
                         uiState: uiState,
                         controller: controller,
-                        widget: widget,
-                        tokens: tokens,
-                        maxVideoHeight: uiState.isClipperExpanded
-                            ? (constraints.maxHeight * 0.28)
-                                .clamp(150.0, 220.0)
-                            : (constraints.maxHeight * 0.50)
-                                .clamp(180.0, 460.0),
+                        player: widget,
                         onOpenTrackManager: effectiveTrackManager,
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -308,13 +323,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         engine: engine,
                         uiState: uiState,
                         controller: controller,
-                        widget: widget,
-                        tokens: tokens,
-                        maxVideoHeight: uiState.isClipperExpanded
-                            ? (constraints.maxHeight * 0.28)
-                                .clamp(150.0, 220.0)
-                            : (constraints.maxHeight * 0.42)
-                                .clamp(180.0, 420.0),
+                        player: widget,
                         onOpenTrackManager: effectiveTrackManager,
                         onOpenLocalSubtitleImport: effectiveLocalSubImport,
                         onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -326,10 +335,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                       engine: engine,
                       uiState: uiState,
                       controller: controller,
-                      widget: widget,
-                      tokens: tokens,
-                      maxVideoHeight:
-                          (constraints.maxHeight * 0.34).clamp(150.0, 260.0),
+                      player: widget,
                       onOpenTrackManager: effectiveTrackManager,
                       onOpenLocalSubtitleImport: effectiveLocalSubImport,
                       onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -350,82 +356,115 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
 class _PlayerHeader extends StatelessWidget {
   const _PlayerHeader({
     required this.title,
-    required this.activeCue,
     required this.onBack,
     this.onOpenTrackManager,
-    this.onOpenSentenceStudy,
   });
 
   final String title;
-  final PlayerCueItem? activeCue;
   final VoidCallback onBack;
   final VoidCallback? onOpenTrackManager;
-  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        border: Border(
-          bottom: BorderSide(
-            color: tokens.borderSubtle,
-            width: tokens.borderWidth,
-          ),
+    return SizedBox(
+      height: 48,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          border: Border(bottom: tokens.subtleBorderSide),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Positioned(
+              left: 16,
+              top: 8,
+              child: _HeaderCircleButton(
+                key: const ValueKey<String>('player_back_btn'),
+                onPressed: onBack,
+                child: EchoV6Icon(
+                  EchoV6IconKind.back,
+                  size: 16,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 88),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              right: 16,
+              top: 8,
+              child: Material(
+                key: const ValueKey<String>('player_subtitle_mgr_btn'),
+                color: tokens.bgElevated,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  side: tokens.subtleBorderSide,
+                ),
+                child: InkWell(
+                  onTap: onOpenTrackManager,
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  child: const SizedBox(
+                    height: 32,
+                    width: 52,
+                    child: Center(
+                      child: Text(
+                        '字幕',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
-      child: Row(
-        children: <Widget>[
-          OutlinedButton.icon(
-            key: const ValueKey<String>('player_back_btn'),
-            onPressed: onBack,
-            icon: const Icon(Icons.arrow_back, size: 16),
-            label: const Text('返回'),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontWeight: FontWeight.w700,
-                fontSize: 15,
-              ),
-            ),
-          ),
-          Flexible(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.end,
-                children: <Widget>[
-                  if (onOpenTrackManager != null)
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('player_subtitle_mgr_btn'),
-                      onPressed: onOpenTrackManager,
-                      icon: const Icon(Icons.subtitles_outlined, size: 16),
-                      label: const Text('字幕轨道'),
-                    ),
-                  if (activeCue != null && onOpenSentenceStudy != null)
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>(
-                        'player_header_sentence_info_btn',
-                      ),
-                      onPressed: onOpenSentenceStudy,
-                      icon: const Icon(Icons.info_outline, size: 16),
-                      label: const Text('(i) 单句精学'),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
+    );
+  }
+}
+
+class _HeaderCircleButton extends StatelessWidget {
+  const _HeaderCircleButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+  });
+
+  final VoidCallback onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(dimension: 32, child: Center(child: child)),
       ),
     );
   }
@@ -436,9 +475,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
     required this.engine,
     required this.uiState,
     required this.controller,
-    required this.widget,
-    required this.tokens,
-    required this.maxVideoHeight,
+    required this.player,
     this.onOpenTrackManager,
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
@@ -449,17 +486,62 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final IMediaEngine engine;
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
-  final IntensivePlayerView widget;
-  final EchoStyleTokens tokens;
-  final double maxVideoHeight;
+  final IntensivePlayerView player;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
   final VoidCallback? onOpenSentenceStudy;
 
+  List<Widget> _leftChildren() => <Widget>[
+        _LockedVideoStage(
+          engine: engine,
+          uiState: uiState,
+          desktop: true,
+          onTogglePlay: controller.togglePlayPause,
+        ),
+        const SizedBox(height: 12),
+        _SubtitleStageCard(
+          uiState: uiState,
+          controller: controller,
+          player: player,
+          isPhone: false,
+          onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+          onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+          onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
+        ),
+        const SizedBox(height: 10),
+        _PlayerBottomArea(
+          uiState: uiState,
+          controller: controller,
+          onOpenTrackManager: onOpenTrackManager,
+          onOpenSentenceStudy: onOpenSentenceStudy,
+        ),
+        if (uiState.isClipperExpanded) ...<Widget>[
+          const SizedBox(height: 10),
+          MagneticClipperPanel(
+            request: uiState.launchRequest,
+            activeCue: uiState.activeCue,
+            totalDurationMs: uiState.playback.duration.inMilliseconds,
+            onClose: controller.toggleClipperExpanded,
+          ),
+        ],
+        if (uiState.isShadowingExpanded) ...<Widget>[
+          const SizedBox(height: 10),
+          ShadowingStudioPanel(
+            cueIndex: uiState.activeCueIndex,
+            cueText: uiState.activeCue?.text ?? '',
+            onToggleRecording: controller.toggleShadowRecording,
+            onPlayOriginal: controller.playOriginalForShadowComparison,
+            onResumeEcho: controller.resumeAfterEchoPause,
+            onClose: controller.toggleShadowingExpanded,
+          ),
+        ],
+      ];
+
   @override
   Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Row(
@@ -468,72 +550,35 @@ class _DesktopPlayerLayout extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _LockedVideoStage(
-                    engine: engine,
-                    uiState: uiState,
-                    maxHeight: maxVideoHeight,
-                  ),
-                  const SizedBox(height: 12),
-                  _SubtitleStageCard(
-                    uiState: uiState,
-                    controller: controller,
-                    widget: widget,
-                    onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-                    onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-                    onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
-                  ),
-                  const SizedBox(height: 10),
-                  _TransportToolbar(
-                    uiState: uiState,
-                    controller: controller,
-                    onOpenTrackManager: onOpenTrackManager,
-                    onOpenSentenceStudy: onOpenSentenceStudy,
-                  ),
-                  if (uiState.isClipperExpanded) ...<Widget>[
-                    const SizedBox(height: 10),
-                    MagneticClipperPanel(
-                      request: uiState.launchRequest,
-                      activeCue: uiState.activeCue,
-                      totalDurationMs: uiState.playback.duration.inMilliseconds,
-                      onClose: controller.toggleClipperExpanded,
-                    ),
-                  ],
-                  if (uiState.isShadowingExpanded) ...<Widget>[
-                    const SizedBox(height: 10),
-                    ShadowingStudioPanel(
-                      cueIndex: uiState.activeCueIndex,
-                      cueText: uiState.activeCue?.text ?? '',
-                      onToggleRecording: controller.toggleShadowRecording,
-                      onPlayOriginal: controller.playOriginalForShadowComparison,
-                      onResumeEcho: controller.resumeAfterEchoPause,
-                      onClose: controller.toggleShadowingExpanded,
-                    ),
-                  ],
-                ],
+                children: _leftChildren(),
               ),
             ),
           ),
           const SizedBox(width: 16),
+          SizedBox(width: 1, child: ColoredBox(color: tokens.borderSubtle)),
           SizedBox(
-            width: 310,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                _DictionaryInspectorCard(
-                  uiState: uiState,
-                  customBuilder: widget.customWordLookupBuilder,
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: _SyncedTranscriptCard(
-                    cues: uiState.launchRequest.cues,
-                    activeIndex: uiState.activeCueIndex,
-                    onTapCue: controller.jumpToCue,
+            width: 330,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _DictionaryInspectorCard(
+                    uiState: uiState,
+                    customBuilder: player.customWordLookupBuilder,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: _SyncedTranscriptCard(
+                      cues: uiState.launchRequest.cues,
+                      activeIndex: uiState.activeCueIndex,
+                      onTapCue: controller.jumpToCue,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -547,9 +592,7 @@ class _TabletPortraitLayout extends StatelessWidget {
     required this.engine,
     required this.uiState,
     required this.controller,
-    required this.widget,
-    required this.tokens,
-    required this.maxVideoHeight,
+    required this.player,
     this.onOpenTrackManager,
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
@@ -560,9 +603,7 @@ class _TabletPortraitLayout extends StatelessWidget {
   final IMediaEngine engine;
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
-  final IntensivePlayerView widget;
-  final EchoStyleTokens tokens;
-  final double maxVideoHeight;
+  final IntensivePlayerView player;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
@@ -579,19 +620,20 @@ class _TabletPortraitLayout extends StatelessWidget {
           _LockedVideoStage(
             engine: engine,
             uiState: uiState,
-            maxHeight: maxVideoHeight,
+            onTogglePlay: controller.togglePlayPause,
           ),
           const SizedBox(height: 10),
           _SubtitleStageCard(
             uiState: uiState,
             controller: controller,
-            widget: widget,
+            player: player,
+            isPhone: false,
             onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
             onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
             onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           ),
-          const SizedBox(height: 8),
-          _TransportToolbar(
+          const SizedBox(height: 10),
+          _PlayerBottomArea(
             uiState: uiState,
             controller: controller,
             onOpenTrackManager: onOpenTrackManager,
@@ -629,9 +671,11 @@ class _TabletPortraitLayout extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Expanded(
-                  child: _DictionaryInspectorCard(
-                    uiState: uiState,
-                    customBuilder: widget.customWordLookupBuilder,
+                  child: SingleChildScrollView(
+                    child: _DictionaryInspectorCard(
+                      uiState: uiState,
+                      customBuilder: player.customWordLookupBuilder,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -656,9 +700,7 @@ class _PhonePortraitLayout extends StatelessWidget {
     required this.engine,
     required this.uiState,
     required this.controller,
-    required this.widget,
-    required this.tokens,
-    required this.maxVideoHeight,
+    required this.player,
     this.onOpenTrackManager,
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
@@ -669,9 +711,7 @@ class _PhonePortraitLayout extends StatelessWidget {
   final IMediaEngine engine;
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
-  final IntensivePlayerView widget;
-  final EchoStyleTokens tokens;
-  final double maxVideoHeight;
+  final IntensivePlayerView player;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
@@ -680,7 +720,7 @@ class _PhonePortraitLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -688,244 +728,262 @@ class _PhonePortraitLayout extends StatelessWidget {
           _LockedVideoStage(
             engine: engine,
             uiState: uiState,
-            maxHeight: maxVideoHeight,
+            onTogglePlay: controller.togglePlayPause,
           ),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Text(
-                uiState.iphoneTranscriptMode ? '滚动字幕流视图' : '单句聚焦视图',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              OutlinedButton.icon(
-                key: const ValueKey<String>('iphone_view_mode_toggle'),
-                onPressed: controller.toggleIphoneTranscriptMode,
-                icon: Icon(
-                  uiState.iphoneTranscriptMode
-                      ? Icons.center_focus_strong_outlined
-                      : Icons.view_list_outlined,
-                  size: 16,
-                ),
-                label: Text(
-                  uiState.iphoneTranscriptMode ? '切回单句聚焦' : '切至字幕流',
-                ),
-              ),
-            ],
+          _SubtitleStageCard(
+            uiState: uiState,
+            controller: controller,
+            player: player,
+            isPhone: true,
+            onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+            onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+            onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: uiState.iphoneTranscriptMode
-                ? _SyncedTranscriptCard(
-                    cues: uiState.launchRequest.cues,
-                    activeIndex: uiState.activeCueIndex,
-                    onTapCue: controller.jumpToCue,
-                  )
-                : SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        _SubtitleStageCard(
-                          uiState: uiState,
-                          controller: controller,
-                          widget: widget,
-                          onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-                          onOpenOnlineSubtitleNotice:
-                              onOpenOnlineSubtitleNotice,
-                          onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
-                        ),
-                        const SizedBox(height: 8),
-                        _TransportToolbar(
-                          uiState: uiState,
-                          controller: controller,
-                          onOpenTrackManager: onOpenTrackManager,
-                          onOpenSentenceStudy: onOpenSentenceStudy,
-                        ),
-                        if (uiState.isClipperExpanded) ...<Widget>[
-                          const SizedBox(height: 8),
-                          MagneticClipperPanel(
-                            request: uiState.launchRequest,
-                            activeCue: uiState.activeCue,
-                            totalDurationMs:
-                                uiState.playback.duration.inMilliseconds,
-                            onClose: controller.toggleClipperExpanded,
-                          ),
-                        ],
-                        if (uiState.isShadowingExpanded) ...<Widget>[
-                          const SizedBox(height: 8),
-                          ShadowingStudioPanel(
-                            cueIndex: uiState.activeCueIndex,
-                            cueText: uiState.activeCue?.text ?? '',
-                            onToggleRecording: controller.toggleShadowRecording,
-                            onPlayOriginal:
-                                controller.playOriginalForShadowComparison,
-                            onResumeEcho: controller.resumeAfterEchoPause,
-                            onClose: controller.toggleShadowingExpanded,
-                          ),
-                        ],
-                        const SizedBox(height: 10),
-                        _DictionaryInspectorCard(
-                          uiState: uiState,
-                          customBuilder: widget.customWordLookupBuilder,
-                        ),
-                      ],
-                    ),
-                  ),
+          const SizedBox(height: 10),
+          _PlayerBottomArea(
+            uiState: uiState,
+            controller: controller,
+            onOpenTrackManager: onOpenTrackManager,
+            onOpenSentenceStudy: onOpenSentenceStudy,
           ),
+          if (uiState.isClipperExpanded) ...<Widget>[
+            const SizedBox(height: 8),
+            MagneticClipperPanel(
+              request: uiState.launchRequest,
+              activeCue: uiState.activeCue,
+              totalDurationMs: uiState.playback.duration.inMilliseconds,
+              onClose: controller.toggleClipperExpanded,
+            ),
+          ],
+          if (uiState.isShadowingExpanded) ...<Widget>[
+            const SizedBox(height: 8),
+            ShadowingStudioPanel(
+              cueIndex: uiState.activeCueIndex,
+              cueText: uiState.activeCue?.text ?? '',
+              onToggleRecording: controller.toggleShadowRecording,
+              onPlayOriginal: controller.playOriginalForShadowComparison,
+              onResumeEcho: controller.resumeAfterEchoPause,
+              onClose: controller.toggleShadowingExpanded,
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// Strictly locked 16:9 video viewport whose height never jitters across cue or lookup updates.
+/// Locked desktop viewport and aspect-video tablet/phone stage.
 class _LockedVideoStage extends StatelessWidget {
   const _LockedVideoStage({
     required this.engine,
     required this.uiState,
-    required this.maxHeight,
+    required this.onTogglePlay,
+    this.desktop = false,
   });
 
   final IMediaEngine engine;
   final PlayerUiState uiState;
-  final double maxHeight;
+  final Future<void> Function() onTogglePlay;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final stageBackground = isDark ? tokens.bgCanvas : tokens.textPrimary;
-    final stageForeground = isDark ? tokens.textPrimary : tokens.bgSurface;
-    final inner = engine is MediaKitEngineAdapter
-        ? Video(
-            controller: (engine as MediaKitEngineAdapter).videoController,
-          )
-        : Container(
-            color: stageBackground,
-            alignment: Alignment.center,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  uiState.playback.isPlaying
-                      ? Icons.pause_circle_outline
-                      : Icons.play_circle_outline,
-                  size: 42,
-                  color: tokens.accentPrimary,
+    final stage = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: EchoV6Palettes.coverGradient(0),
+        border: Border.all(
+          color: tokens.borderSubtle,
+          width: tokens.borderWidth,
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          if (engine is MediaKitEngineAdapter)
+            Video(controller: (engine as MediaKitEngineAdapter).videoController)
+          else
+            Center(
+              child: Text(
+                uiState.launchRequest.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.mediaOverlayForeground,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  uiState.launchRequest.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: stageForeground,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '16:9 硬件解码画面舞台 · 锁定防塌陷',
-                  style: TextStyle(
-                    color: stageForeground.withValues(alpha: 0.72),
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          );
-
-    return ClipRRect(
-      key: const ValueKey<String>('player_video_stage'),
-      borderRadius: BorderRadius.circular(tokens.cardRadius),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: stageBackground,
-              border: Border.all(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
               ),
             ),
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                Positioned.fill(child: inner),
-                Positioned(
-                  top: 10,
-                  left: 12,
-                  right: 12,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: stageBackground.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          child: Text(
-                            '${uiState.launchRequest.sourceScheme} · '
-                            '${uiState.playback.rate.toStringAsFixed(1)}x',
-                            style: TextStyle(
-                              color: stageForeground,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: stageBackground.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          child: Text(
-                            '${_fmtDur(uiState.playback.position)} / '
-                            '${_fmtDur(uiState.playback.duration)}',
-                            style: TextStyle(
-                              color: stageForeground,
-                              fontFamily: tokens.monoFontFamily,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+          Center(
+            child: Material(
+              key: const ValueKey<String>('player_video_play_btn'),
+              color: tokens.overlayScrim,
+              shape: const CircleBorder(),
+              child: InkWell(
+                onTap: () => unawaited(onTogglePlay()),
+                customBorder: const CircleBorder(),
+                child: SizedBox.square(
+                  dimension: 44,
+                  child: Center(
+                    child: EchoV6Icon(
+                      uiState.playback.isPlaying
+                          ? EchoV6IconKind.pause
+                          : EchoV6IconKind.play,
+                      size: 20,
+                      color: tokens.mediaOverlayForeground,
+                    ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: <Color>[
+                    tokens.overlayScrim,
+                    tokens.overlayScrim.withValues(alpha: 0),
+                  ],
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+                child: Row(
+                  children: <Widget>[
+                    InkWell(
+                      key: const ValueKey<String>('player_scrubber_play_btn'),
+                      onTap: () => unawaited(onTogglePlay()),
+                      child: EchoV6Icon(
+                        uiState.playback.isPlaying
+                            ? EchoV6IconKind.pause
+                            : EchoV6IconKind.play,
+                        size: 14,
+                        color: tokens.mediaOverlayForeground,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      _fmtDur(uiState.activeCue == null
+                          ? uiState.playback.position
+                          : Duration(milliseconds: uiState.activeCue!.startMs)),
+                      style: TextStyle(
+                        color: tokens.mediaOverlayForeground,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ScrubberProgress(uiState: uiState),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _fmtDur(uiState.playback.duration),
+                      style: TextStyle(
+                        color: tokens.mediaOverlayForeground,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    PopupMenuButton<double>(
+                      key: const ValueKey<String>('player_rate_menu'),
+                      tooltip: '播放速度',
+                      onSelected: (rate) => unawaited(
+                        context
+                            .findAncestorStateOfType<_IntensivePlayerViewState>()
+                            ?.ref
+                            .read(intensivePlayerControllerProvider(
+                              uiState.launchRequest,
+                            ).notifier)
+                            .setSpeed(rate) ??
+                            Future<void>.value(),
+                      ),
+                      itemBuilder: (_) => const <double>[0.6, 0.8, 1, 1.2, 1.4, 1.6]
+                          .map(
+                            (rate) => PopupMenuItem<double>(
+                              value: rate,
+                              child: Text('${rate.toStringAsFixed(1)}x'),
+                            ),
+                          )
+                          .toList(growable: false),
+                      child: Text(
+                        '${uiState.playback.rate.toStringAsFixed(1)}x',
+                        style: TextStyle(
+                          color: tokens.mediaOverlayForeground,
+                          fontFamily: tokens.monoFontFamily,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final clipped = ClipRRect(
+      key: const ValueKey<String>('player_video_stage'),
+      borderRadius: BorderRadius.circular(tokens.cardRadius),
+      child: desktop
+          ? SizedBox(height: 240, child: stage)
+          : ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 210),
+              child: AspectRatio(aspectRatio: 16 / 9, child: stage),
+            ),
+    );
+    return clipped;
+  }
+}
+
+class _ScrubberProgress extends StatelessWidget {
+  const _ScrubberProgress({required this.uiState});
+
+  final PlayerUiState uiState;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final duration = uiState.playback.duration.inMilliseconds;
+    final position = uiState.playback.position.inMilliseconds;
+    final fraction = duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0);
+    return SizedBox(
+      height: 4,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(99),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            ColoredBox(color: tokens.mediaOverlayTrack),
+            FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: fraction,
+              child: ColoredBox(color: tokens.accentPrimary),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _SubtitleStageCard extends StatelessWidget {
+class _SubtitleStageCard extends ConsumerStatefulWidget {
   const _SubtitleStageCard({
     required this.uiState,
     required this.controller,
-    required this.widget,
+    required this.player,
+    required this.isPhone,
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
     this.onOpenAiSubtitleNotice,
@@ -933,101 +991,213 @@ class _SubtitleStageCard extends StatelessWidget {
 
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
-  final IntensivePlayerView widget;
+  final IntensivePlayerView player;
+  final bool isPhone;
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
   final VoidCallback? onOpenAiSubtitleNotice;
 
   @override
+  ConsumerState<_SubtitleStageCard> createState() => _SubtitleStageCardState();
+}
+
+class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
+  bool _aiRequested = false;
+
+  @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final cue = uiState.activeCue;
-    final cuesEmpty = uiState.launchRequest.cues.isEmpty;
-
-    return GestureDetector(
+    final cue = widget.uiState.activeCue;
+    final cuesEmpty = widget.uiState.launchRequest.cues.isEmpty;
+    final showPopover =
+        widget.isPhone && widget.uiState.popoverWord != null && cue != null;
+    final card = GestureDetector(
       key: const ValueKey<String>('player_subtitle_stage'),
+      onTap: widget.controller.clearWordPopover,
       onHorizontalDragEnd: (details) {
-        final v = details.primaryVelocity ?? 0;
-        if (v < -150) {
-          controller.stepCue(1);
-        } else if (v > 150) {
-          controller.stepCue(-1);
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity < -150) {
+          widget.controller.stepCue(1);
+        } else if (velocity > 150) {
+          widget.controller.stepCue(-1);
         }
       },
       onVerticalDragEnd: (details) {
-        final v = details.primaryVelocity ?? 0;
-        if (v.abs() > 150) {
-          controller.cycleDisplayMode();
+        if ((details.primaryVelocity ?? 0).abs() > 150) {
+          widget.controller.cycleDisplayMode();
         }
       },
-      onLongPressStart: (_) => controller.beginTempSlowSpeed(),
-      onLongPressEnd: (_) => controller.endTempSlowSpeed(),
-      child: Card(
-        color: tokens.bgSurface,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-          constraints: const BoxConstraints(minHeight: 126),
-          alignment: Alignment.center,
-          child: cuesEmpty
-              ? Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: <Widget>[
-                    OutlinedButton(
-                      key: const ValueKey<String>('empty_sub_local_btn'),
-                      onPressed: onOpenLocalSubtitleImport,
-                      child: const Text('本地外挂字幕'),
-                    ),
-                    OutlinedButton(
-                      key: const ValueKey<String>('empty_sub_online_btn'),
-                      onPressed: onOpenOnlineSubtitleNotice,
-                      child: const Text('在线检索字幕'),
-                    ),
-                    OutlinedButton(
-                      key: const ValueKey<String>('empty_sub_ai_btn'),
-                      onPressed: onOpenAiSubtitleNotice,
-                      child: const Text('AI 生成字幕'),
-                    ),
-                  ],
-                )
-              : uiState.isSubtitleHidden
-                  ? Text(
-                      '字幕已隐藏（点击眼睛图标恢复）',
-                      style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontSize: 14,
-                      ),
-                    )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _InteractiveCueText(
-                          text: cue?.text ?? '',
-                          displayMode: uiState.displayMode,
-                          selectedWord: uiState.selectedWord,
-                          onTapWord: (word) {
-                            controller.selectWord(word);
-                            widget.onTapWord?.call(word);
-                          },
-                        ),
-                        if (uiState.displayMode ==
-                                PlayerSubtitleDisplayMode.bilingual &&
-                            (cue?.translation ?? '').isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 6),
-                          Text(
-                            cue!.translation,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+      onLongPressStart: (_) => widget.controller.beginTempSlowSpeed(),
+      onLongPressEnd: (_) => widget.controller.endTempSlowSpeed(),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 116),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
         ),
+        child: cuesEmpty
+            ? _EmptySubtitleGuide(
+                aiRequested: _aiRequested,
+                onLocal: widget.onOpenLocalSubtitleImport,
+                onOnline: widget.onOpenOnlineSubtitleNotice,
+                onAi: () {
+                  setState(() => _aiRequested = true);
+                  widget.onOpenAiSubtitleNotice?.call();
+                },
+              )
+            : widget.uiState.isSubtitleHidden
+                ? Text(
+                    '字幕已隐藏',
+                    style: TextStyle(
+                      color: tokens.textTertiary,
+                      fontSize: 14,
+                    ),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _InteractiveCueText(
+                        text: cue?.text ?? '',
+                        displayMode: widget.uiState.displayMode,
+                        selectedWord: widget.uiState.selectedWord,
+                        onTapWord: (word) {
+                          widget.controller.selectWord(word);
+                          widget.player.onTapWord?.call(word);
+                        },
+                      ),
+                      if (widget.uiState.displayMode ==
+                              PlayerSubtitleDisplayMode.bilingual &&
+                          (cue?.translation ?? '').isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          cue!.translation,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
       ),
+    );
+
+    if (!showPopover) return card;
+    return Padding(
+      padding: const EdgeInsets.only(top: 112),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          card,
+          Positioned(
+            left: 0,
+            right: 0,
+            top: -104,
+            child: Center(
+              child: _PhoneWordPopover(
+                word: widget.uiState.popoverWord!,
+                onDismiss: widget.controller.clearWordPopover,
+                mediaId: widget.uiState.launchRequest.mediaId,
+                languageCode:
+                    widget.uiState.launchRequest.primaryLanguageCode ?? 'en',
+                cue: cue,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptySubtitleGuide extends StatelessWidget {
+  const _EmptySubtitleGuide({
+    required this.aiRequested,
+    required this.onLocal,
+    required this.onOnline,
+    required this.onAi,
+  });
+
+  final bool aiRequested;
+  final VoidCallback? onLocal;
+  final VoidCallback? onOnline;
+  final VoidCallback onAi;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final pillShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      side: tokens.subtleBorderSide,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          '当前资源尚未绑定字幕',
+          style: TextStyle(color: tokens.textTertiary, fontSize: 13),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          alignment: WrapAlignment.center,
+          children: <Widget>[
+            OutlinedButton(
+              key: const ValueKey<String>('empty_sub_local_btn'),
+              onPressed: onLocal,
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: pillShape,
+              ),
+              child: const Text('本地外挂字幕'),
+            ),
+            OutlinedButton(
+              key: const ValueKey<String>('empty_sub_online_btn'),
+              onPressed: onOnline,
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: pillShape,
+              ),
+              child: const Text('在线检索字幕'),
+            ),
+            FilledButton(
+              key: const ValueKey<String>('empty_sub_ai_btn'),
+              onPressed: onAi,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: tokens.accentPrimary,
+                foregroundColor: tokens.onAccentPrimary,
+                shape: pillShape,
+              ),
+              child: const Text('AI 生成字幕'),
+            ),
+          ],
+        ),
+        if (aiRequested) ...<Widget>[
+          const SizedBox(height: 10),
+          SizedBox(
+            width: 180,
+            child: LinearProgressIndicator(
+              key: const ValueKey<String>('empty_sub_ai_progress'),
+              value: 0.42,
+              color: tokens.accentAcoustic,
+              backgroundColor: tokens.bgElevated,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -1059,97 +1229,166 @@ class _InteractiveCueText extends ConsumerWidget {
 
     return Wrap(
       alignment: WrapAlignment.center,
-      spacing: 6,
-      runSpacing: 6,
+      spacing: 4,
+      runSpacing: 5,
       children: analyzedTokens.map((tok) {
         final isSelected = selectedWord != null &&
             tok.normalized.isNotEmpty &&
             tok.normalized == selectedWord!.toLowerCase();
-        final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
         final revealInBlind =
             prefs.blindRevealUnfamiliarOnly && tok.isUnfamiliar;
-        final masked = isBlind && tok.isWord && !revealInBlind;
-        final highlightUnfamiliar = !masked && tok.isUnfamiliar;
+        final masked = displayMode == PlayerSubtitleDisplayMode.blind &&
+            tok.isWord &&
+            !revealInBlind;
+        final highlighted = !masked && tok.isUnfamiliar;
+        final label = tok.cefr?.label ?? '';
+        final surface = tok.surface;
+        final parts = _splitTrailingPunctuation(surface);
 
-        var display = masked ? '' : tok.surface;
-        var textColor = tokens.textPrimary;
-        var textFamily = tokens.subtitleFontFamily;
-        var textSize = 20.0;
-        var textWeight = FontWeight.w600;
-        var padding = const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
-        BoxDecoration? boxDeco;
+        if (masked) {
+          return InkWell(
+            onTap: tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Container(
+                    width: (parts.word.length * 11.0).clamp(24.0, 150.0),
+                    height: 27,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: tokens.textTertiary,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (parts.punctuation.isNotEmpty)
+                    Text(
+                      parts.punctuation,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontFamily: tokens.subtitleFontFamily,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        height: 1.55,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
 
+        final wordRow = Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              surface,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontFamily: tokens.subtitleFontFamily,
+                fontSize: 20,
+                fontWeight: highlighted || isSelected
+                    ? FontWeight.w600
+                    : FontWeight.w500,
+                height: 1.55,
+              ),
+            ),
+            if (highlighted && label.isNotEmpty)
+              Transform.translate(
+                offset: const Offset(0, -4),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 2),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      height: 1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+
+        Widget tokenChild = wordRow;
+        EdgeInsets padding = const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
+        BoxDecoration? decoration;
+        List<Widget>? bracketChildren;
         if (isSelected) {
-          textColor = tokens.accentPrimary;
-          boxDeco = BoxDecoration(
+          decoration = BoxDecoration(
             color: tokens.accentPrimarySoft,
             borderRadius: BorderRadius.circular(4),
           );
-        } else if (highlightUnfamiliar) {
+        } else if (highlighted) {
           switch (tokens.vocabHighlightStyle) {
             case VocabHighlightStyle.underline:
-              textColor = tokens.accentAcoustic;
-              textWeight = FontWeight.w700;
+              decoration = BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: tokens.accentAcoustic, width: 2),
+                ),
+              );
             case VocabHighlightStyle.brush:
-              textColor = tokens.accentPrimary;
               padding = const EdgeInsets.symmetric(horizontal: 5, vertical: 1);
-              boxDeco = BoxDecoration(
-                color: tokens.accentPrimarySoft,
-                borderRadius: BorderRadius.circular(4),
+              decoration = BoxDecoration(
+                color: tokens.accentAcousticSoft,
+                borderRadius: BorderRadius.circular(6),
               );
             case VocabHighlightStyle.bracket:
-              textColor = tokens.accentAcoustic;
-              textFamily = tokens.monoFontFamily;
-              textSize = 15.5;
-              display = '[$display]';
-              boxDeco = BoxDecoration(
-                color: tokens.accentAcousticSoft,
+              padding = const EdgeInsets.symmetric(horizontal: 3, vertical: 1);
+              decoration = BoxDecoration(
+                color: tokens.bgElevated,
+                border: Border.all(color: tokens.borderSubtle, width: 1),
                 borderRadius: BorderRadius.circular(4),
               );
+              bracketChildren = <Widget>[
+                Text(
+                  '[',
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                wordRow,
+                Text(
+                  ']',
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ];
           }
         }
 
-        if (masked) {
-          textColor = tokens.textPrimary.withValues(alpha: 0);
-          textFamily = tokens.monoFontFamily;
-          boxDeco = BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: tokens.textSecondary,
-                width: tokens.borderWidth * 2,
-              ),
-            ),
+        if (bracketChildren != null) {
+          tokenChild = Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: bracketChildren,
           );
         }
 
-        final useUnderline = highlightUnfamiliar &&
-            tokens.vocabHighlightStyle == VocabHighlightStyle.underline;
-
         return InkWell(
-          onTap: tok.normalized.isEmpty
-              ? null
-              : () => onTapWord(tok.normalized),
-          borderRadius: BorderRadius.circular(4),
+          onTap: tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+          borderRadius: BorderRadius.circular(6),
           child: Container(
-            constraints: masked ? const BoxConstraints(minWidth: 44) : null,
-            margin: masked ? const EdgeInsets.symmetric(horizontal: 2) : null,
             padding: padding,
-            decoration: boxDeco,
-            child: Text(
-              display,
-              style: TextStyle(
-                color: textColor,
-                fontFamily: textFamily,
-                fontSize: textSize,
-                fontWeight: textWeight,
-                height: 1.55,
-                decoration: useUnderline ? TextDecoration.underline : null,
-                decorationColor:
-                    useUnderline ? tokens.accentAcoustic : null,
-                decorationThickness:
-                    useUnderline ? tokens.borderWidth * 2 : null,
-              ),
-            ),
+            decoration: decoration,
+            child: tokenChild,
           ),
         );
       }).toList(growable: false),
@@ -1157,8 +1396,187 @@ class _InteractiveCueText extends ConsumerWidget {
   }
 }
 
-class _TransportToolbar extends StatelessWidget {
-  const _TransportToolbar({
+({String word, String punctuation}) _splitTrailingPunctuation(String surface) {
+  final match = RegExp(r'^(.*?)([.,!?;:]+)?$').firstMatch(surface);
+  if (match == null) return (word: surface, punctuation: '');
+  return (
+    word: match.group(1) ?? surface,
+    punctuation: match.group(2) ?? '',
+  );
+}
+
+class _PhoneWordPopover extends ConsumerWidget {
+  const _PhoneWordPopover({
+    required this.word,
+    required this.onDismiss,
+    required this.mediaId,
+    required this.languageCode,
+    required this.cue,
+  });
+
+  final String word;
+  final VoidCallback onDismiss;
+  final String mediaId;
+  final String languageCode;
+  final PlayerCueItem cue;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = EchoStyleTokens.of(context);
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    final entry = analyzer.lookup(word) ??
+        DictEntry(
+          lemma: analyzer.lemmatize(word),
+          cefr: CefrLevel.c1,
+          ipaUk: '',
+          ipaUs: '',
+          pos: 'word',
+          meaningZh: '离线词库暂无详释',
+          meaningEn: '',
+        );
+    final chipStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: tokens.textPrimary,
+      backgroundColor: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        side: tokens.subtleBorderSide,
+      ),
+    );
+
+    return Material(
+      key: const ValueKey<String>('player_word_popover'),
+      color: tokens.bgSurface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: Container(
+        width: 248,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    entry.lemma,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  entry.cefr.label,
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Row(
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('phone_pronounce_uk_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                  ),
+                  style: chipStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('UK'),
+                ),
+                const SizedBox(width: 5),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('phone_pronounce_us_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                  ),
+                  style: chipStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('US'),
+                ),
+                const Spacer(),
+                FilledButton(
+                  key: const ValueKey<String>('phone_add_word_flashcard_btn'),
+                  onPressed: () async {
+                    if (profileService == null) {
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
+                      );
+                      return;
+                    }
+                    final result = await profileService.saveWordToFlashcard(
+                      languageCode: languageCode,
+                      entry: entry,
+                      contextSentence: cue.text,
+                      contextTrans: cue.translation,
+                      mediaId: mediaId,
+                      timestampMs: cue.startMs,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          result.isOk
+                              ? '已收入单词闪卡：${entry.lemma}'
+                              : result.errorOrNull!.message,
+                        ),
+                      ),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: tokens.accentPrimary,
+                    foregroundColor: tokens.onAccentPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                  ),
+                  child: const Text('+ 闪卡', style: TextStyle(fontSize: 10)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${entry.pos} ${entry.meaningZh}',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerBottomArea extends StatelessWidget {
+  const _PlayerBottomArea({
     required this.uiState,
     required this.controller,
     this.onOpenTrackManager,
@@ -1173,211 +1591,269 @@ class _TransportToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final pos = uiState.playback.position;
-    final dur = uiState.playback.duration;
-    final buttonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(tokens.buttonRadius),
-    );
-
-    final loopButton = uiState.isSingleLoopEnabled
-        ? FilledButton(
-            key: const ValueKey<String>('player_loop_btn'),
-            onPressed: controller.toggleSingleCueLoop,
-            style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentPrimarySoft,
-              foregroundColor: tokens.accentPrimary,
-              shape: buttonShape,
-            ),
-            child: const Text('A-B 循环'),
-          )
-        : OutlinedButton(
-            key: const ValueKey<String>('player_loop_btn'),
-            onPressed: controller.toggleSingleCueLoop,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.textPrimary,
-              shape: buttonShape,
-            ),
-            child: const Text('A-B 循环'),
-          );
-    final shadowButton = uiState.isShadowingExpanded
-        ? FilledButton.icon(
-            key: const ValueKey<String>('player_shadow_toggle_btn'),
-            onPressed: controller.toggleShadowingExpanded,
-            style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentAcousticSoft,
-              foregroundColor: tokens.accentAcoustic,
-              shape: buttonShape,
-            ),
-            icon: const Icon(Icons.mic_none, size: 17),
-            label: const Text('影子跟读'),
-          )
-        : OutlinedButton.icon(
-            key: const ValueKey<String>('player_shadow_toggle_btn'),
-            onPressed: controller.toggleShadowingExpanded,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.textPrimary,
-              shape: buttonShape,
-            ),
-            icon: const Icon(Icons.mic_none, size: 17),
-            label: const Text('影子跟读'),
-          );
-    final clipperButton = uiState.isClipperExpanded
-        ? FilledButton(
-            key: const ValueKey<String>('player_clipper_toggle_btn'),
-            onPressed: controller.toggleClipperExpanded,
-            style: FilledButton.styleFrom(
-              backgroundColor: tokens.accentAcousticSoft,
-              foregroundColor: tokens.accentAcoustic,
-              shape: buttonShape,
-            ),
-            child: const Text('◄▢►'),
-          )
-        : OutlinedButton(
-            key: const ValueKey<String>('player_clipper_toggle_btn'),
-            onPressed: controller.toggleClipperExpanded,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.textPrimary,
-              shape: buttonShape,
-            ),
-            child: const Text('◄▢►'),
-          );
-
-    return Card(
-      color: tokens.bgSurface,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
+            _RoundActionButton(
+              key: const ValueKey<String>('player_sentence_info_btn'),
+              size: 40,
+              background: tokens.bgSurface,
+              border: tokens.borderSubtle,
+              onPressed: onOpenSentenceStudy,
+              child: EchoV6Icon(
+                EchoV6IconKind.info,
+                size: 16,
+                color: tokens.textPrimary,
+              ),
+            ),
+            const SizedBox(width: 28),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                IconButton(
-                  key: const ValueKey<String>('player_prev_cue_btn'),
-                  tooltip: '上一句 (←)',
-                  onPressed: () => controller.stepCue(-1),
-                  icon: const Icon(Icons.skip_previous),
-                ),
-                FilledButton.icon(
-                  key: const ValueKey<String>('player_play_pause_btn'),
-                  onPressed: controller.togglePlayPause,
-                  icon: Icon(
-                    uiState.playback.isPlaying ? Icons.pause : Icons.play_arrow,
+                _RoundActionButton(
+                  key: const ValueKey<String>('player_shadow_toggle_btn'),
+                  size: 48,
+                  background: uiState.shadowingState.isRecording
+                      ? tokens.danger
+                      : tokens.accentPrimary,
+                  onPressed: controller.toggleShadowingExpanded,
+                  child: EchoV6Icon(
+                    EchoV6IconKind.mic,
+                    size: 18,
+                    color: tokens.onAccentPrimary,
                   ),
-                  label: Text(uiState.playback.isPlaying ? '暂停' : '播放'),
                 ),
-                IconButton(
-                  key: const ValueKey<String>('player_next_cue_btn'),
-                  tooltip: '下一句 (→)',
-                  onPressed: () => controller.stepCue(1),
-                  icon: const Icon(Icons.skip_next),
-                ),
+                if (uiState.shadowingState.isRecording) ...<Widget>[
+                  const SizedBox(width: 8),
+                  const _LiveWaveBars(),
+                ],
               ],
             ),
-            Text(
-              '${_fmtDur(pos)} / ${_fmtDur(dur)}',
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontFamily: tokens.monoFontFamily,
-                fontSize: 12,
+            const SizedBox(width: 28),
+            _RoundActionButton(
+              key: const ValueKey<String>('player_bookmark_btn'),
+              size: 40,
+              background: tokens.bgSurface,
+              border: tokens.borderSubtle,
+              onPressed: controller.toggleCurrentCueBookmark,
+              child: EchoV6Icon(
+                uiState.isCurrentCueBookmarked
+                    ? EchoV6IconKind.bookmarkOn
+                    : EchoV6IconKind.bookmark,
+                size: 16,
+                color: uiState.isCurrentCueBookmarked
+                    ? tokens.accentPrimary
+                    : tokens.textPrimary,
               ),
-            ),
-            Wrap(
-              spacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                loopButton,
-                PopupMenuButton<double>(
-                  key: const ValueKey<String>('player_rate_menu'),
-                  onSelected: controller.setSpeed,
-                  itemBuilder: (_) => const <double>[
-                    0.6,
-                    0.8,
-                    1.0,
-                    1.2,
-                    1.4,
-                    1.6,
-                  ]
-                      .map(
-                        (r) => PopupMenuItem<double>(
-                          value: r,
-                          child: Text('${r.toStringAsFixed(1)}x'),
-                        ),
-                      )
-                      .toList(growable: false),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: tokens.bgElevated,
-                      borderRadius: BorderRadius.circular(tokens.buttonRadius),
-                      border: Border.all(
-                        color: tokens.borderSubtle,
-                        width: tokens.borderWidth,
-                      ),
-                    ),
-                    child: Text(
-                      '${uiState.playback.rate.toStringAsFixed(1)}x',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontFamily: tokens.monoFontFamily,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-                Tooltip(
-                  message: '模式：${uiState.displayMode.label}',
-                  child: OutlinedButton(
-                    key: const ValueKey<String>('player_sub_mode_btn'),
-                    onPressed: controller.cycleDisplayMode,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        const Text('模式：'),
-                        Text(
-                          uiState.displayMode.label,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('player_sub_hide_btn'),
-                  tooltip: '隐藏/恢复字幕',
-                  onPressed: controller.toggleSubtitleHidden,
-                  icon: Icon(
-                    uiState.isSubtitleHidden
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                  ),
-                ),
-                if (uiState.activeCue != null)
-                  IconButton(
-                    key: const ValueKey<String>('player_sentence_info_btn'),
-                    tooltip: '句型精讲 (i)',
-                    onPressed: onOpenSentenceStudy,
-                    icon: const Icon(Icons.info_outline),
-                  ),
-                shadowButton,
-                clipperButton,
-                if (onOpenTrackManager != null)
-                  IconButton(
-                    tooltip: '字幕轨道管理',
-                    onPressed: onOpenTrackManager,
-                    icon: const Icon(Icons.tune),
-                  ),
-              ],
             ),
           ],
         ),
+        const SizedBox(height: 10),
+        DecoratedBox(
+          key: const ValueKey<String>('player_control_dock'),
+          decoration: BoxDecoration(
+            color: tokens.bgSurface,
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+            boxShadow: tokens.cardShadows,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_loop_btn'),
+                    onPressed: controller.toggleSingleCueLoop,
+                    color: uiState.isSingleLoopEnabled
+                        ? tokens.accentPrimary
+                        : tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.loop,
+                      size: 16,
+                      color: uiState.isSingleLoopEnabled
+                          ? tokens.accentPrimary
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_sub_hide_btn'),
+                    onPressed: controller.toggleSubtitleHidden,
+                    color: uiState.isSubtitleHidden
+                        ? tokens.accentAcoustic
+                        : tokens.textSecondary,
+                    child: EchoV6Icon(
+                      uiState.isSubtitleHidden
+                          ? EchoV6IconKind.eyeOff
+                          : EchoV6IconKind.eye,
+                      size: 16,
+                      color: uiState.isSubtitleHidden
+                          ? tokens.accentAcoustic
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_sub_mode_btn'),
+                    onPressed: controller.cycleDisplayMode,
+                    color: tokens.textPrimary,
+                    child: Text(
+                      uiState.displayMode.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_clipper_toggle_btn'),
+                    onPressed: controller.toggleClipperExpanded,
+                    color: tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.slice,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_subtitles_track_btn'),
+                    onPressed: onOpenTrackManager,
+                    color: tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.subtitles,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RoundActionButton extends StatelessWidget {
+  const _RoundActionButton({
+    super.key,
+    required this.size,
+    required this.background,
+    required this.onPressed,
+    required this.child,
+    this.border,
+  });
+
+  final double size;
+  final Color background;
+  final Color? border;
+  final VoidCallback? onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: background,
+      shape: CircleBorder(
+        side: border == null
+            ? BorderSide.none
+            : BorderSide(color: border!, width: tokens.borderWidth),
+      ),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: size,
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveWaveBars extends StatefulWidget {
+  const _LiveWaveBars();
+
+  @override
+  State<_LiveWaveBars> createState() => _LiveWaveBarsState();
+}
+
+class _LiveWaveBarsState extends State<_LiveWaveBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+  )..repeat();
+
+  static const List<double> _heights = <double>[10, 18, 24, 14, 22, 16];
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, __) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: List<Widget>.generate(_heights.length, (index) {
+          final wave = 0.78 + 0.22 *
+              (((_controller.value + index / _heights.length) * 2) % 1);
+          return Container(
+            width: 3,
+            height: _heights[index] * wave,
+            margin: const EdgeInsets.only(right: 3),
+            decoration: BoxDecoration(
+              color: tokens.accentAcoustic,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+class _DockButton extends StatelessWidget {
+  const _DockButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    required this.color,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        height: 36,
+        child: Center(child: IconTheme(data: IconThemeData(color: color), child: child)),
       ),
     );
   }
@@ -1390,8 +1866,11 @@ class _DictionaryInspectorCard extends ConsumerWidget {
   });
 
   final PlayerUiState uiState;
-  final Widget Function(BuildContext context, String? selectedWord, PlayerCueItem? cue)?
-      customBuilder;
+  final Widget Function(
+    BuildContext context,
+    String? selectedWord,
+    PlayerCueItem? cue,
+  )? customBuilder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1405,7 +1884,6 @@ class _DictionaryInspectorCard extends ConsumerWidget {
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
     final activeLevel = ref.watch(activeCefrLevelProvider);
-
     final entry = selected == null
         ? null
         : (analyzer.lookup(selected) ??
@@ -1415,161 +1893,153 @@ class _DictionaryInspectorCard extends ConsumerWidget {
               ipaUk: '',
               ipaUs: '',
               pos: 'word',
-              meaningZh: '离线词库暂无详释（支持手动收入闪卡）',
+              meaningZh: '离线词库暂无详释',
               meaningEn: '',
             ));
-
-    final compactButtonShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(tokens.buttonRadius),
-    );
     final compactButtonStyle = OutlinedButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       minimumSize: Size.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       foregroundColor: tokens.textPrimary,
-      shape: compactButtonShape,
-      side: BorderSide(
-        color: tokens.borderSubtle,
-        width: tokens.borderWidth,
+      backgroundColor: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        side: tokens.subtleBorderSide,
       ),
     );
 
-    return Card(
+    return Container(
       key: const ValueKey<String>('player_dict_card'),
-      color: tokens.bgSurface,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '词典精析',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13.5,
-                    ),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '词典精析',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: tokens.accentPrimarySoft,
-                    borderRadius: BorderRadius.circular(tokens.pillRadius),
+              ),
+              Text(
+                entry?.cefr.label ?? activeLevel.label,
+                style: TextStyle(
+                  color: tokens.accentAcoustic,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          if (entry == null)
+            Text(
+              '点击字幕中的任意单词查看释义与双口音发音',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            )
+          else ...<Widget>[
+            Text(
+              entry.lemma,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('pronounce_uk_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    child: Text(
-                      entry?.cefr.label ?? activeLevel.label,
-                      style: TextStyle(
-                        color: tokens.accentPrimary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                  style: compactButtonStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
                   ),
+                  label: const Text('UK'),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('pronounce_us_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                  ),
+                  style: compactButtonStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('US'),
                 ),
               ],
             ),
+            const SizedBox(height: 7),
+            Text(
+              '${entry.pos} ${entry.meaningZh}',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
             const SizedBox(height: 10),
-            if (entry == null)
-              Text(
-                '点击字幕中的任意单词查看释义与双口音发音',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 13,
-                ),
-              )
-            else ...<Widget>[
-              Text(
-                entry.lemma,
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('pronounce_uk_btn'),
-                    onPressed: () => unawaited(
-                      speaker.speak(
-                        entry.lemma,
-                        accent: PronunciationAccent.uk,
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const ValueKey<String>('add_word_flashcard_btn'),
+                onPressed: () async {
+                  if (profileService == null) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
+                    );
+                    return;
+                  }
+                  final result = await profileService.saveWordToFlashcard(
+                    languageCode:
+                        uiState.launchRequest.primaryLanguageCode ?? 'en',
+                    entry: entry,
+                    contextSentence: uiState.activeCue?.text,
+                    contextTrans: uiState.activeCue?.translation,
+                    mediaId: uiState.launchRequest.mediaId,
+                    timestampMs: uiState.activeCue?.startMs,
+                  );
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        result.isOk
+                            ? '已收入单词闪卡：${entry.lemma}'
+                            : result.errorOrNull!.message,
                       ),
                     ),
-                    style: compactButtonStyle,
-                    icon: const Icon(Icons.volume_up, size: 15),
-                    label: const Text('UK'),
-                  ),
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('pronounce_us_btn'),
-                    onPressed: () => unawaited(
-                      speaker.speak(
-                        entry.lemma,
-                        accent: PronunciationAccent.us,
-                      ),
-                    ),
-                    style: compactButtonStyle,
-                    icon: const Icon(Icons.record_voice_over, size: 15),
-                    label: const Text('US'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${entry.lemma} · ${entry.pos} ${entry.meaningZh}',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 13,
-                ),
-              ),
-              if (profileService != null) ...<Widget>[
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    key: const ValueKey<String>('add_word_flashcard_btn'),
-                    onPressed: () async {
-                      final res = await profileService.saveWordToFlashcard(
-                        languageCode:
-                            uiState.launchRequest.primaryLanguageCode ?? 'en',
-                        entry: entry,
-                        contextSentence: uiState.activeCue?.text,
-                        contextTrans: uiState.activeCue?.translation,
-                        mediaId: uiState.launchRequest.mediaId,
-                        timestampMs: uiState.activeCue?.startMs,
-                      );
-                      if (!context.mounted) return;
-                      final msg = res.isOk
-                          ? '已收入单词闪卡：${entry.lemma}'
-                          : res.errorOrNull!.message;
-                      ScaffoldMessenger.maybeOf(context)
-                          ?.showSnackBar(SnackBar(content: Text(msg)));
-                    },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tokens.accentPrimary,
-                      foregroundColor: tokens.onAccentPrimary,
-                      shape: compactButtonShape,
-                    ),
-                    icon: const Icon(Icons.add, size: 15),
-                    label: const Text('收入闪卡'),
+                  );
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.accentPrimary,
+                  foregroundColor: tokens.onAccentPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
                   ),
                 ),
-              ],
-            ],
+                child: const Text('+ 收入闪卡'),
+              ),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -1589,60 +2059,71 @@ class _SyncedTranscriptCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Card(
+    return Container(
       key: const ValueKey<String>('player_transcript_card'),
-      color: tokens.bgSurface,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            decoration: BoxDecoration(
+              border: Border(bottom: tokens.subtleBorderSide),
+            ),
+            child: Text(
               '同步字幕流',
               style: TextStyle(
                 color: tokens.textPrimary,
-                fontWeight: FontWeight.w700,
-                fontSize: 13.5,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: cues.isEmpty
-                  ? Center(
-                      child: Text(
-                        '暂无字幕轨道',
-                        style: TextStyle(color: tokens.textSecondary),
-                      ),
-                    )
-                  : ListView.separated(
-                      itemCount: cues.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 6),
-                      itemBuilder: (_, idx) {
-                        final c = cues[idx];
-                        final active = idx == activeIndex;
-                        final rowDecoration = BoxDecoration(
-                          color: active
-                              ? tokens.accentPrimarySoft
-                              : tokens.bgElevated,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
+          ),
+          Expanded(
+            child: cues.isEmpty
+                ? Center(
+                    child: Text(
+                      '暂无字幕轨道',
+                      style: TextStyle(color: tokens.textTertiary),
+                    ),
+                  )
+                : ListView.separated(
+                    padding: EdgeInsets.zero,
+                    itemCount: cues.length,
+                    separatorBuilder: (_, __) => Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: tokens.borderSubtle,
+                    ),
+                    itemBuilder: (_, index) {
+                      final cue = cues[index];
+                      final active = index == activeIndex;
+                      return Stack(
+                        children: <Widget>[
+                          if (active)
+                            Positioned(
+                              left: 0,
+                              top: 0,
+                              bottom: 0,
+                              child: SizedBox(
+                                width: 2.5,
+                                child: ColoredBox(color: tokens.accentPrimary),
+                              ),
+                            ),
+                          Material(
                             color: active
-                                ? tokens.accentPrimary
-                                : tokens.borderSubtle,
-                            width: tokens.borderWidth,
-                          ),
-                        );
-                        return DecoratedBox(
-                          decoration: rowDecoration,
-                          child: Material(
-                            color: tokens.bgSurface.withValues(alpha: 0),
-                            borderRadius: BorderRadius.circular(8),
+                                ? tokens.accentPrimarySoft
+                                : tokens.bgSurface,
                             child: InkWell(
-                              key: ValueKey<String>('player_cue_row_$idx'),
-                              onTap: () => onTapCue(idx),
-                              borderRadius: BorderRadius.circular(8),
+                              key: ValueKey<String>('player_cue_row_$index'),
+                              onTap: () => onTapCue(index),
                               child: Padding(
-                                padding: const EdgeInsets.all(10),
+                                padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
@@ -1652,24 +2133,24 @@ class _SyncedTranscriptCard extends StatelessWidget {
                                             CrossAxisAlignment.start,
                                         children: <Widget>[
                                           Text(
-                                            c.text,
+                                            cue.text,
                                             style: TextStyle(
-                                              color: active
-                                                  ? tokens.accentPrimary
-                                                  : tokens.textPrimary,
+                                              color: tokens.textPrimary,
+                                              fontSize: 12.5,
                                               fontWeight: active
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              fontSize: 13,
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
                                             ),
                                           ),
-                                          if (c.translation.isNotEmpty) ...<Widget>[
+                                          if (cue.translation.isNotEmpty) ...<Widget>[
                                             const SizedBox(height: 3),
                                             Text(
-                                              c.translation,
+                                              cue.translation,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 color: tokens.textSecondary,
-                                                fontSize: 11.5,
+                                                fontSize: 11,
                                               ),
                                             ),
                                           ],
@@ -1678,13 +2159,11 @@ class _SyncedTranscriptCard extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 8),
                                     Text(
-                                      _fmtDur(
-                                        Duration(milliseconds: c.startMs),
-                                      ),
+                                      _fmtDur(Duration(milliseconds: cue.startMs)),
                                       style: TextStyle(
-                                        color: tokens.textSecondary,
+                                        color: tokens.textTertiary,
                                         fontFamily: tokens.monoFontFamily,
-                                        fontSize: 11,
+                                        fontSize: 10,
                                       ),
                                     ),
                                   ],
@@ -1692,12 +2171,12 @@ class _SyncedTranscriptCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

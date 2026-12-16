@@ -121,12 +121,14 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('clipper_save_btn')),
       );
+      await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey<String>('clipper_title_input')),
+        find.byKey(const ValueKey<String>('trim_name_input')),
         'Cartographer 10s Segment',
       );
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
+      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
       await tester.pumpAndSettle();
 
       final blobs = await db.select(db.assetBlobs).get();

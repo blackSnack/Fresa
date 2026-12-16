@@ -314,19 +314,19 @@ void main() {
       expect(find.text('英语 · C1 高级'), findsOneWidget);
     });
 
-    testWidgets('empty pool displays single subtle prompt after tapping Start',
+    testWidgets('empty pool shows the muted pre-tap hint in the minimal entry',
         (tester) async {
       await tester.pumpWidget(wrapDictation());
       await tester.pumpAndSettle();
 
+      expect(find.byKey(const ValueKey<String>('dictation_empty_hint')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
       await tester.pumpAndSettle();
-
       expect(find.byKey(const ValueKey<String>('dictation_empty_hint')), findsOneWidget);
     });
 
     testWidgets(
-        'Zen word-by-word loose grading, Space advance, full-sentence diff, summary & retry wrong',
+        'Zen word-by-word slots, full-sentence diff, V6 summary and per-word flashcards',
         (tester) async {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await db.into(db.dictationItems).insert(
@@ -379,11 +379,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isTrue);
 
-      // Toolbar controls present
-      expect(find.byKey(const ValueKey<String>('dictation_tb_replay')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('dictation_tb_slow')), findsOneWidget);
+      // V6 Zen controls: replay pill, hint, and next sentence.
+      expect(find.byKey(const ValueKey<String>('dictation_replay_pill')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('dictation_tb_hint')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('dictation_tb_skip')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_tb_next')), findsOneWidget);
+      expect(find.text('Tab 重播 · Ctrl+H 提示 · Enter 提交'), findsOneWidget);
 
       // Sentence 1 (d-good: "Don't go!"): type "dont " (loose apostrophe + Space), then "go "
       final wordField = find.byKey(const ValueKey<String>('dictation_word_input_field'));
@@ -395,7 +395,7 @@ void main() {
       // Now on Sentence 2 ("Stay brave."): switch to full-sentence blind mode via `...`
       await tester.tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('整句盲打对比'));
+      await tester.tap(find.text('整句盲打'));
       await tester.pumpAndSettle();
 
       // Type partially wrong sentence ("Stay quiet") and submit diff
@@ -408,29 +408,27 @@ void main() {
 
       expect(find.byKey(const ValueKey<String>('dictation_diff_result')), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_next_sentence_btn')));
+      await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
       await tester.pumpAndSettle();
 
       // Summary screen shown with missed word `brave`
       expect(find.byKey(const ValueKey<String>('dictation_summary_view')), findsOneWidget);
       expect(find.textContaining('brave'), findsWidgets);
 
-      // Save missed words to flashcards
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_save_missed_btn')));
+      // Each missed word owns its own flashcard action.
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>('dictation_save_missed_btn_brave'),
+        ),
+      );
       await tester.pumpAndSettle();
       final wordCards = await (db.select(db.flashcards)
             ..where((t) => t.cardType.equals('word')))
           .get();
       expect(wordCards.map((e) => e.frontText), contains('brave'));
 
-      // Retry ONLY wrong sentences (`重练错句`)
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_retry_wrong_btn')));
-      await tester.pumpAndSettle();
-      expect(container.read(dictationZenModeProvider), isTrue);
-      expect(find.textContaining('1 / 1'), findsOneWidget);
-
-      // Exit Zen Mode resets provider cleanly
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_exit_zen_btn')));
+      // Exit Zen Mode resets provider cleanly.
+      await tester.tap(find.byKey(const ValueKey<String>('dictation_finish_btn')));
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isFalse);
     });

@@ -268,7 +268,11 @@ class _OnlineSubtitleSearchDialogState
                   IconButton(
                     key: const ValueKey<String>('online_sub_close_btn'),
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
+                    icon: EchoV6Icon(
+                       EchoV6IconKind.close,
+                       size: 16,
+                       color: tokens.textPrimary,
+                     ),
                   ),
                 ],
               ),
@@ -290,7 +294,11 @@ class _OnlineSubtitleSearchDialogState
                   FilledButton.icon(
                     key: const ValueKey<String>('online_sub_search_btn'),
                     onPressed: _searching ? null : _search,
-                    icon: const Icon(Icons.search, size: 16),
+                    icon: EchoV6Icon(
+                       EchoV6IconKind.filter,
+                       size: 16,
+                       color: tokens.onAccentPrimary,
+                     ),
                     label: Text(_searching ? '检索中...' : '搜索'),
                   ),
                 ],

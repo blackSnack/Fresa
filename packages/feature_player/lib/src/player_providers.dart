@@ -191,6 +191,8 @@ final class PlayerUiState {
     this.isSubtitleHidden = false,
     this.isSingleLoopEnabled = false,
     this.selectedWord,
+    this.popoverWord,
+    this.isCurrentCueBookmarked = false,
     this.iphoneTranscriptMode = false,
     this.isClipperExpanded = false,
     this.isShadowingExpanded = false,
@@ -205,6 +207,9 @@ final class PlayerUiState {
   final bool isSubtitleHidden;
   final bool isSingleLoopEnabled;
   final String? selectedWord;
+  /// Word currently shown in the phone-only floating dictionary popover.
+  final String? popoverWord;
+  final bool isCurrentCueBookmarked;
   final bool iphoneTranscriptMode;
   final bool isClipperExpanded;
   final bool isShadowingExpanded;
@@ -227,6 +232,9 @@ final class PlayerUiState {
     bool? isSingleLoopEnabled,
     String? selectedWord,
     bool clearSelectedWord = false,
+    String? popoverWord,
+    bool clearPopoverWord = false,
+    bool? isCurrentCueBookmarked,
     bool? iphoneTranscriptMode,
     bool? isClipperExpanded,
     bool? isShadowingExpanded,
@@ -243,6 +251,10 @@ final class PlayerUiState {
       isSingleLoopEnabled: isSingleLoopEnabled ?? this.isSingleLoopEnabled,
       selectedWord:
           clearSelectedWord ? null : (selectedWord ?? this.selectedWord),
+      popoverWord:
+          clearPopoverWord ? null : (popoverWord ?? this.popoverWord),
+      isCurrentCueBookmarked:
+          isCurrentCueBookmarked ?? this.isCurrentCueBookmarked,
       iphoneTranscriptMode: iphoneTranscriptMode ?? this.iphoneTranscriptMode,
       isClipperExpanded: isClipperExpanded ?? this.isClipperExpanded,
       isShadowingExpanded: isShadowingExpanded ?? this.isShadowingExpanded,
@@ -486,7 +498,20 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> selectWord(String word) async {
     await engine.pause();
-    state = state.copyWith(selectedWord: word);
+    state = state.copyWith(
+      selectedWord: word,
+      popoverWord: word,
+    );
+  }
+
+  void clearWordPopover() {
+    state = state.copyWith(clearPopoverWord: true);
+  }
+
+  void toggleCurrentCueBookmark() {
+    state = state.copyWith(
+      isCurrentCueBookmarked: !state.isCurrentCueBookmarked,
+    );
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {

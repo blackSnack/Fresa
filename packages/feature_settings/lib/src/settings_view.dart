@@ -6,10 +6,19 @@ import 'package:material_ui/material_ui.dart';
 
 import 'settings_providers.dart';
 import 'settings_repository.dart';
+import 'storage_maintenance_service.dart';
 
-/// Complete Stage 1 Settings screen featuring 6-level CEFR accordion,
-/// appearance & locale toggles, vocab recognition preferences, Dictation Deck
-/// Configuration, and `TempCache/` + orphan storage cleanup.
+/// The layered V6 settings routes. The root intentionally contains only the
+/// three compact groups from the V6 profile prototype.
+enum _SettingsSubView {
+  root,
+  langs,
+  cefrPicker,
+  appearance,
+  dictation,
+  models,
+}
+
 class SettingsView extends ConsumerStatefulWidget {
   const SettingsView({
     super.key,
@@ -23,8 +32,73 @@ class SettingsView extends ConsumerStatefulWidget {
 }
 
 class _SettingsViewState extends ConsumerState<SettingsView> {
-  String? _expandedLanguageCode;
+  static const Map<String, String> _languageNames = <String, String>{
+    'en': '英语',
+    'es': '西班牙语',
+    'ja': '日语',
+    'zh': '中文',
+    'ko': '韩语',
+  };
+
+  static const Map<String, Map<String, String>> _languageLevelNames =
+      <String, Map<String, String>>{
+    'ja': <String, String>{
+      'A1': 'N5',
+      'A2': 'N4',
+      'B1': 'N3',
+      'B2': 'N2',
+      'C1': 'N1',
+      'C2': 'N1+',
+    },
+    'zh': <String, String>{
+      'A1': 'HSK1',
+      'A2': 'HSK2',
+      'B1': 'HSK3-4',
+      'B2': 'HSK5',
+      'C1': 'HSK6',
+      'C2': 'HSK7-9',
+    },
+    'ko': <String, String>{
+      'A1': 'TOPIK 1',
+      'A2': 'TOPIK 2',
+      'B1': 'TOPIK 3',
+      'B2': 'TOPIK 4',
+      'C1': 'TOPIK 5',
+      'C2': 'TOPIK 6',
+    },
+  };
+
+  static const Map<String, String> _cefrNames = <String, String>{
+    'A1': '入门级',
+    'A2': '初级',
+    'B1': '中级',
+    'B2': '中高级',
+    'C1': '高级',
+    'C2': '精通级',
+  };
+
+  static const Map<String, String> _cefrDescriptions = <String, String>{
+    'A1': '可以理解和使用日常基本短语与表达，能够进行简单的自我介绍与基础问答。',
+    'A2': '可以理解常用句子和日常高频表达，能在简单直接的日常任务中进行信息交流。',
+    'B1': '可以理解熟悉话题的标准清晰输入，能描述经历、事件、梦想与计划原因。',
+    'B2': '可以理解具体与抽象主题复杂文本的主旨，与母语人士自然流利互动。',
+    'C1': '可以理解广泛且要求较高的长文本及隐含含义，流利自然地表达复杂观点。',
+    'C2': '可以轻松理解几乎所有听说读内容，综合多源信息重构精准一致的表达。',
+  };
+
+  _SettingsSubView _subView = _SettingsSubView.root;
+  String? _cefrPickerLanguageCode;
+  CefrLevel? _cefrTempLevel;
+  final Map<String, CefrLevel> _languageLevels = <String, CefrLevel>{
+    'en': CefrLevel.b1,
+    'es': CefrLevel.b1,
+    'ja': CefrLevel.b1,
+    'zh': CefrLevel.b1,
+    'ko': CefrLevel.b1,
+  };
   bool _hydrated = false;
+  bool _englishModelDownloaded = false;
+  bool _multilingualModelDownloaded = false;
   String? _gatewayStatusMessage;
   bool _gatewayStatusIsError = false;
 
@@ -37,50 +111,98 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Future<void> _hydrateInitial() async {
     if (_hydrated) return;
     _hydrated = true;
-    final repo = ref.read(settingsRepositoryProvider);
-    final lang = ref.read(settingsActiveLanguageProvider);
-    final profileRes = await repo.loadLanguageProfile(lang);
-    final prefsRes = await repo.loadVocabPrefs(lang);
-    final savedStyleId = await repo.loadStyleId();
-    final savedGatewayUrl = await repo.loadSubtitleGatewayBaseUrl();
+    final repository = ref.read(settingsRepositoryProvider);
+    final activeLanguage = ref.read(settingsActiveLanguageProvider);
+    final profileResult = await repository.loadLanguageProfile(activeLanguage);
+    final prefsResult = await repository.loadVocabPrefs(activeLanguage);
+    final savedStyleId = await repository.loadStyleId();
+    final savedGatewayUrl = await repository.loadSubtitleGatewayBaseUrl();
     if (!mounted) return;
+
     if (savedStyleId != null && savedStyleId.isNotEmpty) {
       ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
       ref.read(settingsOnStyleIdChangedProvider)?.call(savedStyleId);
     }
     ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedGatewayUrl;
     ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedGatewayUrl);
-    profileRes.fold(
+    profileResult.fold(
       onOk: (profile) {
-        final cefr = CefrLevel.parse(profile.cefrLevel);
-        ref.read(settingsCefrLevelProvider.notifier).state = cefr;
-        ref.read(settingsOnCefrChangedProvider)?.call(cefr);
+        final level = CefrLevel.parse(profile.cefrLevel);
+        _languageLevels[activeLanguage] = level;
+        ref.read(settingsCefrLevelProvider.notifier).state = level;
+        ref.read(settingsOnCefrChangedProvider)?.call(level);
       },
       onErr: (_) {},
     );
-    prefsRes.fold(
+    prefsResult.fold(
       onOk: (prefs) {
         ref.read(settingsVocabPrefsProvider.notifier).state = prefs;
         ref.read(settingsOnVocabPrefsChangedProvider)?.call(prefs);
       },
       onErr: (_) {},
     );
+    setState(() {});
   }
 
-  Future<void> _selectCefr(CefrLevel level) async {
-    final lang = ref.read(settingsActiveLanguageProvider);
-    final res =
-        await ref.read(settingsRepositoryProvider).updateCefrLevel(lang, level);
+  Future<void> _selectLanguage(String languageCode) async {
+    if (ref.read(settingsActiveLanguageProvider) == languageCode) {
+      _openCefrPicker(languageCode);
+      return;
+    }
+    ref.read(settingsActiveLanguageProvider.notifier).state = languageCode;
+    final repository = ref.read(settingsRepositoryProvider);
+    final profileResult = await repository.loadLanguageProfile(languageCode);
+    final prefsResult = await repository.loadVocabPrefs(languageCode);
     if (!mounted) return;
-    res.fold(
-      onOk: (_) {
+    profileResult.fold(
+      onOk: (profile) {
+        final level = CefrLevel.parse(profile.cefrLevel);
+        _languageLevels[languageCode] = level;
         ref.read(settingsCefrLevelProvider.notifier).state = level;
         ref.read(settingsOnCefrChangedProvider)?.call(level);
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
+      onErr: (_) {},
+    );
+    prefsResult.fold(
+      onOk: (prefs) {
+        ref.read(settingsVocabPrefsProvider.notifier).state = prefs;
+        ref.read(settingsOnVocabPrefsChangedProvider)?.call(prefs);
+      },
+      onErr: (_) {},
+    );
+    setState(() {});
+  }
+
+  Future<void> _selectCefr(String languageCode, CefrLevel level) async {
+    final result = await ref
+        .read(settingsRepositoryProvider)
+        .updateCefrLevel(languageCode, level);
+    if (!mounted) return;
+    result.fold(
+      onOk: (_) {
+        _languageLevels[languageCode] = level;
+        if (ref.read(settingsActiveLanguageProvider) == languageCode) {
+          ref.read(settingsCefrLevelProvider.notifier).state = level;
+          ref.read(settingsOnCefrChangedProvider)?.call(level);
+        }
+        setState(() => _cefrTempLevel = level);
+      },
+      onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
       ),
     );
+  }
+
+  void _openCefrPicker(String languageCode) {
+    final level = _languageLevels[languageCode] ??
+        (languageCode == ref.read(settingsActiveLanguageProvider)
+            ? ref.read(settingsCefrLevelProvider)
+            : CefrLevel.b1);
+    setState(() {
+      _cefrPickerLanguageCode = languageCode;
+      _cefrTempLevel = level;
+      _subView = _SettingsSubView.cefrPicker;
+    });
   }
 
   Future<void> _updateThemeMode(ThemeMode mode) async {
@@ -101,16 +223,67 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     await ref.read(settingsRepositoryProvider).saveLocaleCode(locale.languageCode);
   }
 
+  Future<void> _showLocalePicker() async {
+    final selected = await showDialog<Locale>(
+      context: context,
+      builder: (dialogContext) {
+        final tokens = EchoStyleTokens.of(dialogContext);
+        return Dialog(
+          backgroundColor: tokens.bgCanvas,
+          surfaceTintColor: tokens.bgCanvas,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.sheetRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  '母语（翻译与界面语言）',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _SmallActionButton(
+                  key: const ValueKey<String>('settings_locale_zh'),
+                  tokens: tokens,
+                  label: '简体中文',
+                  onTap: () => Navigator.of(dialogContext).pop(const Locale('zh')),
+                ),
+                const SizedBox(height: 8),
+                _SmallActionButton(
+                  key: const ValueKey<String>('settings_locale_en'),
+                  tokens: tokens,
+                  label: 'English',
+                  onTap: () => Navigator.of(dialogContext).pop(const Locale('en')),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (selected != null && mounted) await _updateLocale(selected);
+  }
+
   Future<void> _updateVocabPrefs(VocabRecognitionPrefs next) async {
-    final lang = ref.read(settingsActiveLanguageProvider);
+    final languageCode = ref.read(settingsActiveLanguageProvider);
     ref.read(settingsVocabPrefsProvider.notifier).state = next;
     ref.read(settingsOnVocabPrefsChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveVocabPrefs(lang, next);
+    await ref.read(settingsRepositoryProvider).saveVocabPrefs(languageCode, next);
   }
 
   Future<void> _updateDictationConfig(DictationDeckSettings next) async {
-    final lang = ref.read(settingsActiveLanguageProvider);
-    await ref.read(settingsRepositoryProvider).saveDictationConfig(lang, next);
+    final languageCode = ref.read(settingsActiveLanguageProvider);
+    await ref.read(settingsRepositoryProvider).saveDictationConfig(
+          languageCode,
+          next,
+        );
     if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
   }
 
@@ -145,10 +318,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     return '$bytes B';
   }
 
+  String _formatCacheMegabytes(int bytes) =>
+      '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+
   Future<void> _cleanCache() async {
-    final res = await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
+    final result =
+        await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
     if (!mounted) return;
-    res.fold(
+    result.fold(
       onOk: (report) {
         ref.read(settingsRefreshTickProvider.notifier).state++;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -160,8 +337,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ),
         );
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
+      onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
       ),
     );
   }
@@ -172,672 +349,1663 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       builder: (_) => _GatewayConfigDialog(initialUrl: currentUrl),
     );
     if (savedUrl == null || !mounted) return;
-
     if (savedUrl.isEmpty) {
-      await ref
-          .read(settingsRepositoryProvider)
-          .saveSubtitleGatewayBaseUrl('');
+      await ref.read(settingsRepositoryProvider).saveSubtitleGatewayBaseUrl('');
       if (!mounted) return;
     }
-
     ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedUrl;
     ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedUrl);
     setState(() {
       _gatewayStatusMessage = savedUrl.isEmpty
-          ? '已清空网关地址，在线字幕检索与智能翻译将提示未配置'
+          ? '已清空网关地址，在线字幕与翻译将提示未配置'
           : '已保存网关地址：$savedUrl';
       _gatewayStatusIsError = false;
     });
   }
 
   Future<void> _testCurrentGateway(String gatewayUrl) async {
-    final res = await ref.read(settingsGatewayHealthCheckProvider)(gatewayUrl);
+    final result = await ref.read(settingsGatewayHealthCheckProvider)(gatewayUrl);
     if (!mounted) return;
+    result.fold(
+      onOk: (_) => setState(() {
+        _gatewayStatusMessage = '网关连通正常（$gatewayUrl）';
+        _gatewayStatusIsError = false;
+      }),
+      onErr: (error) => setState(() {
+        _gatewayStatusMessage = error.message;
+        _gatewayStatusIsError = true;
+      }),
+    );
+  }
+
+  void _toggleModel(bool english) {
     setState(() {
-      res.fold(
-        onOk: (_) {
-          _gatewayStatusMessage = '网关连通正常（$gatewayUrl）';
-          _gatewayStatusIsError = false;
-        },
-        onErr: (err) {
-          _gatewayStatusMessage = err.message;
-          _gatewayStatusIsError = true;
-        },
-      );
+      if (english) {
+        _englishModelDownloaded = !_englishModelDownloaded;
+      } else {
+        _multilingualModelDownloaded = !_multilingualModelDownloaded;
+      }
+    });
+  }
+
+  String _titleForSubView() {
+    return switch (_subView) {
+      _SettingsSubView.root => '设置',
+      _SettingsSubView.langs => '学习语种与等级',
+      _SettingsSubView.cefrPicker =>
+        '${_languageNames[_cefrPickerLanguageCode] ?? '英语'} · 选择等级',
+      _SettingsSubView.appearance => '外观与皮肤',
+      _SettingsSubView.dictation => '听写配置与题库',
+      _SettingsSubView.models => 'AI 字幕模型管理',
+    };
+  }
+
+  void _popSubView() {
+    if (_subView == _SettingsSubView.root) {
+      widget.onBack?.call();
+      return;
+    }
+    setState(() {
+      _subView = _SettingsSubView.root;
+      _cefrPickerLanguageCode = null;
+      _cefrTempLevel = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final cefr = ref.watch(settingsCefrLevelProvider);
+    final activeLanguage = ref.watch(settingsActiveLanguageProvider);
+    final activeCefr = ref.watch(settingsCefrLevelProvider);
     final themeMode = ref.watch(settingsThemeModeProvider);
-    final currentPresetId = ref.watch(settingsStyleIdProvider);
+    final currentStyleId = ref.watch(settingsStyleIdProvider);
     final locale = ref.watch(settingsLocaleProvider);
-    final onReplayOnboarding = ref.watch(settingsOnReplayOnboardingProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
-    final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
-        const StudyPlaybackSettings();
-    final dictationCfg =
+    final gatewayUrl = ref.watch(settingsSubtitleGatewayUrlProvider);
+    final dictationConfig =
         ref.watch(settingsDictationConfigProvider).valueOrNull ??
             const DictationDeckSettings();
     final mediaOptions = ref.watch(settingsMediaOptionsProvider).valueOrNull ??
         const <DictationMediaOption>[];
+    final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
+    final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
+        const StudyPlaybackSettings();
     final audioDevices = ref.watch(settingsAudioDevicesProvider).valueOrNull ??
         const <AudioDeviceInfo>[];
-    final audioPrefs = ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
-        const AudioDevicePrefs();
-    final gatewayUrl = ref.watch(settingsSubtitleGatewayUrlProvider);
-    final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
-
+    final audioPrefs =
+        ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
+            const AudioDevicePrefs();
     final inputDevices =
-        audioDevices.where((d) => d.isInput).toList(growable: false);
+        audioDevices.where((device) => device.isInput).toList(growable: false);
     final outputDevices =
-        audioDevices.where((d) => !d.isInput).toList(growable: false);
+        audioDevices.where((device) => !device.isInput).toList(growable: false);
     final effectiveInputId = inputDevices.any(
-      (d) => d.id == audioPrefs.preferredInputDeviceId,
+      (device) => device.id == audioPrefs.preferredInputDeviceId,
     )
         ? audioPrefs.preferredInputDeviceId
         : null;
     final effectiveOutputId = outputDevices.any(
-      (d) => d.id == audioPrefs.preferredOutputDeviceId,
+      (device) => device.id == audioPrefs.preferredOutputDeviceId,
     )
         ? audioPrefs.preferredOutputDeviceId
         : null;
-    AudioDeviceInfo? selectedIn;
-    for (final d in inputDevices) {
-      if (d.id == effectiveInputId) {
-        selectedIn = d;
+    AudioDeviceInfo? selectedInput;
+    for (final device in inputDevices) {
+      if (device.id == effectiveInputId) {
+        selectedInput = device;
         break;
       }
     }
-    final showHfpWarning = selectedIn != null &&
-        (selectedIn.isHandsFree || isLikelyBluetoothHandsFree(selectedIn.name));
+    final showHfpWarning = selectedInput != null &&
+        (selectedInput.isHandsFree ||
+            isLikelyBluetoothHandsFree(selectedInput.name));
+    final activePreset = EchoStyleRegistry.presets.firstWhere(
+      (preset) => EchoStyleRegistry.isPresetSelected(
+        currentStyleId,
+        preset.id,
+      ),
+      orElse: () => EchoStyleRegistry.presets.first,
+    );
 
-    final isEnExpanded = _expandedLanguageCode == 'en';
+    return Column(
+      children: <Widget>[
+        _SettingsTopBar(
+          tokens: tokens,
+          title: _titleForSubView(),
+          showBack: widget.onBack != null || _subView != _SettingsSubView.root,
+          showDone: _subView == _SettingsSubView.cefrPicker,
+          onBack: _popSubView,
+          onDone: _popSubView,
+        ),
+        Expanded(
+          child: _SettingsBody(
+            child: switch (_subView) {
+              _SettingsSubView.root => _buildRoot(
+                  tokens,
+                  activeLanguage,
+                  activeCefr,
+                  activePreset,
+                  locale,
+                  vocabPrefs,
+                  dictationConfig,
+                  storageStats,
+                ),
+              _SettingsSubView.langs => _buildLanguages(
+                  tokens,
+                  activeLanguage,
+                  activeCefr,
+                ),
+              _SettingsSubView.cefrPicker => _buildCefrPicker(tokens),
+              _SettingsSubView.appearance => _buildAppearance(
+                  tokens,
+                  themeMode,
+                  currentStyleId,
+                ),
+              _SettingsSubView.dictation => _buildDictation(
+                  tokens,
+                  dictationConfig,
+                  mediaOptions,
+                ),
+              _SettingsSubView.models => _buildModels(
+                  tokens,
+                  gatewayUrl,
+                  studyPrefs,
+                  inputDevices,
+                  outputDevices,
+                  effectiveInputId,
+                  effectiveOutputId,
+                  selectedInput,
+                  showHfpWarning,
+                  audioPrefs,
+                ),
+            },
+          ),
+        ),
+      ],
+    );
+  }
 
+  Widget _buildRoot(
+    EchoStyleTokens tokens,
+    String activeLanguage,
+    CefrLevel activeCefr,
+    EchoStylePreset activePreset,
+    Locale locale,
+    VocabRecognitionPrefs vocabPrefs,
+    DictationDeckSettings dictationConfig,
+    StorageStats? storageStats,
+  ) {
+    final vocabEnabled = vocabPrefs.highlightUnfamiliar;
+    final roundLabel = dictationConfig.batchSize == 0
+        ? '无限'
+        : '${dictationConfig.batchSize}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              _SettingsRow(
+                tokens: tokens,
+                label: '母语（翻译与界面语言）',
+                trailing: Text(
+                  locale.languageCode == 'en' ? 'English' : '简体中文',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: _showLocalePicker,
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_nav_langs_btn'),
+                tokens: tokens,
+                label: '学习语种与等级',
+                trailing: Text(
+                  '${_languageNames[activeLanguage] ?? '英语'} · ${activeCefr.label} ›',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: () => setState(() => _subView = _SettingsSubView.langs),
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_nav_appearance_btn'),
+                tokens: tokens,
+                label: '外观与皮肤',
+                trailing: Text(
+                  '${activePreset.displayName} ›',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: () => setState(
+                  () => _subView = _SettingsSubView.appearance,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              SwitchListTile(
+                key: const ValueKey<String>('settings_vocab_highlight_switch'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('生词识别'),
+                value: vocabPrefs.highlightUnfamiliar,
+                onChanged: (value) => _updateVocabPrefs(
+                  vocabPrefs.copyWith(highlightUnfamiliar: value),
+                ),
+              ),
+              if (vocabEnabled) ...<Widget>[
+                _SettingsDivider(tokens: tokens),
+                SwitchListTile(
+                  key: const ValueKey<String>('settings_vocab_blind_switch'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                  title: const Text('显示生词'),
+                  value: vocabPrefs.blindRevealUnfamiliarOnly,
+                  onChanged: (value) => _updateVocabPrefs(
+                    vocabPrefs.copyWith(blindRevealUnfamiliarOnly: value),
+                  ),
+                ),
+                _SettingsDivider(tokens: tokens),
+                SwitchListTile(
+                  key: const ValueKey<String>('settings_vocab_autoadd_switch'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                  title: const Text('自动添加生词并生成闪卡'),
+                  value: vocabPrefs.autoAddToFlashcards,
+                  onChanged: (value) => _updateVocabPrefs(
+                    vocabPrefs.copyWith(autoAddToFlashcards: value),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              _SettingsRow(
+                key: const ValueKey<String>('settings_nav_dictation_btn'),
+                tokens: tokens,
+                label: '听写配置与题库',
+                trailing: Text(
+                  '$roundLabel 句/轮 ›',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: () => setState(
+                  () => _subView = _SettingsSubView.dictation,
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_nav_models_btn'),
+                tokens: tokens,
+                label: 'AI 字幕模型管理',
+                onTap: () => setState(() => _subView = _SettingsSubView.models),
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_clean_cache_btn'),
+                tokens: tokens,
+                label: '本地缓存清理',
+                trailing: Text(
+                  _formatCacheMegabytes(storageStats?.tempCacheBytes ?? 0),
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: _cleanCache,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLanguages(
+    EchoStyleTokens tokens,
+    String activeLanguage,
+    CefrLevel activeCefr,
+  ) {
+    final rows = <Widget>[];
+    var index = 0;
+    for (final entry in _languageNames.entries) {
+      final languageCode = entry.key;
+      final languageName = entry.value;
+      final level = _languageLevels[languageCode] ??
+          (languageCode == activeLanguage ? activeCefr : CefrLevel.b1);
+      if (index > 0) rows.add(_SettingsDivider(tokens: tokens));
+      rows.add(
+        _LanguageRow(
+          key: ValueKey<String>('settings_lang_row_$languageCode'),
+          tokens: tokens,
+          languageCode: languageCode,
+          languageName: languageName,
+          level: level,
+          selected: languageCode == activeLanguage,
+          onRowTap: () => _selectLanguage(languageCode),
+          onLevelTap: () => _openCefrPicker(languageCode),
+          levelName: _levelDisplayName(languageCode, level),
+        ),
+      );
+      index++;
+    }
+    return _V6Card(
+      tokens: tokens,
+      padding: EdgeInsets.zero,
+      child: Column(children: rows),
+    );
+  }
+
+  String _levelDisplayName(String languageCode, CefrLevel level) {
+    final extra = _languageLevelNames[languageCode]?[level.label];
+    return extra ?? '${level.label} ${level.descriptorZh}';
+  }
+
+  Widget _buildCefrPicker(EchoStyleTokens tokens) {
+    final languageCode = _cefrPickerLanguageCode ?? 'en';
+    final selected = _cefrTempLevel ??
+        _languageLevels[languageCode] ??
+        ref.read(settingsCefrLevelProvider);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (final level in CefrLevel.values)
+          _CefrPickerBar(
+            key: ValueKey<String>('settings_cefr_${level.label}'),
+            level: level,
+            name: _cefrNames[level.label]!,
+            description: _cefrDescriptions[level.label]!,
+            selected: selected == level,
+            tokens: tokens,
+            onTap: () {
+              setState(() => _cefrTempLevel = level);
+              _selectCefr(languageCode, level);
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildAppearance(
+    EchoStyleTokens tokens,
+    ThemeMode themeMode,
+    String currentStyleId,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SegmentBar(
+          tokens: tokens,
+          children: <Widget>[
+            _SegmentButton(
+              key: const ValueKey<String>('settings_theme_system'),
+              tokens: tokens,
+              label: '跟随系统',
+              selected: themeMode == ThemeMode.system,
+              onTap: () => _updateThemeMode(ThemeMode.system),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_theme_light'),
+              tokens: tokens,
+              label: '浅色',
+              selected: themeMode == ThemeMode.light,
+              onTap: () => _updateThemeMode(ThemeMode.light),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_theme_dark'),
+              tokens: tokens,
+              label: '深色',
+              selected: themeMode == ThemeMode.dark,
+              onTap: () => _updateThemeMode(ThemeMode.dark),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        for (final preset in EchoStyleRegistry.presets) ...<Widget>[
+          _StylePresetCard(
+            key: ValueKey<String>('settings_style_${preset.id}'),
+            tokens: tokens,
+            preset: preset,
+            selected: EchoStyleRegistry.isPresetSelected(
+              currentStyleId,
+              preset.id,
+            ),
+            onTap: () => _updateStylePreset(preset.id),
+          ),
+          const SizedBox(height: 10),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDictation(
+    EchoStyleTokens tokens,
+    DictationDeckSettings config,
+    List<DictationMediaOption> mediaOptions,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SettingsCaption(tokens: tokens, text: '单轮题量'),
+        _SegmentBar(
+          tokens: tokens,
+          children: <Widget>[
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_batch_5'),
+              tokens: tokens,
+              label: '5 句',
+              selected: config.batchSize == 5,
+              onTap: () => _updateDictationConfig(config.copyWith(batchSize: 5)),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_batch_10'),
+              tokens: tokens,
+              label: '10 句',
+              selected: config.batchSize == 10,
+              onTap: () =>
+                  _updateDictationConfig(config.copyWith(batchSize: 10)),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_batch_20'),
+              tokens: tokens,
+              label: '20 句',
+              selected: config.batchSize == 20,
+              onTap: () =>
+                  _updateDictationConfig(config.copyWith(batchSize: 20)),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_batch_0'),
+              tokens: tokens,
+              label: '无限',
+              selected: config.batchSize == 0,
+              onTap: () => _updateDictationConfig(config.copyWith(batchSize: 0)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsCaption(tokens: tokens, text: '题库来源（默认全选）'),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              SwitchListTile(
+                key: const ValueKey<String>('settings_dictation_src_clips'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('我的切片与收藏句'),
+                value: config.enableClipsAndFavorites,
+                onChanged: (value) => _updateDictationConfig(
+                  config.copyWith(enableClipsAndFavorites: value),
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              SwitchListTile(
+                key: const ValueKey<String>('settings_dictation_src_intensive'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('智能精听句'),
+                value: config.enableIntensiveCues,
+                onChanged: (value) => _updateDictationConfig(
+                  config.copyWith(enableIntensiveCues: value),
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
+              SwitchListTile(
+                key: const ValueKey<String>('settings_dictation_src_mistake'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('错句重练'),
+                value: config.enableMistakePool,
+                onChanged: (value) => _updateDictationConfig(
+                  config.copyWith(enableMistakePool: value),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        _SettingsCaption(tokens: tokens, text: '按资料纳入 / 排除'),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: mediaOptions.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    '暂无可配置资料',
+                    style: TextStyle(color: tokens.textTertiary, fontSize: 12),
+                  ),
+                )
+              : Column(
+                  children: <Widget>[
+                    for (var index = 0; index < mediaOptions.length; index++) ...<Widget>[
+                      if (index > 0) _SettingsDivider(tokens: tokens),
+                      CheckboxListTile(
+                        key: ValueKey<String>(
+                          'settings_dictation_media_${mediaOptions[index].id}',
+                        ),
+                        contentPadding:
+                            const EdgeInsets.symmetric(horizontal: 14),
+                        title: Text(mediaOptions[index].title),
+                        value: !config.excludedMediaIds
+                            .contains(mediaOptions[index].id),
+                        onChanged: (checked) {
+                          final excluded = Set<String>.of(
+                            config.excludedMediaIds,
+                          );
+                          if (checked ?? true) {
+                            excluded.remove(mediaOptions[index].id);
+                          } else {
+                            excluded.add(mediaOptions[index].id);
+                          }
+                          _updateDictationConfig(
+                            config.copyWith(
+                              excludedMediaIds: excluded.toList(growable: false),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildModels(
+    EchoStyleTokens tokens,
+    String gatewayUrl,
+    StudyPlaybackSettings studyPrefs,
+    List<AudioDeviceInfo> inputDevices,
+    List<AudioDeviceInfo> outputDevices,
+    String? effectiveInputId,
+    String? effectiveOutputId,
+    AudioDeviceInfo? selectedInput,
+    bool showHfpWarning,
+    AudioDevicePrefs audioPrefs,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _ModelRow(
+          key: const ValueKey<String>('settings_model_english_row'),
+          tokens: tokens,
+          title: '英语语音识别模型',
+          size: '240 MB',
+          downloaded: _englishModelDownloaded,
+          onTap: () => _toggleModel(true),
+        ),
+        const SizedBox(height: 10),
+        _ModelRow(
+          key: const ValueKey<String>('settings_model_multilingual_row'),
+          tokens: tokens,
+          title: '多语种通用模型 (西/日/中/韩)',
+          size: '460 MB',
+          downloaded: _multilingualModelDownloaded,
+          onTap: () => _toggleModel(false),
+        ),
+        const SizedBox(height: 24),
+        _SettingsCaption(tokens: tokens, text: '高级服务与设备路由'),
+        _buildGatewayCard(tokens, gatewayUrl),
+        const SizedBox(height: 12),
+        _buildAudioRoutingCard(
+          tokens,
+          studyPrefs,
+          inputDevices,
+          outputDevices,
+          effectiveInputId,
+          effectiveOutputId,
+          selectedInput,
+          showHfpWarning,
+          audioPrefs,
+        ),
+        const SizedBox(height: 12),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: _SettingsRow(
+            key: const ValueKey<String>('settings_replay_onboarding_btn'),
+            tokens: tokens,
+            label: '重新播放新手引导',
+            onTap: ref.read(settingsOnReplayOnboardingProvider),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGatewayCard(EchoStyleTokens tokens, String gatewayUrl) {
+    return _V6Card(
+      key: const ValueKey<String>('settings_gateway_card'),
+      tokens: tokens,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: GestureDetector(
+                  key: const ValueKey<String>('settings_gateway_url_tile'),
+                  onTap: () => _editGatewayUrl(gatewayUrl),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '在线字幕与翻译网关',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        gatewayUrl.isEmpty ? '未配置' : gatewayUrl,
+                        style: TextStyle(
+                          color: gatewayUrl.isEmpty
+                              ? tokens.textSecondary
+                              : tokens.textPrimary,
+                          fontFamily:
+                              gatewayUrl.isEmpty ? null : 'monospace',
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Wrap(
+                spacing: 6,
+                children: <Widget>[
+                  if (gatewayUrl.isNotEmpty)
+                    _SmallActionButton(
+                      key: const ValueKey<String>('settings_gateway_probe_btn'),
+                      tokens: tokens,
+                      label: '检测',
+                      onTap: () => _testCurrentGateway(gatewayUrl),
+                    ),
+                  _SmallActionButton(
+                    key: const ValueKey<String>('settings_gateway_config_btn'),
+                    tokens: tokens,
+                    label: '配置',
+                    primary: true,
+                    onTap: () => _editGatewayUrl(gatewayUrl),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (_gatewayStatusMessage != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              _gatewayStatusMessage!,
+              key: const ValueKey<String>('settings_gateway_status_text'),
+              style: TextStyle(
+                color: _gatewayStatusIsError
+                    ? tokens.danger
+                    : tokens.accentAcoustic,
+                fontSize: 12,
+              ),
+            ),
+          ] else if (gatewayUrl.isEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              '在线检索字幕与智能翻译需要配置自建服务地址；离线学习不受影响。',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAudioRoutingCard(
+    EchoStyleTokens tokens,
+    StudyPlaybackSettings studyPrefs,
+    List<AudioDeviceInfo> inputDevices,
+    List<AudioDeviceInfo> outputDevices,
+    String? effectiveInputId,
+    String? effectiveOutputId,
+    AudioDeviceInfo? selectedInput,
+    bool showHfpWarning,
+    AudioDevicePrefs audioPrefs,
+  ) {
+    return KeyedSubtree(
+      key: const ValueKey<String>('audio_routing_card'),
+      child: _V6Card(
+        key: const ValueKey<String>('settings_audio_routing_card'),
+        tokens: tokens,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              '跟读音频路由与设备',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '播放保持高音质输出，跟读录音可独立选择麦克风，避免蓝牙通话模式降质。',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              key: const ValueKey<String>('audio_routing_auto_pause_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('点词查词时自动暂停'),
+              value: studyPrefs.autoPauseOnWordTap,
+              onChanged: (value) => _updateStudyPlayback(
+                studyPrefs.copyWith(autoPauseOnWordTap: value),
+              ),
+            ),
+            SwitchListTile(
+              key: const ValueKey<String>('audio_routing_background_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('允许后台连续播放音频'),
+              value: studyPrefs.backgroundPlayback,
+              onChanged: (value) => _updateStudyPlayback(
+                studyPrefs.copyWith(backgroundPlayback: value),
+              ),
+            ),
+            const SizedBox(height: 8),
+            KeyedSubtree(
+              key: const ValueKey<String>('audio_routing_input_dropdown'),
+              child: _AudioDropdown(
+                tokens: tokens,
+                label: '麦克风输入设备（独立于耳机输出）',
+                value: effectiveInputId,
+                settingKey: 'settings_audio_input_dropdown',
+                emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
+                devices: inputDevices,
+                onChanged: (value) => _updateAudioDevicePrefs(
+                  value == null
+                      ? audioPrefs.copyWith(clearInput: true)
+                      : audioPrefs.copyWith(preferredInputDeviceId: value),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            KeyedSubtree(
+              key: const ValueKey<String>('audio_routing_output_dropdown'),
+              child: _AudioDropdown(
+                tokens: tokens,
+                label: '音频输出设备',
+                value: effectiveOutputId,
+                settingKey: 'settings_audio_output_dropdown',
+                emptyLabel: '跟随系统默认高音质输出',
+                devices: outputDevices,
+                onChanged: (value) => _updateAudioDevicePrefs(
+                  value == null
+                      ? audioPrefs.copyWith(clearOutput: true)
+                      : audioPrefs.copyWith(preferredOutputDeviceId: value),
+                ),
+              ),
+            ),
+            if (showHfpWarning && selectedInput != null) ...<Widget>[
+              const SizedBox(height: 10),
+              KeyedSubtree(
+                key: const ValueKey<String>('audio_routing_hfp_warning'),
+                child: Text(
+                  '警告：所选麦克风「${selectedInput.name}」为蓝牙通话模式 (HFP)，可能将耳机音质降级为 8kHz 单声道。',
+                  key: const ValueKey<String>('settings_audio_hfp_warning'),
+                  style: TextStyle(
+                    color: tokens.danger,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsTopBar extends StatelessWidget {
+  const _SettingsTopBar({
+    required this.tokens,
+    required this.title,
+    required this.showBack,
+    required this.showDone,
+    required this.onBack,
+    required this.onDone,
+  });
+
+  final EchoStyleTokens tokens;
+  final String title;
+  final bool showBack;
+  final bool showDone;
+  final VoidCallback onBack;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 52,
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: showBack
+                ? _RoundIconButton(
+                    key: const ValueKey<String>('settings_back_btn'),
+                    tokens: tokens,
+                    icon: EchoV6IconKind.back,
+                    onTap: onBack,
+                  )
+                : const SizedBox(width: 32),
+          ),
+          Text(
+            title,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (showDone)
+            Align(
+              alignment: Alignment.centerRight,
+              child: _PillActionButton(
+                key: const ValueKey<String>('settings_cefr_done_btn'),
+                tokens: tokens,
+                label: '完成',
+                onTap: onDone,
+              ),
+            )
+          else
+            const Align(
+              alignment: Alignment.centerRight,
+              child: SizedBox(width: 32),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsBody extends StatelessWidget {
+  const _SettingsBody({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  const _SettingsRow({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    this.trailing,
+    this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: tokens.bgSurface,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  if (widget.onBack != null)
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('settings_back_btn'),
-                      onPressed: widget.onBack,
-                      icon: const Icon(Icons.arrow_back, size: 16),
-                      label: const Text('返回我的'),
-                    ),
-                  if (widget.onBack != null) const SizedBox(width: 12),
-                  Text(
-                    '设置',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '界面语言与学习语种等级'),
-              Card(
-                child: Column(
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          const Expanded(child: Text('界面显示语言')),
-                          Wrap(
-                            spacing: 8,
-                            children: <Widget>[
-                              ChoiceChip(
-                                key: const ValueKey<String>('settings_locale_zh'),
-                                label: const Text('简体中文'),
-                                selected: locale.languageCode == 'zh',
-                                onSelected: (_) =>
-                                    _updateLocale(const Locale('zh')),
-                              ),
-                              ChoiceChip(
-                                key: const ValueKey<String>('settings_locale_en'),
-                                label: const Text('English'),
-                                selected: locale.languageCode == 'en',
-                                onSelected: (_) =>
-                                    _updateLocale(const Locale('en')),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      key: const ValueKey<String>('settings_lang_row_en'),
-                      title: const Text('英语（English）'),
-                      subtitle: Text('当前词汇分级阈值：${cefr.label}'),
-                      trailing: Icon(
-                        isEnExpanded ? Icons.expand_less : Icons.expand_more,
-                      ),
-                      onTap: () => setState(() {
-                        _expandedLanguageCode = isEnExpanded ? null : 'en';
-                      }),
-                    ),
-                    AnimatedCrossFade(
-                      firstChild: const SizedBox.shrink(),
-                      secondChild: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              '选择 CEFR 等级（A1–C2）',
-                              style: TextStyle(
-                                color: tokens.textSecondary,
-                                fontSize: 12,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                for (final level in CefrLevel.values)
-                                  ChoiceChip(
-                                    key: ValueKey<String>(
-                                      'settings_cefr_${level.label}',
-                                    ),
-                                    label: Text(level.label),
-                                    selected: cefr == level,
-                                    onSelected: (_) => _selectCefr(level),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      crossFadeState: isEnExpanded
-                          ? CrossFadeState.showSecond
-                          : CrossFadeState.showFirst,
-                      duration: const Duration(milliseconds: 180),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      title: const Text('日语 / 法语等更多语种词典包'),
-                      subtitle: Text(
-                        'Stage 2 离线扩展支持',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '外观与视觉风格'),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      const Text('明暗模式'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: <Widget>[
-                          ChoiceChip(
-                            key: const ValueKey<String>('settings_theme_system'),
-                            label: const Text('跟随系统'),
-                            selected: themeMode == ThemeMode.system,
-                            onSelected: (_) =>
-                                _updateThemeMode(ThemeMode.system),
-                          ),
-                          ChoiceChip(
-                            key: const ValueKey<String>('settings_theme_light'),
-                            label: const Text('浅色'),
-                            selected: themeMode == ThemeMode.light,
-                            onSelected: (_) => _updateThemeMode(ThemeMode.light),
-                          ),
-                          ChoiceChip(
-                            key: const ValueKey<String>('settings_theme_dark'),
-                            label: const Text('深色'),
-                            selected: themeMode == ThemeMode.dark,
-                            onSelected: (_) => _updateThemeMode(ThemeMode.dark),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      const Text('主题风格'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          for (final preset in EchoStyleRegistry.presets)
-                            ChoiceChip(
-                              key: ValueKey<String>(
-                                'settings_style_${preset.id}',
-                              ),
-                              label: Text(
-                                '${preset.displayName} · ${preset.highlightLabel}',
-                              ),
-                              selected: EchoStyleRegistry.isPresetSelected(
-                                currentPresetId,
-                                preset.id,
-                              ),
-                              onSelected: (_) => _updateStylePreset(preset.id),
-                            ),
-                        ],
-                      ),
-                    ],
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '学习偏好与播控'),
-              Card(
-                child: Column(
-                  children: <Widget>[
-                    SwitchListTile(
-                      key: const ValueKey<String>('settings_vocab_highlight_switch'),
-                      title: const Text('生词高亮'),
-                      subtitle: const Text('在精听字幕中高亮高于当前 CEFR 等级的生词'),
-                      value: vocabPrefs.highlightUnfamiliar,
-                      onChanged: (v) => _updateVocabPrefs(
-                        vocabPrefs.copyWith(highlightUnfamiliar: v),
-                      ),
+              trailing ??
+                  EchoV6Icon(
+                    EchoV6IconKind.chev,
+                    size: 14,
+                    color: tokens.textTertiary,
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsDivider extends StatelessWidget {
+  const _SettingsDivider({required this.tokens});
+
+  final EchoStyleTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Divider(height: 1, thickness: 1, color: tokens.borderSubtle);
+  }
+}
+
+class _V6Card extends StatelessWidget {
+  const _V6Card({
+    Key? key,
+    required this.tokens,
+    required this.padding,
+    required this.child,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      key: _renderKey,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Material(
+        color: tokens.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          side: tokens.subtleBorderSide,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
+class _SettingsCaption extends StatelessWidget {
+  const _SettingsCaption({required this.tokens, required this.text});
+
+  final EchoStyleTokens tokens;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, bottom: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: tokens.textSecondary,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+class _LanguageRow extends StatelessWidget {
+  const _LanguageRow({
+    Key? key,
+    required this.tokens,
+    required this.languageCode,
+    required this.languageName,
+    required this.level,
+    required this.levelName,
+    required this.selected,
+    required this.onRowTap,
+    required this.onLevelTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String languageCode;
+  final String languageName;
+  final CefrLevel level;
+  final String levelName;
+  final bool selected;
+  final VoidCallback onRowTap;
+  final VoidCallback onLevelTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = EchoV6Palettes.cefrLevel(level.label);
+    return Material(
+      key: _renderKey,
+      color: tokens.bgSurface,
+      child: InkWell(
+        onTap: onRowTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  color: selected ? tokens.accentPrimary : tokens.bgSurface,
+                  shape: BoxShape.circle,
+                  border: Border.fromBorderSide(
+                    BorderSide(
+                      color: selected
+                          ? tokens.accentPrimary
+                          : tokens.borderSubtle,
                     ),
-                    const Divider(height: 1),
-                    SwitchListTile(
-                      key: const ValueKey<String>('settings_vocab_blind_switch'),
-                      title: const Text('盲听模式仅透出生词'),
-                      value: vocabPrefs.blindRevealUnfamiliarOnly,
-                      onChanged: (v) => _updateVocabPrefs(
-                        vocabPrefs.copyWith(blindRevealUnfamiliarOnly: v),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    SwitchListTile(
-                      key: const ValueKey<String>('settings_vocab_autoadd_switch'),
-                      title: const Text('自动将生词加入闪卡'),
-                      subtitle: const Text('默认关闭，建议手动收入更有针对性'),
-                      value: vocabPrefs.autoAddToFlashcards,
-                      onChanged: (v) => _updateVocabPrefs(
-                        vocabPrefs.copyWith(autoAddToFlashcards: v),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    SwitchListTile(
-                      title: const Text('点词查词时自动暂停'),
-                      value: studyPrefs.autoPauseOnWordTap,
-                      onChanged: (v) => _updateStudyPlayback(
-                        studyPrefs.copyWith(autoPauseOnWordTap: v),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    SwitchListTile(
-                      title: const Text('允许后台连续播放音频'),
-                      value: studyPrefs.backgroundPlayback,
-                      onChanged: (v) => _updateStudyPlayback(
-                        studyPrefs.copyWith(backgroundPlayback: v),
-                      ),
-                    ),
-                  ],
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: selected
+                    ? EchoV6Icon(
+                        EchoV6IconKind.check,
+                        size: 12,
+                        color: tokens.onAccentPrimary,
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  languageName,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '跟读音频路由与设备'),
-              Card(
-                key: const ValueKey<String>('settings_audio_routing_card'),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Text(
-                        '播放阶段保持蓝牙 A2DP 立体声，跟读录音默认强制切换至独立内置/桌面麦克风以防跌落 8kHz 通话音质。',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: '麦克风输入设备（独立于耳机输出）',
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 4,
-                          ),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String?>(
-                            key: const ValueKey<String>(
-                              'settings_audio_input_dropdown',
-                            ),
-                            isExpanded: true,
-                            value: effectiveInputId,
-                            items: <DropdownMenuItem<String?>>[
-                              const DropdownMenuItem<String?>(
-                                value: null,
-                                child: Text('自动防 HFP 降质（推荐内置麦克风）'),
-                              ),
-                              for (final d in inputDevices)
-                                DropdownMenuItem<String?>(
-                                  value: d.id,
-                                  child: Text(d.name),
-                                ),
-                            ],
-                            onChanged: (val) => _updateAudioDevicePrefs(
-                              val == null
-                                  ? audioPrefs.copyWith(clearInput: true)
-                                  : audioPrefs.copyWith(
-                                      preferredInputDeviceId: val,
-                                    ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      InputDecorator(
-                        decoration: const InputDecoration(
-                          labelText: '音频输出设备',
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 4,
-                          ),
-                        ),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String?>(
-                            key: const ValueKey<String>(
-                              'settings_audio_output_dropdown',
-                            ),
-                            isExpanded: true,
-                            value: effectiveOutputId,
-                            items: <DropdownMenuItem<String?>>[
-                              const DropdownMenuItem<String?>(
-                                value: null,
-                                child: Text('跟随系统默认高音质输出'),
-                              ),
-                              for (final d in outputDevices)
-                                DropdownMenuItem<String?>(
-                                  value: d.id,
-                                  child: Text(d.name),
-                                ),
-                            ],
-                            onChanged: (val) => _updateAudioDevicePrefs(
-                              val == null
-                                  ? audioPrefs.copyWith(clearOutput: true)
-                                  : audioPrefs.copyWith(
-                                      preferredOutputDeviceId: val,
-                                    ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (showHfpWarning) ...<Widget>[
-                        const SizedBox(height: 10),
+              Material(
+                color: palette.softBg,
+                borderRadius: BorderRadius.circular(tokens.pillRadius),
+                child: InkWell(
+                  key: ValueKey<String>('settings_lang_level_$languageCode'),
+                  onTap: onLevelTap,
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
                         Text(
-                          '警告：所选麦克风「${selectedIn.name}」为蓝牙通话模式 (HFP)，可能将耳机音质降级为 8kHz 单声道。',
-                          key: const ValueKey<String>('settings_audio_hfp_warning'),
+                          levelName,
                           style: TextStyle(
-                            color: tokens.danger,
-                            fontSize: 12.5,
+                            color: palette.solid,
+                            fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '在线字幕与智能翻译网关'),
-              Card(
-                key: const ValueKey<String>('settings_gateway_card'),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      ListTile(
-                        key: const ValueKey<String>('settings_gateway_url_tile'),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('字幕与智能翻译网关地址'),
-                        subtitle: Text(
-                          gatewayUrl.isEmpty
-                              ? '未配置（请点击右侧配置您的自建网关 URL，离线学习功能不受影响）'
-                              : gatewayUrl,
-                          style: TextStyle(
-                            color: gatewayUrl.isEmpty
-                                ? tokens.textSecondary
-                                : tokens.textPrimary,
-                            fontFamily: gatewayUrl.isEmpty
-                                ? null
-                                : tokens.monoFontFamily,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                        trailing: Wrap(
-                          spacing: 8,
-                          children: <Widget>[
-                            if (gatewayUrl.isNotEmpty)
-                              OutlinedButton(
-                                key: const ValueKey<String>(
-                                  'settings_gateway_probe_btn',
-                                ),
-                                onPressed: () => _testCurrentGateway(gatewayUrl),
-                                child: const Text('检测'),
-                              ),
-                            FilledButton.tonal(
-                              key: const ValueKey<String>(
-                                'settings_gateway_config_btn',
-                              ),
-                              onPressed: () => _editGatewayUrl(gatewayUrl),
-                              child: const Text('配置'),
-                            ),
-                          ],
-                        ),
-                        onTap: () => _editGatewayUrl(gatewayUrl),
-                      ),
-                      if (_gatewayStatusMessage != null) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Text(
-                          _gatewayStatusMessage!,
-                          key: const ValueKey<String>(
-                            'settings_gateway_status_text',
-                          ),
-                          style: TextStyle(
-                            color: _gatewayStatusIsError
-                                ? tokens.danger
-                                : tokens.success,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ] else if (gatewayUrl.isEmpty) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Text(
-                          '提示：未部署或不可达时，「在线检索字幕」与「智能翻译」会提示前往此处配置服务地址。',
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 12,
-                          ),
+                        const SizedBox(width: 3),
+                        EchoV6Icon(
+                          EchoV6IconKind.chev,
+                          size: 11,
+                          color: palette.solid,
                         ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _SectionTitle(
-                tokens: tokens,
-                title: '听写题库配置（入口页已保持纯净，配置全部收口于此）',
-              ),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      const Text('每轮听写句数'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: <Widget>[
-                          for (final size in const <int>[5, 10, 20, 0])
-                            ChoiceChip(
-                              key: ValueKey<String>(
-                                'settings_dictation_batch_$size',
-                              ),
-                              label: Text(size == 0 ? '无限' : '$size 句'),
-                              selected: dictationCfg.batchSize == size,
-                              onSelected: (_) => _updateDictationConfig(
-                                dictationCfg.copyWith(batchSize: size),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const Divider(height: 20),
-                      SwitchListTile(
-                        key: const ValueKey<String>('settings_dictation_src_clips'),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('切片与收藏句子'),
-                        value: dictationCfg.enableClipsAndFavorites,
-                        onChanged: (v) => _updateDictationConfig(
-                          dictationCfg.copyWith(enableClipsAndFavorites: v),
-                        ),
-                      ),
-                      SwitchListTile(
-                        key: const ValueKey<String>(
-                          'settings_dictation_src_intensive',
-                        ),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('精听课程句子'),
-                        value: dictationCfg.enableIntensiveCues,
-                        onChanged: (v) => _updateDictationConfig(
-                          dictationCfg.copyWith(enableIntensiveCues: v),
-                        ),
-                      ),
-                      SwitchListTile(
-                        key: const ValueKey<String>(
-                          'settings_dictation_src_mistake',
-                        ),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('错题库与遗忘闪卡句子'),
-                        value: dictationCfg.enableMistakePool,
-                        onChanged: (v) => _updateDictationConfig(
-                          dictationCfg.copyWith(enableMistakePool: v),
-                        ),
-                      ),
-                      if (mediaOptions.isNotEmpty) ...<Widget>[
-                        const Divider(height: 20),
-                        Text(
-                          '纳入听写范围的媒体素材（默认全选）',
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        for (final media in mediaOptions)
-                          CheckboxListTile(
-                            key: ValueKey<String>(
-                              'settings_dictation_media_${media.id}',
-                            ),
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(media.title),
-                            value: !dictationCfg.excludedMediaIds
-                                .contains(media.id),
-                            onChanged: (checked) {
-                              final nextExcluded = Set<String>.from(
-                                dictationCfg.excludedMediaIds,
-                              );
-                              if (checked ?? true) {
-                                nextExcluded.remove(media.id);
-                              } else {
-                                nextExcluded.add(media.id);
-                              }
-                              _updateDictationConfig(
-                                dictationCfg.copyWith(
-                                  excludedMediaIds:
-                                      nextExcluded.toList(growable: false),
-                                ),
-                              );
-                            },
-                          ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              _SectionTitle(tokens: tokens, title: '存储空间与离线缓存'),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Text(
-                        '临时缓存：${_formatStorageBytes(storageStats?.tempCacheBytes ?? 0)} · '
-                        '孤儿条目：${storageStats?.orphanBlobCount ?? 0}',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '离线切片音频资产：${_formatStorageBytes(storageStats?.persistentAssetBytes ?? 0)}（受保护，绝不误删）',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: FilledButton.tonal(
-                          key: const ValueKey<String>('settings_clean_cache_btn'),
-                          onPressed: _cleanCache,
-                          child: const Text('清理缓存'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: ListTile(
-                  key: const ValueKey<String>('settings_replay_onboarding_btn'),
-                  leading: Icon(
-                    Icons.explore_outlined,
-                    color: tokens.accentPrimary,
-                  ),
-                  title: const Text('查看首次使用引导'),
-                  subtitle: Text(
-                    '重看语种等级设定与生词高亮实时字幕预览',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: onReplayOnboarding,
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CefrPickerBar extends StatelessWidget {
+  const _CefrPickerBar({
+    Key? key,
+    required this.level,
+    required this.name,
+    required this.description,
+    required this.selected,
+    required this.tokens,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final CefrLevel level;
+  final String name;
+  final String description;
+  final bool selected;
+  final EchoStyleTokens tokens;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = EchoV6Palettes.cefrLevel(level.label);
+    return Padding(
+      key: _renderKey,
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: selected ? palette.softBg : tokens.bgCanvas,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.solid,
+                  borderRadius: BorderRadius.circular(tokens.cardRadius),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      level.label,
+                      style: TextStyle(
+                        color: tokens.onAccentPrimary,
+                        fontFamily: 'monospace',
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      name,
+                      style: TextStyle(
+                        color: tokens.onAccentPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (selected)
+                      Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: tokens.onAccentPrimary,
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: EchoV6Icon(
+                          EchoV6IconKind.check,
+                          size: 12,
+                          color: palette.solid,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (selected)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 11, 16, 14),
+                  child: Text(
+                    description,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 12,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentBar extends StatelessWidget {
+  const _SegmentBar({
+    required this.tokens,
+    required this.children,
+  });
+
+  final EchoStyleTokens tokens;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      child: Row(
+        children: <Widget>[
+          for (var index = 0; index < children.length; index++) ...<Widget>[
+            if (index > 0) const SizedBox(width: 4),
+            Expanded(child: children[index]),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentButton extends StatelessWidget {
+  const _SegmentButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: selected ? tokens.accentPrimary : tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? tokens.onAccentPrimary : tokens.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StylePresetCard extends StatelessWidget {
+  const _StylePresetCard({
+    Key? key,
+    required this.tokens,
+    required this.preset,
+    required this.selected,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final EchoStylePreset preset;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: selected ? tokens.accentPrimarySoft : tokens.bgSurface,
+      borderRadius: BorderRadius.circular(tokens.cardRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        child: Container(
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.fromBorderSide(
+              BorderSide(
+                color: selected ? tokens.accentPrimary : tokens.borderSubtle,
+              ),
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            preset.displayName,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.bgElevated,
+                            borderRadius:
+                                BorderRadius.circular(tokens.pillRadius),
+                          ),
+                          child: Text(
+                            preset.tag,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      preset.subtitle,
+                      style: TextStyle(color: tokens.textSecondary, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Row(
+                children: <Widget>[
+                  for (final swatch in preset.swatches)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: swatch,
+                          shape: BoxShape.circle,
+                          border: Border.fromBorderSide(tokens.subtleBorderSide),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelRow extends StatelessWidget {
+  const _ModelRow({
+    Key? key,
+    required this.tokens,
+    required this.title,
+    required this.size,
+    required this.downloaded,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String title;
+  final String size;
+  final bool downloaded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _V6Card(
+      key: _renderKey,
+      tokens: tokens,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  size,
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          _SmallActionButton(
+            key: ValueKey<String>(
+              downloaded ? '${title}_delete' : '${title}_download',
+            ),
+            tokens: tokens,
+            label: downloaded ? '删除' : '下载',
+            primary: !downloaded,
+            danger: downloaded,
+            onTap: onTap,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AudioDropdown extends StatelessWidget {
+  const _AudioDropdown({
+    required this.tokens,
+    required this.label,
+    required this.value,
+    required this.settingKey,
+    required this.emptyLabel,
+    required this.devices,
+    required this.onChanged,
+  });
+
+  final EchoStyleTokens tokens;
+  final String label;
+  final String? value;
+  final String settingKey;
+  final String emptyLabel;
+  final List<AudioDeviceInfo> devices;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: label,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          borderSide: tokens.subtleBorderSide,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          borderSide: tokens.subtleBorderSide,
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String?>(
+          key: ValueKey<String>(settingKey),
+          isExpanded: true,
+          value: value,
+          items: <DropdownMenuItem<String?>>[
+            DropdownMenuItem<String?>(
+              value: null,
+              child: Text(emptyLabel),
+            ),
+            for (final device in devices)
+              DropdownMenuItem<String?>(
+                value: device.id,
+                child: Text(device.name),
+              ),
+          ],
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundIconButton extends StatelessWidget {
+  const _RoundIconButton({
+    Key? key,
+    required this.tokens,
+    required this.icon,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final EchoV6IconKind icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
+        ),
+      ),
+    );
+  }
+}
+
+class _PillActionButton extends StatelessWidget {
+  const _PillActionButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.onTap,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: _renderKey,
+      color: tokens.accentPrimary,
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: tokens.onAccentPrimary,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SmallActionButton extends StatelessWidget {
+  const _SmallActionButton({
+    Key? key,
+    required this.tokens,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+    this.danger = false,
+  }) : _renderKey = key;
+
+  final Key? _renderKey;
+  final EchoStyleTokens tokens;
+  final String label;
+  final VoidCallback onTap;
+  final bool primary;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final background = primary
+        ? tokens.accentPrimary
+        : danger
+            ? tokens.dangerSoft
+            : tokens.bgElevated;
+    final foreground = primary
+        ? tokens.onAccentPrimary
+        : danger
+            ? tokens.danger
+            : tokens.textPrimary;
+    return Material(
+      key: _renderKey,
+      color: background,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: foreground,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ),
@@ -874,28 +2042,31 @@ class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
       _error = null;
       _info = null;
     });
-    final res = await ref.read(settingsGatewayHealthCheckProvider)(
+    final result = await ref.read(settingsGatewayHealthCheckProvider)(
       _controller.text,
     );
     if (!mounted) return;
-    setState(() {
-      _testing = false;
-      res.fold(
-        onOk: (_) => _info = '网关连通正常 (/health 200 OK)',
-        onErr: (err) => _error = err.message,
-      );
-    });
+    result.fold(
+      onOk: (_) => setState(() {
+        _testing = false;
+        _info = '网关连通正常 (/health 200 OK)';
+      }),
+      onErr: (error) => setState(() {
+        _testing = false;
+        _error = error.message;
+      }),
+    );
   }
 
   Future<void> _save() async {
-    final saveRes = await ref
+    final result = await ref
         .read(settingsRepositoryProvider)
         .saveSubtitleGatewayBaseUrl(_controller.text);
     if (!mounted) return;
-    saveRes.fold(
+    result.fold(
       onOk: (normalized) => Navigator.of(context).pop(normalized),
-      onErr: (err) => setState(() {
-        _error = err.message;
+      onErr: (error) => setState(() {
+        _error = error.message;
         _info = null;
       }),
     );
@@ -907,18 +2078,15 @@ class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
     return AlertDialog(
       title: const Text('配置字幕与智能翻译网关'),
       content: SizedBox(
-        width: 440,
+        width: 390,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                '用于「在线检索字幕」与副轨「智能翻译」。未配置或离线时不影响本地导入、精听、听写与闪卡功能。',
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 12.5,
-                ),
+                '用于在线字幕与智能翻译。未配置或离线时不影响本地导入、精听、听写与闪卡。',
+                style: TextStyle(color: tokens.textSecondary, fontSize: 12),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -937,8 +2105,10 @@ class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
                     'settings_gateway_dialog_status',
                   ),
                   style: TextStyle(
-                    color: _error != null ? tokens.danger : tokens.success,
-                    fontSize: 12.5,
+                    color: _error != null
+                        ? tokens.danger
+                        : tokens.accentAcoustic,
+                    fontSize: 12,
                   ),
                 ),
               ],
@@ -967,29 +2137,6 @@ class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
           child: const Text('保存'),
         ),
       ],
-    );
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle({required this.tokens, required this.title});
-
-  final EchoStyleTokens tokens;
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: tokens.textSecondary,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.4,
-        ),
-      ),
     );
   }
 }

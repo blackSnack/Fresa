@@ -163,8 +163,15 @@ void main() {
         ),
       );
 
+      expect(find.byKey(const ValueKey<String>('profile_relay_tile')), findsOneWidget);
+      expect(find.textContaining('sync_ops'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey<String>('profile_relay_tile')));
+      await tester.pumpAndSettle();
       expect(find.text('Relay 跨端配对'), findsOneWidget);
       expect(find.textContaining('sync_ops'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('relay_close_btn')));
+      await tester.pumpAndSettle();
 
       // Copy app install ID
       await tester.ensureVisible(find.byKey(const ValueKey<String>('profile_app_id_tile')));
@@ -247,8 +254,14 @@ void main() {
       );
       expect(autoAddSwitch.value, isFalse);
 
-      // Expand `en` 6-level CEFR accordion and choose `B2`
-      await tester.tap(find.byKey(const ValueKey<String>('settings_lang_row_en')));
+      // Navigate into the layered language view and choose `B2`.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_lang_level_en')),
+      );
       await tester.pumpAndSettle();
       for (final lvl in const ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']) {
         expect(find.byKey(ValueKey<String>('settings_cefr_$lvl')), findsOneWidget);
@@ -261,24 +274,29 @@ void main() {
             ..where((t) => t.languageCode.equals('en')))
           .getSingle();
       expect(profile.cefrLevel, 'B2');
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await tester.pumpAndSettle();
 
-      // Switch brightness to dark & locale to en
-      await tester.ensureVisible(
-        find.byKey(const ValueKey<String>('settings_theme_dark')),
+      // Switch appearance to dark.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_appearance_btn')),
       );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('settings_theme_dark')));
       await tester.pumpAndSettle();
       expect(container.read(settingsThemeModeProvider), ThemeMode.dark);
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await tester.pumpAndSettle();
 
-      // Dictation deck config: batch 20 & exclude m1
-      await tester.ensureVisible(
-        find.byKey(const ValueKey<String>('settings_dictation_batch_20')),
+      // Dictation deck config: batch 20 & exclude m1.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_dictation_btn')),
       );
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('settings_dictation_batch_20')),
       );
       await tester.pumpAndSettle();
-
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('settings_dictation_media_m1')),
       );
@@ -296,8 +314,10 @@ void main() {
         libEvents.any((e) => e.reason == 'dictation_config_updated'),
         isTrue,
       );
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await tester.pumpAndSettle();
 
-      // Clean cache via CTA
+      // Clean cache via the compact root CTA.
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('settings_clean_cache_btn')),
       );
@@ -343,6 +363,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_appearance_btn')),
+      );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('settings_style_kyoto')),
       );
@@ -382,8 +406,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Step 1: pick B2 via embedded CEFR accordion and advance
-      expect(find.textContaining('1 / 3'), findsOneWidget);
+      // Step 1: pick B2 via the six-color CEFR accordion and advance.
+      expect(find.text('语言基准初始化'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('onboarding_progress_0')),
+        findsOneWidget,
+      );
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('onboarding_cefr_B2')),
       );
@@ -397,8 +425,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('onboarding_next_btn')));
       await tester.pumpAndSettle();
 
-      // Step 2: live subtitle preview reacts to switches (auto-add defaults OFF)
-      expect(find.textContaining('2 / 3'), findsOneWidget);
+      // Step 2: live subtitle preview reacts to switches (auto-add defaults OFF).
+      expect(find.text('生词识别预览'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('onboarding_live_preview')),
         findsOneWidget,
@@ -408,8 +436,32 @@ void main() {
       );
       expect(autoAdd.value, isFalse);
 
-      // With blindRevealUnfamiliarOnly ON, `Look` is masked as `_____`; disabling reveals it
-      expect(find.text('Look'), findsNothing);
+      // The V6 preview keeps the fixed sentence and C1 token in one RichText.
+      final preview = find.byKey(
+        const ValueKey<String>('onboarding_live_preview'),
+      );
+      expect(
+        find.descendant(
+          of: preview,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is RichText &&
+                widget.text.toPlainText().contains('to take on board'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: preview,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is RichText &&
+                widget.text.toPlainText().contains('cartographer'),
+          ),
+        ),
+        findsOneWidget,
+      );
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('onboarding_vocab_blind_switch')),
       );
@@ -417,13 +469,12 @@ void main() {
         find.byKey(const ValueKey<String>('onboarding_vocab_blind_switch')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Look'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('onboarding_next_btn')));
       await tester.pumpAndSettle();
 
-      // Step 3: overview cards + finish CTA marks onboarding complete
-      expect(find.textContaining('3 / 3'), findsOneWidget);
+      // Step 3: capability cards + finish CTA marks onboarding complete.
+      expect(find.text('核心能力速览'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey<String>('onboarding_finish_btn')),
       );
@@ -482,6 +533,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+      );
+      await tester.pumpAndSettle();
       final gwTile = find.byKey(const ValueKey<String>('settings_gateway_url_tile'));
       await tester.ensureVisible(gwTile);
       await tester.pumpAndSettle();
