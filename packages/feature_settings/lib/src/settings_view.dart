@@ -1,4 +1,5 @@
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -113,6 +114,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
   }
 
+  Future<void> _updateAudioDevicePrefs(AudioDevicePrefs next) async {
+    await ref.read(settingsRepositoryProvider).saveAudioDevicePrefs(next);
+    await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
+          inputDeviceId: next.preferredInputDeviceId,
+          outputDeviceId: next.preferredOutputDeviceId,
+        );
+    ref.read(settingsOnAudioDevicesChangedProvider)?.call(
+          next.preferredInputDeviceId,
+          next.preferredOutputDeviceId,
+        );
+    if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
+  }
+
   Future<void> _cleanCache() async {
     final res = await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
     if (!mounted) return;
@@ -150,7 +164,35 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             const DictationDeckSettings();
     final mediaOptions = ref.watch(settingsMediaOptionsProvider).valueOrNull ??
         const <DictationMediaOption>[];
+    final audioDevices = ref.watch(settingsAudioDevicesProvider).valueOrNull ??
+        const <AudioDeviceInfo>[];
+    final audioPrefs = ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
+        const AudioDevicePrefs();
     final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
+
+    final inputDevices =
+        audioDevices.where((d) => d.isInput).toList(growable: false);
+    final outputDevices =
+        audioDevices.where((d) => !d.isInput).toList(growable: false);
+    final effectiveInputId = inputDevices.any(
+      (d) => d.id == audioPrefs.preferredInputDeviceId,
+    )
+        ? audioPrefs.preferredInputDeviceId
+        : null;
+    final effectiveOutputId = outputDevices.any(
+      (d) => d.id == audioPrefs.preferredOutputDeviceId,
+    )
+        ? audioPrefs.preferredOutputDeviceId
+        : null;
+    AudioDeviceInfo? selectedIn;
+    for (final d in inputDevices) {
+      if (d.id == effectiveInputId) {
+        selectedIn = d;
+        break;
+      }
+    }
+    final showHfpWarning = selectedIn != null &&
+        (selectedIn.isHandsFree || isLikelyBluetoothHandsFree(selectedIn.name));
 
     final isEnExpanded = _expandedLanguageCode == 'en';
 
@@ -392,6 +434,114 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                       ),
                     ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '跟读音频路由与设备'),
+              Card(
+                key: const ValueKey<String>('settings_audio_routing_card'),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        '播放阶段保持蓝牙 A2DP 立体声，跟读录音默认强制切换至独立内置/桌面麦克风以防跌落 8kHz 通话音质。',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: '麦克风输入设备（独立于耳机输出）',
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String?>(
+                            key: const ValueKey<String>(
+                              'settings_audio_input_dropdown',
+                            ),
+                            isExpanded: true,
+                            value: effectiveInputId,
+                            items: <DropdownMenuItem<String?>>[
+                              const DropdownMenuItem<String?>(
+                                value: null,
+                                child: Text('自动防 HFP 降质（推荐内置麦克风）'),
+                              ),
+                              for (final d in inputDevices)
+                                DropdownMenuItem<String?>(
+                                  value: d.id,
+                                  child: Text(d.name),
+                                ),
+                            ],
+                            onChanged: (val) => _updateAudioDevicePrefs(
+                              val == null
+                                  ? audioPrefs.copyWith(clearInput: true)
+                                  : audioPrefs.copyWith(
+                                      preferredInputDeviceId: val,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: '音频输出设备',
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String?>(
+                            key: const ValueKey<String>(
+                              'settings_audio_output_dropdown',
+                            ),
+                            isExpanded: true,
+                            value: effectiveOutputId,
+                            items: <DropdownMenuItem<String?>>[
+                              const DropdownMenuItem<String?>(
+                                value: null,
+                                child: Text('跟随系统默认高音质输出'),
+                              ),
+                              for (final d in outputDevices)
+                                DropdownMenuItem<String?>(
+                                  value: d.id,
+                                  child: Text(d.name),
+                                ),
+                            ],
+                            onChanged: (val) => _updateAudioDevicePrefs(
+                              val == null
+                                  ? audioPrefs.copyWith(clearOutput: true)
+                                  : audioPrefs.copyWith(
+                                      preferredOutputDeviceId: val,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (showHfpWarning) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Text(
+                          '警告：所选麦克风「${selectedIn.name}」为蓝牙通话模式 (HFP)，可能将耳机音质降级为 8kHz 单声道。',
+                          key: const ValueKey<String>('settings_audio_hfp_warning'),
+                          style: TextStyle(
+                            color: tokens.danger,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 16),

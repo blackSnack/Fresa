@@ -15,5 +15,11 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let bookmarkRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "SecurityBookmarkPlugin") {
+      SecurityBookmarkPlugin.register(with: bookmarkRegistrar)
+    }
+    if let audioRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "AudioSessionPlugin") {
+      AudioSessionPlugin.register(with: audioRegistrar)
+    }
   }
 }

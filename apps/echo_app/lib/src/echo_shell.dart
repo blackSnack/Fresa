@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_import/feature_import.dart';
@@ -572,6 +574,37 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
 
     final detail = detailRes.valueOrNull!;
+    var effectiveUri = detail.sourceUri;
+    if (detail.sourceScheme == 'local' &&
+        detail.sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
+      final bookmarkRes = await ref
+          .read(securityBookmarkServiceProvider)
+          .resolveBookmark(detail.sourceUri);
+      if (!mounted) return;
+      if (bookmarkRes.isErr) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(bookmarkRes.errorOrNull!.message)),
+        );
+        return;
+      }
+      final resolved = bookmarkRes.valueOrNull!;
+      effectiveUri = resolved.resolvedPath;
+      if (resolved.status == BookmarkResolveStatus.staleRefreshed &&
+          resolved.refreshedBookmark != null) {
+        unawaited(
+          ref.read(importRepositoryProvider).updateResolvedBookmark(
+                mediaId: detail.id,
+                refreshedBookmark: resolved.refreshedBookmark!,
+              ),
+        );
+      }
+    } else if (detail.sourceScheme == 'smb' && Platform.isWindows) {
+      final smbRes = validateSmbUrl(detail.sourceUri);
+      if (smbRes.isOk) {
+        effectiveUri = smbRes.valueOrNull!.toUncPath('/');
+      }
+    }
+
     Map<String, String>? playbackHeaders;
     if (detail.sourceScheme == 'webdav' && detail.sourceConnId != null) {
       final credsRes = await ref
@@ -593,7 +626,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         mediaId: detail.id,
         title: detail.title,
         sourceScheme: detail.sourceScheme,
-        sourceUri: detail.sourceUri,
+        sourceUri: effectiveUri,
         initialPositionMs: initialPositionMs,
         primaryLanguageCode: detail.primaryLanguageCode,
         primarySlotLabel: detail.primaryLanguageCode != null

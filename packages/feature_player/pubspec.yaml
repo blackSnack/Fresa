@@ -14,6 +14,8 @@ dependencies:
     path: ../core_foundation
   core_style:
     path: ../core_style
+  engine_audio_shadow:
+    path: ../engine_audio_shadow
   engine_language:
     path: ../engine_language
   engine_media:

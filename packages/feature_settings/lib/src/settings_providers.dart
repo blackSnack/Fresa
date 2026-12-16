@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -37,6 +38,15 @@ final settingsLoggerProvider = Provider<EchoLogger>((ref) {
 /// App storage root (`TempCache/`, `PersistentAssets/`). Defaults to null
 /// in pure in-memory environments; override on desktop/mobile and in storage tests.
 final settingsStorageRootProvider = Provider<Directory?>((ref) => null);
+
+/// Cross-platform audio routing bridge (iOS AVAudioSession / Windows WASAPI).
+final settingsAudioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
+  (ref) => FakeAudioSessionBridge(),
+);
+
+/// Optional synchronization callback when audio input/output selection changes.
+final settingsOnAudioDevicesChangedProvider =
+    Provider<void Function(String? inputId, String? outputId)?>((ref) => null);
 
 final settingsThemeModeProvider = StateProvider<ThemeMode>(
   (ref) => ThemeMode.light,
@@ -119,4 +129,21 @@ final settingsStudyPlaybackProvider =
     FutureProvider<StudyPlaybackSettings>((ref) async {
   ref.watch(settingsRefreshTickProvider);
   return ref.watch(settingsRepositoryProvider).loadStudyPlaybackSettings();
+});
+
+final settingsAudioDevicesProvider =
+    FutureProvider<List<AudioDeviceInfo>>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  final res =
+      await ref.watch(settingsAudioSessionBridgeProvider).listAudioDevices();
+  return res.fold(
+    onOk: (devices) => devices,
+    onErr: (_) => const <AudioDeviceInfo>[],
+  );
+});
+
+final settingsAudioDevicePrefsProvider =
+    FutureProvider<AudioDevicePrefs>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  return ref.watch(settingsRepositoryProvider).loadAudioDevicePrefs();
 });

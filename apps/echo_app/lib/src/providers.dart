@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_import/feature_import.dart';
@@ -17,6 +19,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'platform_audio_session.dart';
+import 'platform_bookmarks.dart';
 import 'platform_file_pickers.dart';
 
 /// Primary 5-Tab navigation destinations (frozen product invariant).
@@ -120,6 +124,10 @@ List<Override> buildRootProviderOverrides({
   PronunciationSpeaker? pronunciationSpeaker,
   http.Client? vfsHttpClient,
   SubtitleGatewayClient? subtitleGatewayClient,
+  SmbTransport? smbTransport,
+  SecurityBookmarkService? securityBookmarkService,
+  AudioSessionPlatformBridge? audioSessionBridge,
+  ShadowAudioRecorder? shadowAudioRecorder,
   bool animateDictationBreathing = true,
   ThemeMode? initialThemeMode,
   String? initialStyleId,
@@ -128,6 +136,11 @@ List<Override> buildRootProviderOverrides({
   VocabRecognitionPrefs? initialVocabPrefs,
   bool onboardingCompleted = true,
 }) {
+  final effectiveBookmarks =
+      securityBookmarkService ?? PlatformSecurityBookmarkService();
+  final effectiveAudioBridge =
+      audioSessionBridge ?? MethodChannelAudioSessionBridge();
+
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
@@ -178,6 +191,25 @@ List<Override> buildRootProviderOverrides({
       vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
     if (subtitleGatewayClient != null)
       subtitleGatewayClientProvider.overrideWithValue(subtitleGatewayClient),
+    if (smbTransport != null)
+      smbTransportProvider.overrideWithValue(smbTransport),
+    securityBookmarkServiceProvider.overrideWithValue(effectiveBookmarks),
+    audioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
+    settingsAudioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
+    if (shadowAudioRecorder != null)
+      shadowAudioRecorderProvider.overrideWithValue(shadowAudioRecorder),
+    sourceExistsCheckProvider.overrideWithValue(
+      (scheme, uri) async {
+        if (scheme == 'asset') return true;
+        if (scheme == 'local') {
+          if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
+            return effectiveBookmarks.exists(uri);
+          }
+          return File(uri).existsSync();
+        }
+        return true;
+      },
+    ),
     if (pronunciationSpeaker != null) ...<Override>[
       pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
       flashcardsPronunciationProvider.overrideWithValue(pronunciationSpeaker),
@@ -248,6 +280,12 @@ List<Override> buildRootProviderOverrides({
     ),
     settingsOnReplayOnboardingProvider.overrideWith(
       (ref) => () => ref.read(onboardingCompletedProvider.notifier).state = false,
+    ),
+    settingsOnAudioDevicesChangedProvider.overrideWith(
+      (ref) => (inputId, outputId) {
+        ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
+        ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+      },
     ),
   ];
 }

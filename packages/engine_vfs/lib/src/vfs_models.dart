@@ -223,3 +223,139 @@ String sanitizeUrlForDisplay(Uri uri) => Uri(
       port: uri.hasPort ? uri.port : null,
       path: uri.path,
     ).toString();
+
+/// Normalized SMB server/share endpoint (`smb://host[:port]/share[/basePath]`).
+final class SmbEndpoint {
+  const SmbEndpoint({
+    required this.host,
+    this.port = 445,
+    required this.share,
+    this.basePath = '/',
+  });
+
+  final String host;
+  final int port;
+  final String share;
+  final String basePath;
+
+  String get canonicalUrl {
+    final portSuffix = port == 445 ? '' : ':$port';
+    if (share.isEmpty) {
+      return 'smb://$host$portSuffix';
+    }
+    final normBase = normalizeRemotePath(basePath);
+    final suffix = normBase == '/' ? '' : normBase;
+    return 'smb://$host$portSuffix/$share$suffix';
+  }
+
+  /// Resolves [remotePath] to a Windows UNC path (`\\host\share\...`).
+  String toUncPath(String remotePath) {
+    if (share.isEmpty) return '\\\\$host';
+    final segs = _joinedSegments(remotePath);
+    if (segs.isEmpty) return '\\\\$host\\$share';
+    return '\\\\$host\\$share\\${segs.join('\\')}';
+  }
+
+  /// Resolves [remotePath] to an encoded `smb://` URI for non-Windows targets.
+  String toSmbUri(String remotePath) {
+    final portSuffix = port == 445 ? '' : ':$port';
+    if (share.isEmpty) {
+      return 'smb://$host$portSuffix';
+    }
+    final segs = <String>[share, ..._joinedSegments(remotePath)];
+    final encodedPath = segs.map(Uri.encodeComponent).join('/');
+    return 'smb://$host$portSuffix/$encodedPath';
+  }
+
+  List<String> _joinedSegments(String remotePath) {
+    final normBase = normalizeRemotePath(basePath);
+    final normRel = normalizeRemotePath(remotePath);
+    return <String>[
+      if (normBase != '/') ...normBase.substring(1).split('/'),
+      if (normRel != '/') ...normRel.substring(1).split('/'),
+    ];
+  }
+}
+
+/// Validates and normalizes `smb://...` or Windows UNC `\\host\share\...` input.
+Result<SmbEndpoint, EchoError> validateSmbUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) {
+    return const Err<SmbEndpoint, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: 'SMB 服务器地址不能为空',
+      ),
+    );
+  }
+
+  var normalizedInput = trimmed;
+  if (normalizedInput.startsWith(r'\\')) {
+    final uncBody =
+        normalizedInput.substring(2).replaceAll('\\', '/').replaceAll(RegExp('^/+'), '');
+    normalizedInput = 'smb://$uncBody';
+  } else {
+    normalizedInput = normalizedInput.replaceAll('\\', '/');
+  }
+
+  final parsed = Uri.tryParse(normalizedInput);
+  if (parsed == null ||
+      !parsed.hasScheme ||
+      parsed.scheme.toLowerCase() != 'smb' ||
+      parsed.host.trim().isEmpty) {
+    return const Err<SmbEndpoint, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '请输入有效的 smb://host/share 或 \\\\host\\share 地址',
+      ),
+    );
+  }
+
+  final port = parsed.hasPort ? parsed.port : 445;
+  if (port < 1 || port > 65535) {
+    return const Err<SmbEndpoint, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: 'SMB 端口号必须在 1–65535 之间',
+      ),
+    );
+  }
+
+  final segs = parsed.path
+      .split('/')
+      .where((s) => s.isNotEmpty)
+      .map(decodeRemoteSegment)
+      .toList(growable: false);
+  final share = segs.isEmpty ? '' : segs.first;
+  final basePath =
+      segs.length <= 1 ? '/' : '/${segs.sublist(1).join('/')}';
+
+  return Ok<SmbEndpoint, EchoError>(
+    SmbEndpoint(
+      host: parsed.host.toLowerCase(),
+      port: port,
+      share: share,
+      basePath: basePath,
+    ),
+  );
+}
+
+/// Natural numeric sort comparator (`Ep2` before `Ep10`) for remote directory listings.
+int compareRemoteNamesNaturally(String a, String b) {
+  final regex = RegExp(r'(\d+)|(\D+)');
+  final aTokens = regex.allMatches(a).map((m) => m.group(0)!).toList();
+  final bTokens = regex.allMatches(b).map((m) => m.group(0)!).toList();
+  final minLen =
+      aTokens.length < bTokens.length ? aTokens.length : bTokens.length;
+  for (var i = 0; i < minLen; i++) {
+    final sa = aTokens[i];
+    final sb = bTokens[i];
+    final na = int.tryParse(sa);
+    final nb = int.tryParse(sb);
+    final cmp = (na != null && nb != null)
+        ? na.compareTo(nb)
+        : sa.toLowerCase().compareTo(sb.toLowerCase());
+    if (cmp != 0) return cmp;
+  }
+  return aTokens.length.compareTo(bTokens.length);
+}

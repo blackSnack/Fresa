@@ -15,6 +15,7 @@ import 'online_subtitle_search_dialog.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
+import 'shadowing_studio_panel.dart';
 import 'subtitle_track_manager_sheet.dart';
 
 class _TogglePlayIntent extends Intent {
@@ -35,6 +36,10 @@ class _ToggleLoopIntent extends Intent {
 
 class _ToggleBlindIntent extends Intent {
   const _ToggleBlindIntent();
+}
+
+class _ToggleShadowingIntent extends Intent {
+  const _ToggleShadowingIntent();
 }
 
 /// Collapse-free 3-breakpoint intensive listening player shell.
@@ -212,6 +217,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         SingleActivator(LogicalKeyboardKey.arrowRight): _NextCueIntent(),
         SingleActivator(LogicalKeyboardKey.keyR): _ToggleLoopIntent(),
         SingleActivator(LogicalKeyboardKey.keyM): _ToggleBlindIntent(),
+        SingleActivator(LogicalKeyboardKey.keyV): _ToggleShadowingIntent(),
       },
       child: Actions(
         actions: <Type, Action<Intent>>{
@@ -242,6 +248,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           _ToggleBlindIntent: CallbackAction<_ToggleBlindIntent>(
             onInvoke: (_) {
               controller.toggleBlindModeShortcut();
+              return null;
+            },
+          ),
+          _ToggleShadowingIntent: CallbackAction<_ToggleShadowingIntent>(
+            onInvoke: (_) {
+              controller.toggleShadowingExpanded();
               return null;
             },
           ),
@@ -454,6 +466,17 @@ class _DesktopPlayerLayout extends StatelessWidget {
                       onClose: controller.toggleClipperExpanded,
                     ),
                   ],
+                  if (uiState.isShadowingExpanded) ...<Widget>[
+                    const SizedBox(height: 10),
+                    ShadowingStudioPanel(
+                      cueIndex: uiState.activeCueIndex,
+                      cueText: uiState.activeCue?.text ?? '',
+                      onToggleRecording: controller.toggleShadowRecording,
+                      onPlayOriginal: controller.playOriginalForShadowComparison,
+                      onResumeEcho: controller.resumeAfterEchoPause,
+                      onClose: controller.toggleShadowingExpanded,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -547,6 +570,22 @@ class _TabletPortraitLayout extends StatelessWidget {
               activeCue: uiState.activeCue,
               totalDurationMs: uiState.playback.duration.inMilliseconds,
               onClose: controller.toggleClipperExpanded,
+            ),
+          ],
+          if (uiState.isShadowingExpanded) ...<Widget>[
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: SingleChildScrollView(
+                child: ShadowingStudioPanel(
+                  cueIndex: uiState.activeCueIndex,
+                  cueText: uiState.activeCue?.text ?? '',
+                  onToggleRecording: controller.toggleShadowRecording,
+                  onPlayOriginal: controller.playOriginalForShadowComparison,
+                  onResumeEcho: controller.resumeAfterEchoPause,
+                  onClose: controller.toggleShadowingExpanded,
+                ),
+              ),
             ),
           ],
           const SizedBox(height: 10),
@@ -680,6 +719,18 @@ class _PhonePortraitLayout extends StatelessWidget {
                             totalDurationMs:
                                 uiState.playback.duration.inMilliseconds,
                             onClose: controller.toggleClipperExpanded,
+                          ),
+                        ],
+                        if (uiState.isShadowingExpanded) ...<Widget>[
+                          const SizedBox(height: 8),
+                          ShadowingStudioPanel(
+                            cueIndex: uiState.activeCueIndex,
+                            cueText: uiState.activeCue?.text ?? '',
+                            onToggleRecording: controller.toggleShadowRecording,
+                            onPlayOriginal:
+                                controller.playOriginalForShadowComparison,
+                            onResumeEcho: controller.resumeAfterEchoPause,
+                            onClose: controller.toggleShadowingExpanded,
                           ),
                         ],
                         const SizedBox(height: 10),
@@ -1091,6 +1142,20 @@ class _TransportToolbar extends StatelessWidget {
                     onPressed: onOpenSentenceStudy,
                     icon: const Icon(Icons.info_outline),
                   ),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('player_shadow_toggle_btn'),
+                  onPressed: controller.toggleShadowingExpanded,
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: uiState.isShadowingExpanded
+                        ? tokens.accentAcousticSoft
+                        : null,
+                    foregroundColor: uiState.isShadowingExpanded
+                        ? tokens.accentAcoustic
+                        : tokens.textPrimary,
+                  ),
+                  icon: const Icon(Icons.mic_none, size: 17),
+                  label: const Text('影子跟读'),
+                ),
                 OutlinedButton(
                   key: const ValueKey<String>('player_clipper_toggle_btn'),
                   onPressed: controller.toggleClipperExpanded,

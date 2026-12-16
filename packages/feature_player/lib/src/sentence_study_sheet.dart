@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'player_models.dart';
 import 'player_providers.dart';
+import 'shadowing_studio_panel.dart';
 
 /// Sentence `(i)` deep-study sheet displaying `单词 | 跟读 | 语法` tabs.
 class SentenceStudySheet extends ConsumerWidget {
@@ -202,11 +203,10 @@ class SentenceStudySheet extends ConsumerWidget {
                           );
                         },
                       ),
-                      Center(
-                        child: Text(
-                          'AI 跟读评分与音素发音对比将在 Stage 2/AI 阶段接入',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: tokens.textSecondary),
+                      SingleChildScrollView(
+                        child: ShadowingStudioPanel(
+                          cueIndex: cue.index,
+                          cueText: cue.text,
                         ),
                       ),
                       Center(

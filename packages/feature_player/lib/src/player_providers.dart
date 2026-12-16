@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -11,6 +12,49 @@ import 'package:http/http.dart' as http;
 import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'subtitle_track_manager_sheet.dart';
+
+/// Cross-platform audio session bridge seam (iOS AVAudioSession & Windows WASAPI).
+final audioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>((ref) {
+  return FakeAudioSessionBridge();
+});
+
+/// Live microphone PCM recorder seam for Shadowing Studio.
+final shadowAudioRecorderProvider = Provider<ShadowAudioRecorder>((ref) {
+  final recorder = SimulatedShadowAudioRecorder(emitInitialBurst: true);
+  ref.onDispose(() {
+    unawaited(recorder.dispose());
+  });
+  return recorder;
+});
+
+/// Preferred Windows WASAPI / platform input device ID synced with Settings.
+final selectedAudioInputDeviceIdProvider =
+    StateProvider<String?>((ref) => null);
+
+/// Preferred Windows WASAPI / platform output device ID synced with Settings.
+final selectedAudioOutputDeviceIdProvider =
+    StateProvider<String?>((ref) => null);
+
+/// Shared [ShadowingEngine] managing Anti-HFP routing, PCM waveform, repeat N,
+/// echo auto-pause, and silence skipping.
+final shadowingEngineProvider = Provider<ShadowingEngine>((ref) {
+  final bridge = ref.watch(audioSessionBridgeProvider);
+  final recorder = ref.watch(shadowAudioRecorderProvider);
+  final inputId = ref.watch(selectedAudioInputDeviceIdProvider);
+  final outputId = ref.watch(selectedAudioOutputDeviceIdProvider);
+  final engine = ShadowingEngine(
+    audioSessionBridge: bridge,
+    recorder: recorder,
+    config: ShadowingConfig(
+      preferredInputDeviceId: inputId,
+      preferredOutputDeviceId: outputId,
+    ),
+  );
+  ref.onDispose(() {
+    unawaited(engine.dispose());
+  });
+  return engine;
+});
 
 /// Shared media engine seam overridden at app root (`MediaKitEngineAdapter`)
 /// or in tests (`FakeMediaEngine`).
@@ -149,6 +193,8 @@ final class PlayerUiState {
     this.selectedWord,
     this.iphoneTranscriptMode = false,
     this.isClipperExpanded = false,
+    this.isShadowingExpanded = false,
+    this.shadowingState = const ShadowingSessionState(),
     this.rateBeforeTempSlow,
   });
 
@@ -161,6 +207,8 @@ final class PlayerUiState {
   final String? selectedWord;
   final bool iphoneTranscriptMode;
   final bool isClipperExpanded;
+  final bool isShadowingExpanded;
+  final ShadowingSessionState shadowingState;
   final double? rateBeforeTempSlow;
 
   PlayerCueItem? get activeCue {
@@ -181,6 +229,8 @@ final class PlayerUiState {
     bool clearSelectedWord = false,
     bool? iphoneTranscriptMode,
     bool? isClipperExpanded,
+    bool? isShadowingExpanded,
+    ShadowingSessionState? shadowingState,
     double? rateBeforeTempSlow,
     bool clearRateBeforeTempSlow = false,
   }) {
@@ -195,6 +245,8 @@ final class PlayerUiState {
           clearSelectedWord ? null : (selectedWord ?? this.selectedWord),
       iphoneTranscriptMode: iphoneTranscriptMode ?? this.iphoneTranscriptMode,
       isClipperExpanded: isClipperExpanded ?? this.isClipperExpanded,
+      isShadowingExpanded: isShadowingExpanded ?? this.isShadowingExpanded,
+      shadowingState: shadowingState ?? this.shadowingState,
       rateBeforeTempSlow: clearRateBeforeTempSlow
           ? null
           : (rateBeforeTempSlow ?? this.rateBeforeTempSlow),
@@ -207,7 +259,9 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   IntensivePlayerController({
     required this.engine,
     required PlayerLaunchRequest request,
-  }) : super(
+    ShadowingEngine? shadowingEngine,
+  })  : _shadowingEngine = shadowingEngine,
+        super(
           PlayerUiState(
             launchRequest: request,
             playback: engine.currentState,
@@ -215,9 +269,14 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
               request.cues,
               request.initialPositionMs,
             ),
+            shadowingState:
+                shadowingEngine?.state ?? const ShadowingSessionState(),
           ),
         ) {
     _stateSub = engine.stateStream.listen(_onPlaybackState);
+    _shadowSub = _shadowingEngine?.stateStream.listen((nextShadow) {
+      state = state.copyWith(shadowingState: nextShadow);
+    });
     unawaited(
       engine.open(
         request.playableUri,
@@ -228,16 +287,70 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   final IMediaEngine engine;
+  final ShadowingEngine? _shadowingEngine;
   StreamSubscription<MediaPlaybackState>? _stateSub;
+  StreamSubscription<ShadowingSessionState>? _shadowSub;
 
   void _onPlaybackState(MediaPlaybackState next) {
     final posMs = next.position.inMilliseconds;
-    final cueIdx = state.launchRequest.cues.isEmpty
-        ? 0
-        : _cueIndexAtPosition(state.launchRequest.cues, posMs);
+    final cues = state.launchRequest.cues;
+    final naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
+    final prevIdx = state.activeCueIndex;
+    final prevCue = state.activeCue;
+    final holdingFinishedCue = prevCue != null &&
+        cues.isNotEmpty &&
+        posMs >= prevCue.endMs &&
+        (naturalIdx == prevIdx ||
+            (naturalIdx > prevIdx && posMs < cues[naturalIdx].startMs));
+    final evalIdx = holdingFinishedCue ? prevIdx : naturalIdx;
+
+    final shadow = _shadowingEngine;
+    var resolvedIdx =
+        (holdingFinishedCue && (shadow?.state.isWaitingForEcho ?? false))
+            ? prevIdx
+            : naturalIdx;
+    if (shadow != null && cues.isNotEmpty) {
+      final spans = cues
+          .map(
+            (c) => ShadowingCueSpan(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+            ),
+          )
+          .toList(growable: false);
+      final directive = shadow.evaluatePositionTick(
+        positionMs: posMs,
+        cues: spans,
+        activeCueIndex: evalIdx,
+        isPlaying: next.isPlaying,
+      );
+      switch (directive.kind) {
+        case ShadowPlaybackDirectiveKind.none:
+          break;
+        case ShadowPlaybackDirectiveKind.seekAndPlay:
+          resolvedIdx = evalIdx;
+          final target = directive.targetPositionMs;
+          if (target != null) {
+            unawaited(engine.seek(Duration(milliseconds: target)));
+            if (!next.isPlaying) {
+              unawaited(engine.play());
+            }
+          }
+        case ShadowPlaybackDirectiveKind.pauseForEcho:
+          resolvedIdx = evalIdx;
+          unawaited(engine.pause());
+        case ShadowPlaybackDirectiveKind.skipSilenceTo:
+          final target = directive.targetPositionMs;
+          if (target != null) {
+            unawaited(engine.seek(Duration(milliseconds: target)));
+          }
+      }
+    }
+
     state = state.copyWith(
       playback: next,
-      activeCueIndex: cueIdx,
+      activeCueIndex: resolvedIdx,
     );
   }
 
@@ -341,6 +454,36 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     state = state.copyWith(isClipperExpanded: !state.isClipperExpanded);
   }
 
+  void toggleShadowingExpanded() {
+    state = state.copyWith(isShadowingExpanded: !state.isShadowingExpanded);
+  }
+
+  Future<void> toggleShadowRecording() async {
+    final shadow = _shadowingEngine;
+    if (shadow == null) return;
+    if (shadow.state.isRecording) {
+      await shadow.stopRecording();
+      return;
+    }
+    if (state.playback.isPlaying) {
+      await engine.pause();
+    }
+    await shadow.startRecording(cueIndex: state.activeCueIndex);
+  }
+
+  Future<void> playOriginalForShadowComparison() async {
+    final cue = state.activeCue;
+    if (cue == null) return;
+    _shadowingEngine?.playOriginal(state.activeCueIndex);
+    await engine.seek(Duration(milliseconds: cue.startMs));
+    await engine.play();
+  }
+
+  Future<void> resumeAfterEchoPause() async {
+    _shadowingEngine?.resumeAfterEcho();
+    await engine.play();
+  }
+
   Future<void> selectWord(String word) async {
     await engine.pause();
     state = state.copyWith(selectedWord: word);
@@ -358,6 +501,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   @override
   void dispose() {
+    unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
     super.dispose();
   }
@@ -367,6 +511,11 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     .family<IntensivePlayerController, PlayerUiState, PlayerLaunchRequest>(
   (ref, request) {
     final engine = ref.watch(playerMediaEngineProvider);
-    return IntensivePlayerController(engine: engine, request: request);
+    final shadowing = ref.watch(shadowingEngineProvider);
+    return IntensivePlayerController(
+      engine: engine,
+      request: request,
+      shadowingEngine: shadowing,
+    );
   },
 );

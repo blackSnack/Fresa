@@ -39,7 +39,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   String? _pendingSeriesDir;
   List<SeriesEpisodeDraft>? _pendingSeriesEpisodes;
 
-  bool _showingWebDavManager = false;
+  VfsProtocol? _activeRemoteManagerProtocol;
   VfsConnectionConfig? _browsingConnection;
   bool _showingRssView = false;
 
@@ -275,7 +275,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
             _pendingSeriesTitle = null;
             _pendingSeriesDir = null;
             _browsingConnection = null;
-            _showingWebDavManager = false;
+            _activeRemoteManagerProtocol = null;
           });
           _showStatus('已创建剧集「$title」（共 $count 集）');
         },
@@ -318,10 +318,11 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       );
     }
 
-    if (_showingWebDavManager) {
+    final managerProtocol = _activeRemoteManagerProtocol;
+    if (managerProtocol != null) {
       return RemoteConnectionsView(
-        protocol: VfsProtocol.webdav,
-        onBack: () => setState(() => _showingWebDavManager = false),
+        protocol: managerProtocol,
+        onBack: () => setState(() => _activeRemoteManagerProtocol = null),
         onSelectConnection: (conn) async {
           final fresh = (await ref
                       .read(remoteConnectionRepositoryProvider)
@@ -449,15 +450,19 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                     key: const ValueKey<String>('import_smb_card'),
                     icon: Icons.dns_outlined,
                     title: 'SMB',
-                    subtitle: '局域网共享目录（Stage 2 后续版本接入直连挂载）',
-                    onTap: () => _showStatus('SMB 局域网共享浏览将在 Stage 2 后续版本接入'),
+                    subtitle: '局域网共享目录浏览与安全直连播放',
+                    onTap: () => setState(
+                      () => _activeRemoteManagerProtocol = VfsProtocol.smb,
+                    ),
                   ),
                   _ImportActionCard(
                     key: const ValueKey<String>('import_webdav_card'),
                     icon: Icons.cloud_queue_outlined,
                     title: 'WebDAV',
                     subtitle: '网盘与个人 WebDAV 目录浏览、安全直连播放',
-                    onTap: () => setState(() => _showingWebDavManager = true),
+                    onTap: () => setState(
+                      () => _activeRemoteManagerProtocol = VfsProtocol.webdav,
+                    ),
                   ),
                   _ImportActionCard(
                     key: const ValueKey<String>('import_rss_card'),
