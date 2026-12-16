@@ -86,9 +86,9 @@ void main() {
       final adorableStyle = tester.widget<Text>(stageText('adorable')).style!;
       final cartoStyle = tester.widget<Text>(stageText('cartographers!')).style!;
       expect(helloStyle.color, tokens.textPrimary);
-      expect(adorableStyle.color, tokens.accentPrimary);
+      expect(adorableStyle.color, tokens.accentAcoustic);
       expect(adorableStyle.decoration, TextDecoration.underline);
-      expect(cartoStyle.color, tokens.accentPrimary);
+      expect(cartoStyle.color, tokens.accentAcoustic);
 
       // Cycle twice -> Blind Mode: known words masked, only C1/C2 unfamiliar words revealed
       await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));

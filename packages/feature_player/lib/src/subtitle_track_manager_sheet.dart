@@ -302,6 +302,7 @@ class _SubtitleTrackManagerSheetState
     final offsetSec = ((track?.secondaryOffsetMs ?? 0) / 1000).toStringAsFixed(1);
 
     return Dialog(
+      backgroundColor: tokens.bgSurface,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
         child: Padding(
@@ -360,6 +361,11 @@ class _SubtitleTrackManagerSheetState
                       ],
                       const SizedBox(height: 12),
                       Card(
+                         color: tokens.bgElevated,
+                         shape: RoundedRectangleBorder(
+                           borderRadius: BorderRadius.circular(tokens.cardRadius),
+                           side: tokens.subtleBorderSide,
+                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(12),
                           child: Column(
@@ -388,6 +394,11 @@ class _SubtitleTrackManagerSheetState
                       ),
                       const SizedBox(height: 8),
                       Card(
+                         color: tokens.bgElevated,
+                         shape: RoundedRectangleBorder(
+                           borderRadius: BorderRadius.circular(tokens.cardRadius),
+                           side: tokens.subtleBorderSide,
+                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(12),
                           child: Row(
@@ -478,9 +489,13 @@ class _SubtitleTrackManagerSheetState
                           ),
                         const SizedBox(height: 6),
                       ],
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                      GridView.count(
+                        crossAxisCount: 2,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        childAspectRatio: 3.2,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
                         children: <Widget>[
                           FilledButton.icon(
                             key: const ValueKey<String>('sub_import_local_btn'),

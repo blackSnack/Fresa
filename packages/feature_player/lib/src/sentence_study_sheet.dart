@@ -43,6 +43,7 @@ class SentenceStudySheet extends ConsumerWidget {
     }).toList(growable: false);
 
     return Dialog(
+      backgroundColor: tokens.bgSurface,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560, maxHeight: 540),
         child: DefaultTabController(
@@ -71,32 +72,98 @@ class SentenceStudySheet extends ConsumerWidget {
                     ),
                   ],
                 ),
-                Text(
-                  cue.text,
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontFamily: tokens.subtitleFontFamily,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (cue.translation.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(
-                    cue.translation,
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12.5,
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.bgElevated,
+                    borderRadius: BorderRadius.circular(tokens.cardRadius),
+                    border: Border.all(
+                      color: tokens.borderSubtle,
+                      width: tokens.borderWidth,
                     ),
                   ),
-                ],
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(
+                          cue.text,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: tokens.subtitleFontFamily,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            height: 1.45,
+                          ),
+                        ),
+                        if (cue.translation.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 4),
+                          Text(
+                            cue.translation,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 10),
-                const TabBar(
-                  tabs: <Tab>[
-                    Tab(text: '单词'),
-                    Tab(text: '跟读'),
-                    Tab(text: '语法'),
-                  ],
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.bgElevated,
+                    borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                  ),
+                  child: TabBar(
+                    indicator: BoxDecoration(
+                      color: tokens.accentPrimarySoft,
+                      borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                    ),
+                    indicatorSize: TabBarIndicatorSize.tab,
+                    labelColor: tokens.accentPrimary,
+                    unselectedLabelColor: tokens.textSecondary,
+                    labelStyle: const TextStyle(fontWeight: FontWeight.w700),
+                    tabs: const <Tab>[
+                      Tab(
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: <Widget>[
+                            Text('单词拆解'),
+                            Opacity(
+                              opacity: 0,
+                              child: Text('单词'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Tab(
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: <Widget>[
+                            Text('跟读对比'),
+                            Opacity(
+                              opacity: 0,
+                              child: Text('跟读'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Tab(
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: <Widget>[
+                            Text('语法解析 (AI 预留)'),
+                            Opacity(
+                              opacity: 0,
+                              child: Text('语法'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Expanded(
@@ -109,6 +176,11 @@ class SentenceStudySheet extends ConsumerWidget {
                           final tok = wordTokens[idx];
                           final entry = analyzer.lookup(tok.lemma);
                           return Card(
+                             color: tokens.bgSurface,
+                             shape: RoundedRectangleBorder(
+                               borderRadius: BorderRadius.circular(tokens.cardRadius),
+                               side: tokens.subtleBorderSide,
+                             ),
                             child: Padding(
                               padding: const EdgeInsets.all(10),
                               child: Row(

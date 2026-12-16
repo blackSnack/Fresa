@@ -42,6 +42,13 @@ class _ToggleShadowingIntent extends Intent {
   const _ToggleShadowingIntent();
 }
 
+String _fmtDur(Duration duration) {
+  final total = duration.inSeconds;
+  final mins = (total ~/ 60).toString().padLeft(2, '0');
+  final secs = (total % 60).toString().padLeft(2, '0');
+  return '$mins:$secs';
+}
+
 /// Collapse-free 3-breakpoint intensive listening player shell.
 class IntensivePlayerView extends ConsumerStatefulWidget {
   const IntensivePlayerView({
@@ -268,8 +275,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             children: <Widget>[
               _PlayerHeader(
                 title: uiState.launchRequest.title,
+                activeCue: uiState.activeCue,
                 onBack: widget.onBack,
                 onOpenTrackManager: effectiveTrackManager,
+                onOpenSentenceStudy: () => _openSentenceStudy(uiState),
               ),
               Expanded(
                 child: LayoutBuilder(
@@ -341,13 +350,17 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
 class _PlayerHeader extends StatelessWidget {
   const _PlayerHeader({
     required this.title,
+    required this.activeCue,
     required this.onBack,
     this.onOpenTrackManager,
+    this.onOpenSentenceStudy,
   });
 
   final String title;
+  final PlayerCueItem? activeCue;
   final VoidCallback onBack;
   final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenSentenceStudy;
 
   @override
   Widget build(BuildContext context) {
@@ -384,13 +397,34 @@ class _PlayerHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (onOpenTrackManager != null)
-            OutlinedButton.icon(
-              key: const ValueKey<String>('player_subtitle_mgr_btn'),
-              onPressed: onOpenTrackManager,
-              icon: const Icon(Icons.subtitles_outlined, size: 16),
-              label: const Text('字幕轨道'),
+          Flexible(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.end,
+                children: <Widget>[
+                  if (onOpenTrackManager != null)
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('player_subtitle_mgr_btn'),
+                      onPressed: onOpenTrackManager,
+                      icon: const Icon(Icons.subtitles_outlined, size: 16),
+                      label: const Text('字幕轨道'),
+                    ),
+                  if (activeCue != null && onOpenSentenceStudy != null)
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>(
+                        'player_header_sentence_info_btn',
+                      ),
+                      onPressed: onOpenSentenceStudy,
+                      icon: const Icon(Icons.info_outline, size: 16),
+                      label: const Text('(i) 单句精学'),
+                    ),
+                ],
+              ),
             ),
+          ),
         ],
       ),
     );
@@ -483,7 +517,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           SizedBox(
-            width: 340,
+            width: 310,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -763,12 +797,15 @@ class _LockedVideoStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final stageBackground = isDark ? tokens.bgCanvas : tokens.textPrimary;
+    final stageForeground = isDark ? tokens.textPrimary : tokens.bgSurface;
     final inner = engine is MediaKitEngineAdapter
         ? Video(
             controller: (engine as MediaKitEngineAdapter).videoController,
           )
         : Container(
-            color: tokens.bgElevated,
+            color: stageBackground,
             alignment: Alignment.center,
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -786,9 +823,17 @@ class _LockedVideoStage extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: tokens.textPrimary,
+                    color: stageForeground,
                     fontWeight: FontWeight.w600,
-                    fontSize: 13,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '16:9 硬件解码画面舞台 · 锁定防塌陷',
+                  style: TextStyle(
+                    color: stageForeground.withValues(alpha: 0.72),
+                    fontSize: 11,
                   ),
                 ),
               ],
@@ -802,7 +847,62 @@ class _LockedVideoStage extends StatelessWidget {
         constraints: BoxConstraints(maxHeight: maxHeight),
         child: AspectRatio(
           aspectRatio: 16 / 9,
-          child: inner,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: stageBackground,
+              border: Border.all(
+                color: tokens.borderSubtle,
+                width: tokens.borderWidth,
+              ),
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Positioned.fill(child: inner),
+                Positioned(
+                  top: 10,
+                  left: 12,
+                  right: 12,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: stageForeground.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            '${uiState.launchRequest.sourceScheme} · '
+                            '${uiState.playback.rate.toStringAsFixed(1)}x',
+                            style: TextStyle(
+                              color: stageForeground,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${_fmtDur(uiState.playback.position)} / '
+                        '${_fmtDur(uiState.playback.duration)}',
+                        style: TextStyle(
+                          color: stageForeground.withValues(alpha: 0.86),
+                          fontFamily: tokens.monoFontFamily,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -851,9 +951,10 @@ class _SubtitleStageCard extends StatelessWidget {
       onLongPressStart: (_) => controller.beginTempSlowSpeed(),
       onLongPressEnd: (_) => controller.endTempSlowSpeed(),
       child: Card(
+        color: tokens.bgSurface,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          constraints: const BoxConstraints(minHeight: 92),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+          constraints: const BoxConstraints(minHeight: 126),
           alignment: Alignment.center,
           child: cuesEmpty
               ? Wrap(
@@ -883,7 +984,7 @@ class _SubtitleStageCard extends StatelessWidget {
                       '字幕已隐藏（点击眼睛图标恢复）',
                       style: TextStyle(
                         color: tokens.textSecondary,
-                        fontSize: 13,
+                        fontSize: 14,
                       ),
                     )
                   : Column(
@@ -907,7 +1008,7 @@ class _SubtitleStageCard extends StatelessWidget {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: tokens.textSecondary,
-                              fontSize: 13,
+                              fontSize: 14,
                             ),
                           ),
                         ],
@@ -955,35 +1056,58 @@ class _InteractiveCueText extends ConsumerWidget {
         final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
         final revealInBlind =
             prefs.blindRevealUnfamiliarOnly && tok.isUnfamiliar;
-        final masked = isBlind && !revealInBlind;
-        final display =
-            masked ? '_' * tok.surface.length.clamp(2, 10) : tok.surface;
+        final masked = isBlind && tok.isWord && !revealInBlind;
         final highlightUnfamiliar = !masked && tok.isUnfamiliar;
 
+        var display = masked ? '' : tok.surface;
+        var textColor = tokens.textPrimary;
+        var textFamily = tokens.subtitleFontFamily;
+        var textSize = 20.0;
+        var textWeight = FontWeight.w600;
+        var padding = const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
         BoxDecoration? boxDeco;
+
         if (isSelected) {
+          textColor = tokens.accentPrimary;
           boxDeco = BoxDecoration(
             color: tokens.accentPrimarySoft,
             borderRadius: BorderRadius.circular(4),
           );
         } else if (highlightUnfamiliar) {
           switch (tokens.vocabHighlightStyle) {
+            case VocabHighlightStyle.underline:
+              textColor = tokens.accentAcoustic;
+              textWeight = FontWeight.w700;
             case VocabHighlightStyle.brush:
+              textColor = tokens.accentPrimary;
+              padding = const EdgeInsets.symmetric(horizontal: 5, vertical: 1);
               boxDeco = BoxDecoration(
                 color: tokens.accentPrimarySoft,
                 borderRadius: BorderRadius.circular(4),
               );
             case VocabHighlightStyle.bracket:
+              textColor = tokens.accentAcoustic;
+              textFamily = tokens.monoFontFamily;
+              textSize = 15.5;
+              display = '[$display]';
               boxDeco = BoxDecoration(
-                border: Border.all(
-                  color: tokens.accentPrimary,
-                  width: tokens.borderWidth,
-                ),
+                color: tokens.accentAcousticSoft,
                 borderRadius: BorderRadius.circular(4),
               );
-            case VocabHighlightStyle.underline:
-              boxDeco = null;
           }
+        }
+
+        if (masked) {
+          textColor = tokens.textPrimary.withValues(alpha: 0);
+          textFamily = tokens.monoFontFamily;
+          boxDeco = BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: tokens.textSecondary,
+                width: tokens.borderWidth * 2,
+              ),
+            ),
+          );
         }
 
         final useUnderline = highlightUnfamiliar &&
@@ -995,22 +1119,23 @@ class _InteractiveCueText extends ConsumerWidget {
               : () => onTapWord(tok.normalized),
           borderRadius: BorderRadius.circular(4),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+            constraints: masked ? const BoxConstraints(minWidth: 44) : null,
+            margin: masked ? const EdgeInsets.symmetric(horizontal: 2) : null,
+            padding: padding,
             decoration: boxDeco,
             child: Text(
               display,
               style: TextStyle(
-                color: (isSelected || highlightUnfamiliar)
-                    ? tokens.accentPrimary
-                    : tokens.textPrimary,
-                fontFamily: masked
-                    ? tokens.monoFontFamily
-                    : tokens.subtitleFontFamily,
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
+                color: textColor,
+                fontFamily: textFamily,
+                fontSize: textSize,
+                fontWeight: textWeight,
+                height: 1.55,
                 decoration: useUnderline ? TextDecoration.underline : null,
-                decorationColor: useUnderline ? tokens.accentPrimary : null,
-                decorationThickness: useUnderline ? 2 : null,
+                decorationColor:
+                    useUnderline ? tokens.accentAcoustic : null,
+                decorationThickness:
+                    useUnderline ? tokens.borderWidth * 2 : null,
               ),
             ),
           ),
@@ -1038,13 +1163,80 @@ class _TransportToolbar extends StatelessWidget {
     final tokens = EchoStyleTokens.of(context);
     final pos = uiState.playback.position;
     final dur = uiState.playback.duration;
+    final buttonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(tokens.buttonRadius),
+    );
+
+    final loopButton = uiState.isSingleLoopEnabled
+        ? FilledButton(
+            key: const ValueKey<String>('player_loop_btn'),
+            onPressed: controller.toggleSingleCueLoop,
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.accentPrimarySoft,
+              foregroundColor: tokens.accentPrimary,
+              shape: buttonShape,
+            ),
+            child: const Text('A-B 循环'),
+          )
+        : OutlinedButton(
+            key: const ValueKey<String>('player_loop_btn'),
+            onPressed: controller.toggleSingleCueLoop,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.textPrimary,
+              shape: buttonShape,
+            ),
+            child: const Text('A-B 循环'),
+          );
+    final shadowButton = uiState.isShadowingExpanded
+        ? FilledButton.icon(
+            key: const ValueKey<String>('player_shadow_toggle_btn'),
+            onPressed: controller.toggleShadowingExpanded,
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.accentAcousticSoft,
+              foregroundColor: tokens.accentAcoustic,
+              shape: buttonShape,
+            ),
+            icon: const Icon(Icons.mic_none, size: 17),
+            label: const Text('影子跟读'),
+          )
+        : OutlinedButton.icon(
+            key: const ValueKey<String>('player_shadow_toggle_btn'),
+            onPressed: controller.toggleShadowingExpanded,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.textPrimary,
+              shape: buttonShape,
+            ),
+            icon: const Icon(Icons.mic_none, size: 17),
+            label: const Text('影子跟读'),
+          );
+    final clipperButton = uiState.isClipperExpanded
+        ? FilledButton(
+            key: const ValueKey<String>('player_clipper_toggle_btn'),
+            onPressed: controller.toggleClipperExpanded,
+            style: FilledButton.styleFrom(
+              backgroundColor: tokens.accentAcousticSoft,
+              foregroundColor: tokens.accentAcoustic,
+              shape: buttonShape,
+            ),
+            child: const Text('◄▢►'),
+          )
+        : OutlinedButton(
+            key: const ValueKey<String>('player_clipper_toggle_btn'),
+            onPressed: controller.toggleClipperExpanded,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.textPrimary,
+              shape: buttonShape,
+            ),
+            child: const Text('◄▢►'),
+          );
 
     return Card(
+      color: tokens.bgSurface,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: 8,
+          runSpacing: 8,
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
@@ -1085,19 +1277,7 @@ class _TransportToolbar extends StatelessWidget {
               spacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                OutlinedButton(
-                  key: const ValueKey<String>('player_loop_btn'),
-                  onPressed: controller.toggleSingleCueLoop,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: uiState.isSingleLoopEnabled
-                        ? tokens.accentPrimarySoft
-                        : null,
-                    foregroundColor: uiState.isSingleLoopEnabled
-                        ? tokens.accentPrimary
-                        : tokens.textPrimary,
-                  ),
-                  child: const Text('A-B 循环'),
-                ),
+                loopButton,
                 PopupMenuButton<double>(
                   key: const ValueKey<String>('player_rate_menu'),
                   onSelected: controller.setSpeed,
@@ -1116,14 +1296,46 @@ class _TransportToolbar extends StatelessWidget {
                         ),
                       )
                       .toList(growable: false),
-                  child: Chip(
-                    label: Text('${uiState.playback.rate.toStringAsFixed(1)}x'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.bgElevated,
+                      borderRadius: BorderRadius.circular(tokens.buttonRadius),
+                      border: Border.all(
+                        color: tokens.borderSubtle,
+                        width: tokens.borderWidth,
+                      ),
+                    ),
+                    child: Text(
+                      '${uiState.playback.rate.toStringAsFixed(1)}x',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
                 ),
-                OutlinedButton(
-                  key: const ValueKey<String>('player_sub_mode_btn'),
-                  onPressed: controller.cycleDisplayMode,
-                  child: Text(uiState.displayMode.label),
+                Tooltip(
+                  message: '模式：${uiState.displayMode.label}',
+                  child: OutlinedButton(
+                    key: const ValueKey<String>('player_sub_mode_btn'),
+                    onPressed: controller.cycleDisplayMode,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        const Text('模式：'),
+                        Text(
+                          uiState.displayMode.label,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
                 IconButton(
                   key: const ValueKey<String>('player_sub_hide_btn'),
@@ -1142,33 +1354,8 @@ class _TransportToolbar extends StatelessWidget {
                     onPressed: onOpenSentenceStudy,
                     icon: const Icon(Icons.info_outline),
                   ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('player_shadow_toggle_btn'),
-                  onPressed: controller.toggleShadowingExpanded,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: uiState.isShadowingExpanded
-                        ? tokens.accentAcousticSoft
-                        : null,
-                    foregroundColor: uiState.isShadowingExpanded
-                        ? tokens.accentAcoustic
-                        : tokens.textPrimary,
-                  ),
-                  icon: const Icon(Icons.mic_none, size: 17),
-                  label: const Text('影子跟读'),
-                ),
-                OutlinedButton(
-                  key: const ValueKey<String>('player_clipper_toggle_btn'),
-                  onPressed: controller.toggleClipperExpanded,
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: uiState.isClipperExpanded
-                        ? tokens.accentAcousticSoft
-                        : null,
-                    foregroundColor: uiState.isClipperExpanded
-                        ? tokens.accentAcoustic
-                        : tokens.textPrimary,
-                  ),
-                  child: const Text('◄▢►'),
-                ),
+                shadowButton,
+                clipperButton,
                 if (onOpenTrackManager != null)
                   IconButton(
                     tooltip: '字幕轨道管理',
@@ -1181,13 +1368,6 @@ class _TransportToolbar extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  static String _fmtDur(Duration d) {
-    final total = d.inSeconds;
-    final mins = (total ~/ 60).toString().padLeft(2, '0');
-    final secs = (total % 60).toString().padLeft(2, '0');
-    return '$mins:$secs';
   }
 }
 
@@ -1227,8 +1407,24 @@ class _DictionaryInspectorCard extends ConsumerWidget {
               meaningEn: '',
             ));
 
+    final compactButtonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(tokens.buttonRadius),
+    );
+    final compactButtonStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: tokens.textPrimary,
+      shape: compactButtonShape,
+      side: BorderSide(
+        color: tokens.borderSubtle,
+        width: tokens.borderWidth,
+      ),
+    );
+
     return Card(
       key: const ValueKey<String>('player_dict_card'),
+      color: tokens.bgSurface,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -1239,7 +1435,7 @@ class _DictionaryInspectorCard extends ConsumerWidget {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    '词典精析 · ${activeLevel.label}',
+                    '词典精析',
                     style: TextStyle(
                       color: tokens.textPrimary,
                       fontWeight: FontWeight.w700,
@@ -1247,35 +1443,44 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                     ),
                   ),
                 ),
-                if (entry != null)
-                  Chip(
-                    label: Text(entry.cefr.label),
-                    visualDensity: VisualDensity.compact,
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.accentPrimarySoft,
+                    borderRadius: BorderRadius.circular(tokens.pillRadius),
                   ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    child: Text(
+                      entry?.cefr.label ?? activeLevel.label,
+                      style: TextStyle(
+                        color: tokens.accentPrimary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              selected == null
-                  ? '点击字幕中的任意单词查看释义与双口音发音'
-                  : '已选中单词：$selected',
-              style: TextStyle(
-                color: selected == null
-                    ? tokens.textSecondary
-                    : tokens.accentPrimary,
-                fontWeight: selected == null
-                    ? FontWeight.w400
-                    : FontWeight.w700,
-                fontSize: 13,
-              ),
-            ),
-            if (entry != null) ...<Widget>[
-              const SizedBox(height: 4),
+            const SizedBox(height: 10),
+            if (entry == null)
               Text(
-                '${entry.lemma} · ${entry.pos} ${entry.meaningZh}',
+                '点击字幕中的任意单词查看释义与双口音发音',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 13,
+                ),
+              )
+            else ...<Widget>[
+              Text(
+                entry.lemma,
                 style: TextStyle(
                   color: tokens.textPrimary,
-                  fontSize: 12.5,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 8),
@@ -1291,10 +1496,9 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                         accent: PronunciationAccent.uk,
                       ),
                     ),
+                    style: compactButtonStyle,
                     icon: const Icon(Icons.volume_up, size: 15),
-                    label: Text(
-                      entry.ipaUk.isEmpty ? 'UK' : 'UK ${entry.ipaUk}',
-                    ),
+                    label: const Text('UK'),
                   ),
                   OutlinedButton.icon(
                     key: const ValueKey<String>('pronounce_us_btn'),
@@ -1304,36 +1508,53 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                         accent: PronunciationAccent.us,
                       ),
                     ),
+                    style: compactButtonStyle,
                     icon: const Icon(Icons.record_voice_over, size: 15),
-                    label: Text(
-                      entry.ipaUs.isEmpty ? 'US' : 'US ${entry.ipaUs}',
-                    ),
+                    label: const Text('US'),
                   ),
-                  if (profileService != null)
-                    FilledButton.icon(
-                      key: const ValueKey<String>('add_word_flashcard_btn'),
-                      onPressed: () async {
-                        final res = await profileService.saveWordToFlashcard(
-                          languageCode:
-                              uiState.launchRequest.primaryLanguageCode ?? 'en',
-                          entry: entry,
-                          contextSentence: uiState.activeCue?.text,
-                          contextTrans: uiState.activeCue?.translation,
-                          mediaId: uiState.launchRequest.mediaId,
-                          timestampMs: uiState.activeCue?.startMs,
-                        );
-                        if (!context.mounted) return;
-                        final msg = res.isOk
-                            ? '已收入单词闪卡：${entry.lemma}'
-                            : res.errorOrNull!.message;
-                        ScaffoldMessenger.maybeOf(context)
-                            ?.showSnackBar(SnackBar(content: Text(msg)));
-                      },
-                      icon: const Icon(Icons.add, size: 15),
-                      label: const Text('+ 收入闪卡'),
-                    ),
                 ],
               ),
+              const SizedBox(height: 8),
+              Text(
+                '${entry.lemma} · ${entry.pos} ${entry.meaningZh}',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
+              if (profileService != null) ...<Widget>[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const ValueKey<String>('add_word_flashcard_btn'),
+                    onPressed: () async {
+                      final res = await profileService.saveWordToFlashcard(
+                        languageCode:
+                            uiState.launchRequest.primaryLanguageCode ?? 'en',
+                        entry: entry,
+                        contextSentence: uiState.activeCue?.text,
+                        contextTrans: uiState.activeCue?.translation,
+                        mediaId: uiState.launchRequest.mediaId,
+                        timestampMs: uiState.activeCue?.startMs,
+                      );
+                      if (!context.mounted) return;
+                      final msg = res.isOk
+                          ? '已收入单词闪卡：${entry.lemma}'
+                          : res.errorOrNull!.message;
+                      ScaffoldMessenger.maybeOf(context)
+                          ?.showSnackBar(SnackBar(content: Text(msg)));
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tokens.accentPrimary,
+                      foregroundColor: tokens.onAccentPrimary,
+                      shape: compactButtonShape,
+                    ),
+                    icon: const Icon(Icons.add, size: 15),
+                    label: const Text('+ 收入闪卡'),
+                  ),
+                ),
+              ],
             ],
           ],
         ),
@@ -1358,6 +1579,7 @@ class _SyncedTranscriptCard extends StatelessWidget {
     final tokens = EchoStyleTokens.of(context);
     return Card(
       key: const ValueKey<String>('player_transcript_card'),
+      color: tokens.bgSurface,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -1386,43 +1608,75 @@ class _SyncedTranscriptCard extends StatelessWidget {
                       itemBuilder: (_, idx) {
                         final c = cues[idx];
                         final active = idx == activeIndex;
-                        return Material(
+                        final rowDecoration = BoxDecoration(
                           color: active
                               ? tokens.accentPrimarySoft
                               : tokens.bgElevated,
                           borderRadius: BorderRadius.circular(8),
-                          child: InkWell(
-                            key: ValueKey<String>('player_cue_row_$idx'),
-                            onTap: () => onTapCue(idx),
+                          border: Border.all(
+                            color: active
+                                ? tokens.accentPrimary
+                                : tokens.borderSubtle,
+                            width: tokens.borderWidth,
+                          ),
+                        );
+                        return DecoratedBox(
+                          decoration: rowDecoration,
+                          child: Material(
+                            color: tokens.bgSurface.withValues(alpha: 0),
                             borderRadius: BorderRadius.circular(8),
-                            child: Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    c.text,
-                                    style: TextStyle(
-                                      color: active
-                                          ? tokens.accentPrimary
-                                          : tokens.textPrimary,
-                                      fontWeight: active
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      fontSize: 13,
+                            child: InkWell(
+                              key: ValueKey<String>('player_cue_row_$idx'),
+                              onTap: () => onTapCue(idx),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            c.text,
+                                            style: TextStyle(
+                                              color: active
+                                                  ? tokens.accentPrimary
+                                                  : tokens.textPrimary,
+                                              fontWeight: active
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                          if (c.translation.isNotEmpty) ...<Widget>[
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              c.translation,
+                                              style: TextStyle(
+                                                color: tokens.textSecondary,
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                  if (c.translation.isNotEmpty) ...<Widget>[
-                                    const SizedBox(height: 3),
+                                    const SizedBox(width: 8),
                                     Text(
-                                      c.translation,
+                                      _fmtDur(
+                                        Duration(milliseconds: c.startMs),
+                                      ),
                                       style: TextStyle(
                                         color: tokens.textSecondary,
-                                        fontSize: 11.5,
+                                        fontFamily: tokens.monoFontFamily,
+                                        fontSize: 11,
                                       ),
                                     ),
                                   ],
-                                ],
+                                ),
                               ),
                             ),
                           ),
