@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:core_database/core_database.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:sqlite3/sqlite3.dart';
@@ -235,6 +237,40 @@ void main() {
 
       expect((await store.releaseRef(first.sha256)).valueOrNull, 0);
       expect(await db.select(db.assetBlobs).get(), isEmpty);
+    });
+
+    test('openFile persists media & settings across database close and reopen',
+        () async {
+      final tempDir = Directory.systemTemp.createTempSync('echo_db_file_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final dbFile = File('${tempDir.path}${Platform.pathSeparator}echo.sqlite');
+      final first = EchoDatabase.openFile(dbFile);
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await first.setSetting('app.themeMode', '"dark"', updatedAtMs: now);
+      await first.into(first.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'persist-m1',
+              mediaType: 'video',
+              title: 'Persisted Video',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/persist.mp4',
+              updatedAt: now,
+            ),
+          );
+      await first.close();
+
+      final second = EchoDatabase.openFile(dbFile);
+      addTearDown(second.close);
+      expect(await second.getSetting('app.themeMode'), '"dark"');
+      final rows = await second.select(second.mediaItems).get();
+      expect(rows, hasLength(1));
+      expect(rows.single.id, 'persist-m1');
+      expect(rows.single.title, 'Persisted Video');
     });
   });
 }

@@ -48,6 +48,17 @@ jobs:
       - name: Build Windows release
         working-directory: apps/echo_app
         run: flutter build windows --release
+      - name: Package Windows preview artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-dev-windows-x64.zip" -Force
+      - name: Upload Windows preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-dev-windows-x64
+          path: dist/EchoSpeak-dev-windows-x64.zip
+          retention-days: 14
 
   build-ios:
     needs: verify
@@ -64,3 +75,14 @@ jobs:
       - name: Build iOS release (no codesign)
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign
+      - name: Package iOS unsigned IPA preview artifact
+        run: |
+          mkdir -p dist apps/echo_app/build/ipa/Payload
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/EchoSpeak-dev-ios-unsigned.ipa Payload)
+      - name: Upload iOS preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-dev-ios-unsigned
+          path: dist/EchoSpeak-dev-ios-unsigned.ipa
+          retention-days: 14

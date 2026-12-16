@@ -113,6 +113,10 @@ List<Override> buildRootProviderOverrides({
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
   bool animateDictationBreathing = true,
+  ThemeMode? initialThemeMode,
+  Locale? initialLocale,
+  CefrLevel? initialCefrLevel,
+  VocabRecognitionPrefs? initialVocabPrefs,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
@@ -124,6 +128,23 @@ List<Override> buildRootProviderOverrides({
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
     if (mediaEngine != null)
       playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    if (initialThemeMode != null) ...<Override>[
+      themeModeProvider.overrideWith((_) => initialThemeMode),
+      settingsThemeModeProvider.overrideWith((_) => initialThemeMode),
+    ],
+    if (initialLocale != null) ...<Override>[
+      localeProvider.overrideWith((_) => initialLocale),
+      settingsLocaleProvider.overrideWith((_) => initialLocale),
+    ],
+    if (initialCefrLevel != null) ...<Override>[
+      activeCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+      settingsCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+      dictationCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+    ],
+    if (initialVocabPrefs != null) ...<Override>[
+      vocabRecognitionPrefsProvider.overrideWith((_) => initialVocabPrefs),
+      settingsVocabPrefsProvider.overrideWith((_) => initialVocabPrefs),
+    ],
     dictationAnimateBreathingProvider.overrideWithValue(
       animateDictationBreathing,
     ),

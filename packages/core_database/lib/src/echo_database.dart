@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 
@@ -309,6 +311,9 @@ class EchoDatabase extends _$EchoDatabase {
 
   /// Creates an isolated in-memory SQLite database for tests.
   factory EchoDatabase.inMemory() => EchoDatabase(NativeDatabase.memory());
+
+  /// Opens (or creates) a persistent on-device SQLite database at [file].
+  factory EchoDatabase.openFile(File file) => EchoDatabase(NativeDatabase(file));
 
   @override
   int get schemaVersion => 1;
