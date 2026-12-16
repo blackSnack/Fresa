@@ -135,6 +135,8 @@ final class SettingsRepository {
   static const String studyBackgroundKey = 'study.backgroundPlayback';
   static const String audioPreferredInputKey = 'audio.preferredInputDeviceId';
   static const String audioPreferredOutputKey = 'audio.preferredOutputDeviceId';
+  static const String subtitleGatewayBaseUrlKey =
+      'cloud.subtitleGatewayBaseUrl';
 
   final EchoDatabase db;
   final DomainEventBus? eventBus;
@@ -239,6 +241,51 @@ final class SettingsRepository {
 
   Future<void> markOnboardingCompleted() =>
       db.setSetting(onboardingCompletedKey, jsonEncode(true));
+
+  /// Loads configured subtitle/translation gateway base URL (empty if unset).
+  Future<String> loadSubtitleGatewayBaseUrl() async {
+    final raw = await db.getSetting(subtitleGatewayBaseUrlKey);
+    if (raw == null || raw.isEmpty) return '';
+    try {
+      final decoded = jsonDecode(raw);
+      return (decoded is String ? decoded : '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Validates and persists [baseUrl] (`''` clears configuration back to offline mode).
+  Future<Result<String, EchoError>> saveSubtitleGatewayBaseUrl(
+    String baseUrl,
+  ) async {
+    final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (normalized.isNotEmpty) {
+      final uri = Uri.tryParse(normalized);
+      if (uri == null ||
+          !uri.hasScheme ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '网关地址格式无效，请输入以 http:// 或 https:// 开头的服务地址',
+          ),
+        );
+      }
+    }
+    try {
+      await db.setSetting(subtitleGatewayBaseUrlKey, jsonEncode(normalized));
+      return Ok<String, EchoError>(normalized);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '保存字幕网关地址失败',
+          cause: e,
+        ),
+      );
+    }
+  }
 
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
     String languageCode,

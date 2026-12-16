@@ -81,9 +81,9 @@ final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
   return SubtitleRepository(db: db);
 });
 
-/// Configurable Echo Speak cloud gateway base URL.
+/// Configurable Echo Speak cloud gateway base URL (empty until configured in Settings).
 final subtitleGatewayBaseUrlProvider = StateProvider<String>(
-  (ref) => 'https://api.echospeak.app',
+  (ref) => '',
 );
 
 /// Shared HTTP client seam for gateway requests.

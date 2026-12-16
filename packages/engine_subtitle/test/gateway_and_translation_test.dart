@@ -111,6 +111,24 @@ void main() {
         cancelToken: cancelled,
       );
       expect(cancelRes.errorOrNull?.code, EchoErrorCode.cancelled);
+
+      final unconfigured = HttpSubtitleGatewayClient(baseUrl: '', httpClient: client);
+      final unconfiguredRes = await unconfigured.searchSubtitles(query: 'Inception');
+      expect(unconfiguredRes.isErr, isTrue);
+      expect(unconfiguredRes.errorOrNull?.code, EchoErrorCode.invalidInput);
+      expect(unconfiguredRes.errorOrNull?.message, contains('尚未配置'));
+
+      final healthyClient = MockClient((req) async {
+        if (req.url.path == '/health') {
+          return http.Response('{"ok":true}', 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+      final healthyGw = HttpSubtitleGatewayClient(
+        baseUrl: 'https://gw.example.com/',
+        httpClient: healthyClient,
+      );
+      expect((await healthyGw.checkHealth()).isOk, isTrue);
     });
   });
 

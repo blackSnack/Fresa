@@ -9,6 +9,8 @@
 #include "win32_window.h"
 
 class WasapiAudioPlugin;
+class NativeTtsPlugin;
+class MediaExtractorPlugin;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -31,8 +33,14 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // Native Windows WASAPI audio device selection & Anti-HFP plugin.
+  // Native Windows WASAPI audio device selection, Anti-HFP & PCM capture plugin.
   std::unique_ptr<WasapiAudioPlugin> wasapi_audio_plugin_;
+
+  // Native Windows SAPI5 UK/US TTS plugin.
+  std::unique_ptr<NativeTtsPlugin> native_tts_plugin_;
+
+  // Native Windows Media Foundation AAC/M4A clip extractor plugin.
+  std::unique_ptr<MediaExtractorPlugin> media_extractor_plugin_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

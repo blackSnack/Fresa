@@ -25,6 +25,8 @@ class SettingsView extends ConsumerStatefulWidget {
 class _SettingsViewState extends ConsumerState<SettingsView> {
   String? _expandedLanguageCode;
   bool _hydrated = false;
+  String? _gatewayStatusMessage;
+  bool _gatewayStatusIsError = false;
 
   @override
   void initState() {
@@ -40,11 +42,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final profileRes = await repo.loadLanguageProfile(lang);
     final prefsRes = await repo.loadVocabPrefs(lang);
     final savedStyleId = await repo.loadStyleId();
+    final savedGatewayUrl = await repo.loadSubtitleGatewayBaseUrl();
     if (!mounted) return;
     if (savedStyleId != null && savedStyleId.isNotEmpty) {
       ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
       ref.read(settingsOnStyleIdChangedProvider)?.call(savedStyleId);
     }
+    ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedGatewayUrl;
+    ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedGatewayUrl);
     profileRes.fold(
       onOk: (profile) {
         final cefr = CefrLevel.parse(profile.cefrLevel);
@@ -148,6 +153,47 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
+  Future<void> _editGatewayUrl(String currentUrl) async {
+    final savedUrl = await showDialog<String>(
+      context: context,
+      builder: (_) => _GatewayConfigDialog(initialUrl: currentUrl),
+    );
+    if (savedUrl == null || !mounted) return;
+
+    if (savedUrl.isEmpty) {
+      await ref
+          .read(settingsRepositoryProvider)
+          .saveSubtitleGatewayBaseUrl('');
+      if (!mounted) return;
+    }
+
+    ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedUrl;
+    ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedUrl);
+    setState(() {
+      _gatewayStatusMessage = savedUrl.isEmpty
+          ? '已清空网关地址，在线字幕检索与智能翻译将提示未配置'
+          : '已保存网关地址：$savedUrl';
+      _gatewayStatusIsError = false;
+    });
+  }
+
+  Future<void> _testCurrentGateway(String gatewayUrl) async {
+    final res = await ref.read(settingsGatewayHealthCheckProvider)(gatewayUrl);
+    if (!mounted) return;
+    setState(() {
+      res.fold(
+        onOk: (_) {
+          _gatewayStatusMessage = '网关连通正常（$gatewayUrl）';
+          _gatewayStatusIsError = false;
+        },
+        onErr: (err) {
+          _gatewayStatusMessage = err.message;
+          _gatewayStatusIsError = true;
+        },
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
@@ -168,6 +214,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         const <AudioDeviceInfo>[];
     final audioPrefs = ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
         const AudioDevicePrefs();
+    final gatewayUrl = ref.watch(settingsSubtitleGatewayUrlProvider);
     final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
 
     final inputDevices =
@@ -545,6 +592,83 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 ),
               ),
               const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '在线字幕与智能翻译网关'),
+              Card(
+                key: const ValueKey<String>('settings_gateway_card'),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      ListTile(
+                        key: const ValueKey<String>('settings_gateway_url_tile'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('字幕与智能翻译网关地址'),
+                        subtitle: Text(
+                          gatewayUrl.isEmpty
+                              ? '未配置（请点击右侧配置您的自建网关 URL，离线学习功能不受影响）'
+                              : gatewayUrl,
+                          style: TextStyle(
+                            color: gatewayUrl.isEmpty
+                                ? tokens.textSecondary
+                                : tokens.textPrimary,
+                            fontFamily: gatewayUrl.isEmpty
+                                ? null
+                                : tokens.monoFontFamily,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                        trailing: Wrap(
+                          spacing: 8,
+                          children: <Widget>[
+                            if (gatewayUrl.isNotEmpty)
+                              OutlinedButton(
+                                key: const ValueKey<String>(
+                                  'settings_gateway_probe_btn',
+                                ),
+                                onPressed: () => _testCurrentGateway(gatewayUrl),
+                                child: const Text('检测'),
+                              ),
+                            FilledButton.tonal(
+                              key: const ValueKey<String>(
+                                'settings_gateway_config_btn',
+                              ),
+                              onPressed: () => _editGatewayUrl(gatewayUrl),
+                              child: const Text('配置'),
+                            ),
+                          ],
+                        ),
+                        onTap: () => _editGatewayUrl(gatewayUrl),
+                      ),
+                      if (_gatewayStatusMessage != null) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          _gatewayStatusMessage!,
+                          key: const ValueKey<String>(
+                            'settings_gateway_status_text',
+                          ),
+                          style: TextStyle(
+                            color: _gatewayStatusIsError
+                                ? tokens.danger
+                                : tokens.success,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ] else if (gatewayUrl.isEmpty) ...<Widget>[
+                        const SizedBox(height: 4),
+                        Text(
+                          '提示：未部署或不可达时，「在线检索字幕」与「智能翻译」会提示前往此处配置服务地址。',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
               _SectionTitle(tokens: tokens, title: '听写牌组配置'),
               Card(
                 child: Padding(
@@ -703,6 +827,132 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _GatewayConfigDialog extends ConsumerStatefulWidget {
+  const _GatewayConfigDialog({required this.initialUrl});
+
+  final String initialUrl;
+
+  @override
+  ConsumerState<_GatewayConfigDialog> createState() =>
+      _GatewayConfigDialogState();
+}
+
+class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialUrl);
+  String? _error;
+  String? _info;
+  bool _testing = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _testConnectivity() async {
+    setState(() {
+      _testing = true;
+      _error = null;
+      _info = null;
+    });
+    final res = await ref.read(settingsGatewayHealthCheckProvider)(
+      _controller.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _testing = false;
+      res.fold(
+        onOk: (_) => _info = '网关连通正常 (/health 200 OK)',
+        onErr: (err) => _error = err.message,
+      );
+    });
+  }
+
+  Future<void> _save() async {
+    final saveRes = await ref
+        .read(settingsRepositoryProvider)
+        .saveSubtitleGatewayBaseUrl(_controller.text);
+    if (!mounted) return;
+    saveRes.fold(
+      onOk: (normalized) => Navigator.of(context).pop(normalized),
+      onErr: (err) => setState(() {
+        _error = err.message;
+        _info = null;
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return AlertDialog(
+      title: const Text('配置字幕与智能翻译网关'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                '用于「在线检索字幕」与副轨「智能翻译」。未配置或离线时不影响本地导入、精听、听写与闪卡功能。',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 12.5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey<String>('settings_gateway_url_input'),
+                controller: _controller,
+                decoration: const InputDecoration(
+                  labelText: '网关基础地址 (Base URL)',
+                  hintText: 'https://your-echo-gateway.workers.dev',
+                ),
+              ),
+              if (_error != null || _info != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  _error ?? _info!,
+                  key: const ValueKey<String>(
+                    'settings_gateway_dialog_status',
+                  ),
+                  style: TextStyle(
+                    color: _error != null ? tokens.danger : tokens.success,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const ValueKey<String>('settings_gateway_test_btn'),
+          onPressed: _testing ? null : _testConnectivity,
+          child: Text(_testing ? '检测中...' : '测试连通性'),
+        ),
+        TextButton(
+          key: const ValueKey<String>('settings_gateway_clear_btn'),
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('清空'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('settings_gateway_save_btn'),
+          onPressed: _save,
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

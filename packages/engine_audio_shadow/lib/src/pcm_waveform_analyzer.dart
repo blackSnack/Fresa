@@ -62,6 +62,19 @@ final class PcmWaveformMeter {
     }
     return result;
   }
+
+  /// Decodes raw little-endian 16-bit PCM bytes into [Int16List] safely regardless
+  /// of [bytes.offsetInBytes] alignment.
+  static Int16List decodeInt16LittleEndian(Uint8List bytes) {
+    final sampleCount = bytes.length ~/ 2;
+    if (sampleCount <= 0) return Int16List(0);
+    final out = Int16List(sampleCount);
+    final data = ByteData.sublistView(bytes);
+    for (var i = 0; i < sampleCount; i++) {
+      out[i] = data.getInt16(i * 2, Endian.little);
+    }
+    return out;
+  }
 }
 
 /// Fixed-capacity sliding bar ring used for smooth real-time waveform scopes.

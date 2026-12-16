@@ -1,9 +1,16 @@
 #include "flutter_window.h"
 
+#include <functional>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "media_extractor_plugin.h"
+#include "native_tts_plugin.h"
 #include "wasapi_audio_plugin.h"
+
+namespace {
+constexpr UINT kWmEchoRunUiTask = WM_APP + 101;
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -26,8 +33,18 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  wasapi_audio_plugin_ = std::make_unique<WasapiAudioPlugin>(
-      flutter_controller_->engine()->messenger());
+  auto* messenger = flutter_controller_->engine()->messenger();
+  wasapi_audio_plugin_ = std::make_unique<WasapiAudioPlugin>(messenger);
+  native_tts_plugin_ = std::make_unique<NativeTtsPlugin>(messenger);
+  HWND hwnd = GetHandle();
+  media_extractor_plugin_ = std::make_unique<MediaExtractorPlugin>(
+      messenger, [hwnd](std::function<void()> task) {
+        auto* heap_task = new std::function<void()>(std::move(task));
+        if (!PostMessage(hwnd, kWmEchoRunUiTask, 0,
+                         reinterpret_cast<LPARAM>(heap_task))) {
+          delete heap_task;
+        }
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -43,6 +60,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  media_extractor_plugin_.reset();
+  native_tts_plugin_.reset();
   wasapi_audio_plugin_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -55,6 +74,13 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kWmEchoRunUiTask && lparam != 0) {
+    auto* task = reinterpret_cast<std::function<void()>*>(lparam);
+    (*task)();
+    delete task;
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
