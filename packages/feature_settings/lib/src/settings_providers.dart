@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +41,9 @@ final settingsStorageRootProvider = Provider<Directory?>((ref) => null);
 final settingsThemeModeProvider = StateProvider<ThemeMode>(
   (ref) => ThemeMode.light,
 );
+final settingsStyleIdProvider = StateProvider<String>(
+  (ref) => EchoStyleRegistry.defaultStyleId,
+);
 final settingsLocaleProvider = StateProvider<Locale>(
   (ref) => const Locale('zh'),
 );
@@ -52,12 +56,16 @@ final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
 /// Optional app-root synchronization callbacks wired in `apps/echo_app`.
 final settingsOnThemeModeChangedProvider =
     Provider<ValueChanged<ThemeMode>?>((ref) => null);
+final settingsOnStyleIdChangedProvider =
+    Provider<ValueChanged<String>?>((ref) => null);
 final settingsOnLocaleChangedProvider =
     Provider<ValueChanged<Locale>?>((ref) => null);
 final settingsOnCefrChangedProvider =
     Provider<ValueChanged<CefrLevel>?>((ref) => null);
 final settingsOnVocabPrefsChangedProvider =
     Provider<ValueChanged<VocabRecognitionPrefs>?>((ref) => null);
+final settingsOnReplayOnboardingProvider =
+    Provider<VoidCallback?>((ref) => null);
 
 final settingsRefreshTickProvider = StateProvider<int>((ref) => 0);
 

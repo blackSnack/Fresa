@@ -307,5 +307,132 @@ void main() {
       await tester.pumpAndSettle();
       expect(tempCacheFile.existsSync(), isFalse);
     });
+
+    testWidgets(
+        'SettingsView selects Kyoto Paper & Braun Acoustic style presets and persists app.styleId (#19)',
+        timeout: const Timeout(Duration(seconds: 30)),
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      late ProviderContainer container;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            settingsDatabaseProvider.overrideWithValue(db),
+            settingsEventBusProvider.overrideWithValue(eventBus),
+            settingsLoggerProvider.overrideWithValue(logger),
+            settingsStorageRootProvider.overrideWithValue(tempDir),
+          ],
+          child: Builder(
+            builder: (ctx) {
+              container = ProviderScope.containerOf(ctx);
+              return MaterialApp(
+                theme: ThemeData.light().copyWith(
+                  extensions: <ThemeExtension<dynamic>>[
+                    EchoStyleRegistry.cobaltLight,
+                  ],
+                ),
+                home: const Scaffold(
+                  body: ProfileTabView(initialShowSettings: true),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('settings_style_kyoto')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_style_kyoto')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        container.read(settingsStyleIdProvider),
+        EchoStyleRegistry.kyotoStyleId,
+      );
+      expect(await db.getSetting(SettingsRepository.styleIdKey), '"kyoto"');
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_style_braun')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        container.read(settingsStyleIdProvider),
+        EchoStyleRegistry.braunStyleId,
+      );
+      expect(await db.getSetting(SettingsRepository.styleIdKey), '"braun"');
+    });
+
+    testWidgets(
+        'OnboardingFlowView 3-step flow updates CEFR, toggles live vocab preview (auto-add OFF), and supports skip (#20)',
+        timeout: const Timeout(Duration(seconds: 30)),
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var finishCount = 0;
+      await tester.pumpWidget(
+        wrapSettingsApp(
+          child: OnboardingFlowView(onFinished: () => finishCount++),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Step 1: pick B2 via embedded CEFR accordion and advance
+      expect(find.textContaining('1 / 3'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('onboarding_cefr_B2')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('onboarding_cefr_B2')));
+      await tester.pumpAndSettle();
+      final profile = await (db.select(db.languageProfiles)
+            ..where((t) => t.languageCode.equals('en')))
+          .getSingle();
+      expect(profile.cefrLevel, 'B2');
+
+      await tester.tap(find.byKey(const ValueKey<String>('onboarding_next_btn')));
+      await tester.pumpAndSettle();
+
+      // Step 2: live subtitle preview reacts to switches (auto-add defaults OFF)
+      expect(find.textContaining('2 / 3'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('onboarding_live_preview')),
+        findsOneWidget,
+      );
+      final autoAdd = tester.widget<SwitchListTile>(
+        find.byKey(const ValueKey<String>('onboarding_vocab_autoadd_switch')),
+      );
+      expect(autoAdd.value, isFalse);
+
+      // With blindRevealUnfamiliarOnly ON, `Look` is masked as `_____`; disabling reveals it
+      expect(find.text('Look'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('onboarding_vocab_blind_switch')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('onboarding_vocab_blind_switch')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Look'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('onboarding_next_btn')));
+      await tester.pumpAndSettle();
+
+      // Step 3: overview cards + finish CTA marks onboarding complete
+      expect(find.textContaining('3 / 3'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('onboarding_finish_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(finishCount, 1);
+      expect(
+        await SettingsRepository(db: db).loadOnboardingCompleted(),
+        isTrue,
+      );
+    });
   });
 }
