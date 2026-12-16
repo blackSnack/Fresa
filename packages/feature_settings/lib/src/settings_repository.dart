@@ -101,7 +101,9 @@ final class SettingsRepository {
 
   static const String installIdKey = 'app.installId';
   static const String themeModeKey = 'app.themeMode';
+  static const String styleIdKey = 'app.styleId';
   static const String localeKey = 'app.locale';
+  static const String onboardingCompletedKey = 'app.onboardingCompleted';
   static const String studyAutoPauseKey = 'study.autoPauseOnWordTap';
   static const String studyBackgroundKey = 'study.backgroundPlayback';
 
@@ -166,8 +168,26 @@ final class SettingsRepository {
   Future<void> saveThemeModeName(String modeName) =>
       db.setSetting(themeModeKey, jsonEncode(modeName));
 
+  Future<String?> loadStyleId() async {
+    final raw = await db.getSetting(styleIdKey);
+    if (raw == null || raw.isEmpty) return null;
+    return jsonDecode(raw) as String?;
+  }
+
+  Future<void> saveStyleId(String styleId) =>
+      db.setSetting(styleIdKey, jsonEncode(styleId));
+
   Future<void> saveLocaleCode(String code) =>
       db.setSetting(localeKey, jsonEncode(code));
+
+  Future<bool> loadOnboardingCompleted() async {
+    final raw = await db.getSetting(onboardingCompletedKey);
+    if (raw == null || raw.isEmpty) return false;
+    return jsonDecode(raw) as bool? ?? false;
+  }
+
+  Future<void> markOnboardingCompleted() =>
+      db.setSetting(onboardingCompletedKey, jsonEncode(true));
 
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
     String languageCode,

@@ -1,5 +1,6 @@
 import 'package:core_style/core_style.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show GlobalCupertinoLocalizations;
+import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,7 @@ class EchoApp extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
     final styleId = ref.watch(styleIdProvider);
     final locale = ref.watch(localeProvider);
+    final onboardingDone = ref.watch(onboardingCompletedProvider);
 
     final lightTokens = EchoStyleRegistry.resolve(
       styleId: styleId,
@@ -45,7 +47,14 @@ class EchoApp extends ConsumerWidget {
       themeMode: themeMode,
       theme: buildEchoTheme(lightTokens, Brightness.light),
       darkTheme: buildEchoTheme(darkTokens, Brightness.dark),
-      home: const EchoShell(),
+      home: onboardingDone
+          ? const EchoShell()
+          : Scaffold(
+              body: OnboardingFlowView(
+                onFinished: () =>
+                    ref.read(onboardingCompletedProvider.notifier).state = true,
+              ),
+            ),
     );
   }
 }

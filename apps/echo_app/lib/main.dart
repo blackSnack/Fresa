@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,9 +33,11 @@ Future<void> main() async {
         database: db,
         storageRoot: supportDir,
         initialThemeMode: initial.themeMode,
+        initialStyleId: initial.styleId,
         initialLocale: initial.locale,
         initialCefrLevel: initial.cefrLevel,
         initialVocabPrefs: initial.vocabPrefs,
+        onboardingCompleted: initial.onboardingCompleted,
       ),
       child: const EchoApp(),
     ),
@@ -44,16 +47,21 @@ Future<void> main() async {
 Future<
     ({
       ThemeMode themeMode,
+      String styleId,
       Locale locale,
       CefrLevel cefrLevel,
       VocabRecognitionPrefs vocabPrefs,
+      bool onboardingCompleted,
     })> _hydrateStartupPrefs(EchoDatabase db) async {
   var themeMode = ThemeMode.light;
+  var styleId = EchoStyleRegistry.defaultStyleId;
   var locale = const Locale('zh');
   var cefrLevel = CefrLevel.b1;
   var vocabPrefs = const VocabRecognitionPrefs.defaults();
+  var onboardingCompleted = false;
 
   try {
+    final settingsRepo = SettingsRepository(db: db);
     final rawTheme = await db.getSetting(SettingsRepository.themeModeKey);
     if (rawTheme != null && rawTheme.isNotEmpty) {
       final name = jsonDecode(rawTheme) as String?;
@@ -64,6 +72,11 @@ Future<
       };
     }
 
+    final savedStyle = await settingsRepo.loadStyleId();
+    if (savedStyle != null && savedStyle.isNotEmpty) {
+      styleId = savedStyle;
+    }
+
     final rawLocale = await db.getSetting(SettingsRepository.localeKey);
     if (rawLocale != null && rawLocale.isNotEmpty) {
       final code = jsonDecode(rawLocale) as String?;
@@ -71,6 +84,8 @@ Future<
         locale = Locale(code!);
       }
     }
+
+    onboardingCompleted = await settingsRepo.loadOnboardingCompleted();
 
     final profileSvc = LanguageProfileService(db: db);
     final profileRes = await profileSvc.loadProfile('en');
@@ -84,13 +99,15 @@ Future<
       onErr: (_) {},
     );
   } catch (_) {
-    // Fall back gracefully to Stage 1 defaults if settings have not been seeded yet.
+    // Fall back gracefully to defaults if settings have not been seeded yet.
   }
 
   return (
     themeMode: themeMode,
+    styleId: styleId,
     locale: locale,
     cefrLevel: cefrLevel,
     vocabPrefs: vocabPrefs,
+    onboardingCompleted: onboardingCompleted,
   );
 }

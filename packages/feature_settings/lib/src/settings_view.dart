@@ -38,7 +38,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final lang = ref.read(settingsActiveLanguageProvider);
     final profileRes = await repo.loadLanguageProfile(lang);
     final prefsRes = await repo.loadVocabPrefs(lang);
+    final savedStyleId = await repo.loadStyleId();
     if (!mounted) return;
+    if (savedStyleId != null && savedStyleId.isNotEmpty) {
+      ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
+      ref.read(settingsOnStyleIdChangedProvider)?.call(savedStyleId);
+    }
     profileRes.fold(
       onOk: (profile) {
         final cefr = CefrLevel.parse(profile.cefrLevel);
@@ -76,6 +81,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ref.read(settingsThemeModeProvider.notifier).state = mode;
     ref.read(settingsOnThemeModeChangedProvider)?.call(mode);
     await ref.read(settingsRepositoryProvider).saveThemeModeName(mode.name);
+  }
+
+  Future<void> _updateStylePreset(String presetId) async {
+    ref.read(settingsStyleIdProvider.notifier).state = presetId;
+    ref.read(settingsOnStyleIdChangedProvider)?.call(presetId);
+    await ref.read(settingsRepositoryProvider).saveStyleId(presetId);
   }
 
   Future<void> _updateLocale(Locale locale) async {
@@ -123,19 +134,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  static const _styleShowcase =
-      <({String id, String name, String status, bool isActive})>[
-    (id: 'cobalt', name: '纸墨钴蓝', status: '当前启用', isActive: true),
-    (id: 'kyoto', name: '京都纸墨', status: 'Stage 2 敬请期待', isActive: false),
-    (id: 'braun', name: '博朗声学', status: 'Stage 2 敬请期待', isActive: false),
-  ];
-
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final cefr = ref.watch(settingsCefrLevelProvider);
     final themeMode = ref.watch(settingsThemeModeProvider);
+    final currentPresetId = ref.watch(settingsStyleIdProvider);
     final locale = ref.watch(settingsLocaleProvider);
+    final onReplayOnboarding = ref.watch(settingsOnReplayOnboardingProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
     final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
         const StudyPlaybackSettings();
@@ -316,12 +322,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                         spacing: 8,
                         runSpacing: 8,
                         children: <Widget>[
-                          for (final item in _styleShowcase)
+                          for (final preset in EchoStyleRegistry.presets)
                             ChoiceChip(
-                              key: ValueKey<String>('settings_style_${item.id}'),
-                              label: Text('${item.name}（${item.status}）'),
-                              selected: item.isActive,
-                              onSelected: item.isActive ? (_) {} : null,
+                              key: ValueKey<String>(
+                                'settings_style_${preset.id}',
+                              ),
+                              label: Text(
+                                '${preset.displayName} · ${preset.highlightLabel}',
+                              ),
+                              selected: EchoStyleRegistry.isPresetSelected(
+                                currentPresetId,
+                                preset.id,
+                              ),
+                              onSelected: (_) => _updateStylePreset(preset.id),
                             ),
                         ],
                       ),
@@ -517,6 +530,23 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                       ),
                     ],
                   ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: ListTile(
+                  key: const ValueKey<String>('settings_replay_onboarding_btn'),
+                  leading: Icon(
+                    Icons.explore_outlined,
+                    color: tokens.accentPrimary,
+                  ),
+                  title: const Text('查看首次使用引导'),
+                  subtitle: Text(
+                    '重看语种等级设定与生词高亮实时字幕预览',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: onReplayOnboarding,
                 ),
               ),
             ],

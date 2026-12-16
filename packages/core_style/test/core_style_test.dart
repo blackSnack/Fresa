@@ -26,70 +26,108 @@ double _contrastRatio(Color a, Color b) {
 }
 
 void main() {
-  group('EchoStyleTokens & Cobalt defaults', () {
-    test('satisfies WCAG AA >= 4.5:1 contrast across Light and Dark surfaces', () {
-      for (final tokens in [
-        EchoStyleRegistry.cobaltLight,
-        EchoStyleRegistry.cobaltDark,
-      ]) {
+  group('EchoStyleTokens & multi-skin registry (#19)', () {
+    test('satisfies WCAG AA >= 4.5:1 contrast across all 6 Cobalt/Kyoto/Braun variants',
+        () {
+      expect(EchoStyleRegistry.presets, hasLength(3));
+      expect(EchoStyleRegistry.allVariants, hasLength(6));
+
+      for (final tokens in EchoStyleRegistry.allVariants) {
         expect(
           _contrastRatio(tokens.textPrimary, tokens.bgCanvas),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} textPrimary vs bgCanvas',
+          reason: '${tokens.styleId} (${tokens.displayName}) textPrimary vs bgCanvas',
         );
         expect(
           _contrastRatio(tokens.textPrimary, tokens.bgSurface),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} textPrimary vs bgSurface',
+          reason: '${tokens.styleId} (${tokens.displayName}) textPrimary vs bgSurface',
         );
         expect(
           _contrastRatio(tokens.textSecondary, tokens.bgElevated),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} textSecondary vs bgElevated',
+          reason: '${tokens.styleId} (${tokens.displayName}) textSecondary vs bgElevated',
         );
         expect(
           _contrastRatio(tokens.accentPrimary, tokens.bgSurface),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} accentPrimary vs bgSurface',
+          reason: '${tokens.styleId} (${tokens.displayName}) accentPrimary vs bgSurface',
         );
         expect(
           _contrastRatio(tokens.onAccentPrimary, tokens.accentPrimary),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} onAccentPrimary vs accentPrimary',
+          reason: '${tokens.styleId} (${tokens.displayName}) onAccentPrimary vs accentPrimary',
         );
         expect(
           _contrastRatio(tokens.accentAcoustic, tokens.bgSurface),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} accentAcoustic vs bgSurface',
+          reason: '${tokens.styleId} (${tokens.displayName}) accentAcoustic vs bgSurface',
         );
         expect(
           _contrastRatio(tokens.onAccentAcoustic, tokens.accentAcoustic),
           greaterThanOrEqualTo(4.5),
-          reason: '${tokens.styleId} onAccentAcoustic vs accentAcoustic',
+          reason: '${tokens.styleId} (${tokens.displayName}) onAccentAcoustic vs accentAcoustic',
         );
       }
     });
 
-    test('preserves exact geometry & typography tokens when switching Light/Dark', () {
-      const light = EchoStyleRegistry.cobaltLight;
-      const dark = EchoStyleRegistry.cobaltDark;
+    test('preserves exact Light/Dark geometry & typography tokens per skin preset',
+        () {
+      const pairs = <(EchoStyleTokens, EchoStyleTokens)>[
+        (EchoStyleRegistry.cobaltLight, EchoStyleRegistry.cobaltDark),
+        (EchoStyleRegistry.kyotoLight, EchoStyleRegistry.kyotoDark),
+        (EchoStyleRegistry.braunLight, EchoStyleRegistry.braunDark),
+      ];
 
-      expect(light.borderWidth, dark.borderWidth);
-      expect(light.cardRadius, dark.cardRadius);
-      expect(light.pillRadius, dark.pillRadius);
-      expect(light.uiFontFamily, dark.uiFontFamily);
-      expect(light.subtitleFontFamily, dark.subtitleFontFamily);
-      expect(light.monoFontFamily, dark.monoFontFamily);
-      expect(light.vocabHighlightStyle, dark.vocabHighlightStyle);
+      for (final (light, dark) in pairs) {
+        expect(light.styleId, dark.styleId);
+        expect(light.borderWidth, dark.borderWidth);
+        expect(light.cardRadius, dark.cardRadius);
+        expect(light.pillRadius, dark.pillRadius);
+        expect(light.uiFontFamily, dark.uiFontFamily);
+        expect(light.subtitleFontFamily, dark.subtitleFontFamily);
+        expect(light.monoFontFamily, dark.monoFontFamily);
+        expect(light.vocabHighlightStyle, dark.vocabHighlightStyle);
+      }
 
-      final mid = light.lerp(dark, 0.5);
+      // Distinct 4th-dimension vocabulary highlight styles
+      expect(
+        EchoStyleRegistry.resolve(
+          styleId: EchoStyleRegistry.defaultStyleId,
+          brightness: Brightness.light,
+        ).vocabHighlightStyle,
+        VocabHighlightStyle.underline,
+      );
+      expect(
+        EchoStyleRegistry.resolve(
+          styleId: EchoStyleRegistry.kyotoStyleId,
+          brightness: Brightness.dark,
+        ).vocabHighlightStyle,
+        VocabHighlightStyle.brush,
+      );
+      expect(
+        EchoStyleRegistry.resolve(
+          styleId: EchoStyleRegistry.braunStyleId,
+          brightness: Brightness.light,
+        ).vocabHighlightStyle,
+        VocabHighlightStyle.bracket,
+      );
+
+      final mid = EchoStyleRegistry.cobaltLight.lerp(
+        EchoStyleRegistry.cobaltDark,
+        0.5,
+      );
       expect(mid.cardRadius, 12.0);
     });
 
-    testWidgets('switching Light/Dark ThemeData keeps widget sizes identical', (tester) async {
+    testWidgets('switching Cobalt/Kyoto/Braun & Light/Dark keeps widget sizes identical',
+        (tester) async {
       final cardKey = GlobalKey();
-      Widget buildHarness(Brightness brightness) {
-        final tokens = EchoStyleRegistry.resolve(brightness: brightness);
+      Widget buildHarness(String styleId, Brightness brightness) {
+        final tokens = EchoStyleRegistry.resolve(
+          styleId: styleId,
+          brightness: brightness,
+        );
         return MaterialApp(
           theme: buildEchoTheme(tokens, brightness),
           home: Scaffold(
@@ -106,14 +144,18 @@ void main() {
         );
       }
 
-      await tester.pumpWidget(buildHarness(Brightness.light));
-      final lightSize = tester.getSize(find.byKey(cardKey));
+      await tester.pumpWidget(
+        buildHarness(EchoStyleRegistry.defaultStyleId, Brightness.light),
+      );
+      final baseSize = tester.getSize(find.byKey(cardKey));
 
-      await tester.pumpWidget(buildHarness(Brightness.dark));
-      await tester.pumpAndSettle();
-      final darkSize = tester.getSize(find.byKey(cardKey));
-
-      expect(darkSize, lightSize);
+      for (final preset in EchoStyleRegistry.presets) {
+        for (final brightness in Brightness.values) {
+          await tester.pumpWidget(buildHarness(preset.id, brightness));
+          await tester.pumpAndSettle();
+          expect(tester.getSize(find.byKey(cardKey)), baseSize);
+        }
+      }
     });
   });
 }

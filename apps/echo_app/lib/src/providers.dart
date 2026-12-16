@@ -98,6 +98,10 @@ final profileOpenSettingsRequestProvider = StateProvider<bool>((ref) => false);
 /// (overridden to `false` in widget tests using `pumpAndSettle`).
 final dictationAnimateBreathingProvider = Provider<bool>((ref) => true);
 
+/// Whether the 3-step first-launch onboarding flow has been completed/skipped.
+/// Defaults to `true` in isolated test harnesses unless explicitly overridden.
+final onboardingCompletedProvider = StateProvider<bool>((ref) => true);
+
 /// Wires root database, CAS store, logger, settings callbacks, and event bus into
 /// all feature packages in a single top-level [ProviderScope].
 List<Override> buildRootProviderOverrides({
@@ -114,9 +118,11 @@ List<Override> buildRootProviderOverrides({
   PronunciationSpeaker? pronunciationSpeaker,
   bool animateDictationBreathing = true,
   ThemeMode? initialThemeMode,
+  String? initialStyleId,
   Locale? initialLocale,
   CefrLevel? initialCefrLevel,
   VocabRecognitionPrefs? initialVocabPrefs,
+  bool onboardingCompleted = true,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
@@ -128,9 +134,14 @@ List<Override> buildRootProviderOverrides({
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
     if (mediaEngine != null)
       playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    onboardingCompletedProvider.overrideWith((_) => onboardingCompleted),
     if (initialThemeMode != null) ...<Override>[
       themeModeProvider.overrideWith((_) => initialThemeMode),
       settingsThemeModeProvider.overrideWith((_) => initialThemeMode),
+    ],
+    if (initialStyleId != null) ...<Override>[
+      styleIdProvider.overrideWith((_) => initialStyleId),
+      settingsStyleIdProvider.overrideWith((_) => initialStyleId),
     ],
     if (initialLocale != null) ...<Override>[
       localeProvider.overrideWith((_) => initialLocale),
@@ -211,6 +222,9 @@ List<Override> buildRootProviderOverrides({
     settingsOnThemeModeChangedProvider.overrideWith(
       (ref) => (mode) => ref.read(themeModeProvider.notifier).state = mode,
     ),
+    settingsOnStyleIdChangedProvider.overrideWith(
+      (ref) => (styleId) => ref.read(styleIdProvider.notifier).state = styleId,
+    ),
     settingsOnLocaleChangedProvider.overrideWith(
       (ref) => (locale) => ref.read(localeProvider.notifier).state = locale,
     ),
@@ -223,6 +237,9 @@ List<Override> buildRootProviderOverrides({
     settingsOnVocabPrefsChangedProvider.overrideWith(
       (ref) => (prefs) =>
           ref.read(vocabRecognitionPrefsProvider.notifier).state = prefs,
+    ),
+    settingsOnReplayOnboardingProvider.overrideWith(
+      (ref) => () => ref.read(onboardingCompletedProvider.notifier).state = false,
     ),
   ];
 }
