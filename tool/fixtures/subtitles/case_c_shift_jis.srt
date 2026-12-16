@@ -1,0 +1,14 @@
+1
+00:00:00,500 --> 00:00:04,000
+Hello, are you ready to cross?
+こんにちは、渡る準備はできた？
+
+2
+00:00:04,500 --> 00:00:08,500
+The lantern is bright tonight.
+今夜はランタンが明るいね。
+
+3
+00:00:09,000 --> 00:00:12,500
+Stay close until we reach the bridge.
+橋に着くまで近くにいてね。
