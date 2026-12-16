@@ -9,7 +9,7 @@ enum VocabHighlightStyle {
   bracket,
 }
 
-/// Pure 4-dimension style tokens (`ThemeExtension`) decoupling skins from layout.
+/// Pure V6 style tokens (`ThemeExtension`) decoupling skins from layout.
 @immutable
 class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   const EchoStyleTokens({
@@ -18,8 +18,10 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
     required this.bgCanvas,
     required this.bgSurface,
     required this.bgElevated,
+    required this.borderSubtle,
     required this.textPrimary,
     required this.textSecondary,
+    required this.textTertiary,
     required this.accentPrimary,
     required this.onAccentPrimary,
     required this.accentPrimarySoft,
@@ -27,11 +29,17 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
     required this.onAccentAcoustic,
     required this.accentAcousticSoft,
     required this.danger,
+    required this.dangerSoft,
     required this.success,
-    required this.borderSubtle,
+    required this.overlayScrim,
+    required this.mediaOverlayForeground,
+    required this.mediaOverlayTrack,
     required this.borderWidth,
     required this.cardRadius,
+    required this.controlRadius,
+    required this.sheetRadius,
     required this.pillRadius,
+    required this.cardShadows,
     required this.uiFontFamily,
     required this.subtitleFontFamily,
     required this.monoFontFamily,
@@ -45,8 +53,10 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   final Color bgCanvas;
   final Color bgSurface;
   final Color bgElevated;
+  final Color borderSubtle;
   final Color textPrimary;
   final Color textSecondary;
+  final Color textTertiary;
   final Color accentPrimary;
   final Color onAccentPrimary;
   final Color accentPrimarySoft;
@@ -54,13 +64,19 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   final Color onAccentAcoustic;
   final Color accentAcousticSoft;
   final Color danger;
+  final Color dangerSoft;
   final Color success;
-  final Color borderSubtle;
+  final Color overlayScrim;
+  final Color mediaOverlayForeground;
+  final Color mediaOverlayTrack;
 
-  // Dimension 2: Geometry & borders
+  // Dimension 2: Geometry, borders & elevation
   final double borderWidth;
   final double cardRadius;
+  final double controlRadius;
+  final double sheetRadius;
   final double pillRadius;
+  final List<BoxShadow> cardShadows;
 
   // Dimension 3: Typography
   final String uiFontFamily;
@@ -70,8 +86,8 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
   // Dimension 4: Vocabulary highlight style
   final VocabHighlightStyle vocabHighlightStyle;
 
-  /// V6 button corner radius (`cardRadius * 0.75`).
-  double get buttonRadius => cardRadius * 0.75;
+  /// Compatibility alias for existing controls; V6 controls use 12px corners.
+  double get buttonRadius => controlRadius;
 
   /// Convenience border side derived from [borderSubtle] and [borderWidth].
   BorderSide get subtleBorderSide => BorderSide(
@@ -93,8 +109,10 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
     Color? bgCanvas,
     Color? bgSurface,
     Color? bgElevated,
+    Color? borderSubtle,
     Color? textPrimary,
     Color? textSecondary,
+    Color? textTertiary,
     Color? accentPrimary,
     Color? onAccentPrimary,
     Color? accentPrimarySoft,
@@ -102,11 +120,17 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
     Color? onAccentAcoustic,
     Color? accentAcousticSoft,
     Color? danger,
+    Color? dangerSoft,
     Color? success,
-    Color? borderSubtle,
+    Color? overlayScrim,
+    Color? mediaOverlayForeground,
+    Color? mediaOverlayTrack,
     double? borderWidth,
     double? cardRadius,
+    double? controlRadius,
+    double? sheetRadius,
     double? pillRadius,
+    List<BoxShadow>? cardShadows,
     String? uiFontFamily,
     String? subtitleFontFamily,
     String? monoFontFamily,
@@ -118,8 +142,10 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
       bgCanvas: bgCanvas ?? this.bgCanvas,
       bgSurface: bgSurface ?? this.bgSurface,
       bgElevated: bgElevated ?? this.bgElevated,
+      borderSubtle: borderSubtle ?? this.borderSubtle,
       textPrimary: textPrimary ?? this.textPrimary,
       textSecondary: textSecondary ?? this.textSecondary,
+      textTertiary: textTertiary ?? this.textTertiary,
       accentPrimary: accentPrimary ?? this.accentPrimary,
       onAccentPrimary: onAccentPrimary ?? this.onAccentPrimary,
       accentPrimarySoft: accentPrimarySoft ?? this.accentPrimarySoft,
@@ -127,11 +153,18 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
       onAccentAcoustic: onAccentAcoustic ?? this.onAccentAcoustic,
       accentAcousticSoft: accentAcousticSoft ?? this.accentAcousticSoft,
       danger: danger ?? this.danger,
+      dangerSoft: dangerSoft ?? this.dangerSoft,
       success: success ?? this.success,
-      borderSubtle: borderSubtle ?? this.borderSubtle,
+      overlayScrim: overlayScrim ?? this.overlayScrim,
+      mediaOverlayForeground:
+          mediaOverlayForeground ?? this.mediaOverlayForeground,
+      mediaOverlayTrack: mediaOverlayTrack ?? this.mediaOverlayTrack,
       borderWidth: borderWidth ?? this.borderWidth,
       cardRadius: cardRadius ?? this.cardRadius,
+      controlRadius: controlRadius ?? this.controlRadius,
+      sheetRadius: sheetRadius ?? this.sheetRadius,
       pillRadius: pillRadius ?? this.pillRadius,
+      cardShadows: cardShadows ?? this.cardShadows,
       uiFontFamily: uiFontFamily ?? this.uiFontFamily,
       subtitleFontFamily: subtitleFontFamily ?? this.subtitleFontFamily,
       monoFontFamily: monoFontFamily ?? this.monoFontFamily,
@@ -148,8 +181,10 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
       bgCanvas: Color.lerp(bgCanvas, other.bgCanvas, t)!,
       bgSurface: Color.lerp(bgSurface, other.bgSurface, t)!,
       bgElevated: Color.lerp(bgElevated, other.bgElevated, t)!,
+      borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
       textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
       textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
+      textTertiary: Color.lerp(textTertiary, other.textTertiary, t)!,
       accentPrimary: Color.lerp(accentPrimary, other.accentPrimary, t)!,
       onAccentPrimary: Color.lerp(onAccentPrimary, other.onAccentPrimary, t)!,
       accentPrimarySoft:
@@ -160,11 +195,21 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
       accentAcousticSoft:
           Color.lerp(accentAcousticSoft, other.accentAcousticSoft, t)!,
       danger: Color.lerp(danger, other.danger, t)!,
+      dangerSoft: Color.lerp(dangerSoft, other.dangerSoft, t)!,
       success: Color.lerp(success, other.success, t)!,
-      borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
+      overlayScrim: Color.lerp(overlayScrim, other.overlayScrim, t)!,
+      mediaOverlayForeground:
+          Color.lerp(mediaOverlayForeground, other.mediaOverlayForeground, t)!,
+      mediaOverlayTrack:
+          Color.lerp(mediaOverlayTrack, other.mediaOverlayTrack, t)!,
       borderWidth: lerpDouble(borderWidth, other.borderWidth, t)!,
       cardRadius: lerpDouble(cardRadius, other.cardRadius, t)!,
+      controlRadius: lerpDouble(controlRadius, other.controlRadius, t)!,
+      sheetRadius: lerpDouble(sheetRadius, other.sheetRadius, t)!,
       pillRadius: lerpDouble(pillRadius, other.pillRadius, t)!,
+      cardShadows:
+          BoxShadow.lerpList(cardShadows, other.cardShadows, t) ??
+              const <BoxShadow>[],
       uiFontFamily: t < 0.5 ? uiFontFamily : other.uiFontFamily,
       subtitleFontFamily:
           t < 0.5 ? subtitleFontFamily : other.subtitleFontFamily,

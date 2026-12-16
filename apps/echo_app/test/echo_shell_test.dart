@@ -49,7 +49,7 @@ void main() {
       final bottomNavFinder = find.byKey(const ValueKey<String>('echo_bottom_nav'));
       expect(bottomNavFinder, findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
-      expect(tester.getSize(bottomNavFinder).height, 64.0);
+      expect(tester.getSize(bottomNavFinder).height, 56.0);
       expect(
         find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
         findsNothing,
@@ -84,7 +84,7 @@ void main() {
         tester
             .getSize(find.byKey(const ValueKey<String>('echo_bottom_nav')))
             .height,
-        64.0,
+        56.0,
       );
       expect(
         find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
@@ -122,7 +122,7 @@ void main() {
       await tester.tap(find.text('资料库').first);
       await tester.pumpAndSettle();
 
-      // Detail navigation & theme toggle preserve layout size cleanly
+      // Appearance settings own the theme switcher; the sidebar stays focused.
       final demoCard =
           find.byKey(const ValueKey<String>('library_card_demo-sprite-fright'));
       expect(demoCard, findsOneWidget);
@@ -134,8 +134,30 @@ void main() {
         EchoStyleRegistry.cobaltLight.bgCanvas,
       );
 
-      await tester
-          .tap(find.byKey(const ValueKey<String>('sidebar_theme_toggle')));
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+          matching: find.text('我的'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('profile_open_settings_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('settings_theme_dark')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_theme_dark')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+          matching: find.text('资料库'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       final darkSize = tester.getSize(demoCard);
@@ -159,7 +181,15 @@ void main() {
       final badgeFinder =
           find.byKey(const ValueKey<String>('sidebar_lang_badge'));
       expect(
-        find.descendant(of: badgeFinder, matching: find.text('切换 ▾')),
+        find.descendant(of: badgeFinder, matching: find.text('英语')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: badgeFinder, matching: find.text('B1 中级')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: badgeFinder, matching: find.text('›')),
         findsOneWidget,
       );
 

@@ -31,14 +31,14 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
   );
 
   final buttonShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(tokens.buttonRadius),
+    borderRadius: BorderRadius.circular(tokens.controlRadius),
   );
   final buttonTextStyle = TextStyle(
     fontFamily: tokens.uiFontFamily,
     fontSize: 13,
     fontWeight: FontWeight.w600,
   );
-  final inputRadius = BorderRadius.circular(8);
+  final inputRadius = BorderRadius.circular(tokens.controlRadius);
 
   return ThemeData(
     useMaterial3: true,
@@ -76,7 +76,7 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
         backgroundColor: WidgetStatePropertyAll<Color>(tokens.bgSurface),
         foregroundColor: WidgetStateProperty.resolveWith<Color>(
           (states) => states.contains(WidgetState.disabled)
-              ? tokens.textSecondary
+              ? tokens.textTertiary
               : tokens.textPrimary,
         ),
         overlayColor: WidgetStatePropertyAll<Color>(tokens.bgElevated),
@@ -138,7 +138,7 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
       labelStyle: TextStyle(
         color: WidgetStateColor.resolveWith((states) {
           if (states.contains(WidgetState.disabled)) {
-            return tokens.textSecondary;
+            return tokens.textTertiary;
           }
           if (states.contains(WidgetState.selected)) {
             return tokens.onAccentPrimary;

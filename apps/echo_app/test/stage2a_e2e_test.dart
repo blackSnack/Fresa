@@ -70,11 +70,14 @@ void main() {
 
         expect(find.byType(OnboardingFlowView), findsNothing);
         expect(find.byType(EchoShell), findsOneWidget);
+        final langBadgeFinder =
+            find.byKey(const ValueKey<String>('sidebar_lang_badge'));
         expect(
-          find.descendant(
-            of: find.byKey(const ValueKey<String>('sidebar_lang_badge')),
-            matching: find.text('英语 · B2'),
-          ),
+          find.descendant(of: langBadgeFinder, matching: find.text('英语')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: langBadgeFinder, matching: find.text('B2 中高级')),
           findsOneWidget,
         );
       },

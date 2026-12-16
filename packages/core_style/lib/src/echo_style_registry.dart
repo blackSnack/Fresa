@@ -7,20 +7,24 @@ final class EchoStylePreset {
   const EchoStylePreset({
     required this.id,
     required this.displayName,
+    required this.tag,
     required this.subtitle,
     required this.highlightLabel,
+    required this.swatches,
   });
 
   final String id;
   final String displayName;
+  final String tag;
   final String subtitle;
   final String highlightLabel;
+  final List<Color> swatches;
 }
 
-/// Registry of Echo Speak 4-dimension style token presets.
+/// Registry of Echo Speak V6 style token presets.
 ///
-/// Stage 2 expands from Cobalt Paper (`cobalt`) to include Kyoto Washi Zen
-/// (`kyoto`) and Braun Acoustic (`braun`), driven purely via [EchoStyleTokens].
+/// The short IDs are persisted in the database and widget keys. The long V6
+/// prototype IDs are accepted as aliases, but are never written back as IDs.
 final class EchoStyleRegistry {
   EchoStyleRegistry._();
 
@@ -28,55 +32,88 @@ final class EchoStyleRegistry {
   static const String kyotoStyleId = 'kyoto';
   static const String braunStyleId = 'braun';
 
+  static const String editorialCobaltAlias = 'editorial-cobalt';
+  static const String washiZenAlias = 'washi-zen';
+  static const String braunLabAlias = 'braun-lab';
+
   /// Ordered style presets selectable in Settings without any UI layout changes.
   static const List<EchoStylePreset> presets = <EchoStylePreset>[
     EchoStylePreset(
       id: defaultStyleId,
       displayName: '纸墨钴蓝',
-      subtitle: '清爽纸面 · 下划线生词',
+      tag: '默认',
+      subtitle: '瑞士编辑风 · 理性专注',
       highlightLabel: '下划线',
+      swatches: <Color>[
+        Color(0xFFF8F7F4),
+        Color(0xFF2B4EFF),
+        Color(0xFF0EA58A),
+      ],
     ),
     EchoStylePreset(
       id: kyotoStyleId,
       displayName: '京都纸墨',
-      subtitle: '宣纸衬线 · 抹茶笔刷',
+      tag: '护眼',
+      subtitle: '和纸衬线 · 抹茶笔刷',
       highlightLabel: '抹茶笔刷',
+      swatches: <Color>[
+        Color(0xFFF4F1EA),
+        Color(0xFF4A6B53),
+        Color(0xFFB85D43),
+      ],
     ),
     EchoStylePreset(
       id: braunStyleId,
       displayName: '博朗声学',
-      subtitle: '工业微棱 · 方括号标注',
+      tag: '工业',
+      subtitle: '精密仪器 · 方括号词标',
       highlightLabel: '方括号',
+      swatches: <Color>[
+        Color(0xFFE8EAEC),
+        Color(0xFF141414),
+        Color(0xFFFF3B1D),
+      ],
     ),
   ];
 
-  /// Pure equality helper preventing `styleId ==` conditionals in feature widgets.
+  /// Compares persisted short IDs and their V6 prototype aliases safely.
   static bool isPresetSelected(String activeId, String presetId) =>
-      activeId == presetId;
+      _canonicalStyleId(activeId) == _canonicalStyleId(presetId);
 
   static const EchoStyleTokens cobaltLight = EchoStyleTokens(
     styleId: defaultStyleId,
     displayName: '纸墨钴蓝',
-    bgCanvas: Color(0xFFF6F7F9),
+    bgCanvas: Color(0xFFF8F7F4),
     bgSurface: Color(0xFFFFFFFF),
-    bgElevated: Color(0xFFF0F2F5),
+    bgElevated: Color(0xFFF1EFEA),
+    borderSubtle: Color(0xFFE5E2DA),
     textPrimary: Color(0xFF111827),
-    // WCAG AA adjusted from V6 #6B7280 (4.31:1 on bgElevated #F0F2F5) -> 4.57:1.
-    textSecondary: Color(0xFF676E7C),
-    accentPrimary: Color(0xFF2563EB),
+    textSecondary: Color(0xFF6B7280),
+    textTertiary: Color(0xFF9CA3AF),
+    accentPrimary: Color(0xFF2B4EFF),
     onAccentPrimary: Color(0xFFFFFFFF),
-    accentPrimarySoft: Color(0x1F2563EB),
-    // WCAG AA adjusted from V6 #0D9488 (3.74:1 on bgSurface #FFFFFF) -> 4.57:1.
-    accentAcoustic: Color(0xFF0C847A),
+    accentPrimarySoft: Color(0x172B4EFF),
+    accentAcoustic: Color(0xFF0EA58A),
     onAccentAcoustic: Color(0xFFFFFFFF),
-    accentAcousticSoft: Color(0x240C847A),
-    danger: Color(0xFFDC2626),
-    // WCAG AA adjusted from V6 #059669 (3.77:1 on bgSurface #FFFFFF) -> 5.48:1.
+    accentAcousticSoft: Color(0x1F0EA58A),
+    danger: Color(0xFFE11D48),
+    dangerSoft: Color(0x1AE11D48),
     success: Color(0xFF047857),
-    borderSubtle: Color(0xFFE5E7EB),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
-    cardRadius: 12.0,
+    cardRadius: 16.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
     pillRadius: 999.0,
+    cardShadows: <BoxShadow>[
+      BoxShadow(
+        color: Color(0x08111827),
+        blurRadius: 2,
+        offset: Offset(0, 1),
+      ),
+    ],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Segoe UI',
     monoFontFamily: 'Consolas',
@@ -86,24 +123,37 @@ final class EchoStyleRegistry {
   static const EchoStyleTokens cobaltDark = EchoStyleTokens(
     styleId: defaultStyleId,
     displayName: '纸墨钴蓝',
-    bgCanvas: Color(0xFF0D0F12),
-    bgSurface: Color(0xFF16191F),
-    bgElevated: Color(0xFF1E222B),
+    bgCanvas: Color(0xFF0B0E14),
+    bgSurface: Color(0xFF141923),
+    bgElevated: Color(0xFF1C2331),
+    borderSubtle: Color(0xFF232B3B),
     textPrimary: Color(0xFFF3F4F6),
-    textSecondary: Color(0xFF9CA3AF),
-    accentPrimary: Color(0xFF3B82F6),
-    // Dark ink preserves WCAG AA >= 4.5:1 (5.14:1) on V6 #3B82F6 (white is 3.68:1).
-    onAccentPrimary: Color(0xFF09111E),
-    accentPrimarySoft: Color(0x2E3B82F6),
+    textSecondary: Color(0xFF94A3B8),
+    textTertiary: Color(0xFF64748B),
+    accentPrimary: Color(0xFF5B7CFF),
+    onAccentPrimary: Color(0xFFFFFFFF),
+    accentPrimarySoft: Color(0x295B7CFF),
     accentAcoustic: Color(0xFF2DD4BF),
-    onAccentAcoustic: Color(0xFF071B18),
-    accentAcousticSoft: Color(0x292DD4BF),
-    danger: Color(0xFFF87171),
+    onAccentAcoustic: Color(0xFFFFFFFF),
+    accentAcousticSoft: Color(0x242DD4BF),
+    danger: Color(0xFFF43F5E),
+    dangerSoft: Color(0x29F43F5E),
     success: Color(0xFF34D399),
-    borderSubtle: Color(0xFF262B36),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
-    cardRadius: 12.0,
+    cardRadius: 16.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
     pillRadius: 999.0,
+    cardShadows: <BoxShadow>[
+      BoxShadow(
+        color: Color(0x4D000000),
+        blurRadius: 3,
+        offset: Offset(0, 1),
+      ),
+    ],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Segoe UI',
     monoFontFamily: 'Consolas',
@@ -115,25 +165,35 @@ final class EchoStyleRegistry {
     displayName: '京都纸墨',
     bgCanvas: Color(0xFFF4F1EA),
     bgSurface: Color(0xFFFAF8F3),
-    bgElevated: Color(0xFFEFECE3),
+    bgElevated: Color(0xFFECE7DC),
+    borderSubtle: Color(0xFFDFD9CC),
     textPrimary: Color(0xFF1F2421),
-    // WCAG AA adjusted from V6 #6B7068 (4.29:1 on bgElevated #EFECE3) -> 4.55:1.
-    textSecondary: Color(0xFF676C64),
+    textSecondary: Color(0xFF636964),
+    textTertiary: Color(0xFF959B96),
     accentPrimary: Color(0xFF4A6B53),
     onAccentPrimary: Color(0xFFFFFFFF),
-    accentPrimarySoft: Color(0x244A6B53),
-    // WCAG AA adjusted from V6 #B85D43 (4.22:1 on bgSurface #FAF8F3) -> 4.55:1.
-    accentAcoustic: Color(0xFFB05940),
+    accentPrimarySoft: Color(0x1C4A6B53),
+    accentAcoustic: Color(0xFF4A6B53),
     onAccentAcoustic: Color(0xFFFFFFFF),
-    accentAcousticSoft: Color(0x24B05940),
-    // WCAG AA adjusted from V6 #DC2626 so danger text hits >= 4.5:1 across warm surfaces.
-    danger: Color(0xFFB91C1C),
-    // WCAG AA adjusted from V6 #059669 -> 5.17:1 on bgSurface #FAF8F3.
+    accentAcousticSoft: Color(0x294A6B53),
+    danger: Color(0xFFB85D43),
+    dangerSoft: Color(0x1FB85D43),
     success: Color(0xFF047857),
-    borderSubtle: Color(0xFFE2DDD2),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
     cardRadius: 14.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
     pillRadius: 999.0,
+    cardShadows: <BoxShadow>[
+      BoxShadow(
+        color: Color(0x0A1F2421),
+        blurRadius: 6,
+        offset: Offset(0, 2),
+      ),
+    ],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Georgia',
     monoFontFamily: 'Consolas',
@@ -143,25 +203,37 @@ final class EchoStyleRegistry {
   static const EchoStyleTokens kyotoDark = EchoStyleTokens(
     styleId: kyotoStyleId,
     displayName: '京都纸墨',
-    bgCanvas: Color(0xFF161815),
-    bgSurface: Color(0xFF1F221E),
-    bgElevated: Color(0xFF282C26),
-    textPrimary: Color(0xFFEAE6DC),
-    textSecondary: Color(0xFF9BA096),
-    accentPrimary: Color(0xFF7CA386),
-    // Dark ink preserves WCAG AA >= 4.5:1 (6.39:1) on V6 #7CA386.
-    onAccentPrimary: Color(0xFF0D1910),
-    accentPrimarySoft: Color(0x2E7CA386),
-    accentAcoustic: Color(0xFFD97A5E),
-    // Dark ink preserves WCAG AA >= 4.5:1 (6.27:1) on V6 #D97A5E.
-    onAccentAcoustic: Color(0xFF1A0C08),
-    accentAcousticSoft: Color(0x2ED97A5E),
-    danger: Color(0xFFFCA5A5),
-    success: Color(0xFF6EE7B7),
-    borderSubtle: Color(0xFF323730),
+    bgCanvas: Color(0xFF121513),
+    bgSurface: Color(0xFF1A1E1B),
+    bgElevated: Color(0xFF222824),
+    borderSubtle: Color(0xFF2B322D),
+    textPrimary: Color(0xFFEDEAE2),
+    textSecondary: Color(0xFF9BA39D),
+    textTertiary: Color(0xFF6B736D),
+    accentPrimary: Color(0xFF6E9A7A),
+    onAccentPrimary: Color(0xFFFFFFFF),
+    accentPrimarySoft: Color(0x2E6E9A7A),
+    accentAcoustic: Color(0xFF7FB08C),
+    onAccentAcoustic: Color(0xFFFFFFFF),
+    accentAcousticSoft: Color(0x2E7FB08C),
+    danger: Color(0xFFD97B62),
+    dangerSoft: Color(0x2ED97B62),
+    success: Color(0xFF34D399),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
     cardRadius: 14.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
     pillRadius: 999.0,
+    cardShadows: <BoxShadow>[
+      BoxShadow(
+        color: Color(0x59000000),
+        blurRadius: 6,
+        offset: Offset(0, 2),
+      ),
+    ],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Georgia',
     monoFontFamily: 'Consolas',
@@ -174,23 +246,28 @@ final class EchoStyleRegistry {
     bgCanvas: Color(0xFFE8EAEC),
     bgSurface: Color(0xFFF6F7F8),
     bgElevated: Color(0xFFDFE2E6),
+    borderSubtle: Color(0xFFC9CED4),
     textPrimary: Color(0xFF141414),
-    textSecondary: Color(0xFF5C626A),
+    textSecondary: Color(0xFF5A6068),
+    textTertiary: Color(0xFF8A9199),
     accentPrimary: Color(0xFF141414),
     onAccentPrimary: Color(0xFFFFFFFF),
-    accentPrimarySoft: Color(0x1A141414),
-    // WCAG AA adjusted from V6 #FF3B1D (3.32:1 on bgSurface #F6F7F8) -> 4.57:1.
-    accentAcoustic: Color(0xFFD53118),
+    accentPrimarySoft: Color(0x14141414),
+    accentAcoustic: Color(0xFFFF3B1D),
     onAccentAcoustic: Color(0xFFFFFFFF),
-    accentAcousticSoft: Color(0x24D53118),
-    // WCAG AA adjusted from V6 #DC2626 so danger text hits >= 4.5:1 on bgCanvas/bgSurface.
-    danger: Color(0xFFB91C1C),
-    // WCAG AA adjusted from V6 #059669 -> 5.11:1 on bgSurface #F6F7F8.
+    accentAcousticSoft: Color(0x1FFF3B1D),
+    danger: Color(0xFFFF3B1D),
+    dangerSoft: Color(0x1FFF3B1D),
     success: Color(0xFF047857),
-    borderSubtle: Color(0xFFC8CDD3),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
     cardRadius: 6.0,
-    pillRadius: 6.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
+    pillRadius: 999.0,
+    cardShadows: <BoxShadow>[],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Segoe UI',
     monoFontFamily: 'Consolas',
@@ -200,24 +277,31 @@ final class EchoStyleRegistry {
   static const EchoStyleTokens braunDark = EchoStyleTokens(
     styleId: braunStyleId,
     displayName: '博朗声学',
-    bgCanvas: Color(0xFF121315),
-    bgSurface: Color(0xFF1B1D20),
-    bgElevated: Color(0xFF24272B),
-    textPrimary: Color(0xFFF2F3F5),
-    textSecondary: Color(0xFF8D939C),
-    accentPrimary: Color(0xFFE5E7EB),
-    onAccentPrimary: Color(0xFF111111),
-    accentPrimarySoft: Color(0x24E5E7EB),
-    accentAcoustic: Color(0xFFFF4D30),
-    // Dark ink matches Braun Dark onAccentPrimary and yields 5.72:1 on V6 #FF4D30 (white is 3.30:1).
-    onAccentAcoustic: Color(0xFF111111),
-    accentAcousticSoft: Color(0x2EFF4D30),
-    danger: Color(0xFFF87171),
+    bgCanvas: Color(0xFF111315),
+    bgSurface: Color(0xFF191C1F),
+    bgElevated: Color(0xFF22262A),
+    borderSubtle: Color(0xFF2D3238),
+    textPrimary: Color(0xFFF1F3F5),
+    textSecondary: Color(0xFF9AA1A9),
+    textTertiary: Color(0xFF687078),
+    accentPrimary: Color(0xFFF1F3F5),
+    onAccentPrimary: Color(0xFF111315),
+    accentPrimarySoft: Color(0x1FF1F3F5),
+    accentAcoustic: Color(0xFFFF4F33),
+    onAccentAcoustic: Color(0xFF111315),
+    accentAcousticSoft: Color(0x29FF4F33),
+    danger: Color(0xFFFF4F33),
+    dangerSoft: Color(0x29FF4F33),
     success: Color(0xFF34D399),
-    borderSubtle: Color(0xFF2E3238),
+    overlayScrim: Color(0x73000000),
+    mediaOverlayForeground: Color(0xFFFFFFFF),
+    mediaOverlayTrack: Color(0x40FFFFFF),
     borderWidth: 1.0,
     cardRadius: 6.0,
-    pillRadius: 6.0,
+    controlRadius: 12.0,
+    sheetRadius: 24.0,
+    pillRadius: 999.0,
+    cardShadows: <BoxShadow>[],
     uiFontFamily: 'Segoe UI',
     subtitleFontFamily: 'Segoe UI',
     monoFontFamily: 'Consolas',
@@ -239,13 +323,22 @@ final class EchoStyleRegistry {
     String styleId = defaultStyleId,
     required Brightness brightness,
   }) {
-    return switch ((styleId, brightness)) {
+    return switch ((_canonicalStyleId(styleId), brightness)) {
       (kyotoStyleId, Brightness.light) => kyotoLight,
       (kyotoStyleId, Brightness.dark) => kyotoDark,
       (braunStyleId, Brightness.light) => braunLight,
       (braunStyleId, Brightness.dark) => braunDark,
       (_, Brightness.light) => cobaltLight,
       (_, Brightness.dark) => cobaltDark,
+    };
+  }
+
+  static String _canonicalStyleId(String styleId) {
+    return switch (styleId) {
+      editorialCobaltAlias => defaultStyleId,
+      washiZenAlias => kyotoStyleId,
+      braunLabAlias => braunStyleId,
+      _ => styleId,
     };
   }
 }

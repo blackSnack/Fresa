@@ -92,7 +92,6 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     final l10n = AppLocalizations.of(context);
     final tokens = EchoStyleTokens.of(context);
     final activeTab = ref.watch(activeTabProvider);
-    final themeMode = ref.watch(themeModeProvider);
     final activeCefr = ref.watch(activeCefrLevelProvider);
     final isZenMode = ref.watch(dictationZenModeProvider);
     final animateBreathing = ref.watch(dictationAnimateBreathingProvider) &&
@@ -104,32 +103,27 @@ class _EchoShellState extends ConsumerState<EchoShell> {
       _NavDestination(
         tab: EchoNavTab.library,
         label: l10n.tabLibrary,
-        icon: Icons.video_library_outlined,
-        selectedIcon: Icons.video_library,
+        icon: EchoV6IconKind.library,
       ),
       _NavDestination(
         tab: EchoNavTab.dictation,
         label: l10n.tabDictation,
-        icon: Icons.edit_note_outlined,
-        selectedIcon: Icons.edit_note,
+        icon: EchoV6IconKind.dictation,
       ),
       _NavDestination(
         tab: EchoNavTab.flashcards,
         label: l10n.tabFlashcards,
-        icon: Icons.style_outlined,
-        selectedIcon: Icons.style,
+        icon: EchoV6IconKind.cards,
       ),
       _NavDestination(
         tab: EchoNavTab.importCenter,
         label: l10n.tabImport,
-        icon: Icons.download_for_offline_outlined,
-        selectedIcon: Icons.download_for_offline,
+        icon: EchoV6IconKind.importIcon,
       ),
       _NavDestination(
         tab: EchoNavTab.profile,
         label: l10n.tabProfile,
-        icon: Icons.person_outline,
-        selectedIcon: Icons.person,
+        icon: EchoV6IconKind.me,
       ),
     ];
 
@@ -178,11 +172,11 @@ class _EchoShellState extends ConsumerState<EchoShell> {
                     key: const ValueKey<String>('echo_desktop_sidebar'),
                     destinations: destinations,
                     activeTab: activeTab,
-                    themeMode: themeMode,
-                    languageBadge: '英语 · ${activeCefr.label}',
+                    
+                    activeCefr: activeCefr,
                     onSelectTab: (tab) => _selectTab(ref, tab),
                     onTapLanguageBadge: () => _openLanguageSettings(ref),
-                    onToggleTheme: () => _toggleTheme(ref, themeMode),
+                    
                   ),
                 Expanded(child: content),
               ],
@@ -228,11 +222,6 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
   }
 
-  void _toggleTheme(WidgetRef ref, ThemeMode current) {
-    final next = current == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-    ref.read(themeModeProvider.notifier).state = next;
-    ref.read(settingsThemeModeProvider.notifier).state = next;
-  }
 }
 
 final class _NavDestination {
@@ -240,13 +229,11 @@ final class _NavDestination {
     required this.tab,
     required this.label,
     required this.icon,
-    required this.selectedIcon,
   });
 
   final EchoNavTab tab;
   final String label;
-  final IconData icon;
-  final IconData selectedIcon;
+  final EchoV6IconKind icon;
 }
 
 class _DesktopSidebar extends StatelessWidget {
@@ -254,25 +241,20 @@ class _DesktopSidebar extends StatelessWidget {
     super.key,
     required this.destinations,
     required this.activeTab,
-    required this.themeMode,
-    required this.languageBadge,
+    required this.activeCefr,
     required this.onSelectTab,
     required this.onTapLanguageBadge,
-    required this.onToggleTheme,
   });
 
   final List<_NavDestination> destinations;
   final EchoNavTab activeTab;
-  final ThemeMode themeMode;
-  final String languageBadge;
+  final CefrLevel activeCefr;
   final ValueChanged<EchoNavTab> onSelectTab;
   final VoidCallback onTapLanguageBadge;
-  final VoidCallback onToggleTheme;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final l10n = AppLocalizations.of(context);
 
     return Container(
       width: EchoShell.sidebarWidth,
@@ -282,80 +264,56 @@ class _DesktopSidebar extends StatelessWidget {
           right: tokens.subtleBorderSide,
         ),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 2, 6, 12),
-            child: Row(
-              children: <Widget>[
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: tokens.accentPrimary,
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    'E',
-                    style: TextStyle(
-                      color: tokens.onAccentPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    l10n.appTitle,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
           Material(
             key: const ValueKey<String>('sidebar_lang_badge'),
             color: tokens.bgElevated,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(tokens.cardRadius),
-              side: tokens.subtleBorderSide,
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
             ),
             child: InkWell(
               onTap: onTapLanguageBadge,
-              borderRadius: BorderRadius.circular(tokens.cardRadius),
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
               child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 child: Row(
                   children: <Widget>[
                     Expanded(
-                      child: Text(
-                        languageBadge,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '英语',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '${activeCefr.label} ${activeCefr.descriptorZh}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
                     Text(
-                      '切换 ▾',
+                      '›',
                       style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
+                        color: tokens.textTertiary,
+                        fontSize: 18,
+                        height: 1,
                       ),
                     ),
                   ],
@@ -363,35 +321,13 @@ class _DesktopSidebar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 14),
-          for (final item in destinations.take(4))
+          const SizedBox(height: 12),
+          for (final item in destinations)
             _SidebarItem(
               destination: item,
               selected: item.tab == activeTab,
               onTap: () => onSelectTab(item.tab),
             ),
-          const Spacer(),
-          _SidebarItem(
-            destination: destinations.last,
-            selected: destinations.last.tab == activeTab,
-            onTap: () => onSelectTab(destinations.last.tab),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            key: const ValueKey<String>('sidebar_theme_toggle'),
-            onPressed: onToggleTheme,
-            icon: Icon(
-              themeMode == ThemeMode.dark
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
-              size: 16,
-            ),
-            label: Text(
-              l10n.themeToggleLabel,
-              overflow: TextOverflow.ellipsis,
-              maxLines: 1,
-            ),
-          ),
         ],
       ),
     );
@@ -406,7 +342,7 @@ class _EchoBottomNav extends StatelessWidget {
     required this.onSelectTab,
   });
 
-  static const double barHeight = 64.0;
+  static const double barHeight = 56.0;
 
   final List<_NavDestination> destinations;
   final EchoNavTab activeTab;
@@ -473,21 +409,21 @@ class _BottomNavItem extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(
-                selected ? destination.selectedIcon : destination.icon,
-                size: 20,
+              EchoV6Icon(
+                destination.icon,
+                size: 17,
                 color: color,
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
                 destination.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: color,
-                  fontSize: 11,
+                  fontSize: 10,
                   height: 1.15,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -512,23 +448,23 @@ class _SidebarItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final color = selected ? tokens.accentPrimary : tokens.textSecondary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Material(
         color: selected ? tokens.accentPrimarySoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: Row(
               children: <Widget>[
-                Icon(
-                  selected ? destination.selectedIcon : destination.icon,
-                  size: 18,
-                  color:
-                      selected ? tokens.accentPrimary : tokens.textSecondary,
+                EchoV6Icon(
+                  destination.icon,
+                  size: 17,
+                  color: color,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -536,11 +472,9 @@ class _SidebarItem extends StatelessWidget {
                     destination.label,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: selected
-                          ? tokens.accentPrimary
-                          : tokens.textSecondary,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                      fontSize: 13.5,
+                      color: color,
+                      fontWeight: FontWeight.w500,
+                      fontSize: 12,
                     ),
                   ),
                 ),
