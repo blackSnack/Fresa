@@ -1,11 +1,17 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -19,6 +25,30 @@ enum EchoNavTab {
   importCenter,
   profile,
 }
+
+/// Optional root directory for `PersistentAssets/`, `TempCache/`, and logs.
+final appStorageRootProvider = Provider<Directory?>((ref) => null);
+
+/// Rolling credential-redacting logger shared across app & Settings.
+final echoLoggerProvider = Provider<EchoLogger>((ref) {
+  final root = ref.watch(appStorageRootProvider);
+  final dir = root != null
+      ? Directory('${root.path}/logs')
+      : Directory('${Directory.systemTemp.path}/echo_speak_logs');
+  final logger = EchoLogger(logDirectory: dir);
+  ref.onDispose(() {
+    unawaited(logger.dispose());
+  });
+  return logger;
+});
+
+/// Shared Content-Addressed Asset Store (`PersistentAssets/`) used across all modules.
+final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
+  return CasAssetStore(
+    db: ref.watch(echoDatabaseProvider),
+    rootDir: ref.watch(appStorageRootProvider),
+  );
+});
 
 /// Root database seam; tests override this with [EchoDatabase.inMemory].
 final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
@@ -57,11 +87,24 @@ final localeProvider = StateProvider<Locale>((ref) => const Locale('zh'));
 final activeTabProvider =
     StateProvider<EchoNavTab>((ref) => EchoNavTab.library);
 
-/// Wires root database and event bus into all feature packages in a single
-/// top-level [ProviderScope] (avoiding nested scope dependency assertions).
+/// Cross-tab jump request from Flashcards source thumbnail into Tab 1 Player.
+final pendingSourceJumpProvider =
+    StateProvider<({String mediaId, int timestampMs})?>((ref) => null);
+
+/// Requests Tab 5 (`我的`) to open directly on `设置`.
+final profileOpenSettingsRequestProvider = StateProvider<bool>((ref) => false);
+
+/// Controls whether Dictation entry runs continuous ambient breathing animation
+/// (overridden to `false` in widget tests using `pumpAndSettle`).
+final dictationAnimateBreathingProvider = Provider<bool>((ref) => true);
+
+/// Wires root database, CAS store, logger, settings callbacks, and event bus into
+/// all feature packages in a single top-level [ProviderScope].
 List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
   DomainEventBus? eventBus,
+  Directory? storageRoot,
+  EchoLogger? logger,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
   LocalSubtitlePicker? localSubtitlePicker,
@@ -69,14 +112,21 @@ List<Override> buildRootProviderOverrides({
   LocalFolderPicker? localFolderPicker,
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
+  bool animateDictationBreathing = true,
 }) {
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
+    if (storageRoot != null)
+      appStorageRootProvider.overrideWithValue(storageRoot),
+    if (logger != null) echoLoggerProvider.overrideWithValue(logger),
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
     if (mediaEngine != null)
       playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    dictationAnimateBreathingProvider.overrideWithValue(
+      animateDictationBreathing,
+    ),
     localSubtitlePickerProvider.overrideWithValue(
       localSubtitlePicker ?? platformSubtitlePicker,
     ),
@@ -88,19 +138,70 @@ List<Override> buildRootProviderOverrides({
     ),
     if (localGalleryPicker != null)
       localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
-    if (pronunciationSpeaker != null)
+    if (pronunciationSpeaker != null) ...<Override>[
       pronunciationSpeakerProvider.overrideWithValue(pronunciationSpeaker),
+      flashcardsPronunciationProvider.overrideWithValue(pronunciationSpeaker),
+      dictationPronunciationProvider.overrideWithValue(pronunciationSpeaker),
+    ],
+    // Tab 1: Library
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     libraryEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    libraryCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 4: Import
     importDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     importEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    // Player
     playerDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     playerEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    casAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 3: Flashcards
+    flashcardsDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    flashcardsEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    flashcardsCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 2: Dictation
+    dictationDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    dictationEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    dictationCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 5: Profile & Settings
+    settingsDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    settingsEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    settingsFeatureFlagsProvider
+        .overrideWith((ref) => ref.watch(featureFlagsProvider)),
+    settingsLoggerProvider
+        .overrideWith((ref) => ref.watch(echoLoggerProvider)),
+    settingsStorageRootProvider
+        .overrideWith((ref) => ref.watch(appStorageRootProvider)),
+    settingsOnThemeModeChangedProvider.overrideWith(
+      (ref) => (mode) => ref.read(themeModeProvider.notifier).state = mode,
+    ),
+    settingsOnLocaleChangedProvider.overrideWith(
+      (ref) => (locale) => ref.read(localeProvider.notifier).state = locale,
+    ),
+    settingsOnCefrChangedProvider.overrideWith(
+      (ref) => (cefr) {
+        ref.read(activeCefrLevelProvider.notifier).state = cefr;
+        ref.read(dictationCefrLevelProvider.notifier).state = cefr;
+      },
+    ),
+    settingsOnVocabPrefsChangedProvider.overrideWith(
+      (ref) => (prefs) =>
+          ref.read(vocabRecognitionPrefsProvider.notifier).state = prefs,
+    ),
   ];
 }

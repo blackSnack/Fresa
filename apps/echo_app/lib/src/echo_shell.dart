@@ -2,30 +2,100 @@ import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import 'providers.dart';
 
-/// Responsive primary navigation shell enforcing Frozen Invariant DEC-01:
+/// Responsive primary navigation shell enforcing Frozen Invariants:
 /// - `width <= 1024` (iPhone & iPad Portrait): bottom 5-Tab bar
 /// - `width > 1024` (Windows Desktop & iPad Landscape): fixed left sidebar
-class EchoShell extends ConsumerWidget {
+/// - Dictation Zen Mode: hides BOTH bottom bar and desktop sidebar.
+class EchoShell extends ConsumerStatefulWidget {
   const EchoShell({super.key});
 
   static const double desktopBreakpoint = 1024.0;
   static const double sidebarWidth = 224.0;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<EchoShell> createState() => _EchoShellState();
+}
+
+class _EchoShellState extends ConsumerState<EchoShell> {
+  StreamSubscription<LanguageChangedEvent>? _langSub;
+  StreamSubscription<ClipCreatedEvent>? _clipSub;
+  StreamSubscription<MediaDetachedEvent>? _detachSub;
+  StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
+  StreamSubscription<MediaLibraryChangedEvent>? _libSub;
+
+  @override
+  void initState() {
+    super.initState();
+    final bus = ref.read(domainEventBusProvider);
+    _langSub = bus.on<LanguageChangedEvent>().listen((event) {
+      if (!mounted) return;
+      final level = CefrLevel.parse(event.cefrLevel);
+      ref.read(activeCefrLevelProvider.notifier).state = level;
+      ref.read(dictationCefrLevelProvider.notifier).state = level;
+      ref.read(settingsCefrLevelProvider.notifier).state = level;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+    });
+    _clipSub = bus.on<ClipCreatedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+    });
+    _detachSub = bus.on<MediaDetachedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    });
+    _reviewSub = bus.on<FlashcardReviewedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+    });
+    _libSub = bus.on<MediaLibraryChangedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_langSub?.cancel());
+    unawaited(_clipSub?.cancel());
+    unawaited(_detachSub?.cancel());
+    unawaited(_reviewSub?.cancel());
+    unawaited(_libSub?.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final tokens = EchoStyleTokens.of(context);
     final activeTab = ref.watch(activeTabProvider);
     final themeMode = ref.watch(themeModeProvider);
+    final activeCefr = ref.watch(activeCefrLevelProvider);
+    final isZenMode = ref.watch(dictationZenModeProvider);
+    final animateBreathing = ref.watch(dictationAnimateBreathingProvider) &&
+        activeTab == EchoNavTab.dictation;
+    final openSettingsDirect = ref.watch(profileOpenSettingsRequestProvider);
 
     final destinations = <_NavDestination>[
       _NavDestination(
@@ -63,33 +133,58 @@ class EchoShell extends ConsumerWidget {
     final content = IndexedStack(
       key: const ValueKey<String>('echo_tab_stack'),
       index: activeTab.index,
-      children: const <Widget>[
-        _LibraryStagePlaceholder(),
-        _DictationStagePlaceholder(),
-        _FlashcardsStagePlaceholder(),
-        ImportCenterView(),
-        _ProfileStagePlaceholder(),
+      children: <Widget>[
+        const _LibraryTabHost(),
+        DictationTabView(
+          animateBreathing: animateBreathing,
+          onOpenLibrary: () {
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+          },
+          onOpenSettings: () {
+            ref.read(profileOpenSettingsRequestProvider.notifier).state = true;
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
+          },
+        ),
+        FlashcardsView(
+          onJumpToSource: (mediaId, timestampMs) {
+            ref.read(pendingSourceJumpProvider.notifier).state = (
+              mediaId: mediaId,
+              timestampMs: timestampMs,
+            );
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+          },
+        ),
+        const ImportCenterView(),
+        ProfileTabView(initialShowSettings: openSettingsDirect),
       ],
     );
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWideDesktop = constraints.maxWidth > desktopBreakpoint;
+        final isWideDesktop = constraints.maxWidth > EchoShell.desktopBreakpoint;
 
         if (isWideDesktop) {
           return Scaffold(
             backgroundColor: tokens.bgCanvas,
             body: Row(
               children: <Widget>[
-                _DesktopSidebar(
-                  key: const ValueKey<String>('echo_desktop_sidebar'),
-                  destinations: destinations,
-                  activeTab: activeTab,
-                  themeMode: themeMode,
-                  onSelectTab: (tab) =>
-                      ref.read(activeTabProvider.notifier).state = tab,
-                  onToggleTheme: () => _toggleTheme(ref, themeMode),
-                ),
+                if (!isZenMode)
+                  _DesktopSidebar(
+                    key: const ValueKey<String>('echo_desktop_sidebar'),
+                    destinations: destinations,
+                    activeTab: activeTab,
+                    themeMode: themeMode,
+                    languageBadge: '英语 · ${activeCefr.label}',
+                    onSelectTab: (tab) {
+                      if (tab != EchoNavTab.profile) {
+                        ref
+                            .read(profileOpenSettingsRequestProvider.notifier)
+                            .state = false;
+                      }
+                      ref.read(activeTabProvider.notifier).state = tab;
+                    },
+                    onToggleTheme: () => _toggleTheme(ref, themeMode),
+                  ),
                 Expanded(child: content),
               ],
             ),
@@ -99,31 +194,39 @@ class EchoShell extends ConsumerWidget {
         return Scaffold(
           backgroundColor: tokens.bgCanvas,
           body: SafeArea(bottom: false, child: content),
-          bottomNavigationBar: NavigationBar(
-            key: const ValueKey<String>('echo_bottom_nav'),
-            selectedIndex: activeTab.index,
-            onDestinationSelected: (idx) {
-              ref.read(activeTabProvider.notifier).state =
-                  EchoNavTab.values[idx];
-            },
-            destinations: destinations
-                .map(
-                  (d) => NavigationDestination(
-                    icon: Icon(d.icon),
-                    selectedIcon: Icon(d.selectedIcon),
-                    label: d.label,
-                  ),
-                )
-                .toList(growable: false),
-          ),
+          bottomNavigationBar: isZenMode
+              ? null
+              : NavigationBar(
+                  key: const ValueKey<String>('echo_bottom_nav'),
+                  selectedIndex: activeTab.index,
+                  onDestinationSelected: (idx) {
+                    final next = EchoNavTab.values[idx];
+                    if (next != EchoNavTab.profile) {
+                      ref
+                          .read(profileOpenSettingsRequestProvider.notifier)
+                          .state = false;
+                    }
+                    ref.read(activeTabProvider.notifier).state = next;
+                  },
+                  destinations: destinations
+                      .map(
+                        (d) => NavigationDestination(
+                          icon: Icon(d.icon),
+                          selectedIcon: Icon(d.selectedIcon),
+                          label: d.label,
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
         );
       },
     );
   }
 
   void _toggleTheme(WidgetRef ref, ThemeMode current) {
-    ref.read(themeModeProvider.notifier).state =
-        current == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    final next = current == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    ref.read(themeModeProvider.notifier).state = next;
+    ref.read(settingsThemeModeProvider.notifier).state = next;
   }
 }
 
@@ -147,6 +250,7 @@ class _DesktopSidebar extends StatelessWidget {
     required this.destinations,
     required this.activeTab,
     required this.themeMode,
+    required this.languageBadge,
     required this.onSelectTab,
     required this.onToggleTheme,
   });
@@ -154,6 +258,7 @@ class _DesktopSidebar extends StatelessWidget {
   final List<_NavDestination> destinations;
   final EchoNavTab activeTab;
   final ThemeMode themeMode;
+  final String languageBadge;
   final ValueChanged<EchoNavTab> onSelectTab;
   final VoidCallback onToggleTheme;
 
@@ -212,6 +317,7 @@ class _DesktopSidebar extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Container(
+            key: const ValueKey<String>('sidebar_lang_badge'),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
               color: tokens.bgElevated,
@@ -222,7 +328,7 @@ class _DesktopSidebar extends StatelessWidget {
               ),
             ),
             child: Text(
-              l10n.currentLanguageLevel,
+              languageBadge,
               style: TextStyle(
                 color: tokens.textSecondary,
                 fontSize: 12,
@@ -329,45 +435,17 @@ class _SidebarItem extends StatelessWidget {
   }
 }
 
-class _LibraryStagePlaceholder extends ConsumerStatefulWidget {
-  const _LibraryStagePlaceholder();
+class _LibraryTabHost extends ConsumerStatefulWidget {
+  const _LibraryTabHost();
 
   @override
-  ConsumerState<_LibraryStagePlaceholder> createState() =>
-      _LibraryStagePlaceholderState();
+  ConsumerState<_LibraryTabHost> createState() => _LibraryTabHostState();
 }
 
-class _LibraryStagePlaceholderState
-    extends ConsumerState<_LibraryStagePlaceholder> {
+class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   String? _selectedContainerId;
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
-  StreamSubscription<MediaLibraryChangedEvent>? _libraryEventSub;
-  StreamSubscription<ClipCreatedEvent>? _clipEventSub;
-  StreamSubscription<MediaDetachedEvent>? _detachedEventSub;
-
-  @override
-  void initState() {
-    super.initState();
-    final bus = ref.read(domainEventBusProvider);
-    _libraryEventSub = bus.on<MediaLibraryChangedEvent>().listen((_) {
-      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
-    });
-    _clipEventSub = bus.on<ClipCreatedEvent>().listen((_) {
-      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
-    });
-    _detachedEventSub = bus.on<MediaDetachedEvent>().listen((_) {
-      if (mounted) ref.read(libraryRefreshTickProvider.notifier).state++;
-    });
-  }
-
-  @override
-  void dispose() {
-    unawaited(_libraryEventSub?.cancel());
-    unawaited(_clipEventSub?.cancel());
-    unawaited(_detachedEventSub?.cancel());
-    super.dispose();
-  }
 
   Future<void> _relinkMediaSource(String mediaId) async {
     final picker = ref.read(localMediaPickerProvider);
@@ -407,7 +485,8 @@ class _LibraryStagePlaceholderState
       );
       return;
     }
-    final detailRes = await ref.read(libraryRepositoryProvider).loadMediaDetail(mediaId);
+    final detailRes =
+        await ref.read(libraryRepositoryProvider).loadMediaDetail(mediaId);
     if (!mounted) return;
     final title = detailRes.valueOrNull?.title ?? '媒体';
     final mode = await showSmartDeleteDialog(
@@ -479,8 +558,67 @@ class _LibraryStagePlaceholderState
     );
   }
 
+  Future<void> _openMediaInPlayer(
+    String mediaId, {
+    int initialPositionMs = 0,
+  }) async {
+    final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
+    if (!mounted) return;
+    detailRes.fold(
+      onOk: (detail) {
+        setState(() {
+          _selectedMediaId = mediaId;
+          _activePlayerRequest = PlayerLaunchRequest(
+            mediaId: detail.id,
+            title: detail.title,
+            sourceScheme: detail.sourceScheme,
+            sourceUri: detail.sourceUri,
+            initialPositionMs: initialPositionMs,
+            primaryLanguageCode: detail.primaryLanguageCode,
+            primarySlotLabel: detail.primaryLanguageCode != null
+                ? '主字幕 · ${detail.primaryLanguageCode}'
+                : '未绑定主字幕',
+            cues: detail.cues
+                .map(
+                  (c) => PlayerCueItem(
+                    index: c.index,
+                    startMs: c.startMs,
+                    endMs: c.endMs,
+                    text: c.text,
+                    translation: c.translation,
+                  ),
+                )
+                .toList(growable: false),
+          );
+        });
+      },
+      onErr: (err) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err.message)),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<({String mediaId, int timestampMs})?>(
+      pendingSourceJumpProvider,
+      (_, next) {
+        if (next == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ref.read(pendingSourceJumpProvider.notifier).state = null;
+          unawaited(
+            _openMediaInPlayer(
+              next.mediaId,
+              initialPositionMs: next.timestampMs,
+            ),
+          );
+        });
+      },
+    );
+
     if (_activePlayerRequest != null) {
       return IntensivePlayerView(
         request: _activePlayerRequest!,
@@ -496,44 +634,10 @@ class _LibraryStagePlaceholderState
         onBack: () => setState(() => _selectedMediaId = null),
         onRelinkSource: _relinkMediaSource,
         onSmartDelete: _handleSmartDeleteMedia,
-        onOpenPlayer: (mediaId, {initialPositionMs = 0}) async {
-          final detailRes =
-              await ref.read(mediaDetailProvider(mediaId).future);
-          if (!mounted) return;
-          detailRes.fold(
-            onOk: (detail) {
-              setState(() {
-                _activePlayerRequest = PlayerLaunchRequest(
-                  mediaId: detail.id,
-                  title: detail.title,
-                  sourceScheme: detail.sourceScheme,
-                  sourceUri: detail.sourceUri,
-                  initialPositionMs: initialPositionMs,
-                  primaryLanguageCode: detail.primaryLanguageCode,
-                  primarySlotLabel: detail.primaryLanguageCode != null
-                      ? '主字幕 · ${detail.primaryLanguageCode}'
-                      : '未绑定主字幕',
-                  cues: detail.cues
-                      .map(
-                        (c) => PlayerCueItem(
-                          index: c.index,
-                          startMs: c.startMs,
-                          endMs: c.endMs,
-                          text: c.text,
-                          translation: c.translation,
-                        ),
-                      )
-                      .toList(growable: false),
-                );
-              });
-            },
-            onErr: (err) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(err.message)),
-              );
-            },
-          );
-        },
+        onOpenPlayer: (mediaId, {initialPositionMs = 0}) => _openMediaInPlayer(
+          mediaId,
+          initialPositionMs: initialPositionMs,
+        ),
       );
     }
 
@@ -557,105 +661,6 @@ class _LibraryStagePlaceholderState
       },
       onNavigateImport: () =>
           ref.read(activeTabProvider.notifier).state = EchoNavTab.importCenter,
-    );
-  }
-}
-
-class _DictationStagePlaceholder extends StatelessWidget {
-  const _DictationStagePlaceholder();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return _StagePlaceholderFrame(
-      title: l10n.tabDictation,
-      subtitle: l10n.dictationSubtitle,
-    );
-  }
-}
-
-class _FlashcardsStagePlaceholder extends StatelessWidget {
-  const _FlashcardsStagePlaceholder();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return _StagePlaceholderFrame(
-      title: l10n.tabFlashcards,
-      subtitle: l10n.flashcardsSubtitle,
-    );
-  }
-}
-
-class _ProfileStagePlaceholder extends ConsumerWidget {
-  const _ProfileStagePlaceholder();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context);
-    final mode = ref.watch(themeModeProvider);
-    return _StagePlaceholderFrame(
-      title: l10n.tabProfile,
-      subtitle: l10n.profileSubtitle,
-      extra: FilledButton(
-        key: const ValueKey<String>('profile_theme_toggle'),
-        onPressed: () {
-          ref.read(themeModeProvider.notifier).state =
-              mode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-        },
-        child: Text(l10n.themeToggleLabel),
-      ),
-    );
-  }
-}
-
-class _StagePlaceholderFrame extends StatelessWidget {
-  const _StagePlaceholderFrame({
-    required this.title,
-    required this.subtitle,
-    this.extra,
-  });
-
-  final String title;
-  final String subtitle;
-  final Widget? extra;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            title,
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontSize: 24,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            subtitle,
-            style: TextStyle(
-              color: tokens.textSecondary,
-              fontSize: 13,
-            ),
-          ),
-          if (extra != null) ...<Widget>[
-            const SizedBox(height: 16),
-            Card(
-              key: ValueKey<String>('stage_card_$title'),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: extra,
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

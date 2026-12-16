@@ -20,12 +20,20 @@ dependencies:
     path: ../../packages/engine_language
   engine_media:
     path: ../../packages/engine_media
+  engine_srs:
+    path: ../../packages/engine_srs
+  feature_dictation:
+    path: ../../packages/feature_dictation
+  feature_flashcards:
+    path: ../../packages/feature_flashcards
   feature_import:
     path: ../../packages/feature_import
   feature_library:
     path: ../../packages/feature_library
   feature_player:
     path: ../../packages/feature_player
+  feature_settings:
+    path: ../../packages/feature_settings
   file_selector: ^1.0.3
   flutter:
     sdk: flutter
@@ -37,6 +45,7 @@ dependencies:
   media_kit: ^1.2.5
 
 dev_dependencies:
+  drift: ^2.26.0
   flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter

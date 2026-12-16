@@ -160,11 +160,13 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView> {
 
   void _handleThumbnailTap(FlashcardViewItem item) {
     if (item.isSourceDetached || item.card.mediaId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('原资源已从资料库移除，已保留离线切片音频'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('原资源已从资料库移除，已保留离线切片音频'),
+          ),
+        );
       return;
     }
     final ts = item.card.timestampMs ?? item.clipStartMs ?? 0;
