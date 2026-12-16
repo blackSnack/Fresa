@@ -33,6 +33,7 @@ void main() {
         flashcardsDatabaseProvider.overrideWithValue(db),
         flashcardsEventBusProvider.overrideWithValue(eventBus),
         flashcardsCasAssetStoreProvider.overrideWithValue(casStore),
+        flashcardCategoryProvider.overrideWith((_) => FlashcardCategory.word),
       ],
       child: MaterialApp(
         theme: ThemeData.light().copyWith(
@@ -136,11 +137,47 @@ void main() {
           find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
           findsOneWidget,
         );
+        expect(find.byKey(const ValueKey<String>('fc_cat_all')), findsNothing);
+        expect(find.byKey(const ValueKey<String>('fc_cat_word')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('fc_cat_subtitle')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey<String>('fc_cat_clip')), findsOneWidget);
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
     });
 
-    testWidgets('Space flips card, category pills filter, Easy finishes queue',
+    testWidgets('settings opens the V6 mobile bottom sheet', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await seedSampleCards();
+      await tester.pumpWidget(wrapView());
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('flashcard_settings_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('闪卡设置'), findsOneWidget);
+      expect(find.text('显示模式'), findsOneWidget);
+      expect(find.text('卡片'), findsOneWidget);
+      expect(find.text('列表'), findsOneWidget);
+      expect(find.text('自动播放发音'), findsOneWidget);
+      expect(find.text('边栏 · 删除'), findsOneWidget);
+      expect(find.text('边栏 · 归档'), findsOneWidget);
+      expect(find.text('边栏 · 定义'), findsOneWidget);
+      expect(find.text('边栏 · 网络'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('fc_settings_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('闪卡设置'), findsNothing);
+    });
+
+    testWidgets('Space flips the 3D card, category tabs filter, Easy finishes queue',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -158,7 +195,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to 单词 category -> shows eloquent
+      // Switch to the plain 单词 tab -> shows eloquent
       await tester.tap(find.byKey(const ValueKey<String>('fc_cat_word')));
       await tester.pumpAndSettle();
       expect(find.text('eloquent'), findsWidgets);
@@ -191,7 +228,7 @@ void main() {
     });
 
     testWidgets(
-        'detached clip card still plays CAS audio bytes and shows archived-source notice on thumbnail tap',
+        'detached clip card plays CAS audio and shows the V6 standalone-source notice',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(420, 860));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -215,7 +252,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey<String>('flashcard_action_source_thumb')));
       await tester.pumpAndSettle();
-      expect(find.text('原资源已从资料库移除，已保留离线切片音频'), findsOneWidget);
+      expect(find.text('原资源已移除，当前为独立音频'), findsOneWidget);
     });
   });
 }

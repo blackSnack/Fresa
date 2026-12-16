@@ -31,6 +31,9 @@ class DictationTabView extends ConsumerStatefulWidget {
   /// Gates the ambient breathing animation so off-screen tabs inside an
   /// [IndexedStack] do not block `tester.pumpAndSettle`.
   final bool animateBreathing;
+
+  /// Kept as compatibility seams for callers that previously supplied these
+  /// callbacks. The V6 entry surface intentionally never renders them.
   final VoidCallback? onOpenLibrary;
   final VoidCallback? onOpenSettings;
   final DictationAudioPlayerCallback? onPlayAudioBytes;
@@ -41,18 +44,23 @@ class DictationTabView extends ConsumerStatefulWidget {
 
 enum _DictationStage {
   entry,
-  emptyHint,
   zen,
   summary,
+}
+
+enum _WordSlotStatus {
+  idle,
+  correct,
+  error,
 }
 
 class _DictationTabViewState extends ConsumerState<DictationTabView>
     with TickerProviderStateMixin {
   late final AnimationController _breathController;
   late final AnimationController _shakeController;
-  final TextEditingController _wordController = TextEditingController();
+  late final AnimationController _waveController;
+
   final TextEditingController _sentenceController = TextEditingController();
-  final FocusNode _wordFocusNode = FocusNode();
 
   _DictationStage _stage = _DictationStage.entry;
   DictationInputMode _inputMode = DictationInputMode.wordByWord;
@@ -61,14 +69,20 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   List<SentenceSlot> _slots = const <SentenceSlot>[];
   int _slotIndex = 0;
   int _hintLevel = 0;
-  bool _wordError = false;
   bool _isSlowRate = false;
-  DateTime _sessionStart = DateTime.now();
+  bool _prefsOpen = false;
+  bool _audioPlaying = false;
+  bool _isCompleting = false;
+  bool? _poolEmpty;
+  int? _errorSlotIndex;
   DateTime _sentenceStart = DateTime.now();
+
+  List<TextEditingController> _wordControllers = <TextEditingController>[];
+  List<FocusNode> _wordFocusNodes = <FocusNode>[];
+  List<_WordSlotStatus> _wordStatuses = <_WordSlotStatus>[];
 
   bool _currentSentenceHadError = false;
   int _cleanFirstTryCount = 0;
-  final List<DictationQueueItem> _wrongItems = <DictationQueueItem>[];
   final Set<String> _missedWords = <String>{};
   List<WordDiffSegment>? _fullDiffSegments;
 
@@ -77,13 +91,18 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     super.initState();
     _breathController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2200),
+      duration: const Duration(milliseconds: 2800),
     );
     _shakeController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
+      duration: const Duration(milliseconds: 300),
+    );
+    _waveController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 550),
     );
     _syncBreathing();
+    unawaited(_refreshPoolAvailability());
   }
 
   @override
@@ -104,24 +123,50 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     }
   }
 
+  Future<void> _refreshPoolAvailability() async {
+    final language = ref.read(dictationActiveLanguageProvider);
+    final result =
+        await ref.read(dictationSchedulerProvider).scheduleBatch(language);
+    if (!mounted) return;
+    result.fold(
+      onOk: (items) => setState(() => _poolEmpty = items.isEmpty),
+      onErr: (_) {},
+    );
+  }
+
   @override
   void dispose() {
     _breathController.dispose();
     _shakeController.dispose();
-    _wordController.dispose();
+    _waveController.dispose();
     _sentenceController.dispose();
-    _wordFocusNode.dispose();
+    _disposeWordFields();
     super.dispose();
   }
 
+  void _disposeWordFields() {
+    for (final controller in _wordControllers) {
+      controller.dispose();
+    }
+    for (final node in _wordFocusNodes) {
+      node.dispose();
+    }
+    _wordControllers = <TextEditingController>[];
+    _wordFocusNodes = <FocusNode>[];
+  }
+
   Future<void> _startSession() async {
-    final lang = ref.read(dictationActiveLanguageProvider);
-    final res = await ref.read(dictationSchedulerProvider).scheduleBatch(lang);
+    final language = ref.read(dictationActiveLanguageProvider);
+    final result =
+        await ref.read(dictationSchedulerProvider).scheduleBatch(language);
     if (!mounted) return;
-    res.fold(
+    result.fold(
       onOk: (items) {
         if (items.isEmpty) {
-          setState(() => _stage = _DictationStage.emptyHint);
+          setState(() {
+            _poolEmpty = true;
+            _stage = _DictationStage.entry;
+          });
           _syncBreathing();
           return;
         }
@@ -140,9 +185,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _batch = items;
       _itemIndex = 0;
       _cleanFirstTryCount = 0;
-      _wrongItems.clear();
       _missedWords.clear();
-      _sessionStart = DateTime.now();
+      _prefsOpen = false;
       _prepareCurrentSentence();
     });
     _syncBreathing();
@@ -151,92 +195,169 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _prepareCurrentSentence() {
     final item = _batch[_itemIndex];
+    _disposeWordFields();
     _slots = DictationGrader.tokenizeSentenceForSlots(item.sentenceText);
+    _wordControllers = List<TextEditingController>.generate(
+      _slots.length,
+      (_) => TextEditingController(),
+    );
+    _wordFocusNodes = List<FocusNode>.generate(
+      _slots.length,
+      (_) => FocusNode(),
+    );
+    _wordStatuses = List<_WordSlotStatus>.filled(
+      _slots.length,
+      _WordSlotStatus.idle,
+    );
     _slotIndex = 0;
     _hintLevel = 0;
-    _wordError = false;
+    _errorSlotIndex = null;
     _currentSentenceHadError = false;
     _fullDiffSegments = null;
     _sentenceStart = DateTime.now();
-    _wordController.clear();
     _sentenceController.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _stage == _DictationStage.zen) {
+        _focusActiveWord();
+      }
+    });
+  }
+
+  void _focusActiveWord() {
+    if (_slotIndex >= _wordFocusNodes.length) return;
+    _wordFocusNodes[_slotIndex].requestFocus();
+    final controller = _wordControllers[_slotIndex];
+    controller.selection = TextSelection.collapsed(
+      offset: controller.text.length,
+    );
   }
 
   Future<void> _playCurrentSentenceAudio() async {
     if (_itemIndex >= _batch.length) return;
     final item = _batch[_itemIndex];
-    final speed = _isSlowRate ? 0.8 : 1.0;
-
-    final hash = item.audioBlobHash;
-    if (hash != null && hash.isNotEmpty) {
-      final bytes =
-          await ref.read(dictationCasAssetStoreProvider).readBytes(hash);
-      if (bytes != null && bytes.isNotEmpty) {
-        if (widget.onPlayAudioBytes != null) {
-          await widget.onPlayAudioBytes!(bytes, speed);
-        }
-        return;
-      }
+    final speed = _isSlowRate ? 0.75 : 1.0;
+    if (mounted) {
+      setState(() => _audioPlaying = true);
+      unawaited(_waveController.repeat(reverse: true));
     }
 
-    await ref.read(dictationPronunciationProvider).speak(
-          item.sentenceText,
-          accent: PronunciationAccent.uk,
-        );
+    try {
+      final hash = item.audioBlobHash;
+      if (hash != null && hash.isNotEmpty) {
+        final bytes =
+            await ref.read(dictationCasAssetStoreProvider).readBytes(hash);
+        if (bytes != null && bytes.isNotEmpty) {
+          if (widget.onPlayAudioBytes != null) {
+            await widget.onPlayAudioBytes!(bytes, speed);
+          }
+          return;
+        }
+      }
+      await ref.read(dictationPronunciationProvider).speak(
+            item.sentenceText,
+            accent: PronunciationAccent.uk,
+          );
+    } finally {
+      _waveController.stop();
+      if (mounted) {
+        setState(() => _audioPlaying = false);
+      }
+    }
   }
 
   void _triggerHint() {
     if (_inputMode != DictationInputMode.wordByWord ||
-        _slotIndex >= _slots.length) {
+        _slotIndex >= _slots.length ||
+        _wordControllers.length != _slots.length) {
       return;
     }
+    final slot = _slots[_slotIndex];
+    final nextLevel = (_hintLevel + 1).clamp(1, 2).toInt();
+    final hint = DictationGrader.buildHint(slot.word, level: nextLevel);
+    final controller = _wordControllers[_slotIndex];
     setState(() {
-      _hintLevel = (_hintLevel + 1).clamp(1, 2);
+      _hintLevel = nextLevel;
       _currentSentenceHadError = true;
-      _missedWords.add(_slots[_slotIndex].word.toLowerCase());
-      if (_hintLevel >= 2) {
-        _wordController.text = _slots[_slotIndex].word;
-      }
+      _missedWords.add(slot.word.toLowerCase());
+      controller.value = TextEditingValue(
+        text: hint,
+        selection: TextSelection.collapsed(offset: hint.length),
+      );
+      _wordStatuses[_slotIndex] = _WordSlotStatus.idle;
+      _errorSlotIndex = null;
     });
+    _focusActiveWord();
   }
 
-  void _onWordInputChanged(String raw) {
-    if (_slotIndex >= _slots.length) return;
+  void _onWordInputChangedAt(int index, String raw) {
+    if (index >= _wordStatuses.length) return;
+    if (_wordStatuses[index] == _WordSlotStatus.error) {
+      setState(() {
+        _wordStatuses[index] = _WordSlotStatus.idle;
+        if (_errorSlotIndex == index) {
+          _errorSlotIndex = null;
+        }
+      });
+    }
+    if (index != _slotIndex) return;
     if (raw.endsWith(' ')) {
-      _evaluateWordInput(raw.trim(), submittedWithSpace: true);
-    } else if (_wordError) {
-      setState(() => _wordError = false);
+      _evaluateWordInput(index, raw.trim(), submittedWithSpace: true);
     }
   }
 
-  void _evaluateWordInput(String raw, {bool submittedWithSpace = false}) {
-    if (_slotIndex >= _slots.length) return;
-    final candidate = raw.trim();
-    if (candidate.isEmpty) {
-      _wordController.clear();
-      return;
+  void _handleWordSubmitted(int index, String value) {
+    if (index != _slotIndex) return;
+    _evaluateWordInput(index, value.trim());
+    if (!mounted || _stage != _DictationStage.zen) return;
+    // Enter is the sentence-level advance shortcut in Zen mode. A completed
+    // final slot is already progressing through _completeCurrentSentence.
+    if (_slotIndex < _slots.length && !_isCompleting) {
+      _skipCurrentSentence();
     }
+  }
+
+  void _evaluateWordInput(
+    int index,
+    String raw, {
+    bool submittedWithSpace = false,
+  }) {
+    if (index != _slotIndex || _slotIndex >= _slots.length) return;
+    final candidate = raw.trim();
+    if (candidate.isEmpty) return;
 
     final expectedSlot = _slots[_slotIndex];
     if (DictationGrader.isWordMatchLoose(candidate, expectedSlot.word)) {
-      _wordController.clear();
+      final controller = _wordControllers[_slotIndex];
+      controller.value = TextEditingValue(
+        text: candidate,
+        selection: TextSelection.collapsed(offset: candidate.length),
+      );
       setState(() {
-        _wordError = false;
+        _errorSlotIndex = null;
         _hintLevel = 0;
+        _wordStatuses[_slotIndex] = _WordSlotStatus.correct;
         _slotIndex++;
       });
       if (_slotIndex >= _slots.length) {
-        unawaited(_completeCurrentSentence(wasCorrect: !_currentSentenceHadError));
+        unawaited(
+          _completeCurrentSentence(wasCorrect: !_currentSentenceHadError),
+        );
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _focusActiveWord();
+        });
       }
       return;
     }
 
     setState(() {
-      _wordError = true;
+      _errorSlotIndex = index;
+      _wordStatuses[index] = _WordSlotStatus.error;
       _currentSentenceHadError = true;
       _missedWords.add(expectedSlot.word.toLowerCase());
       if (submittedWithSpace) {
-        _wordController.value = TextEditingValue(
+        final controller = _wordControllers[index];
+        controller.value = TextEditingValue(
           text: candidate,
           selection: TextSelection.collapsed(offset: candidate.length),
         );
@@ -253,9 +374,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       expected,
     );
     final anyError = segments.any((s) => s.status != WordDiffStatus.correct);
-    for (final s in segments) {
-      if (s.status != WordDiffStatus.correct && s.expected != null) {
-        _missedWords.add(s.expected!.toLowerCase());
+    for (final segment in segments) {
+      if (segment.status != WordDiffStatus.correct &&
+          segment.expected != null) {
+        _missedWords.add(segment.expected!.toLowerCase());
       }
     }
     setState(() {
@@ -265,62 +387,87 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _completeCurrentSentence({required bool wasCorrect}) async {
-    final item = _batch[_itemIndex];
-    final elapsedMs = DateTime.now().difference(_sentenceStart).inMilliseconds;
-    await ref.read(dictationSchedulerProvider).recordAttempt(
-          item: item,
-          wasCorrect: wasCorrect,
-          elapsedMs: elapsedMs < 0 ? 0 : elapsedMs,
-        );
-    if (!mounted) return;
+    if (_isCompleting || _itemIndex >= _batch.length) return;
+    _isCompleting = true;
+    try {
+      final item = _batch[_itemIndex];
+      final elapsedMs = DateTime.now().difference(_sentenceStart).inMilliseconds;
+      await ref.read(dictationSchedulerProvider).recordAttempt(
+            item: item,
+            wasCorrect: wasCorrect,
+            elapsedMs: elapsedMs < 0 ? 0 : elapsedMs,
+          );
+      if (!mounted) return;
 
-    if (wasCorrect) {
-      _cleanFirstTryCount++;
-    } else {
-      if (!_wrongItems.any((e) => e.sentenceText == item.sentenceText)) {
-        _wrongItems.add(item);
+      if (wasCorrect) {
+        _cleanFirstTryCount++;
       }
-    }
 
-    if (_itemIndex + 1 >= _batch.length) {
+      if (_itemIndex + 1 >= _batch.length) {
+        setState(() => _stage = _DictationStage.summary);
+        _syncBreathing();
+        return;
+      }
+
       setState(() {
-        _stage = _DictationStage.summary;
+        _itemIndex++;
+        _prepareCurrentSentence();
       });
-      return;
+      await _playCurrentSentenceAudio();
+    } finally {
+      _isCompleting = false;
     }
-
-    setState(() {
-      _itemIndex++;
-      _prepareCurrentSentence();
-    });
-    await _playCurrentSentenceAudio();
   }
 
   void _skipCurrentSentence() {
-    if (_itemIndex >= _batch.length) return;
-    for (var i = _slotIndex; i < _slots.length; i++) {
-      _missedWords.add(_slots[i].word.toLowerCase());
+    if (_itemIndex >= _batch.length || _isCompleting) return;
+    for (var index = _slotIndex; index < _slots.length; index++) {
+      _missedWords.add(_slots[index].word.toLowerCase());
     }
     unawaited(_completeCurrentSentence(wasCorrect: false));
   }
 
-  void _exitZenMode() {
-    ref.read(dictationZenModeProvider.notifier).state = false;
-    setState(() => _stage = _DictationStage.entry);
-    _syncBreathing();
+  void _nextSentence() {
+    if (_inputMode == DictationInputMode.fullSentence) {
+      if (_fullDiffSegments == null) {
+        _submitFullSentenceDiff();
+      } else {
+        unawaited(
+          _completeCurrentSentence(wasCorrect: !_currentSentenceHadError),
+        );
+      }
+      return;
+    }
+    if (_slotIndex < _slots.length) {
+      _skipCurrentSentence();
+    }
   }
 
-  Future<void> _saveMissedWords() async {
-    if (_missedWords.isEmpty) return;
-    final lang = ref.read(dictationActiveLanguageProvider);
-    final res = await ref.read(dictationSchedulerProvider).saveMissedWordsToFlashcards(
-          languageCode: lang,
-          words: _missedWords.toList(growable: false),
+  void _exitZenMode() {
+    ref.read(dictationZenModeProvider.notifier).state = false;
+    setState(() {
+      _stage = _DictationStage.entry;
+      _prefsOpen = false;
+      _poolEmpty = false;
+    });
+    _syncBreathing();
+    unawaited(_refreshPoolAvailability());
+  }
+
+  Future<void> _saveMissedWord(String word) async {
+    final normalized = word.trim();
+    if (normalized.isEmpty) return;
+    final language = ref.read(dictationActiveLanguageProvider);
+    final result = await ref
+        .read(dictationSchedulerProvider)
+        .saveMissedWordsToFlashcards(
+          languageCode: language,
+          words: <String>[normalized],
         );
     if (!mounted) return;
-    res.fold(
-      onOk: (count) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已将 $count 个生词/错词收入闪卡')),
+    result.fold(
+      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已将 $normalized 收入闪卡')),
       ),
       onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(err.message)),
@@ -331,26 +478,20 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final lang = ref.watch(dictationActiveLanguageProvider);
+    final language = ref.watch(dictationActiveLanguageProvider);
     final cefr = ref.watch(dictationCefrLevelProvider);
-    final langName = lang == 'en' ? '英语' : lang.toUpperCase();
-
-    final badgeLabel = '$langName · ${cefr.label} ${cefr.descriptorZh}';
+    final languageName = language == 'en' ? '英语' : language.toUpperCase();
+    final languageLabel =
+        '$languageName · ${cefr.label} ${cefr.descriptorZh}';
 
     return switch (_stage) {
-      _DictationStage.entry => _buildEntryView(tokens, badgeLabel),
-      _DictationStage.emptyHint =>
-        _buildEntryView(tokens, badgeLabel, showEmptyPrompt: true),
+      _DictationStage.entry => _buildEntryView(tokens, languageLabel),
       _DictationStage.zen => _buildZenView(tokens),
       _DictationStage.summary => _buildSummaryView(tokens),
     };
   }
 
-  Widget _buildEntryView(
-    EchoStyleTokens tokens,
-    String langBadgeText, {
-    bool showEmptyPrompt = false,
-  }) {
+  Widget _buildEntryView(EchoStyleTokens tokens, String languageLabel) {
     return Container(
       color: tokens.bgCanvas,
       alignment: Alignment.center,
@@ -359,106 +500,57 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
-            langBadgeText,
+            languageLabel,
             style: TextStyle(
               color: tokens.textSecondary,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.5,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 44),
+          const SizedBox(height: 34),
           AnimatedBuilder(
             animation: _breathController,
             builder: (context, child) {
               final progress = widget.animateBreathing
                   ? _breathController.value
                   : 0.0;
-              final haloScale = 1.0 + (progress * 0.18);
-              final haloOpacity = 0.28 * (1.0 - progress);
+              final scale = 1.0 + progress * 0.16;
+              final opacity = 0.45 - progress * 0.33;
               return SizedBox(
-                width: 196,
-                height: 196,
+                width: 144,
+                height: 144,
                 child: Stack(
                   alignment: Alignment.center,
                   children: <Widget>[
-                    if (widget.animateBreathing)
-                      Transform.scale(
-                        scale: haloScale,
-                        child: Container(
-                          width: 152,
-                          height: 152,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: tokens.accentPrimarySoft
-                                  .withValues(alpha: haloOpacity),
-                              width: tokens.borderWidth,
-                            ),
+                    Transform.scale(
+                      scale: scale,
+                      child: Container(
+                        width: 144,
+                        height: 144,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: tokens.accentPrimarySoft.withValues(
+                            alpha: opacity,
                           ),
                         ),
                       ),
+                    ),
                     child!,
                   ],
                 ),
               );
             },
-            child: InkWell(
-              key: const ValueKey<String>('dictation_start_btn'),
-              customBorder: const CircleBorder(),
-              onTap: _startSession,
-              child: Container(
-                width: 152,
-                height: 152,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: tokens.accentPrimary,
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  '开始',
-                  style: TextStyle(
-                    color: tokens.onAccentPrimary,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 2,
-                  ),
-                ),
-              ),
-            ),
+            child: _buildStartButton(tokens),
           ),
-          if (showEmptyPrompt) ...<Widget>[
-            const SizedBox(height: 28),
-            Container(
+          if (_poolEmpty == true) ...<Widget>[
+            const SizedBox(height: 24),
+            Text(
+              '暂无可用听写素材，去精听切片或配置题库',
               key: const ValueKey<String>('dictation_empty_hint'),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: tokens.bgSurface,
-                borderRadius: BorderRadius.circular(tokens.cardRadius),
-                border: Border.all(
-                  color: tokens.borderSubtle,
-                  width: tokens.borderWidth,
-                ),
-              ),
-              child: Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  Text(
-                    '当前语言下暂无可听写句源',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 13),
-                  ),
-                  if (widget.onOpenLibrary != null)
-                    TextButton(
-                      onPressed: widget.onOpenLibrary,
-                      child: const Text('前往资料库'),
-                    ),
-                  if (widget.onOpenSettings != null)
-                    TextButton(
-                      onPressed: widget.onOpenSettings,
-                      child: const Text('前往设置'),
-                    ),
-                ],
+              style: TextStyle(
+                color: tokens.textTertiary,
+                fontSize: 12,
+                fontWeight: FontWeight.w400,
               ),
             ),
           ],
@@ -467,8 +559,47 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     );
   }
 
+  Widget _buildStartButton(EchoStyleTokens tokens) {
+    var pressed = false;
+    return StatefulBuilder(
+      builder: (context, setPressed) {
+        return GestureDetector(
+          key: const ValueKey<String>('dictation_start_btn'),
+          onTap: _startSession,
+          onTapDown: (_) => setPressed(() => pressed = true),
+          onTapUp: (_) => setPressed(() => pressed = false),
+          onTapCancel: () => setPressed(() => pressed = false),
+          child: AnimatedScale(
+            scale: pressed ? 0.94 : 1.0,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            child: Material(
+              color: tokens.accentPrimary,
+              elevation: 8,
+              shadowColor: tokens.accentPrimary.withValues(alpha: 0.28),
+              shape: const CircleBorder(),
+              child: SizedBox(
+                width: 112,
+                height: 112,
+                child: Center(
+                  child: Text(
+                    '开始',
+                    style: TextStyle(
+                      color: tokens.onAccentPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildZenView(EchoStyleTokens tokens) {
-    final item = _batch[_itemIndex];
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.tab):
@@ -477,450 +608,594 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             _triggerHint,
       },
       child: Focus(
-        child: Container(
-          color: tokens.bgCanvas,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-                child: Row(
+        autofocus: true,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned.fill(
+              child: Container(
+                color: tokens.bgCanvas,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    TextButton(
-                      key: const ValueKey<String>('dictation_exit_zen_btn'),
-                      onPressed: _exitZenMode,
-                      child: Text(
-                        '× 退出专注',
-                        style: TextStyle(color: tokens.textPrimary),
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '句 ${_itemIndex + 1} / ${_batch.length}',
-                      style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontFamily: tokens.monoFontFamily,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    PopupMenuButton<DictationInputMode>(
-                      key: const ValueKey<String>('dictation_zen_more_btn'),
-                      tooltip: '切换听写模式',
-                      padding: EdgeInsets.zero,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            _inputMode == DictationInputMode.wordByWord
-                                ? '逐词即时'
-                                : '整句盲打',
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+                    _buildZenTopBar(tokens),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 22,
+                        ),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 720),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                _buildAudioPill(tokens),
+                                const SizedBox(height: 38),
+                                _inputMode == DictationInputMode.wordByWord
+                                    ? _buildWordByWordStage(tokens)
+                                    : _buildFullSentenceStage(tokens),
+                              ],
                             ),
                           ),
-                          Icon(
-                            Icons.expand_more,
-                            size: 18,
-                            color: tokens.textSecondary,
-                          ),
-                        ],
+                        ),
                       ),
-                      onSelected: (mode) => setState(() {
-                        _inputMode = mode;
-                        _fullDiffSegments = null;
-                      }),
-                      itemBuilder: (_) => <PopupMenuEntry<DictationInputMode>>[
-                        PopupMenuItem<DictationInputMode>(
-                          value: DictationInputMode.wordByWord,
-                          child: Text(
-                            _inputMode == DictationInputMode.wordByWord
-                                ? '✓ 逐词即时听写（默认）'
-                                : '逐词即时听写（默认）',
-                          ),
-                        ),
-                        PopupMenuItem<DictationInputMode>(
-                          value: DictationInputMode.fullSentence,
-                          child: Text(
-                            _inputMode == DictationInputMode.fullSentence
-                                ? '✓ 整句盲打对比'
-                                : '整句盲打对比',
-                          ),
-                        ),
-                      ],
                     ),
+                    _buildZenToolbar(tokens),
                   ],
                 ),
               ),
-              Expanded(
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 16,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 720),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _buildReplayCta(tokens),
-                          const SizedBox(height: 20),
-                          _inputMode == DictationInputMode.wordByWord
-                              ? _buildWordByWordStage(tokens, item)
-                              : _buildFullSentenceStage(tokens, item),
-                        ],
-                      ),
+            ),
+            if (_prefsOpen)
+              Positioned(
+                top: 56,
+                right: 20,
+                child: _buildZenPopover(tokens),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildZenTopBar(EchoStyleTokens tokens) {
+    return SizedBox(
+      height: 56,
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          Positioned(
+            left: 16,
+            child: _roundIconButton(
+              key: const ValueKey<String>('dictation_exit_zen_btn'),
+              tokens: tokens,
+              icon: EchoV6IconKind.close,
+              iconSize: 15,
+              onTap: _exitZenMode,
+              tooltip: '退出专注',
+            ),
+          ),
+          Text(
+            '${_itemIndex + 1} / ${_batch.length}',
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 12,
+            ),
+          ),
+          Positioned(
+            right: 16,
+            child: _roundIconButton(
+              key: const ValueKey<String>('dictation_zen_more_btn'),
+              tokens: tokens,
+              icon: EchoV6IconKind.more,
+              iconSize: 16,
+              onTap: () => setState(() => _prefsOpen = !_prefsOpen),
+              tooltip: '听写设置',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundIconButton({
+    required Key key,
+    required EchoStyleTokens tokens,
+    required EchoV6IconKind icon,
+    required double iconSize,
+    required VoidCallback onTap,
+    required String tooltip,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: key,
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: tokens.bgElevated,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: EchoV6Icon(
+            icon,
+            size: iconSize,
+            color: tokens.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildZenPopover(EchoStyleTokens tokens) {
+    final isWordMode = _inputMode == DictationInputMode.wordByWord;
+    final isSlow = _isSlowRate;
+    return Material(
+      color: tokens.bgSurface,
+      elevation: 0,
+      child: Container(
+        width: 208,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: tokens.bgElevated,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _zenToggleButton(
+                      tokens: tokens,
+                      label: '逐词即时',
+                      selected: isWordMode,
+                      onTap: () => setState(() {
+                        _inputMode = DictationInputMode.wordByWord;
+                        _fullDiffSegments = null;
+                        _prefsOpen = false;
+                      }),
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: _zenToggleButton(
+                      tokens: tokens,
+                      label: '整句盲打',
+                      selected: !isWordMode,
+                      onTap: () => setState(() {
+                        _inputMode = DictationInputMode.fullSentence;
+                        _fullDiffSegments = null;
+                        _prefsOpen = false;
+                      }),
+                    ),
+                  ),
+                ],
               ),
-              _buildZenToolbar(tokens),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Text(
-                  '宽松判分已开启（忽略大小写与标点，容错 dont == don\'t） · 快捷键：Tab 重播 · Ctrl+H 提示',
-                  key: const ValueKey<String>('dictation_loose_grading_hint'),
-                  textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                Text(
+                  '语速',
                   style: TextStyle(
                     color: tokens.textSecondary,
                     fontSize: 12,
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildReplayCta(EchoStyleTokens tokens) {
-    return FilledButton(
-      key: const ValueKey<String>('dictation_replay_cta'),
-      onPressed: _playCurrentSentenceAudio,
-      style: FilledButton.styleFrom(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.pillRadius),
-        ),
-      ),
-      child: const Text('🔊 点击波形重播本句 (Tab)'),
-    );
-  }
-
-  Widget _buildWordByWordStage(
-    EchoStyleTokens tokens,
-    DictationQueueItem item,
-  ) {
-    final activeSlot =
-        _slotIndex < _slots.length ? _slots[_slotIndex] : null;
-    final hintText = activeSlot == null || _hintLevel == 0
-        ? null
-        : DictationGrader.buildHint(activeSlot.word, level: _hintLevel);
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Wrap(
-          spacing: 10,
-          runSpacing: 14,
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            for (var i = 0; i < _slots.length; i++)
-              if (i < _slotIndex)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: tokens.success,
-                        width: tokens.borderWidth,
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    '${_slots[i].leadingPunctuation}${_slots[i].word}${_slots[i].trailingPunctuation}',
-                    style: TextStyle(
-                      fontFamily: tokens.monoFontFamily,
-                      fontSize: 20,
-                      color: tokens.success,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                )
-              else if (i == _slotIndex)
-                AnimatedBuilder(
-                  animation: _shakeController,
-                  builder: (context, child) {
-                    final offset = math.sin(_shakeController.value * math.pi * 4) * 6;
-                    return Transform.translate(
-                      offset: Offset(offset, 0),
-                      child: child,
-                    );
-                  },
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (_slots[i].leadingPunctuation.isNotEmpty)
-                        Text(
-                          _slots[i].leadingPunctuation,
-                          style: TextStyle(
-                            fontFamily: tokens.monoFontFamily,
-                            fontSize: 20,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                      Container(
-                        width: 140,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.accentPrimarySoft,
-                          borderRadius: BorderRadius.circular(tokens.buttonRadius),
-                          border: Border(
-                            bottom: BorderSide(
-                              color: _wordError
-                                  ? tokens.danger
-                                  : tokens.accentPrimary,
-                              width: tokens.borderWidth,
-                            ),
-                          ),
-                        ),
-                        child: TextField(
-                          key: const ValueKey<String>(
-                            'dictation_word_input_field',
-                          ),
-                          controller: _wordController,
-                          focusNode: _wordFocusNode,
-                          autofocus: true,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontFamily: tokens.monoFontFamily,
-                            fontSize: 20,
-                            color: _wordError
-                                ? tokens.danger
-                                : tokens.textPrimary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: hintText ?? '____',
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          onChanged: _onWordInputChanged,
-                          onSubmitted: (v) => _evaluateWordInput(v),
-                        ),
-                      ),
-                      if (_slots[i].trailingPunctuation.isNotEmpty)
-                        Text(
-                          _slots[i].trailingPunctuation,
-                          style: TextStyle(
-                            fontFamily: tokens.monoFontFamily,
-                            fontSize: 20,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
-                    ],
-                  ),
-                )
-              else
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: tokens.borderSubtle,
-                        width: tokens.borderWidth,
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    '${_slots[i].leadingPunctuation}____${_slots[i].trailingPunctuation}',
-                    style: TextStyle(
-                      fontFamily: tokens.monoFontFamily,
-                      fontSize: 20,
-                      color: tokens.textSecondary,
-                    ),
-                  ),
+                const Spacer(),
+                _speedButton(
+                  tokens: tokens,
+                  label: '0.75x',
+                  selected: isSlow,
+                  onTap: () => setState(() => _isSlowRate = true),
                 ),
+                const SizedBox(width: 4),
+                _speedButton(
+                  tokens: tokens,
+                  label: '1.0x',
+                  selected: !isSlow,
+                  onTap: () => setState(() => _isSlowRate = false),
+                ),
+              ],
+            ),
           ],
         ),
-        if (item.translationText != null &&
-            item.translationText!.trim().isNotEmpty) ...<Widget>[
-          const SizedBox(height: 18),
-          Text(
-            item.translationText!,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: tokens.textSecondary, fontSize: 14),
-          ),
-        ],
-      ],
+      ),
     );
   }
 
-  Widget _buildFullSentenceStage(
-    EchoStyleTokens tokens,
-    DictationQueueItem item,
-  ) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        TextField(
-          key: const ValueKey<String>('dictation_full_sentence_field'),
-          controller: _sentenceController,
-          autofocus: true,
-          textInputAction: TextInputAction.done,
-          style: TextStyle(
-            fontFamily: tokens.monoFontFamily,
-            fontSize: 20,
-            color: tokens.textPrimary,
-          ),
-          decoration: const InputDecoration(
-            border: OutlineInputBorder(),
-            hintText: '盲打整句后按 Enter 核对差异',
-          ),
-          onSubmitted: (_) => _submitFullSentenceDiff(),
+  Widget _zenToggleButton({
+    required EchoStyleTokens tokens,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      onTap: onTap,
+      child: Container(
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? tokens.bgSurface : null,
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
         ),
-        const SizedBox(height: 12),
-        if (_fullDiffSegments == null)
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              onPressed: _submitFullSentenceDiff,
-              child: const Text('核对整句'),
-            ),
-          )
-        else ...<Widget>[
-          Container(
-            key: const ValueKey<String>('dictation_diff_result'),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: tokens.bgSurface,
-              borderRadius: BorderRadius.circular(tokens.cardRadius),
-              border: Border.all(
-                color: tokens.borderSubtle,
-                width: tokens.borderWidth,
-              ),
-            ),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 8,
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? tokens.textPrimary : tokens.textSecondary,
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _speedButton({
+    required EchoStyleTokens tokens,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? tokens.bgElevated : null,
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? tokens.textPrimary : tokens.textSecondary,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAudioPill(EchoStyleTokens tokens) {
+    const heights = <double>[10, 18, 26, 14, 22, 12, 20, 16, 12];
+    return InkWell(
+      key: const ValueKey<String>('dictation_replay_pill'),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      onTap: _playCurrentSentenceAudio,
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+        ),
+        child: AnimatedBuilder(
+          animation: _waveController,
+          builder: (context, _) {
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                for (final seg in _fullDiffSegments!)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: seg.status == WordDiffStatus.correct
-                          ? tokens.bgElevated
-                          : tokens.accentPrimarySoft,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: seg.status == WordDiffStatus.correct
-                            ? tokens.success
-                            : tokens.danger,
-                        width: tokens.borderWidth,
-                      ),
-                    ),
-                    child: Text(
-                      switch (seg.status) {
-                        WordDiffStatus.correct => seg.expected ?? '',
-                        WordDiffStatus.wrong =>
-                          '${seg.typed ?? ''} → ${seg.expected ?? ''}',
-                        WordDiffStatus.missing => '+ ${seg.expected ?? ''}',
-                        WordDiffStatus.extra => '× ${seg.typed ?? ''}',
-                      },
-                      style: TextStyle(
-                        fontFamily: tokens.monoFontFamily,
-                        color: seg.status == WordDiffStatus.correct
-                            ? tokens.success
-                            : tokens.danger,
-                        fontWeight: FontWeight.w600,
+                for (var index = 0; index < heights.length; index++)
+                  Padding(
+                    padding: EdgeInsets.only(left: index == 0 ? 0 : 3),
+                    child: Transform.scale(
+                      scaleY: _audioPlaying
+                          ? 0.28 +
+                              (0.72 *
+                                  ((index.isEven
+                                          ? _waveController.value
+                                          : 1 - _waveController.value)))
+                          : 0.28,
+                      child: Container(
+                        width: 3,
+                        height: heights[index],
+                        decoration: BoxDecoration(
+                          color: tokens.accentAcoustic,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                       ),
                     ),
                   ),
               ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              key: const ValueKey<String>('dictation_next_sentence_btn'),
-              onPressed: () =>
-                  _completeCurrentSentence(wasCorrect: !_currentSentenceHadError),
-              child: const Text('下一句'),
-            ),
-          ),
-        ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWordByWordStage(EchoStyleTokens tokens) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 18,
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        for (var index = 0; index < _slots.length; index++)
+          _buildWordSlot(tokens, index),
       ],
     );
   }
 
-  Widget _buildZenToolbar(EchoStyleTokens tokens) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        border: Border(
-          top: BorderSide(
-            color: tokens.borderSubtle,
-            width: tokens.borderWidth,
+  Widget _buildWordSlot(EchoStyleTokens tokens, int index) {
+    final slot = _slots[index];
+    final status = _wordStatuses.length > index
+        ? _wordStatuses[index]
+        : _WordSlotStatus.idle;
+    final isActive = index == _slotIndex;
+    final fieldWidth =
+        math.max(48.0, slot.word.length * 10.0 + 14.0).toDouble();
+    final controller = _wordControllers[index];
+    final focusNode = _wordFocusNodes[index];
+    final fieldKey = isActive
+        ? const ValueKey<String>('dictation_word_input_field')
+        : ValueKey<String>('dictation_word_input_$index');
+    final field = SizedBox(
+      width: fieldWidth,
+      child: TextField(
+        key: fieldKey,
+        controller: controller,
+        focusNode: focusNode,
+        autofocus: isActive,
+        textAlign: TextAlign.center,
+        textInputAction: TextInputAction.next,
+        style: TextStyle(
+          color: status == _WordSlotStatus.correct
+              ? tokens.accentAcoustic
+              : status == _WordSlotStatus.error
+                  ? tokens.danger
+                  : tokens.textPrimary,
+          fontFamily: tokens.monoFontFamily,
+          fontSize: 18,
+          fontWeight: FontWeight.w500,
+        ),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: tokens.bgCanvas.withValues(alpha: 0),
+          contentPadding: const EdgeInsets.only(bottom: 5),
+          border: UnderlineInputBorder(
+            borderSide: BorderSide(
+              color: status == _WordSlotStatus.correct
+                  ? tokens.accentAcoustic
+                  : status == _WordSlotStatus.error
+                      ? tokens.danger
+                      : tokens.borderSubtle,
+              width: 2,
+            ),
+          ),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(
+              color: status == _WordSlotStatus.correct
+                  ? tokens.accentAcoustic
+                  : status == _WordSlotStatus.error
+                      ? tokens.danger
+                      : tokens.borderSubtle,
+              width: 2,
+            ),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(
+              color: tokens.accentPrimary,
+              width: 2,
+            ),
           ),
         ),
+        onChanged: (value) => _onWordInputChangedAt(index, value),
+        onSubmitted: (value) => _handleWordSubmitted(index, value),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: <Widget>[
-          TextButton.icon(
-            key: const ValueKey<String>('dictation_tb_replay'),
-            onPressed: _playCurrentSentenceAudio,
-            icon: const Icon(Icons.replay, size: 18),
-            label: const Text('重播'),
+    );
+
+    final animatedField = status == _WordSlotStatus.error &&
+            _errorSlotIndex == index
+        ? AnimatedBuilder(
+            animation: _shakeController,
+            builder: (context, child) {
+              final offset = math.sin(_shakeController.value * math.pi * 4) * 5;
+              return Transform.translate(
+                offset: Offset(offset, 0),
+                child: child,
+              );
+            },
+            child: field,
+          )
+        : field;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: <Widget>[
+        if (slot.leadingPunctuation.isNotEmpty)
+          Text(
+            slot.leadingPunctuation,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 18,
+            ),
           ),
-          TextButton(
-            key: const ValueKey<String>('dictation_tb_slow'),
-            onPressed: () => setState(() => _isSlowRate = !_isSlowRate),
+        animatedField,
+        if (slot.trailingPunctuation.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 5),
             child: Text(
-              _isSlowRate ? '0.8x ✓' : '0.8x',
+              slot.trailingPunctuation,
               style: TextStyle(
-                color:
-                    _isSlowRate ? tokens.accentPrimary : tokens.textPrimary,
-                fontWeight: FontWeight.w600,
+                color: tokens.textSecondary,
+                fontFamily: tokens.monoFontFamily,
+                fontSize: 18,
               ),
             ),
           ),
-          TextButton.icon(
-            key: const ValueKey<String>('dictation_tb_hint'),
-            onPressed: _triggerHint,
-            icon: const Icon(Icons.lightbulb_outline, size: 18),
-            label: const Text('提示'),
+      ],
+    );
+  }
+
+  Widget _buildFullSentenceStage(EchoStyleTokens tokens) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 500),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          TextField(
+            key: const ValueKey<String>('dictation_full_sentence_field'),
+            controller: _sentenceController,
+            autofocus: true,
+            maxLines: 2,
+            textInputAction: TextInputAction.done,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 16,
+            ),
+            decoration: InputDecoration(
+              hintText: '听完整句后盲打，按 Enter 批改',
+              hintStyle: TextStyle(color: tokens.textTertiary, fontSize: 13),
+              filled: true,
+              fillColor: tokens.bgSurface,
+              contentPadding: const EdgeInsets.all(16),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                borderSide: tokens.subtleBorderSide,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                borderSide: tokens.subtleBorderSide,
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                borderSide: BorderSide(
+                  color: tokens.accentPrimary,
+                  width: tokens.borderWidth,
+                ),
+              ),
+            ),
+            onSubmitted: (_) => _submitFullSentenceDiff(),
           ),
-          TextButton.icon(
-            key: const ValueKey<String>('dictation_tb_skip'),
-            onPressed: _skipCurrentSentence,
-            icon: const Icon(Icons.skip_next, size: 18),
-            label: const Text('跳过'),
-          ),
+          if (_fullDiffSegments != null) ...<Widget>[
+            const SizedBox(height: 18),
+            _buildFullSentenceDiff(tokens),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildFullSentenceDiff(EchoStyleTokens tokens) {
+    return Container(
+      key: const ValueKey<String>('dictation_diff_result'),
+      alignment: Alignment.center,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.center,
+        children: <Widget>[
+          for (final segment in _fullDiffSegments!)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: segment.status == WordDiffStatus.correct
+                    ? tokens.accentAcousticSoft
+                    : tokens.dangerSoft,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+              ),
+              child: Text(
+                switch (segment.status) {
+                  WordDiffStatus.correct => segment.expected ?? '',
+                  WordDiffStatus.wrong =>
+                    '${segment.typed ?? ''} → ${segment.expected ?? ''}',
+                  WordDiffStatus.missing => '+ ${segment.expected ?? ''}',
+                  WordDiffStatus.extra => '× ${segment.typed ?? ''}',
+                },
+                style: TextStyle(
+                  color: segment.status == WordDiffStatus.correct
+                      ? tokens.accentAcoustic
+                      : tokens.danger,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZenToolbar(EchoStyleTokens tokens) {
+    return SizedBox(
+      height: 56,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final showCenter = constraints.maxWidth >= 600;
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                InkWell(
+                  key: const ValueKey<String>('dictation_tb_hint'),
+                  onTap: _triggerHint,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(
+                      '提示 (Ctrl+H)',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+                if (showCenter)
+                  Text(
+                    'Tab 重播 · Ctrl+H 提示 · Enter 提交',
+                    style: TextStyle(
+                      color: tokens.textTertiary,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 11,
+                    ),
+                  ),
+                InkWell(
+                  key: const ValueKey<String>('dictation_tb_next'),
+                  onTap: _nextSentence,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(
+                      '下一句 →',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -930,97 +1205,216 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final accuracyPct = total == 0
         ? 100
         : ((_cleanFirstTryCount / total) * 100).round().clamp(0, 100);
-    final elapsedSec = DateTime.now().difference(_sessionStart).inSeconds;
     final missedList = _missedWords.toList(growable: false);
 
-    return Center(
+    return Container(
       key: const ValueKey<String>('dictation_summary_view'),
+      color: tokens.bgCanvas,
+      alignment: Alignment.center,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '听写完成总结',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                    ),
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: tokens.bgSurface,
+              borderRadius: BorderRadius.circular(tokens.cardRadius),
+              border: Border.fromBorderSide(tokens.subtleBorderSide),
+              boxShadow: tokens.cardShadows,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  '本轮听写完成',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '完成句数：$total 句 · 一次准确率：$accuracyPct% · 用时：${elapsedSec}s',
-                    style: TextStyle(color: tokens.textSecondary, fontSize: 13),
-                  ),
-                  const SizedBox(height: 16),
-                  if (missedList.isEmpty)
-                    Text(
-                      '本轮全部一次通过，太棒了！',
-                      style: TextStyle(
-                        color: tokens.success,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    )
-                  else ...<Widget>[
-                    Text(
-                      '错词汇总',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontWeight: FontWeight.w600,
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _summaryStat(
+                        tokens: tokens,
+                        label: '完成句数',
+                        value: '$total',
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (final w in missedList) Chip(label: Text(w)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      key: const ValueKey<String>('dictation_save_missed_btn'),
-                      onPressed: _saveMissedWords,
-                      icon: const Icon(Icons.add),
-                      label: const Text('+ 收入错词到闪卡'),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _summaryStat(
+                        tokens: tokens,
+                        label: '一次拼对率',
+                        value: '$accuracyPct%',
+                      ),
                     ),
                   ],
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      if (_wrongItems.isNotEmpty) ...<Widget>[
-                        OutlinedButton(
-                          key: const ValueKey<String>(
-                            'dictation_retry_wrong_btn',
+                ),
+                if (missedList.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 22),
+                  Text(
+                    '本轮错词 / 提示词',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: missedList.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (context, index) {
+                        final word = missedList[index];
+                        return Container(
+                          padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                          decoration: BoxDecoration(
+                            color: tokens.bgElevated,
+                            borderRadius:
+                                BorderRadius.circular(tokens.controlRadius),
                           ),
-                          onPressed: () {
-                            final retryList = List<DictationQueueItem>.from(
-                              _wrongItems,
-                            );
-                            _beginZenWithItems(retryList);
-                          },
-                          child: const Text('重练错句'),
-                        ),
-                        const SizedBox(width: 10),
-                      ],
-                      FilledButton(
-                        key: const ValueKey<String>('dictation_finish_btn'),
-                        onPressed: _exitZenMode,
-                        child: const Text('完成返回'),
-                      ),
-                    ],
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  word,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontFamily: tokens.monoFontFamily,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                key: ValueKey<String>(
+                                  'dictation_save_missed_btn_$word',
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  tokens.controlRadius,
+                                ),
+                                onTap: () => _saveMissedWord(word),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 5,
+                                  ),
+                                  child: Text(
+                                    '+ 收入闪卡',
+                                    style: TextStyle(
+                                      color: tokens.accentPrimary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ],
-              ),
+                const SizedBox(height: 22),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _summaryButton(
+                        tokens: tokens,
+                        label: '再来一轮',
+                        foreground: tokens.textPrimary,
+                        background: tokens.bgElevated,
+                        onTap: _startSession,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _summaryButton(
+                        key: const ValueKey<String>('dictation_finish_btn'),
+                        tokens: tokens,
+                        label: '返回',
+                        foreground: tokens.onAccentPrimary,
+                        background: tokens.accentPrimary,
+                        onTap: _exitZenMode,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryStat({
+    required EchoStyleTokens tokens,
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+      ),
+      child: Column(
+        children: <Widget>[
+          Text(
+            label,
+            style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: TextStyle(
+              color: tokens.accentAcoustic,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryButton({
+    Key? key,
+    required EchoStyleTokens tokens,
+    required String label,
+    required Color foreground,
+    required Color background,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      onTap: onTap,
+      child: Container(
+        height: 40,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: foreground,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
           ),
         ),
       ),
