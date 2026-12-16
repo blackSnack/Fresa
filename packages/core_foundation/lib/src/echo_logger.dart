@@ -1,0 +1,145 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'result.dart';
+
+/// Rolling, credential-redacting file logger with gzip export for diagnostics.
+final class EchoLogger {
+  EchoLogger({
+    required this.logDirectory,
+    this.maxFileBytes = 10 * 1024 * 1024,
+    this.maxBackupFiles = 3,
+  });
+
+  final Directory logDirectory;
+  final int maxFileBytes;
+  final int maxBackupFiles;
+
+  static const String _primaryFileName = 'echo.log';
+
+  static final RegExp _bearerPattern = RegExp(
+    r'\bBearer\s+[A-Za-z0-9._\-+/=]+',
+    caseSensitive: false,
+  );
+  static final RegExp _keyValueSecretPattern = RegExp(
+    r'\b(token|password|passwd|secret|api_?key|authorization)\s*[:=]\s*[^\s,;]+',
+    caseSensitive: false,
+  );
+  static final RegExp _homePathPattern = RegExp(
+    r'([A-Za-z]:\\Users\\[^\\\s]+|/Users/[^/\s]+|/home/[^/\s]+)',
+  );
+
+  bool _disposed = false;
+
+  /// Sanitizes sensitive tokens, passwords, and OS user profile paths.
+  static String sanitize(String input) {
+    var out = input.replaceAll(_bearerPattern, 'Bearer [REDACTED]');
+    out = out.replaceAllMapped(
+      _keyValueSecretPattern,
+      (m) => '${m.group(1)}=[REDACTED]',
+    );
+    out = out.replaceAll(_homePathPattern, '[REDACTED_USER]');
+    return out;
+  }
+
+  Future<void> info(String message) => _enqueue('INFO', message);
+  Future<void> warn(String message) => _enqueue('WARN', message);
+  Future<void> error(String message, [Object? cause]) =>
+      _enqueue('ERROR', cause == null ? message : '$message | cause=$cause');
+
+  Future<void> _enqueue(String level, String message) {
+    if (_disposed) return Future<void>.value();
+    _writeLineSync(level, message);
+    return Future<void>.value();
+  }
+
+  void _writeLineSync(String level, String message) {
+    if (!logDirectory.existsSync()) {
+      logDirectory.createSync(recursive: true);
+    }
+    final file = File(_join(logDirectory.path, _primaryFileName));
+    final sanitized = sanitize(message);
+    final line =
+        '${DateTime.now().toUtc().toIso8601String()} [$level] $sanitized\n';
+    final lineBytes = utf8.encode(line);
+
+    if (file.existsSync()) {
+      final size = file.lengthSync();
+      if (size + lineBytes.length > maxFileBytes) {
+        _rotateSync();
+      }
+    }
+    file.writeAsBytesSync(lineBytes, mode: FileMode.append, flush: true);
+  }
+
+  void _rotateSync() {
+    for (var i = maxBackupFiles; i >= 1; i--) {
+      final srcName = i == 1 ? _primaryFileName : '$_primaryFileName.${i - 1}';
+      final dstName = '$_primaryFileName.$i';
+      final src = File(_join(logDirectory.path, srcName));
+      final dst = File(_join(logDirectory.path, dstName));
+      if (src.existsSync()) {
+        if (i == maxBackupFiles && dst.existsSync()) {
+          dst.deleteSync();
+        }
+        src.renameSync(dst.path);
+      }
+    }
+  }
+
+  /// Reads all active and rotated sanitized log files in chronological order.
+  Future<String> readRecentLogs() async {
+    final buffer = StringBuffer();
+    for (var i = maxBackupFiles; i >= 1; i--) {
+      final f = File(_join(logDirectory.path, '$_primaryFileName.$i'));
+      if (f.existsSync()) {
+        buffer.write(f.readAsStringSync());
+      }
+    }
+    final primary = File(_join(logDirectory.path, _primaryFileName));
+    if (primary.existsSync()) {
+      buffer.write(primary.readAsStringSync());
+    }
+    return buffer.toString();
+  }
+
+  /// Writes a gzipped sanitized log archive into [destinationDir].
+  Future<Result<String, EchoError>> exportSanitizedArchive(
+    Directory destinationDir,
+  ) async {
+    try {
+      final contents = await readRecentLogs();
+      if (!destinationDir.existsSync()) {
+        destinationDir.createSync(recursive: true);
+      }
+      final stamp = DateTime.now()
+          .toUtc()
+          .toIso8601String()
+          .replaceAll(':', '-');
+      final outPath = _join(
+        destinationDir.path,
+        'echo_logs_$stamp.log.gz',
+      );
+      final compressed = gzip.encode(utf8.encode(contents));
+      File(outPath).writeAsBytesSync(compressed, flush: true);
+      return Ok<String, EchoError>(outPath);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to export sanitized logs',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+  }
+
+  static String _join(String dir, String name) {
+    final sep = Platform.pathSeparator;
+    return dir.endsWith(sep) ? '$dir$name' : '$dir$sep$name';
+  }
+}

@@ -1,0 +1,550 @@
+import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'settings_providers.dart';
+import 'settings_repository.dart';
+
+/// Complete Stage 1 Settings screen featuring 6-level CEFR accordion,
+/// appearance & locale toggles, vocab recognition preferences, Dictation Deck
+/// Configuration, and `TempCache/` + orphan storage cleanup.
+class SettingsView extends ConsumerStatefulWidget {
+  const SettingsView({
+    super.key,
+    this.onBack,
+  });
+
+  final VoidCallback? onBack;
+
+  @override
+  ConsumerState<SettingsView> createState() => _SettingsViewState();
+}
+
+class _SettingsViewState extends ConsumerState<SettingsView> {
+  String? _expandedLanguageCode;
+  bool _hydrated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _hydrateInitial());
+  }
+
+  Future<void> _hydrateInitial() async {
+    if (_hydrated) return;
+    _hydrated = true;
+    final repo = ref.read(settingsRepositoryProvider);
+    final lang = ref.read(settingsActiveLanguageProvider);
+    final profileRes = await repo.loadLanguageProfile(lang);
+    final prefsRes = await repo.loadVocabPrefs(lang);
+    if (!mounted) return;
+    profileRes.fold(
+      onOk: (profile) {
+        final cefr = CefrLevel.parse(profile.cefrLevel);
+        ref.read(settingsCefrLevelProvider.notifier).state = cefr;
+        ref.read(settingsOnCefrChangedProvider)?.call(cefr);
+      },
+      onErr: (_) {},
+    );
+    prefsRes.fold(
+      onOk: (prefs) {
+        ref.read(settingsVocabPrefsProvider.notifier).state = prefs;
+        ref.read(settingsOnVocabPrefsChangedProvider)?.call(prefs);
+      },
+      onErr: (_) {},
+    );
+  }
+
+  Future<void> _selectCefr(CefrLevel level) async {
+    final lang = ref.read(settingsActiveLanguageProvider);
+    final res =
+        await ref.read(settingsRepositoryProvider).updateCefrLevel(lang, level);
+    if (!mounted) return;
+    res.fold(
+      onOk: (_) {
+        ref.read(settingsCefrLevelProvider.notifier).state = level;
+        ref.read(settingsOnCefrChangedProvider)?.call(level);
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  Future<void> _updateThemeMode(ThemeMode mode) async {
+    ref.read(settingsThemeModeProvider.notifier).state = mode;
+    ref.read(settingsOnThemeModeChangedProvider)?.call(mode);
+    await ref.read(settingsRepositoryProvider).saveThemeModeName(mode.name);
+  }
+
+  Future<void> _updateLocale(Locale locale) async {
+    ref.read(settingsLocaleProvider.notifier).state = locale;
+    ref.read(settingsOnLocaleChangedProvider)?.call(locale);
+    await ref.read(settingsRepositoryProvider).saveLocaleCode(locale.languageCode);
+  }
+
+  Future<void> _updateVocabPrefs(VocabRecognitionPrefs next) async {
+    final lang = ref.read(settingsActiveLanguageProvider);
+    ref.read(settingsVocabPrefsProvider.notifier).state = next;
+    ref.read(settingsOnVocabPrefsChangedProvider)?.call(next);
+    await ref.read(settingsRepositoryProvider).saveVocabPrefs(lang, next);
+  }
+
+  Future<void> _updateDictationConfig(DictationDeckSettings next) async {
+    final lang = ref.read(settingsActiveLanguageProvider);
+    await ref.read(settingsRepositoryProvider).saveDictationConfig(lang, next);
+    if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
+  }
+
+  Future<void> _updateStudyPlayback(StudyPlaybackSettings next) async {
+    await ref.read(settingsRepositoryProvider).saveStudyPlaybackSettings(next);
+    if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
+  }
+
+  Future<void> _cleanCache() async {
+    final res = await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
+    if (!mounted) return;
+    res.fold(
+      onOk: (report) {
+        ref.read(settingsRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '已清理 ${report.deletedTempBytes} B 临时缓存与 '
+              '${report.deletedOrphanCount} 个孤儿资源，已完整保留离线切片音频',
+            ),
+          ),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  static const _styleShowcase =
+      <({String id, String name, String status, bool isActive})>[
+    (id: 'cobalt', name: '纸墨钴蓝', status: '当前启用', isActive: true),
+    (id: 'kyoto', name: '京都纸墨', status: 'Stage 2 敬请期待', isActive: false),
+    (id: 'braun', name: '博朗声学', status: 'Stage 2 敬请期待', isActive: false),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final cefr = ref.watch(settingsCefrLevelProvider);
+    final themeMode = ref.watch(settingsThemeModeProvider);
+    final locale = ref.watch(settingsLocaleProvider);
+    final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
+    final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
+        const StudyPlaybackSettings();
+    final dictationCfg =
+        ref.watch(settingsDictationConfigProvider).valueOrNull ??
+            const DictationDeckSettings();
+    final mediaOptions = ref.watch(settingsMediaOptionsProvider).valueOrNull ??
+        const <DictationMediaOption>[];
+    final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
+
+    final isEnExpanded = _expandedLanguageCode == 'en';
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  if (widget.onBack != null)
+                    OutlinedButton.icon(
+                      key: const ValueKey<String>('settings_back_btn'),
+                      onPressed: widget.onBack,
+                      icon: const Icon(Icons.arrow_back, size: 16),
+                      label: const Text('返回我的'),
+                    ),
+                  if (widget.onBack != null) const SizedBox(width: 12),
+                  Text(
+                    '设置',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '界面语言与学习语种等级'),
+              Card(
+                child: Column(
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          const Expanded(child: Text('界面显示语言')),
+                          Wrap(
+                            spacing: 8,
+                            children: <Widget>[
+                              ChoiceChip(
+                                key: const ValueKey<String>('settings_locale_zh'),
+                                label: const Text('简体中文'),
+                                selected: locale.languageCode == 'zh',
+                                onSelected: (_) =>
+                                    _updateLocale(const Locale('zh')),
+                              ),
+                              ChoiceChip(
+                                key: const ValueKey<String>('settings_locale_en'),
+                                label: const Text('English'),
+                                selected: locale.languageCode == 'en',
+                                onSelected: (_) =>
+                                    _updateLocale(const Locale('en')),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      key: const ValueKey<String>('settings_lang_row_en'),
+                      title: const Text('英语（English）'),
+                      subtitle: Text('当前词汇分级阈值：${cefr.label}'),
+                      trailing: Icon(
+                        isEnExpanded ? Icons.expand_less : Icons.expand_more,
+                      ),
+                      onTap: () => setState(() {
+                        _expandedLanguageCode = isEnExpanded ? null : 'en';
+                      }),
+                    ),
+                    AnimatedCrossFade(
+                      firstChild: const SizedBox.shrink(),
+                      secondChild: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              '选择 CEFR 等级（A1–C2）',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                for (final level in CefrLevel.values)
+                                  ChoiceChip(
+                                    key: ValueKey<String>(
+                                      'settings_cefr_${level.label}',
+                                    ),
+                                    label: Text(level.label),
+                                    selected: cefr == level,
+                                    onSelected: (_) => _selectCefr(level),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      crossFadeState: isEnExpanded
+                          ? CrossFadeState.showSecond
+                          : CrossFadeState.showFirst,
+                      duration: const Duration(milliseconds: 180),
+                    ),
+                    const Divider(height: 1),
+                    ListTile(
+                      title: const Text('日语 / 法语等更多语种词典包'),
+                      subtitle: Text(
+                        'Stage 2 离线扩展支持',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '外观与视觉风格'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text('明暗模式'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: <Widget>[
+                          ChoiceChip(
+                            key: const ValueKey<String>('settings_theme_system'),
+                            label: const Text('跟随系统'),
+                            selected: themeMode == ThemeMode.system,
+                            onSelected: (_) =>
+                                _updateThemeMode(ThemeMode.system),
+                          ),
+                          ChoiceChip(
+                            key: const ValueKey<String>('settings_theme_light'),
+                            label: const Text('浅色'),
+                            selected: themeMode == ThemeMode.light,
+                            onSelected: (_) => _updateThemeMode(ThemeMode.light),
+                          ),
+                          ChoiceChip(
+                            key: const ValueKey<String>('settings_theme_dark'),
+                            label: const Text('深色'),
+                            selected: themeMode == ThemeMode.dark,
+                            onSelected: (_) => _updateThemeMode(ThemeMode.dark),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      const Text('主题风格'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          for (final item in _styleShowcase)
+                            ChoiceChip(
+                              key: ValueKey<String>('settings_style_${item.id}'),
+                              label: Text('${item.name}（${item.status}）'),
+                              selected: item.isActive,
+                              onSelected: item.isActive ? (_) {} : null,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '学习偏好与播控'),
+              Card(
+                child: Column(
+                  children: <Widget>[
+                    SwitchListTile(
+                      key: const ValueKey<String>('settings_vocab_highlight_switch'),
+                      title: const Text('生词高亮'),
+                      subtitle: const Text('在精听字幕中高亮高于当前 CEFR 等级的生词'),
+                      value: vocabPrefs.highlightUnfamiliar,
+                      onChanged: (v) => _updateVocabPrefs(
+                        vocabPrefs.copyWith(highlightUnfamiliar: v),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      key: const ValueKey<String>('settings_vocab_blind_switch'),
+                      title: const Text('盲听模式仅透出生词'),
+                      value: vocabPrefs.blindRevealUnfamiliarOnly,
+                      onChanged: (v) => _updateVocabPrefs(
+                        vocabPrefs.copyWith(blindRevealUnfamiliarOnly: v),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      key: const ValueKey<String>('settings_vocab_autoadd_switch'),
+                      title: const Text('自动将生词加入闪卡'),
+                      subtitle: const Text('默认关闭，建议手动收入更有针对性'),
+                      value: vocabPrefs.autoAddToFlashcards,
+                      onChanged: (v) => _updateVocabPrefs(
+                        vocabPrefs.copyWith(autoAddToFlashcards: v),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      title: const Text('点词查词时自动暂停'),
+                      value: studyPrefs.autoPauseOnWordTap,
+                      onChanged: (v) => _updateStudyPlayback(
+                        studyPrefs.copyWith(autoPauseOnWordTap: v),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    SwitchListTile(
+                      title: const Text('允许后台连续播放音频'),
+                      value: studyPrefs.backgroundPlayback,
+                      onChanged: (v) => _updateStudyPlayback(
+                        studyPrefs.copyWith(backgroundPlayback: v),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '听写牌组配置'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text('每轮听写句数'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: <Widget>[
+                          for (final size in const <int>[5, 10, 20, 0])
+                            ChoiceChip(
+                              key: ValueKey<String>(
+                                'settings_dictation_batch_$size',
+                              ),
+                              label: Text(size == 0 ? '无限' : '$size 句'),
+                              selected: dictationCfg.batchSize == size,
+                              onSelected: (_) => _updateDictationConfig(
+                                dictationCfg.copyWith(batchSize: size),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const Divider(height: 20),
+                      SwitchListTile(
+                        key: const ValueKey<String>('settings_dictation_src_clips'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('切片与收藏句子'),
+                        value: dictationCfg.enableClipsAndFavorites,
+                        onChanged: (v) => _updateDictationConfig(
+                          dictationCfg.copyWith(enableClipsAndFavorites: v),
+                        ),
+                      ),
+                      SwitchListTile(
+                        key: const ValueKey<String>(
+                          'settings_dictation_src_intensive',
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('精听课程句子'),
+                        value: dictationCfg.enableIntensiveCues,
+                        onChanged: (v) => _updateDictationConfig(
+                          dictationCfg.copyWith(enableIntensiveCues: v),
+                        ),
+                      ),
+                      SwitchListTile(
+                        key: const ValueKey<String>(
+                          'settings_dictation_src_mistake',
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('错题库与遗忘闪卡句子'),
+                        value: dictationCfg.enableMistakePool,
+                        onChanged: (v) => _updateDictationConfig(
+                          dictationCfg.copyWith(enableMistakePool: v),
+                        ),
+                      ),
+                      if (mediaOptions.isNotEmpty) ...<Widget>[
+                        const Divider(height: 20),
+                        Text(
+                          '纳入听写范围的媒体素材（默认全选）',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final media in mediaOptions)
+                          CheckboxListTile(
+                            key: ValueKey<String>(
+                              'settings_dictation_media_${media.id}',
+                            ),
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(media.title),
+                            value: !dictationCfg.excludedMediaIds
+                                .contains(media.id),
+                            onChanged: (checked) {
+                              final nextExcluded = Set<String>.from(
+                                dictationCfg.excludedMediaIds,
+                              );
+                              if (checked ?? true) {
+                                nextExcluded.remove(media.id);
+                              } else {
+                                nextExcluded.add(media.id);
+                              }
+                              _updateDictationConfig(
+                                dictationCfg.copyWith(
+                                  excludedMediaIds:
+                                      nextExcluded.toList(growable: false),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SectionTitle(tokens: tokens, title: '存储空间与离线缓存'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              '临时缓存：${storageStats?.tempCacheBytes ?? 0} B · '
+                              '孤儿条目：${storageStats?.orphanBlobCount ?? 0}',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '离线切片音频资产：${storageStats?.persistentAssetBytes ?? 0} B（受保护，绝不误删）',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonal(
+                        key: const ValueKey<String>('settings_clean_cache_btn'),
+                        onPressed: _cleanCache,
+                        child: const Text('清理缓存'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle({required this.tokens, required this.title});
+
+  final EchoStyleTokens tokens;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          color: tokens.textSecondary,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}

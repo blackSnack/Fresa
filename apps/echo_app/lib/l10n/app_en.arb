@@ -1,0 +1,16 @@
+{
+  "@@locale": "en",
+  "appTitle": "Echo Speak",
+  "tabLibrary": "Library",
+  "tabDictation": "Dictation",
+  "tabFlashcards": "Flashcards",
+  "tabImport": "Import",
+  "tabProfile": "Me",
+  "currentLanguageLevel": "English · B1 Intermediate",
+  "librarySubtitle": "Unified media library · Auto-detects language from primary subtitle",
+  "dictationSubtitle": "Minimalist breathing dictation · Stage 1 placeholder",
+  "flashcardsSubtitle": "FSRS spaced-repetition flashcards · Stage 1 placeholder",
+  "importSubtitle": "Local media & virtual series import · Stage 1 placeholder",
+  "profileSubtitle": "Language levels, appearance & diagnostics · Stage 1 placeholder",
+  "themeToggleLabel": "Toggle Light/Dark"
+}

@@ -1,0 +1,28 @@
+name: feature_library
+description: Unified Media Library, custom groups, demo seeder, and Single Media Detail feature module.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  core_style:
+    path: ../core_style
+  drift: ^2.26.0
+  engine_subtitle:
+    path: ../engine_subtitle
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

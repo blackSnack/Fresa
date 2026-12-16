@@ -1,0 +1,30 @@
+name: feature_flashcards
+description: Flashcards review stage with frozen 5-control bar, FSRS queue, category filters, and detached CAS clip playback.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  core_style:
+    path: ../core_style
+  engine_language:
+    path: ../engine_language
+  engine_srs:
+    path: ../engine_srs
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  drift: ^2.26.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

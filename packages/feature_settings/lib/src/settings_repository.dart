@@ -1,0 +1,245 @@
+import 'dart:convert';
+
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:drift/drift.dart';
+import 'package:engine_language/engine_language.dart';
+
+/// Shared JSON contract under `app_settings` key `'dictation.config.<lang>'`.
+final class DictationDeckSettings {
+  const DictationDeckSettings({
+    this.batchSize = 10,
+    this.enableClipsAndFavorites = true,
+    this.enableIntensiveCues = true,
+    this.enableMistakePool = true,
+    this.excludedMediaIds = const <String>[],
+  });
+
+  final int batchSize;
+  final bool enableClipsAndFavorites;
+  final bool enableIntensiveCues;
+  final bool enableMistakePool;
+  final List<String> excludedMediaIds;
+
+  DictationDeckSettings copyWith({
+    int? batchSize,
+    bool? enableClipsAndFavorites,
+    bool? enableIntensiveCues,
+    bool? enableMistakePool,
+    List<String>? excludedMediaIds,
+  }) {
+    return DictationDeckSettings(
+      batchSize: batchSize ?? this.batchSize,
+      enableClipsAndFavorites:
+          enableClipsAndFavorites ?? this.enableClipsAndFavorites,
+      enableIntensiveCues: enableIntensiveCues ?? this.enableIntensiveCues,
+      enableMistakePool: enableMistakePool ?? this.enableMistakePool,
+      excludedMediaIds: excludedMediaIds ?? this.excludedMediaIds,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'batchSize': batchSize,
+        'enableClipsAndFavorites': enableClipsAndFavorites,
+        'enableIntensiveCues': enableIntensiveCues,
+        'enableMistakePool': enableMistakePool,
+        'excludedMediaIds': excludedMediaIds,
+      };
+
+  factory DictationDeckSettings.fromJson(Map<String, dynamic> json) {
+    final rawExcluded = json['excludedMediaIds'] as List<dynamic>? ?? const [];
+    return DictationDeckSettings(
+      batchSize: (json['batchSize'] as num?)?.toInt() ?? 10,
+      enableClipsAndFavorites: json['enableClipsAndFavorites'] as bool? ?? true,
+      enableIntensiveCues: json['enableIntensiveCues'] as bool? ?? true,
+      enableMistakePool: json['enableMistakePool'] as bool? ?? true,
+      excludedMediaIds:
+          rawExcluded.map((e) => e.toString()).toList(growable: false),
+    );
+  }
+}
+
+/// Active media option listed in Dictation Deck Configuration checkboxes.
+final class DictationMediaOption {
+  const DictationMediaOption({
+    required this.id,
+    required this.title,
+  });
+
+  final String id;
+  final String title;
+}
+
+/// Persisted study playback preferences for tap-to-pause & background audio.
+final class StudyPlaybackSettings {
+  const StudyPlaybackSettings({
+    this.autoPauseOnWordTap = true,
+    this.backgroundPlayback = true,
+  });
+
+  final bool autoPauseOnWordTap;
+  final bool backgroundPlayback;
+
+  StudyPlaybackSettings copyWith({
+    bool? autoPauseOnWordTap,
+    bool? backgroundPlayback,
+  }) {
+    return StudyPlaybackSettings(
+      autoPauseOnWordTap: autoPauseOnWordTap ?? this.autoPauseOnWordTap,
+      backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+    );
+  }
+}
+
+/// Repository persisting Stage 1 Profile identity, CEFR profiles, vocab
+/// recognition toggles, study settings, theme/locale, and dictation deck rules.
+final class SettingsRepository {
+  SettingsRepository({
+    required this.db,
+    this.eventBus,
+  }) : _profileService = LanguageProfileService(db: db, eventBus: eventBus);
+
+  static const String installIdKey = 'app.installId';
+  static const String themeModeKey = 'app.themeMode';
+  static const String localeKey = 'app.locale';
+  static const String studyAutoPauseKey = 'study.autoPauseOnWordTap';
+  static const String studyBackgroundKey = 'study.backgroundPlayback';
+
+  final EchoDatabase db;
+  final DomainEventBus? eventBus;
+  final LanguageProfileService _profileService;
+
+  Future<String> loadOrCreateInstallId() async {
+    final existing = await db.getSetting(installIdKey);
+    if (existing != null && existing.isNotEmpty) {
+      return jsonDecode(existing) as String;
+    }
+    final generated = 'echo-${UuidV7.generate().substring(0, 12)}';
+    await db.setSetting(installIdKey, jsonEncode(generated));
+    return generated;
+  }
+
+  Future<Result<LanguageProfile, EchoError>> loadLanguageProfile(
+    String languageCode,
+  ) =>
+      _profileService.loadProfile(languageCode);
+
+  Future<Result<LanguageProfile, EchoError>> updateCefrLevel(
+    String languageCode,
+    CefrLevel level,
+  ) =>
+      _profileService.updateCefrLevel(languageCode, level);
+
+  Future<Result<VocabRecognitionPrefs, EchoError>> loadVocabPrefs(
+    String languageCode,
+  ) =>
+      _profileService.loadRecognitionPrefs(languageCode);
+
+  Future<Result<void, EchoError>> saveVocabPrefs(
+    String languageCode,
+    VocabRecognitionPrefs prefs,
+  ) =>
+      _profileService.saveRecognitionPrefs(languageCode, prefs);
+
+  Future<StudyPlaybackSettings> loadStudyPlaybackSettings() async {
+    final autoPauseRaw = await db.getSetting(studyAutoPauseKey);
+    final bgRaw = await db.getSetting(studyBackgroundKey);
+    return StudyPlaybackSettings(
+      autoPauseOnWordTap:
+          autoPauseRaw != null ? jsonDecode(autoPauseRaw) as bool : true,
+      backgroundPlayback:
+          bgRaw != null ? jsonDecode(bgRaw) as bool : true,
+    );
+  }
+
+  Future<void> saveStudyPlaybackSettings(StudyPlaybackSettings settings) async {
+    await db.setSetting(
+      studyAutoPauseKey,
+      jsonEncode(settings.autoPauseOnWordTap),
+    );
+    await db.setSetting(
+      studyBackgroundKey,
+      jsonEncode(settings.backgroundPlayback),
+    );
+  }
+
+  Future<void> saveThemeModeName(String modeName) =>
+      db.setSetting(themeModeKey, jsonEncode(modeName));
+
+  Future<void> saveLocaleCode(String code) =>
+      db.setSetting(localeKey, jsonEncode(code));
+
+  Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
+    String languageCode,
+  ) async {
+    try {
+      final raw = await db.getSetting('dictation.config.$languageCode');
+      if (raw == null || raw.isEmpty) {
+        return const Ok<DictationDeckSettings, EchoError>(
+          DictationDeckSettings(),
+        );
+      }
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return Ok<DictationDeckSettings, EchoError>(
+        DictationDeckSettings.fromJson(map),
+      );
+    } catch (e) {
+      return Err<DictationDeckSettings, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '读取听写牌组设置失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<Result<void, EchoError>> saveDictationConfig(
+    String languageCode,
+    DictationDeckSettings config,
+  ) async {
+    try {
+      await db.setSetting(
+        'dictation.config.$languageCode',
+        jsonEncode(config.toJson()),
+      );
+      eventBus?.emit(
+        MediaLibraryChangedEvent(reason: 'dictation_config_updated'),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '保存听写牌组设置失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<List<DictationMediaOption>> loadMediaOptions(
+    String languageCode,
+  ) async {
+    final activeMedia = await (db.select(db.mediaItems)
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm(expression: t.title)]))
+        .get();
+    if (activeMedia.isEmpty) return const <DictationMediaOption>[];
+
+    final bindings = await (db.select(db.subtitleBindings)
+          ..where((t) => t.slot.equals('primary_target')))
+        .get();
+    final langByMedia = <String, String>{
+      for (final b in bindings) b.mediaId: b.languageCode,
+    };
+
+    return activeMedia
+        .where(
+          (m) =>
+              langByMedia[m.id] == null || langByMedia[m.id] == languageCode,
+        )
+        .map((m) => DictationMediaOption(id: m.id, title: m.title))
+        .toList(growable: false);
+  }
+}
