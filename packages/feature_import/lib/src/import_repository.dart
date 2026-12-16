@@ -346,6 +346,32 @@ final class ImportRepository {
     }
   }
 
+  /// Persists a stale-refreshed iOS Security-Scoped Bookmark back into `media_items`
+  /// without emitting an error if a background refresh finishes cleanly.
+  Future<Result<void, EchoError>> updateResolvedBookmark({
+    required String mediaId,
+    required String refreshedBookmark,
+  }) async {
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId))).write(
+        MediaItemsCompanion(
+          sourceUri: Value(refreshedBookmark),
+          updatedAt: Value(now),
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '更新安全书签失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   /// Checks whether [title] collides with an existing virtual container title.
   Future<bool> isSeriesNameTaken(String title) async {
     final trimmed = title.trim();

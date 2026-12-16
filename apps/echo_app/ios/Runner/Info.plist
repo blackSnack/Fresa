@@ -53,6 +53,10 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Echo Speak 需要使用麦克风进行影子跟读录音与实时声波对比。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Echo Speak 需要访问局域网以连接您配置的 SMB 与 WebDAV 媒体库。</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

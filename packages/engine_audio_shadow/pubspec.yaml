@@ -1,0 +1,16 @@
+name: engine_audio_shadow
+description: Pure-Dart Anti-HFP audio routing seam, PCM waveform meter, silence skipper, and shadowing studio controller.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

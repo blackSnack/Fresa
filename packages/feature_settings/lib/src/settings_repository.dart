@@ -91,6 +91,33 @@ final class StudyPlaybackSettings {
   }
 }
 
+/// Persisted independent input & output audio device IDs for Anti-HFP shadowing.
+final class AudioDevicePrefs {
+  const AudioDevicePrefs({
+    this.preferredInputDeviceId,
+    this.preferredOutputDeviceId,
+  });
+
+  final String? preferredInputDeviceId;
+  final String? preferredOutputDeviceId;
+
+  AudioDevicePrefs copyWith({
+    String? preferredInputDeviceId,
+    bool clearInput = false,
+    String? preferredOutputDeviceId,
+    bool clearOutput = false,
+  }) {
+    return AudioDevicePrefs(
+      preferredInputDeviceId: clearInput
+          ? null
+          : (preferredInputDeviceId ?? this.preferredInputDeviceId),
+      preferredOutputDeviceId: clearOutput
+          ? null
+          : (preferredOutputDeviceId ?? this.preferredOutputDeviceId),
+    );
+  }
+}
+
 /// Repository persisting Stage 1 Profile identity, CEFR profiles, vocab
 /// recognition toggles, study settings, theme/locale, and dictation deck rules.
 final class SettingsRepository {
@@ -106,6 +133,8 @@ final class SettingsRepository {
   static const String onboardingCompletedKey = 'app.onboardingCompleted';
   static const String studyAutoPauseKey = 'study.autoPauseOnWordTap';
   static const String studyBackgroundKey = 'study.backgroundPlayback';
+  static const String audioPreferredInputKey = 'audio.preferredInputDeviceId';
+  static const String audioPreferredOutputKey = 'audio.preferredOutputDeviceId';
 
   final EchoDatabase db;
   final DomainEventBus? eventBus;
@@ -162,6 +191,28 @@ final class SettingsRepository {
     await db.setSetting(
       studyBackgroundKey,
       jsonEncode(settings.backgroundPlayback),
+    );
+  }
+
+  Future<AudioDevicePrefs> loadAudioDevicePrefs() async {
+    final inRaw = await db.getSetting(audioPreferredInputKey);
+    final outRaw = await db.getSetting(audioPreferredOutputKey);
+    return AudioDevicePrefs(
+      preferredInputDeviceId:
+          inRaw != null && inRaw.isNotEmpty ? jsonDecode(inRaw) as String? : null,
+      preferredOutputDeviceId:
+          outRaw != null && outRaw.isNotEmpty ? jsonDecode(outRaw) as String? : null,
+    );
+  }
+
+  Future<void> saveAudioDevicePrefs(AudioDevicePrefs prefs) async {
+    await db.setSetting(
+      audioPreferredInputKey,
+      jsonEncode(prefs.preferredInputDeviceId),
+    );
+    await db.setSetting(
+      audioPreferredOutputKey,
+      jsonEncode(prefs.preferredOutputDeviceId),
     );
   }
 

@@ -10,8 +10,8 @@ import 'local_media_scanner.dart';
 import 'natural_sort.dart';
 import 'remote_browser_view.dart';
 
-/// `+ 添加分集` modal offering deduplicated `本地文件`, active `WebDAV` remote
-/// browsing append, and clearly labeled `SMB` upcoming support.
+/// `+ 添加分集` modal offering deduplicated `本地文件`, `WebDAV`, and `SMB`
+/// remote browsing append.
 class AddEpisodesSheet extends ConsumerStatefulWidget {
   const AddEpisodesSheet({
     super.key,
@@ -30,8 +30,9 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
   String? _statusMessage;
   bool _isError = false;
   bool _busy = false;
-  List<VfsConnectionConfig>? _webDavChoices;
-  VfsConnectionConfig? _activeWebDavConn;
+  VfsProtocol? _pickingProtocol;
+  List<VfsConnectionConfig>? _remoteChoices;
+  VfsConnectionConfig? _activeRemoteConn;
 
   Future<void> _pickAndAppendLocalFiles() async {
     if (_busy) return;
@@ -99,33 +100,37 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
     }
   }
 
-  Future<void> _openWebDavSelector() async {
+  Future<void> _openRemoteSelector(VfsProtocol protocol) async {
     if (_busy) return;
     setState(() {
       _busy = true;
+      _pickingProtocol = protocol;
       _statusMessage = null;
       _isError = false;
     });
+    final label = protocol == VfsProtocol.smb ? 'SMB' : 'WebDAV';
     try {
       final connRes = await ref
           .read(remoteConnectionRepositoryProvider)
-          .listConnections(protocol: VfsProtocol.webdav);
+          .listConnections(protocol: protocol);
       if (!mounted) return;
       connRes.fold(
         onErr: (err) => setState(() {
+          _pickingProtocol = null;
           _statusMessage = err.message;
           _isError = true;
         }),
         onOk: (conns) {
           if (conns.isEmpty) {
             setState(() {
-              _statusMessage = '暂无已保存的 WebDAV 连接，请先在「导入」页添加';
+              _pickingProtocol = null;
+              _statusMessage = '暂无已保存的 $label 连接，请先在「导入」页添加';
               _isError = true;
             });
           } else if (conns.length == 1) {
-            setState(() => _activeWebDavConn = conns.first);
+            setState(() => _activeRemoteConn = conns.first);
           } else {
-            setState(() => _webDavChoices = conns);
+            setState(() => _remoteChoices = conns);
           }
         },
       );
@@ -146,8 +151,9 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
       res.fold(
         onOk: (result) {
           setState(() {
-            _activeWebDavConn = null;
-            _webDavChoices = null;
+            _activeRemoteConn = null;
+            _remoteChoices = null;
+            _pickingProtocol = null;
             _statusMessage =
                 '已新增 ${result.addedCount} 集，自动去重跳过 ${result.skippedDuplicateCount} 集';
             _isError = false;
@@ -155,8 +161,9 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
           widget.onCompleted?.call(result);
         },
         onErr: (err) => setState(() {
-          _activeWebDavConn = null;
-          _webDavChoices = null;
+          _activeRemoteConn = null;
+          _remoteChoices = null;
+          _pickingProtocol = null;
           _statusMessage = err.message;
           _isError = true;
         }),
@@ -169,22 +176,26 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final activeConn = _activeWebDavConn;
+    final activeConn = _activeRemoteConn;
     if (activeConn != null) {
       return Dialog(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680, maxHeight: 540),
           child: RemoteBrowserView(
             connection: activeConn,
-            onBack: () => setState(() => _activeWebDavConn = null),
+            onBack: () => setState(() {
+              _activeRemoteConn = null;
+              _pickingProtocol = null;
+            }),
             onEpisodesPicked: _appendRemoteDrafts,
           ),
         ),
       );
     }
 
-    final choices = _webDavChoices;
+    final choices = _remoteChoices;
     if (choices != null) {
+      final label = _pickingProtocol == VfsProtocol.smb ? 'SMB' : 'WebDAV';
       return Dialog(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460, maxHeight: 420),
@@ -196,13 +207,16 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                 Row(
                   children: <Widget>[
                     OutlinedButton.icon(
-                      onPressed: () => setState(() => _webDavChoices = null),
+                      onPressed: () => setState(() {
+                        _remoteChoices = null;
+                        _pickingProtocol = null;
+                      }),
                       icon: const Icon(Icons.arrow_back, size: 16),
                       label: const Text('返回'),
                     ),
                     const SizedBox(width: 10),
                     Text(
-                      '选择 WebDAV 连接',
+                      '选择 $label 连接',
                       style: TextStyle(
                         color: tokens.textPrimary,
                         fontSize: 16,
@@ -220,12 +234,16 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                       final c = choices[idx];
                       return Card(
                         child: ListTile(
-                          leading: const Icon(Icons.cloud_queue_outlined),
+                          leading: Icon(
+                            c.protocol == VfsProtocol.smb
+                                ? Icons.dns_outlined
+                                : Icons.cloud_queue_outlined,
+                          ),
                           title: Text(c.name),
                           subtitle: Text(c.endpointUrl),
                           onTap: () => setState(() {
-                            _webDavChoices = null;
-                            _activeWebDavConn = c;
+                            _remoteChoices = null;
+                            _activeRemoteConn = c;
                           }),
                         ),
                       );
@@ -287,19 +305,18 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 key: const ValueKey<String>('add_episodes_webdav_btn'),
-                onPressed: _busy ? null : _openWebDavSelector,
+                onPressed:
+                    _busy ? null : () => _openRemoteSelector(VfsProtocol.webdav),
                 icon: const Icon(Icons.cloud_queue_outlined, size: 18),
                 label: const Text('WebDAV（从已挂载源选择）'),
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 key: const ValueKey<String>('add_episodes_smb_btn'),
-                onPressed: () => setState(() {
-                  _statusMessage = 'SMB 剧集目录追加将在 Stage 2 后续版本接入';
-                  _isError = false;
-                }),
+                onPressed:
+                    _busy ? null : () => _openRemoteSelector(VfsProtocol.smb),
                 icon: const Icon(Icons.dns_outlined, size: 18),
-                label: const Text('SMB（Stage 2 后续）'),
+                label: const Text('SMB（从已挂载源选择）'),
               ),
             ],
           ),

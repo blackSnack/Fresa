@@ -28,12 +28,22 @@ final importEventBusProvider = Provider<DomainEventBus>((ref) {
   throw UnimplementedError('importEventBusProvider must be overridden');
 });
 
+/// Zero-copy local file & iOS Security-Scoped Bookmark seam.
+final securityBookmarkServiceProvider = Provider<SecurityBookmarkService>((ref) {
+  return const LocalPathBookmarkService();
+});
+
 final importRepositoryProvider = Provider<ImportRepository>((ref) {
   return ImportRepository(
     db: ref.watch(importDatabaseProvider),
     eventBus: ref.watch(importEventBusProvider),
+    bookmarkService: ref.watch(securityBookmarkServiceProvider),
   );
 });
+
+/// Injectable SMB low-level transport seam (`TcpAndUncSmbTransport` in production,
+/// `InMemorySmbTransport` in tests).
+final smbTransportProvider = Provider<SmbTransport?>((ref) => null);
 
 /// Injectable HTTP client seam shared across VFS, RSS, and Stream validation.
 final vfsHttpClientProvider = Provider<http.Client>((ref) {
@@ -53,11 +63,21 @@ final remoteConnectionRepositoryProvider =
 /// Factory producing protocol-specific [VfsAdapter] instances.
 final vfsAdapterFactoryProvider = Provider<VfsAdapterFactory>((ref) {
   final client = ref.watch(vfsHttpClientProvider);
-  return (config, credentials) => WebDavVfsAdapter(
+  final smbTransport = ref.watch(smbTransportProvider);
+  return (config, credentials) {
+    if (config.protocol == VfsProtocol.smb) {
+      return SmbVfsAdapter(
         config: config,
         credentials: credentials,
-        httpClient: client,
+        transport: smbTransport,
       );
+    }
+    return WebDavVfsAdapter(
+      config: config,
+      credentials: credentials,
+      httpClient: client,
+    );
+  };
 });
 
 /// Direct stream URL prober for `.m3u8` / `.mp4` / audio HTTP links.

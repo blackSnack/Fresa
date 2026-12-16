@@ -373,11 +373,20 @@ final class RemoteConnectionRepository {
         ),
       );
     }
-    final urlRes = validateHttpUrl(endpointUrl);
-    if (urlRes.isErr) {
-      return Err<VfsConnectionConfig, EchoError>(urlRes.errorOrNull!);
+    final String cleanUrl;
+    if (protocol == VfsProtocol.smb) {
+      final smbRes = validateSmbUrl(endpointUrl);
+      if (smbRes.isErr) {
+        return Err<VfsConnectionConfig, EchoError>(smbRes.errorOrNull!);
+      }
+      cleanUrl = smbRes.valueOrNull!.canonicalUrl;
+    } else {
+      final urlRes = validateHttpUrl(endpointUrl);
+      if (urlRes.isErr) {
+        return Err<VfsConnectionConfig, EchoError>(urlRes.errorOrNull!);
+      }
+      cleanUrl = urlRes.valueOrNull!.toString();
     }
-    final cleanUrl = urlRes.valueOrNull!.toString();
 
     try {
       final connId = id ?? UuidV7.generate();

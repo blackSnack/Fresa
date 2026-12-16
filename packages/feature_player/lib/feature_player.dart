@@ -5,4 +5,5 @@ export 'src/online_subtitle_search_dialog.dart';
 export 'src/player_models.dart';
 export 'src/player_providers.dart';
 export 'src/sentence_study_sheet.dart';
+export 'src/shadowing_studio_panel.dart';
 export 'src/subtitle_track_manager_sheet.dart';

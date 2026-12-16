@@ -353,18 +353,26 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
+  bool _anonymous = false;
   String? _formError;
   bool _saving = false;
+
+  bool get _isSmb => widget.protocol == VfsProtocol.smb;
 
   @override
   void initState() {
     super.initState();
     _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
     _urlCtrl = TextEditingController(
-      text: widget.existing?.endpointUrl ?? 'https://',
+      text: widget.existing?.endpointUrl ?? (_isSmb ? 'smb://' : 'https://'),
     );
     _userCtrl = TextEditingController();
     _passCtrl = TextEditingController();
+    if (_isSmb &&
+        widget.existing != null &&
+        !widget.existing!.hasCredentials) {
+      _anonymous = true;
+    }
   }
 
   @override
@@ -382,8 +390,9 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
       _saving = true;
       _formError = null;
     });
+    final useAnonymous = _isSmb && _anonymous;
     final hasAuthInput =
-        _userCtrl.text.isNotEmpty || _passCtrl.text.isNotEmpty;
+        !useAnonymous && (_userCtrl.text.isNotEmpty || _passCtrl.text.isNotEmpty);
     final creds = hasAuthInput
         ? VfsCredentials(
             username: _userCtrl.text.trim(),
@@ -396,6 +405,7 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
           name: _nameCtrl.text,
           endpointUrl: _urlCtrl.text,
           credentials: creds,
+          clearCredentials: useAnonymous,
         );
     if (!mounted) return;
     res.fold(
@@ -434,37 +444,53 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
               TextField(
                 key: const ValueKey<String>('webdav_form_name'),
                 controller: _nameCtrl,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: '连接名称',
-                  hintText: '例如：个人 WebDAV 媒体库',
+                  hintText: _isSmb
+                      ? '例如：局域网媒体共享 SMB'
+                      : '例如：个人 WebDAV 媒体库',
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 key: const ValueKey<String>('webdav_form_url'),
                 controller: _urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: '服务器地址',
-                  hintText: 'https://dav.example.com/media',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey<String>('webdav_form_user'),
-                controller: _userCtrl,
                 decoration: InputDecoration(
-                  labelText: isEdit ? '用户名（留空保留原凭据）' : '用户名（可选）',
+                  labelText: _isSmb ? 'SMB 服务器地址' : '服务器地址',
+                  hintText: _isSmb
+                      ? 'smb://192.168.1.10/media（默认端口 445）'
+                      : 'https://dav.example.com/media',
                 ),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey<String>('webdav_form_pass'),
-                controller: _passCtrl,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',
+              if (_isSmb) ...<Widget>[
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  key: const ValueKey<String>('remote_form_anonymous_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('匿名访问（Guest）'),
+                  value: _anonymous,
+                  onChanged: (val) => setState(() => _anonymous = val),
                 ),
-              ),
+              ],
+              if (!(_isSmb && _anonymous)) ...<Widget>[
+                const SizedBox(height: 10),
+                TextField(
+                  key: const ValueKey<String>('webdav_form_user'),
+                  controller: _userCtrl,
+                  decoration: InputDecoration(
+                    labelText: isEdit ? '用户名（留空保留原凭据）' : '用户名（可选）',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const ValueKey<String>('webdav_form_pass'),
+                  controller: _passCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',
+                  ),
+                ),
+              ],
               if (_formError != null) ...<Widget>[
                 const SizedBox(height: 8),
                 Text(
