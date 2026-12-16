@@ -76,10 +76,15 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   Future<Result<void, EchoError>> open(
     String uri, {
     Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
   }) async {
     try {
       await _player.open(
-        Media(uri, start: initialPosition > Duration.zero ? initialPosition : null),
+        Media(
+          uri,
+          httpHeaders: httpHeaders,
+          start: initialPosition > Duration.zero ? initialPosition : null,
+        ),
         play: false,
       );
       _throttler.shouldEmit(force: true);

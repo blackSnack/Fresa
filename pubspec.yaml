@@ -13,6 +13,7 @@ workspace:
   - packages/engine_media
   - packages/engine_srs
   - packages/engine_subtitle
+  - packages/engine_vfs
   - packages/feature_dictation
   - packages/feature_flashcards
   - packages/feature_import

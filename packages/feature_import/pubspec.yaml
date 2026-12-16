@@ -17,9 +17,12 @@ dependencies:
   drift: ^2.26.0
   engine_subtitle:
     path: ../engine_subtitle
+  engine_vfs:
+    path: ../engine_vfs
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1
+  http: ^1.2.0
   material_ui: ^1.1.0
   path: ^1.9.0
 

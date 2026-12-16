@@ -374,6 +374,7 @@ final class LibraryRepository {
           lastPositionMs: item.lastPositionMs,
           sourceStatus: status,
           primaryLanguageCode: primaryBinding?.languageCode,
+          sourceConnId: item.sourceConnId,
           cues: cues,
           words: wordRows
               .map(
@@ -546,6 +547,8 @@ final class LibraryRepository {
         SeriesDetailSnapshot(
           id: container.id,
           title: container.title,
+          kind: container.kind,
+          rssConnId: container.rssConnId,
           episodes: episodes,
           resumeEpisodeIndex: resumeIdx,
           words: wordRows

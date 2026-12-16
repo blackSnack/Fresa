@@ -1,0 +1,22 @@
+name: engine_vfs
+description: Pure-Dart Virtual File System (WebDAV, Stream URL validator, RingPreReadBuffer, ChaCha20/HMAC credential store, and RSS/Atom podcast parser & sync).
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  crypto: ^3.0.6
+  drift: ^2.26.0
+  http: ^1.2.0
+  xml: ^7.0.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

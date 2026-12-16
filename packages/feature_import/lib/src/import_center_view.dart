@@ -1,4 +1,5 @@
 import 'package:core_style/core_style.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -8,6 +9,10 @@ import 'import_repository.dart';
 import 'local_media_scanner.dart';
 import 'natural_sort.dart';
 import 'new_series_confirm_view.dart';
+import 'remote_browser_view.dart';
+import 'remote_connections_view.dart';
+import 'rss_podcast_import_view.dart';
+import 'stream_url_import_dialog.dart';
 
 /// Import Center (`导入`) featuring the frozen 7-card structure with ZERO
 /// language badges and strict `SMB` naming (never `"NAS"`).
@@ -29,9 +34,14 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   String? _statusMessage;
   bool _isError = false;
   bool _busy = false;
+
   String? _pendingSeriesTitle;
   String? _pendingSeriesDir;
   List<SeriesEpisodeDraft>? _pendingSeriesEpisodes;
+
+  bool _showingWebDavManager = false;
+  VfsConnectionConfig? _browsingConnection;
+  bool _showingRssView = false;
 
   void _showStatus(String msg, {bool isError = false}) {
     if (!mounted) return;
@@ -39,10 +49,9 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       _statusMessage = msg;
       _isError = isError;
     });
-    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(msg)),
-    );
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.clearSnackBars();
+    messenger?.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _handleDesktopOrDirectPick({
@@ -204,6 +213,15 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     });
   }
 
+  Future<void> _openStreamUrlDialog() async {
+    final importedId = await showDialog<String>(
+      context: context,
+      builder: (_) => const StreamUrlImportDialog(),
+    );
+    if (!mounted || importedId == null) return;
+    _showStatus('已成功校验并导入在线流媒体链接');
+  }
+
   Future<void> _ingestPickedFiles(
     PickedLocalFiles picked, {
     String? fallbackMediaType,
@@ -256,8 +274,62 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
             _pendingSeriesEpisodes = null;
             _pendingSeriesTitle = null;
             _pendingSeriesDir = null;
+            _browsingConnection = null;
+            _showingWebDavManager = false;
           });
           _showStatus('已创建剧集「$title」（共 $count 集）');
+        },
+      );
+    }
+
+    if (_showingRssView) {
+      return RssPodcastImportView(
+        onBack: () => setState(() => _showingRssView = false),
+        onSubscribed: (_) {
+          setState(() => _showingRssView = false);
+          _showStatus('已成功订阅播客至资料库');
+        },
+        onImportedSingles: (ids) {
+          setState(() => _showingRssView = false);
+          _showStatus('已导入 ${ids.length} 个播客单集');
+        },
+      );
+    }
+
+    final browsingConn = _browsingConnection;
+    if (browsingConn != null) {
+      return RemoteBrowserView(
+        connection: browsingConn,
+        onBack: () => setState(() => _browsingConnection = null),
+        onSingleImported: (_) => _showStatus('已从远程目录导入媒体至资料库'),
+        onCreateSeries: ({
+          required suggestedTitle,
+          required episodes,
+          required browseDir,
+        }) {
+          setState(() {
+            _pendingSeriesTitle = suggestedTitle;
+            _pendingSeriesEpisodes = episodes;
+            // Keep browseDir only for local filesystem last_browse_dir; remote
+            // browser already persists its directory per connection row.
+            _pendingSeriesDir = null;
+          });
+        },
+      );
+    }
+
+    if (_showingWebDavManager) {
+      return RemoteConnectionsView(
+        protocol: VfsProtocol.webdav,
+        onBack: () => setState(() => _showingWebDavManager = false),
+        onSelectConnection: (conn) async {
+          final fresh = (await ref
+                      .read(remoteConnectionRepositoryProvider)
+                      .getConnection(conn.id))
+                  .valueOrNull ??
+              conn;
+          if (!mounted) return;
+          setState(() => _browsingConnection = fresh);
         },
       );
     }
@@ -286,7 +358,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
               ),
               const SizedBox(height: 4),
               Text(
-                '零拷贝引用本地媒体路径，所有学习资料自动由字幕语种归类。',
+                '零拷贝引用本地路径或安全直连远程源，所有学习资料自动由字幕语种归类。',
                 style: TextStyle(
                   color: tokens.textSecondary,
                   fontSize: 13,
@@ -377,29 +449,29 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                     key: const ValueKey<String>('import_smb_card'),
                     icon: Icons.dns_outlined,
                     title: 'SMB',
-                    subtitle: '局域网共享目录（Stage 2 接入直连浏览与挂载）',
-                    onTap: () => _showStatus('SMB 局域网共享浏览将在 Stage 2 接入'),
+                    subtitle: '局域网共享目录（Stage 2 后续版本接入直连挂载）',
+                    onTap: () => _showStatus('SMB 局域网共享浏览将在 Stage 2 后续版本接入'),
                   ),
                   _ImportActionCard(
                     key: const ValueKey<String>('import_webdav_card'),
                     icon: Icons.cloud_queue_outlined,
                     title: 'WebDAV',
-                    subtitle: '网盘 WebDAV 挂载（Stage 2 接入安全直连）',
-                    onTap: () => _showStatus('WebDAV 远端挂载将在 Stage 2 接入'),
+                    subtitle: '网盘与个人 WebDAV 目录浏览、安全直连播放',
+                    onTap: () => setState(() => _showingWebDavManager = true),
                   ),
                   _ImportActionCard(
                     key: const ValueKey<String>('import_rss_card'),
                     icon: Icons.rss_feed_outlined,
                     title: 'RSS 播客',
-                    subtitle: '订阅外语播客 RSS 与离线缓存单集（Stage 2 接入）',
-                    onTap: () => _showStatus('RSS 播客订阅解析将在 Stage 2 接入'),
+                    subtitle: '订阅外语播客 RSS / Atom 与增量刷新单集',
+                    onTap: () => setState(() => _showingRssView = true),
                   ),
                   _ImportActionCard(
                     key: const ValueKey<String>('import_url_card'),
                     icon: Icons.link_outlined,
                     title: '在线视频链接',
-                    subtitle: '解析在线音视频流媒体地址（Stage 2 接入）',
-                    onTap: () => _showStatus('在线视频链接解析将在 Stage 2 接入'),
+                    subtitle: '校验导入 .m3u8 / .mp4 等流媒体直链',
+                    onTap: _openStreamUrlDialog,
                   ),
                 ],
               ),

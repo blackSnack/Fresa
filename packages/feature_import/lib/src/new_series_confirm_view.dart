@@ -191,6 +191,8 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                     },
                     itemBuilder: (_, idx) {
                       final ep = _episodes[idx];
+                      final hasSub = ep.sidecarSubtitlePath != null ||
+                          ep.preloadedSubtitleBytes != null;
                       return Card(
                         key: ValueKey<String>('series_ep_${ep.filePath}'),
                         child: ListTile(
@@ -203,11 +205,9 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                           ),
                           title: Text(ep.title),
                           subtitle: Text(
-                            ep.sidecarSubtitlePath != null
-                                ? '已匹配同目录外挂字幕'
-                                : '未检测到同名外挂字幕',
+                            hasSub ? '已匹配同目录外挂字幕' : '未检测到同名外挂字幕',
                             style: TextStyle(
-                              color: ep.sidecarSubtitlePath != null
+                              color: hasSub
                                   ? tokens.accentPrimary
                                   : tokens.textSecondary,
                               fontSize: 12,

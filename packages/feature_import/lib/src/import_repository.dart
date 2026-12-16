@@ -37,6 +37,11 @@ final class SeriesEpisodeDraft {
     required this.title,
     required this.mediaType,
     this.sidecarSubtitlePath,
+    this.sourceScheme = 'local',
+    this.sourceConnId,
+    this.durationMs = 0,
+    this.preloadedSubtitleBytes,
+    this.preloadedSubtitleFileName,
   });
 
   factory SeriesEpisodeDraft.fromScanned(ScannedMediaFile scanned) {
@@ -52,6 +57,11 @@ final class SeriesEpisodeDraft {
   final String title;
   final String mediaType;
   final String? sidecarSubtitlePath;
+  final String sourceScheme;
+  final String? sourceConnId;
+  final int durationMs;
+  final Uint8List? preloadedSubtitleBytes;
+  final String? preloadedSubtitleFileName;
 }
 
 /// Result returned when appending episodes to an existing virtual series.
@@ -65,8 +75,8 @@ final class AppendEpisodesResult {
   final int skippedDuplicateCount;
 }
 
-/// Handles zero-copy single-file media import, duplicate path protection,
-/// auto same-stem subtitle binding, missing-file relink, and virtual series.
+/// Handles zero-copy local & remote media import, duplicate protection,
+/// auto same-stem subtitle binding, missing-file relink, and hybrid series.
 final class ImportRepository {
   ImportRepository({
     required this.db,
@@ -128,7 +138,7 @@ final class ImportRepository {
             filePath,
             companionSubtitlePaths: companionSubtitlePaths,
           );
-      await _bindSidecarIfPresent(mediaId: mediaId, sidecarPath: sidecar);
+      await _bindSidecarOrBytes(mediaId: mediaId, sidecarPath: sidecar);
 
       eventBus?.emit(
         MediaLibraryChangedEvent(
@@ -142,6 +152,84 @@ final class ImportRepository {
         EchoError(
           code: EchoErrorCode.storageError,
           message: '导入本地媒体失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Imports a remote WebDAV / RSS / direct stream media item with deduplication
+  /// on `(sourceScheme, sourceUri)` and optional downloaded sidecar subtitle bytes.
+  Future<Result<String, EchoError>> importRemoteMedia({
+    required String sourceScheme,
+    required String sourceUri,
+    required String title,
+    required String mediaType,
+    String? sourceConnId,
+    int durationMs = 0,
+    Uint8List? sidecarSubtitleBytes,
+    String? sidecarSubtitleFileName,
+  }) async {
+    final trimmedUri = sourceUri.trim();
+    if (trimmedUri.isEmpty) {
+      return const Err<String, EchoError>(
+        EchoError(code: EchoErrorCode.invalidInput, message: '媒体地址不能为空'),
+      );
+    }
+
+    try {
+      final dup = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.sourceScheme.equals(sourceScheme) &
+                  t.sourceUri.equals(trimmedUri) &
+                  t.isDeleted.equals(false),
+            ))
+          .getSingleOrNull();
+      if (dup != null) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.duplicatePath,
+            message: '资料库中已存在',
+          ),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final mediaId = UuidV7.generate();
+      final cleanTitle = title.trim().isEmpty ? trimmedUri : title.trim();
+
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: mediaId,
+              mediaType: mediaType,
+              title: cleanTitle,
+              sourceScheme: sourceScheme,
+              sourceUri: trimmedUri,
+              sourceConnId: Value(sourceConnId),
+              durationMs: Value(durationMs),
+              updatedAt: now,
+            ),
+          );
+
+      await _bindSidecarOrBytes(
+        mediaId: mediaId,
+        bytes: sidecarSubtitleBytes,
+        fileName: sidecarSubtitleFileName,
+      );
+
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: mediaId,
+          reason: 'import_remote',
+        ),
+      );
+      return Ok<String, EchoError>(mediaId);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '导入远程媒体失败',
           cause: e,
         ),
       );
@@ -268,7 +356,14 @@ final class ImportRepository {
     return existing != null;
   }
 
-  /// Creates a virtual series container + naturally ordered child episodes.
+  Future<String> _resolveEpisodeUri(SeriesEpisodeDraft ep) async {
+    if (ep.sourceScheme == 'local') {
+      return _bookmarkService.createBookmark(ep.filePath);
+    }
+    return ep.filePath;
+  }
+
+  /// Creates a virtual series container + naturally ordered child episodes (local or remote).
   Future<Result<String, EchoError>> createVirtualSeries({
     required String title,
     required List<SeriesEpisodeDraft> episodes,
@@ -316,11 +411,11 @@ final class ImportRepository {
 
       for (var i = 0; i < episodes.length; i++) {
         final ep = episodes[i];
-        final uri = await _bookmarkService.createBookmark(ep.filePath);
+        final uri = await _resolveEpisodeUri(ep);
         final dup = await (db.select(db.mediaItems)
               ..where(
                 (t) =>
-                    t.sourceScheme.equals('local') &
+                    t.sourceScheme.equals(ep.sourceScheme) &
                     t.sourceUri.equals(uri) &
                     t.isDeleted.equals(false),
               ))
@@ -335,14 +430,18 @@ final class ImportRepository {
                 title: ep.title,
                 containerId: Value(containerId),
                 episodeOrder: Value(i + 1),
-                sourceScheme: 'local',
+                sourceScheme: ep.sourceScheme,
                 sourceUri: uri,
+                sourceConnId: Value(ep.sourceConnId),
+                durationMs: Value(ep.durationMs),
                 updatedAt: now,
               ),
             );
-        await _bindSidecarIfPresent(
+        await _bindSidecarOrBytes(
           mediaId: epId,
           sidecarPath: ep.sidecarSubtitlePath,
+          bytes: ep.preloadedSubtitleBytes,
+          fileName: ep.preloadedSubtitleFileName,
         );
       }
 
@@ -372,7 +471,7 @@ final class ImportRepository {
     }
   }
 
-  /// Appends new episodes to [containerId], skipping paths already present.
+  /// Appends new episodes (local or remote) to [containerId], skipping existing `(scheme, uri)`.
   Future<Result<AppendEpisodesResult, EchoError>> appendEpisodesToSeries({
     required String containerId,
     required List<SeriesEpisodeDraft> candidates,
@@ -386,7 +485,9 @@ final class ImportRepository {
             ))
           .get();
 
-      final existingUris = existingItems.map((e) => e.sourceUri).toSet();
+      final existingKeys = existingItems
+          .map((e) => '${e.sourceScheme}|${e.sourceUri}')
+          .toSet();
       var nextOrder = existingItems.fold<int>(
         0,
         (prev, e) => e.episodeOrder > prev ? e.episodeOrder : prev,
@@ -400,15 +501,16 @@ final class ImportRepository {
       var skipped = 0;
 
       for (final ep in sorted) {
-        final uri = await _bookmarkService.createBookmark(ep.filePath);
-        if (existingUris.contains(uri)) {
+        final uri = await _resolveEpisodeUri(ep);
+        final key = '${ep.sourceScheme}|$uri';
+        if (existingKeys.contains(key)) {
           skipped++;
           continue;
         }
         final globalDup = await (db.select(db.mediaItems)
               ..where(
                 (t) =>
-                    t.sourceScheme.equals('local') &
+                    t.sourceScheme.equals(ep.sourceScheme) &
                     t.sourceUri.equals(uri) &
                     t.isDeleted.equals(false),
               ))
@@ -427,16 +529,20 @@ final class ImportRepository {
                 title: ep.title,
                 containerId: Value(containerId),
                 episodeOrder: Value(nextOrder),
-                sourceScheme: 'local',
+                sourceScheme: ep.sourceScheme,
                 sourceUri: uri,
+                sourceConnId: Value(ep.sourceConnId),
+                durationMs: Value(ep.durationMs),
                 updatedAt: now,
               ),
             );
-        await _bindSidecarIfPresent(
+        await _bindSidecarOrBytes(
           mediaId: epId,
           sidecarPath: ep.sidecarSubtitlePath,
+          bytes: ep.preloadedSubtitleBytes,
+          fileName: ep.preloadedSubtitleFileName,
         );
-        existingUris.add(uri);
+        existingKeys.add(key);
         added++;
       }
 
@@ -476,21 +582,33 @@ final class ImportRepository {
     }
   }
 
-  Future<void> _bindSidecarIfPresent({
+  Future<void> _bindSidecarOrBytes({
     required String mediaId,
-    required String? sidecarPath,
+    String? sidecarPath,
+    Uint8List? bytes,
+    String? fileName,
   }) async {
-    if (sidecarPath == null) return;
-    final subFile = File(sidecarPath);
-    if (!subFile.existsSync()) return;
-    final bytes = subFile.readAsBytesSync();
+    Uint8List? resolvedBytes = bytes;
+    String? resolvedName = fileName;
+
+    if (resolvedBytes == null && sidecarPath != null) {
+      final subFile = File(sidecarPath);
+      if (!subFile.existsSync()) return;
+      resolvedBytes = subFile.readAsBytesSync();
+      resolvedName = p.basename(sidecarPath);
+    }
+
+    if (resolvedBytes == null || resolvedName == null || resolvedBytes.isEmpty) {
+      return;
+    }
+
     final subRepo = SubtitleRepository(db: db);
     await subRepo.bindLocalSubtitle(
       mediaId: mediaId,
       slot: SubtitleSlot.primaryTarget,
       languageCode: 'en',
-      bytes: bytes,
-      fileName: p.basename(sidecarPath),
+      bytes: resolvedBytes,
+      fileName: resolvedName,
       splitBilingual: true,
     );
   }

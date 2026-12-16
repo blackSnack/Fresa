@@ -5,4 +5,8 @@ export 'src/import_repository.dart';
 export 'src/local_media_scanner.dart';
 export 'src/natural_sort.dart';
 export 'src/new_series_confirm_view.dart';
+export 'src/remote_browser_view.dart';
+export 'src/remote_connections_view.dart';
+export 'src/rss_podcast_import_view.dart';
 export 'src/security_bookmark_service.dart';
+export 'src/stream_url_import_dialog.dart';
