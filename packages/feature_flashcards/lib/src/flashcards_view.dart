@@ -584,7 +584,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView> {
                               Icons.volume_up_outlined,
                               size: 18,
                             ),
-                            label: const Text('🔊 播放剥离原声'),
+                            label: const Text('播放剥离原声'),
                           ),
                           if (_lastPlayedSummary != null) ...<Widget>[
                             const SizedBox(height: 8),

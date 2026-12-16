@@ -2,17 +2,18 @@ import 'package:core_foundation/core_foundation.dart';
 
 /// Supported CEFR proficiency levels ordered from beginner (A1) to mastery (C2).
 enum CefrLevel {
-  a1(1, 'A1'),
-  a2(2, 'A2'),
-  b1(3, 'B1'),
-  b2(4, 'B2'),
-  c1(5, 'C1'),
-  c2(6, 'C2');
+  a1(1, 'A1', '入门'),
+  a2(2, 'A2', '初级'),
+  b1(3, 'B1', '中级'),
+  b2(4, 'B2', '中高级'),
+  c1(5, 'C1', '高级'),
+  c2(6, 'C2', '精通');
 
-  const CefrLevel(this.rank, this.label);
+  const CefrLevel(this.rank, this.label, this.descriptorZh);
 
   final int rank;
   final String label;
+  final String descriptorZh;
 
   static CefrLevel parse(String? raw, {CefrLevel fallback = CefrLevel.b1}) {
     final upper = raw?.trim().toUpperCase();

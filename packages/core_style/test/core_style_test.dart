@@ -183,6 +183,17 @@ void main() {
           (theme.chipTheme.shape as RoundedRectangleBorder?)?.borderRadius,
           BorderRadius.circular(tokens.pillRadius),
         );
+        final chipLabelColor = theme.chipTheme.labelStyle?.color;
+        expect(chipLabelColor, isA<WidgetStateColor>());
+        expect(
+          (chipLabelColor as WidgetStateColor).resolve(<WidgetState>{}),
+          tokens.textPrimary,
+        );
+        expect(
+          chipLabelColor.resolve(<WidgetState>{WidgetState.selected}),
+          tokens.onAccentPrimary,
+        );
+        expect(theme.chipTheme.secondaryLabelStyle?.color, tokens.onAccentPrimary);
 
         expect(theme.inputDecorationTheme.filled, isTrue);
         expect(theme.inputDecorationTheme.fillColor, tokens.bgCanvas);

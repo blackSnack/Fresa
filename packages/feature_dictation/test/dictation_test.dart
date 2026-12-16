@@ -295,11 +295,23 @@ void main() {
       await tester.pumpWidget(wrapDictation());
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('英语 · B1'), findsOneWidget);
+      expect(find.text('英语 · B1 中级'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('dictation_start_btn')), findsOneWidget);
       // Frozen invariant: NO deck preview list or checkboxes on entry page
       expect(find.byType(Checkbox), findsNothing);
       expect(find.byType(ListView), findsNothing);
+
+      // Verify non-B1 CEFR descriptors do not hardcode "中级"
+      final container = ProviderScope.containerOf(
+        tester.element(find.byKey(const ValueKey<String>('dictation_start_btn'))),
+      );
+      container.read(dictationCefrLevelProvider.notifier).state = CefrLevel.a2;
+      await tester.pumpAndSettle();
+      expect(find.text('英语 · A2 初级'), findsOneWidget);
+
+      container.read(dictationCefrLevelProvider.notifier).state = CefrLevel.c1;
+      await tester.pumpAndSettle();
+      expect(find.text('英语 · C1 高级'), findsOneWidget);
     });
 
     testWidgets('empty pool displays single subtle prompt after tapping Start',

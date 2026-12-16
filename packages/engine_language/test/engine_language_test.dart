@@ -147,5 +147,14 @@ void main() {
       expect(speaker.spoken[0].accent.localeTag, 'en-GB');
       expect(speaker.spoken[1].accent.localeTag, 'en-US');
     });
+
+    test('provides accurate Chinese CEFR level descriptors for all levels', () {
+      expect(CefrLevel.a1.descriptorZh, '入门');
+      expect(CefrLevel.a2.descriptorZh, '初级');
+      expect(CefrLevel.b1.descriptorZh, '中级');
+      expect(CefrLevel.b2.descriptorZh, '中高级');
+      expect(CefrLevel.c1.descriptorZh, '高级');
+      expect(CefrLevel.c2.descriptorZh, '精通');
+    });
   });
 }

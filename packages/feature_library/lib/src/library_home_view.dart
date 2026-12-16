@@ -291,16 +291,16 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                 builder: (context, constraints) {
                   final gridDelegate = constraints.maxWidth < 600
                       ? const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 1,
-                          mainAxisSpacing: 14,
-                          crossAxisSpacing: 14,
-                          childAspectRatio: 1.25,
+                          crossAxisCount: 2,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          mainAxisExtent: 204,
                         )
                       : const SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: 260,
                           mainAxisSpacing: 14,
                           crossAxisSpacing: 14,
-                          childAspectRatio: 1.25,
+                          mainAxisExtent: 204,
                         );
                   return GridView.builder(
                     padding: const EdgeInsets.all(20),

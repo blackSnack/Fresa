@@ -132,6 +132,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
   }
 
+  String _formatStorageBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$bytes B';
+  }
+
   Future<void> _cleanCache() async {
     final res = await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
     if (!mounted) return;
@@ -141,7 +154,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '已清理 ${report.deletedTempBytes} B 临时缓存与 '
+              '已清理 ${_formatStorageBytes(report.deletedTempBytes)} 临时缓存与 '
               '${report.deletedOrphanCount} 个孤儿资源，已完整保留离线切片音频',
             ),
           ),
@@ -779,7 +792,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       Text(
-                        '临时缓存：${storageStats?.tempCacheBytes ?? 0} B · '
+                        '临时缓存：${_formatStorageBytes(storageStats?.tempCacheBytes ?? 0)} · '
                         '孤儿条目：${storageStats?.orphanBlobCount ?? 0}',
                         style: TextStyle(
                           color: tokens.textPrimary,
@@ -788,7 +801,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '离线切片音频资产：${storageStats?.persistentAssetBytes ?? 0} B（受保护，绝不误删）',
+                        '离线切片音频资产：${_formatStorageBytes(storageStats?.persistentAssetBytes ?? 0)}（受保护，绝不误删）',
                         style: TextStyle(
                           color: tokens.textSecondary,
                           fontSize: 12,

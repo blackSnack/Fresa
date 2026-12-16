@@ -135,20 +135,26 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.pillRadius),
       ),
-      labelStyle: WidgetStateTextStyle.resolveWith((states) {
-        final selected = states.contains(WidgetState.selected);
-        final disabled = states.contains(WidgetState.disabled);
-        return TextStyle(
-          color: disabled
-              ? tokens.textSecondary
-              : selected
-                  ? tokens.onAccentPrimary
-                  : tokens.textPrimary,
-          fontFamily: tokens.uiFontFamily,
-          fontSize: 12,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-        );
-      }),
+      labelStyle: TextStyle(
+        color: WidgetStateColor.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return tokens.textSecondary;
+          }
+          if (states.contains(WidgetState.selected)) {
+            return tokens.onAccentPrimary;
+          }
+          return tokens.textPrimary;
+        }),
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+      secondaryLabelStyle: TextStyle(
+        color: tokens.onAccentPrimary,
+        fontFamily: tokens.uiFontFamily,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
       iconTheme: IconThemeData(
         color: tokens.textSecondary,
         size: 16,

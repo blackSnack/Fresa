@@ -869,7 +869,7 @@ class _LockedVideoStage extends StatelessWidget {
                     children: <Widget>[
                       DecoratedBox(
                         decoration: BoxDecoration(
-                          color: stageForeground.withValues(alpha: 0.14),
+                          color: stageBackground.withValues(alpha: 0.72),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Padding(
@@ -888,13 +888,25 @@ class _LockedVideoStage extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Text(
-                        '${_fmtDur(uiState.playback.position)} / '
-                        '${_fmtDur(uiState.playback.duration)}',
-                        style: TextStyle(
-                          color: stageForeground.withValues(alpha: 0.86),
-                          fontFamily: tokens.monoFontFamily,
-                          fontSize: 12,
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: stageBackground.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          child: Text(
+                            '${_fmtDur(uiState.playback.position)} / '
+                            '${_fmtDur(uiState.playback.duration)}',
+                            style: TextStyle(
+                              color: stageForeground,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 12,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -1551,7 +1563,7 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                       shape: compactButtonShape,
                     ),
                     icon: const Icon(Icons.add, size: 15),
-                    label: const Text('+ 收入闪卡'),
+                    label: const Text('收入闪卡'),
                   ),
                 ),
               ],

@@ -335,10 +335,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final cefr = ref.watch(dictationCefrLevelProvider);
     final langName = lang == 'en' ? '英语' : lang.toUpperCase();
 
+    final badgeLabel = '$langName · ${cefr.label} ${cefr.descriptorZh}';
+
     return switch (_stage) {
-      _DictationStage.entry => _buildEntryView(tokens, '$langName · ${cefr.label} 中级'),
+      _DictationStage.entry => _buildEntryView(tokens, badgeLabel),
       _DictationStage.emptyHint =>
-        _buildEntryView(tokens, '$langName · ${cefr.label} 中级', showEmptyPrompt: true),
+        _buildEntryView(tokens, badgeLabel, showEmptyPrompt: true),
       _DictationStage.zen => _buildZenView(tokens),
       _DictationStage.summary => _buildSummaryView(tokens),
     };

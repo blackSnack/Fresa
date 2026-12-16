@@ -264,7 +264,7 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                           ),
                           onPressed: widget.onAddEpisodes,
                           icon: const Icon(Icons.add, size: 16),
-                          label: const Text('+ 添加分集'),
+                          label: const Text('添加分集'),
                         ),
                       if (widget.onSmartDelete != null)
                         TextButton(
