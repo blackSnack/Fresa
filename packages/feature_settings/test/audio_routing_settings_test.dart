@@ -56,12 +56,12 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+          find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
         );
         await tester.pumpAndSettle();
 
         final routingCard = find.byKey(
-          const ValueKey<String>('settings_audio_routing_card'),
+          const ValueKey<String>('audio_routing_card'),
         );
         await tester.ensureVisible(routingCard);
         await tester.pumpAndSettle();
@@ -97,6 +97,49 @@ void main() {
         final persisted = await SettingsRepository(db: db).loadAudioDevicePrefs();
         expect(persisted.preferredInputDeviceId, 'in_airpods_hfp');
         expect(persisted.preferredOutputDeviceId, 'out_airpods_a2dp');
+      },
+    );
+
+    testWidgets(
+      'delegates audio routing to the system on mobile',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsDatabaseProvider.overrideWithValue(db),
+              settingsEventBusProvider.overrideWithValue(bus),
+              settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+              settingsIsDesktopPlatformProvider.overrideWithValue(false),
+            ],
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: const Scaffold(body: SettingsView()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('audio_routing_input_dropdown')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('audio_routing_output_dropdown')),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('手机端由系统音频路由自动托管'),
+          findsOneWidget,
+        );
       },
     );
   });

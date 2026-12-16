@@ -60,6 +60,11 @@ final selectedAudioInputDeviceIdProvider =
 final selectedAudioOutputDeviceIdProvider =
     StateProvider<String?>((ref) => null);
 
+/// Cross-platform shadowing policy configuration synced with Settings.
+final shadowingConfigProvider = StateProvider<ShadowingConfig>(
+  (ref) => const ShadowingConfig(),
+);
+
 /// Shared [ShadowingEngine] managing Anti-HFP routing, PCM waveform, repeat N,
 /// echo auto-pause, and silence skipping.
 final shadowingEngineProvider = Provider<ShadowingEngine>((ref) {
@@ -67,14 +72,23 @@ final shadowingEngineProvider = Provider<ShadowingEngine>((ref) {
   final recorder = ref.watch(shadowAudioRecorderProvider);
   final inputId = ref.watch(selectedAudioInputDeviceIdProvider);
   final outputId = ref.watch(selectedAudioOutputDeviceIdProvider);
+  final baseConfig = ref.read(shadowingConfigProvider);
   final engine = ShadowingEngine(
     audioSessionBridge: bridge,
     recorder: recorder,
-    config: ShadowingConfig(
-      preferredInputDeviceId: inputId,
-      preferredOutputDeviceId: outputId,
+    config: baseConfig.copyWith(
+      preferredInputDeviceId: inputId ?? baseConfig.preferredInputDeviceId,
+      preferredOutputDeviceId: outputId ?? baseConfig.preferredOutputDeviceId,
     ),
   );
+  ref.listen<ShadowingConfig>(shadowingConfigProvider, (_, next) {
+    engine.updateConfig(
+      next.copyWith(
+        preferredInputDeviceId: inputId ?? next.preferredInputDeviceId,
+        preferredOutputDeviceId: outputId ?? next.preferredOutputDeviceId,
+      ),
+    );
+  });
   ref.onDispose(() {
     unawaited(engine.dispose());
   });
@@ -297,12 +311,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     required this.engine,
     required PlayerLaunchRequest request,
     ShadowingEngine? shadowingEngine,
+    PlayerExitBehavior exitBehavior = PlayerExitBehavior.pauseAndClose,
     PlayerExitBehavior Function()? readExitBehavior,
     Future<void> Function(Uint8List bytes, double speed)? playAudioBytes,
     bool Function()? readShadowAutoCompare,
   })  : _shadowingEngine = shadowingEngine,
-        _readExitBehavior = readExitBehavior ??
-            (() => PlayerExitBehavior.pauseAndClose),
+        _exitBehavior = exitBehavior,
+        _readExitBehavior = readExitBehavior,
         _playAudioBytes = playAudioBytes,
         _readShadowAutoCompare = readShadowAutoCompare ?? (() => true),
         super(
@@ -332,8 +347,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   final IMediaEngine engine;
   final ShadowingEngine? _shadowingEngine;
-  final PlayerExitBehavior Function() _readExitBehavior;
+  PlayerExitBehavior _exitBehavior;
+  final PlayerExitBehavior Function()? _readExitBehavior;
   final Future<void> Function(Uint8List bytes, double speed)? _playAudioBytes;
+
+  void setExitBehavior(PlayerExitBehavior next) {
+    _exitBehavior = next;
+  }
+
+  PlayerExitBehavior _currentExitBehavior() =>
+      _readExitBehavior != null ? _readExitBehavior() : _exitBehavior;
   final bool Function() _readShadowAutoCompare;
   StreamSubscription<MediaPlaybackState>? _stateSub;
   StreamSubscription<ShadowingSessionState>? _shadowSub;
@@ -558,6 +581,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       await engine.clearAbLoop();
       if (!_isShadowGenerationCurrent(generation)) return;
       await engine.seek(Duration(milliseconds: cue.startMs));
+      if (!_isShadowGenerationCurrent(generation)) return;
       await engine.play();
       if (engine.currentState.position.inMilliseconds >= endMs &&
           !done.isCompleted) {
@@ -577,7 +601,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       await playWavBytes(wav, speed: 1.0);
     } finally {
       timer.cancel();
-      await compareSub.cancel();
+      unawaited(compareSub.cancel());
       if (identical(_shadowCompareSub, compareSub)) {
         _shadowCompareSub = null;
       }
@@ -633,6 +657,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> _cancelShadowComparison({required bool pause}) async {
     ++_shadowGeneration;
+    if (pause) {
+      unawaited(engine.pause());
+      unawaited(engine.clearAbLoop());
+    }
     final compareSub = _shadowCompareSub;
     _shadowCompareSub = null;
     final compareTimer = _shadowCompareTimer;
@@ -641,7 +669,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final done = _shadowCompareDone;
     _shadowCompareDone = null;
     if (done != null && !done.isCompleted) done.complete();
-    await compareSub?.cancel();
+    unawaited(compareSub?.cancel());
     unawaited(engine.clearAbLoop());
     if (pause) await engine.pause();
   }
@@ -649,6 +677,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Cleans up all player-owned transport state before the shell is closed.
   Future<void> handleExitPlayer() async {
     if (_disposed) return;
+    final pauseOnClose =
+        _currentExitBehavior() == PlayerExitBehavior.pauseAndClose;
+    if (pauseOnClose) {
+      unawaited(engine.pause());
+      unawaited(engine.clearAbLoop());
+    }
     await _cancelShadowComparison(pause: false);
     final clearFuture = engine.clearAbLoop();
     unawaited(clearFuture);
@@ -657,7 +691,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     if (_disposed) return;
     state = state.copyWith(isSingleLoopEnabled: false);
-    if (_readExitBehavior() == PlayerExitBehavior.pauseAndClose) {
+    if (pauseOnClose) {
       final pauseFuture = engine.pause();
       unawaited(pauseFuture);
       await pauseFuture;
@@ -718,7 +752,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
-    if (_readExitBehavior() == PlayerExitBehavior.pauseAndClose) {
+    if (_currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
       // Never await transport cleanup from StateNotifier.dispose().
       unawaited(engine.clearAbLoop());
       unawaited(engine.pause());
@@ -732,13 +766,17 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
   (ref, request) {
     final engine = ref.watch(playerMediaEngineProvider);
     final shadowing = ref.watch(shadowingEngineProvider);
-    return IntensivePlayerController(
+    final controller = IntensivePlayerController(
       engine: engine,
       request: request,
       shadowingEngine: shadowing,
-      readExitBehavior: () => ref.read(playerExitBehaviorProvider),
+      exitBehavior: ref.read(playerExitBehaviorProvider),
       playAudioBytes: ref.read(playerPlayAudioBytesProvider),
       readShadowAutoCompare: () => ref.read(playerShadowAutoCompareProvider),
     );
+    ref.listen<PlayerExitBehavior>(playerExitBehaviorProvider, (_, next) {
+      controller.setExitBehavior(next);
+    });
+    return controller;
   },
 );

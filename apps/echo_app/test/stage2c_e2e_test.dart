@@ -154,9 +154,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(IntensivePlayerView), findsOneWidget);
 
-        // 2. Search & bind online subtitle from empty guide
-        await tester.tap(
+        // 2. Open the subtitle manager from the minimalist empty guide, then
+        // bind an online subtitle to the primary slot.
+        expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
+        expect(
           find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_primary_slot_card')),
         );
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -169,6 +179,14 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('online_sub_bind_os-30')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
         );
         await tester.pumpAndSettle();
 

@@ -57,6 +57,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   StreamSubscription<MediaPlaybackState>? _auditionSub;
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
+  IMediaEngine? _mediaEngine;
   int _auditionGeneration = 0;
   bool _auditioning = false;
 
@@ -141,6 +142,12 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _mediaEngine = ref.read(playerMediaEngineProvider);
+  }
+
+  @override
   void didUpdateWidget(covariant MagneticClipperPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.activeCue?.index != widget.activeCue?.index ||
@@ -210,7 +217,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       await _cancelAudition();
       return;
     }
-    final engine = ref.read(playerMediaEngineProvider);
+    final engine = _mediaEngine;
+    if (engine == null) return;
     final generation = ++_auditionGeneration;
     final done = Completer<void>();
     _auditionDone = done;
@@ -271,12 +279,20 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final done = _auditionDone;
     _auditionDone = null;
     if (done != null && !done.isCompleted) done.complete();
-    await sub?.cancel();
-    final engine = ref.read(playerMediaEngineProvider);
-    unawaited(engine.clearAbLoop());
-    await engine.pause();
+    final engine = _mediaEngine;
+    // Start transport cleanup before awaiting subscription cancellation. The
+    // cancel button unmounts this panel immediately after launching this task.
+    if (engine != null) {
+      unawaited(engine.pause());
+      unawaited(engine.clearAbLoop());
+    }
     _auditioning = false;
     if (mounted) setState(() {});
+    await sub?.cancel();
+    if (engine != null) {
+      await engine.clearAbLoop();
+      await engine.pause();
+    }
   }
 
   Future<String?> _saveNamedClip(String rawTitle) async {
@@ -391,12 +407,17 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   void dispose() {
     ++_auditionGeneration;
     _auditionTimer?.cancel();
+    _auditionTimer = null;
     unawaited(_auditionSub?.cancel());
+    _auditionSub = null;
     final done = _auditionDone;
     if (done != null && !done.isCompleted) done.complete();
-    final engine = ref.read(playerMediaEngineProvider);
-    unawaited(engine.pause());
-    unawaited(engine.clearAbLoop());
+    _auditionDone = null;
+    final engine = _mediaEngine;
+    if (engine != null) {
+      unawaited(engine.pause());
+      unawaited(engine.clearAbLoop());
+    }
     super.dispose();
   }
 
@@ -624,6 +645,9 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
 
   Future<void> _save() async {
     if (_saving) return;
+    // Stop EditableText's cursor activity while persistence and the sheet
+    // dismissal are in flight; this keeps save deterministic in widget tests.
+    FocusScope.of(context).unfocus();
     setState(() {
       _saving = true;
       _error = null;

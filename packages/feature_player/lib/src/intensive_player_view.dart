@@ -382,19 +382,6 @@ class _PlayerHeader extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            Positioned(
-              left: 16,
-              top: 8,
-              child: _HeaderCircleButton(
-                key: const ValueKey<String>('player_back_btn'),
-                onPressed: onBack,
-                child: EchoV6Icon(
-                  EchoV6IconKind.back,
-                  size: 16,
-                  color: tokens.textPrimary,
-                ),
-              ),
-            ),
             Positioned.fill(
               child: Center(
                 child: Padding(
@@ -410,6 +397,19 @@ class _PlayerHeader extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 16,
+              top: 8,
+              child: _HeaderCircleButton(
+                key: const ValueKey<String>('player_back_btn'),
+                onPressed: onBack,
+                child: EchoV6Icon(
+                  EchoV6IconKind.back,
+                  size: 16,
+                  color: tokens.textPrimary,
                 ),
               ),
             ),
@@ -774,7 +774,7 @@ class _LockedVideoStage extends StatelessWidget {
           if (engine is MediaKitEngineAdapter)
             Video(
               controller: (engine as MediaKitEngineAdapter).videoController,
-              controls: NoVideoControls,
+              controls: (_) => const SizedBox.shrink(),
             )
           else
             Center(

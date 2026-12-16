@@ -46,6 +46,7 @@ void main() {
         audioSessionBridge: audioBridge,
         shadowAudioRecorder: recorder,
         securityBookmarkService: bookmarkService,
+        onPlayCasAudioBytes: (bytes, speed) async {},
         animateDictationBreathing: false,
       ),
       child: const EchoApp(),
@@ -55,7 +56,7 @@ void main() {
   group('Stage 2D E2E (#25, #26)', () {
     testWidgets(
       'SMB import + Windows UNC / player launch + Anti-HFP Shadowing Studio + Audio Routing Settings',
-      timeout: const Timeout(Duration(seconds: 40)),
+      timeout: const Timeout(Duration(seconds: 10)),
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -182,30 +183,40 @@ void main() {
           );
         }
 
-        // Toggle Shadowing Studio, record & stop -> Anti-HFP & self take
-        await tester.tap(
-          find.byKey(const ValueKey<String>('player_shadow_toggle_btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey<String>('shadowing_studio_panel')),
-          findsOneWidget,
-        );
-
-        final recBtn = find.byKey(const ValueKey<String>('shadow_record_btn'));
-        await tester.ensureVisible(recBtn);
-        await tester.tap(recBtn);
+        // The V6 mic is one-tap recording: start directly, then stop without
+        // settling while the live waveform animation is active.
+        final shadowToggle =
+            find.byKey(const ValueKey<String>('player_shadow_toggle_btn'));
+        await tester.tap(shadowToggle);
         await tester.pump(const Duration(milliseconds: 160));
+        expect(recorder.isRecording, isTrue);
         expect(audioBridge.currentState.mode, AudioRouteMode.shadowingAntiHfp);
         expect(audioBridge.currentState.isHfpProtected, isTrue);
 
-        await tester.tap(recBtn);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('自录回放 ('), findsOneWidget);
+        await tester.tap(shadowToggle);
+        await tester.pump(const Duration(milliseconds: 160));
+        for (var i = 0; i < 8 && recorder.isRecording; i++) {
+          await tester.pump(const Duration(milliseconds: 80));
+        }
+        expect(recorder.isRecording, isFalse);
+        expect(
+          audioBridge.currentState.mode,
+          isNot(AudioRouteMode.shadowingAntiHfp),
+        );
+        for (var i = 0; i < 24; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
 
-        // Return to library, switch to Tab 5 (我的) -> 设置 -> check Audio Routing card
-        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        // Exit under the default PlayerExitBehavior.pauseAndClose and verify
+        // that playback is paused before entering Settings.
+        await engine.play();
+        await tester.pump();
+        final backFinder = find.byKey(const ValueKey<String>('player_back_btn'));
+        await tester.tap(backFinder);
+        await tester.pump(const Duration(milliseconds: 50));
         await tester.pumpAndSettle();
+        expect(find.byType(IntensivePlayerView), findsNothing);
+        expect(engine.currentState.isPlaying, isFalse);
 
         await tester.tap(
           find.descendant(
@@ -221,11 +232,11 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-           find.byKey(const ValueKey<String>('settings_nav_models_btn')),
-         );
-         await tester.pumpAndSettle();
+          find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
+        );
+        await tester.pumpAndSettle();
 
-         final routingCard = find.byKey(
+        final routingCard = find.byKey(
           const ValueKey<String>('settings_audio_routing_card'),
         );
         await tester.ensureVisible(routingCard);

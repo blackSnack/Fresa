@@ -7,6 +7,79 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+final class _SpyMediaEngine implements IMediaEngine {
+  _SpyMediaEngine(this.delegate);
+
+  final IMediaEngine delegate;
+  int playCalls = 0;
+  int pauseCalls = 0;
+  int setAbLoopCalls = 0;
+  int clearAbLoopCalls = 0;
+
+  @override
+  MediaPlaybackState get currentState => delegate.currentState;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => delegate.stateStream;
+
+  @override
+  Stream<Duration> get positionStream => delegate.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) => delegate.open(
+        uri,
+        initialPosition: initialPosition,
+        httpHeaders: httpHeaders,
+      );
+
+  @override
+  Future<Result<void, EchoError>> play() {
+    playCalls++;
+    return delegate.play();
+  }
+
+  @override
+  Future<Result<void, EchoError>> pause() {
+    pauseCalls++;
+    return delegate.pause();
+  }
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      delegate.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) => delegate.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      delegate.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) {
+    setAbLoopCalls++;
+    return delegate.setAbLoop(start, end);
+  }
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() {
+    clearAbLoopCalls++;
+    return delegate.clearAbLoop();
+  }
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) => delegate.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() => delegate.dispose();
+}
+
 void main() {
   late FakeMediaEngine fakeEngine;
   late EchoDatabase db;
@@ -25,6 +98,32 @@ void main() {
   });
 
   group('Ticket #8: In-place Magnetic Clipper & multi-module sync', () {
+    Widget buildPanelHarness({
+      required IMediaEngine engine,
+      required PlayerLaunchRequest request,
+      required PlayerCueItem activeCue,
+      required int totalDurationMs,
+      required VoidCallback onClose,
+    }) {
+      final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+      return ProviderScope(
+        overrides: [
+          playerMediaEngineProvider.overrideWithValue(engine),
+        ],
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: Scaffold(
+            body: MagneticClipperPanel(
+              request: request,
+              activeCue: activeCue,
+              totalDurationMs: totalDurationMs,
+              onClose: onClose,
+            ),
+          ),
+        ),
+      );
+    }
+
     testWidgets(
         'expands in place with video visible, zooms 1x–8x, and saves CAS M4A clip across clips/flashcards/dictation',
         (tester) async {
@@ -153,5 +252,148 @@ void main() {
       expect(clipEvents, hasLength(1));
       expect(clipEvents.single.clipId, clips.single.id);
     });
+
+    testWidgets(
+      'renders a 300ms minimum selection cleanly on a three-hour video',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 300,
+          text: 'Short cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-three-hours',
+          title: 'Three Hour Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        final errors = <FlutterErrorDetails>[];
+        final previousOnError = FlutterError.onError;
+        FlutterError.onError = errors.add;
+        try {
+          await tester.binding.setSurfaceSize(const Size(1280, 800));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          await tester.pumpWidget(
+            buildPanelHarness(
+              engine: fakeEngine,
+              request: request,
+              activeCue: cue,
+              totalDurationMs: 3 * 60 * 60 * 1000,
+              onClose: () {},
+            ),
+          );
+          await tester.pump();
+        } finally {
+          FlutterError.onError = previousOnError;
+        }
+
+        expect(
+          errors.where(
+            (error) =>
+                error.exceptionAsString().toLowerCase().contains('overflow'),
+          ),
+          isEmpty,
+        );
+        expect(find.text('00:00.000 — 00:00.300'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'auditions once without an A-B loop and pauses at the selected end',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 1000,
+          endMs: 1300,
+          text: 'Audition cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-audition',
+          title: 'Audition Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        final spy = _SpyMediaEngine(fakeEngine);
+        await tester.binding.setSurfaceSize(const Size(800, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: spy,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 30000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_audition_btn')),
+        );
+        await tester.pump();
+        expect(spy.setAbLoopCalls, 0);
+        expect(spy.playCalls, 1);
+        expect(fakeEngine.currentState.position,
+            const Duration(milliseconds: 1000));
+        expect(fakeEngine.currentState.isPlaying, isTrue);
+
+        fakeEngine.advance(const Duration(milliseconds: 300));
+        await tester.pump();
+        expect(fakeEngine.currentState.position,
+            const Duration(milliseconds: 1300));
+        expect(fakeEngine.currentState.isPlaying, isFalse);
+      },
+    );
+
+    testWidgets(
+      'cancelling an audition clears the A-B loop and stops playback',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 1000,
+          endMs: 2000,
+          text: 'Cancellation cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-cancel',
+          title: 'Cancel Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        final spy = _SpyMediaEngine(fakeEngine);
+        var closed = false;
+        await tester.binding.setSurfaceSize(const Size(800, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: spy,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 30000,
+            onClose: () => closed = true,
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_audition_btn')),
+        );
+        await tester.pump();
+        expect(fakeEngine.currentState.isPlaying, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_cancel_btn')),
+        );
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(closed, isTrue);
+        expect(fakeEngine.currentState.isPlaying, isFalse);
+        expect(spy.clearAbLoopCalls, greaterThanOrEqualTo(2));
+        expect(find.text('试听'), findsOneWidget);
+      },
+    );
   });
 }

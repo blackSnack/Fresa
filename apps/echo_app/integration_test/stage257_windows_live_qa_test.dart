@@ -448,6 +448,28 @@ void main() {
         '02_library_cobalt_light.png',
       );
 
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library_more_menu_btn')),
+      );
+      await _pumpFrames(tester, count: 4);
+      expect(find.text('切换列表视图'), findsOneWidget);
+      expect(find.text('按名称排序'), findsOneWidget);
+      expect(find.text('+ 新建分组'), findsOneWidget);
+      await _captureScreenshot(
+        tester,
+        boundaryKey,
+        screenshotDir,
+        '02b_library_popover_cobalt_light.png',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('library_more_menu_btn')),
+      );
+      await _pumpFrames(tester, count: 4);
+      expect(
+        find.byKey(const ValueKey<String>('library_menu_new_group')),
+        findsNothing,
+      );
+
       // (3) Series Detail (Case D naturally sorted Ep1 -> Ep2 -> Ep10)
       final seriesCard = find.text('CaseD Natural Series').last;
       await tester.tap(seriesCard);
@@ -528,7 +550,7 @@ void main() {
         '10_player_kyoto_light.png',
       );
 
-      // Switch to Braun Dark on Player + open Shadowing Panel
+      // Switch to Braun Dark on Player + start the one-tap Shadowing mic.
       container.read(styleIdProvider.notifier).state = EchoStyleRegistry.braunStyleId;
       container.read(themeModeProvider.notifier).state = ThemeMode.dark;
       await _pumpFrames(tester, count: 8);
@@ -542,19 +564,37 @@ void main() {
         screenshotDir,
         '11_player_braun_dark_shadow.png',
       );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_shadow_toggle_btn')),
+      );
+      await _pumpFrames(tester, count: 8);
 
-      // Open Magnetic Clipper in Cobalt Light
+      // Open Magnetic Clipper in Cobalt Light after recording has stopped.
       container.read(styleIdProvider.notifier).state = EchoStyleRegistry.defaultStyleId;
       container.read(themeModeProvider.notifier).state = ThemeMode.light;
       await tester.tap(
         find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
       );
       await _pumpFrames(tester, count: 8);
+      expect(
+        find.byKey(const ValueKey<String>('clipper_cancel_btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('player_control_dock')),
+        findsNothing,
+      );
       await _captureScreenshot(
         tester,
         boundaryKey,
         screenshotDir,
         '05b_player_clipper_cobalt_light.png',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('clipper_cancel_btn')));
+      await _pumpFrames(tester, count: 6);
+      expect(
+        find.byKey(const ValueKey<String>('player_control_dock')),
+        findsOneWidget,
       );
 
       // Exit Player & Detail back to Shell
@@ -697,6 +737,27 @@ void main() {
         '09c_cefr_picker_cobalt_light.png',
       );
 
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await _pumpFrames(tester, count: 8);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
+      );
+      await _pumpFrames(tester, count: 8);
+      final settingsAudioCard = find.byKey(
+        const ValueKey<String>('settings_audio_routing_card'),
+      );
+      await tester.ensureVisible(settingsAudioCard);
+      await _pumpFrames(tester, count: 4);
+      expect(settingsAudioCard, findsOneWidget);
+      await _captureScreenshot(
+        tester,
+        boundaryKey,
+        screenshotDir,
+        '09d_settings_audio_desktop_cobalt_light.png',
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await _pumpFrames(tester, count: 8);
+
       // (9) Mobile Narrow Breakpoint (390x844) Bottom 5-Tab Bar in Cobalt Light
       container.read(styleIdProvider.notifier).state = EchoStyleRegistry.defaultStyleId;
       container.read(themeModeProvider.notifier).state = ThemeMode.light;
@@ -724,17 +785,18 @@ void main() {
       await _pumpFrames(tester, count: 6);
       await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
       await _pumpFrames(tester, count: 12);
+      expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('empty_sub_local_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       await _captureScreenshot(
         tester,

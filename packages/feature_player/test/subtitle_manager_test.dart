@@ -62,6 +62,23 @@ void main() {
     }
   }
 
+  void expectMinimalEmptyGuide(WidgetTester tester) {
+    expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('empty_sub_local_btn')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
+      findsNothing,
+    );
+    assertNoWhisperCopy(tester);
+  }
+
   group('Ticket #4: 3-state subtitle mode, empty guide & track manager', () {
     testWidgets(
         'cycles 3-state subtitle modes and preserves mode across independent hide toggle',
@@ -148,7 +165,7 @@ void main() {
     });
 
     testWidgets(
-        'renders 3-action unsubtitled guide without mentioning Whisper anywhere',
+        'renders the minimalist unsubtitled guide without mentioning Whisper anywhere',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -166,26 +183,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('empty_sub_local_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('本地外挂字幕'), findsOneWidget);
-      expect(find.text('在线检索字幕'), findsOneWidget);
-      expect(find.text('AI 生成字幕'), findsOneWidget);
-      assertNoWhisperCopy(tester);
-
-      await tester.tap(find.byKey(const ValueKey<String>('empty_sub_ai_btn')));
-      await tester.pump();
-      expect(find.textContaining('AI 生成字幕'), findsWidgets);
       assertNoWhisperCopy(tester);
     });
 
@@ -347,10 +357,11 @@ Welcome aboard our explorer.
         ),
       );
       await tester.pumpAndSettle();
+      expectMinimalEmptyGuide(tester);
 
-      // Open Track Manager directly from unsubtitled empty-state local action
+      // Open Track Manager from the minimalist empty state
       await tester.tap(
-        find.byKey(const ValueKey<String>('empty_sub_local_btn')),
+        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
       );
       await tester.pumpAndSettle();
 
@@ -512,10 +523,15 @@ Welcome aboard our explorer.
         ),
       );
       await tester.pumpAndSettle();
+      expectMinimalEmptyGuide(tester);
 
-      // 1. Open Online Search from unsubtitled empty guide, edit query, search & bind
+      // 1. Open Track Manager from the minimalist empty guide, choose the primary slot, then search & bind
       await tester.tap(
-        find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
       );
       await tester.pumpAndSettle();
       assertNoWhisperCopy(tester);
@@ -538,6 +554,20 @@ Welcome aboard our explorer.
       // Player stage updates & FTS5 indexes online_dl subtitle
       expect(find.text('asleep.'), findsOneWidget);
       expect(await db.searchSubtitleFts('Dreams'), hasLength(1));
+
+      // Inline binding leaves the manager open; close it before reopening for the secondary slot.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
 
       // 2. Open Track Manager & run Smart Translation
       await tester.tap(
@@ -564,6 +594,14 @@ Welcome aboard our explorer.
       expect(translateRequests, 1);
       expect(find.text('已命中本地智能翻译缓存（零网络请求）'), findsOneWidget);
 
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        findsOneWidget,
+      );
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
       );

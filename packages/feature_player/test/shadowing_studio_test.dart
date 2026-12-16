@@ -15,11 +15,13 @@ void main() {
     late FakeAudioSessionBridge fakeAudioBridge;
     late SimulatedShadowAudioRecorder fakeRecorder;
     late PlayerLaunchRequest request;
+    late List<Uint8List> playedWavBytes;
 
     setUp(() {
       fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
       fakeAudioBridge = FakeAudioSessionBridge();
       fakeRecorder = SimulatedShadowAudioRecorder(emitInitialBurst: true);
+      playedWavBytes = <Uint8List>[];
       request = const PlayerLaunchRequest(
         mediaId: 'shadow-demo-1',
         title: 'Shadowing Studio Lesson',
@@ -56,6 +58,10 @@ void main() {
           playerMediaEngineProvider.overrideWithValue(fakeEngine),
           audioSessionBridgeProvider.overrideWithValue(fakeAudioBridge),
           shadowAudioRecorderProvider.overrideWithValue(fakeRecorder),
+          playerShadowAutoCompareProvider.overrideWith((_) => true),
+          playerPlayAudioBytesProvider.overrideWithValue((bytes, speed) async {
+            playedWavBytes.add(bytes);
+          }),
         ],
         child: MaterialApp(
           theme: buildEchoTheme(tokens, Brightness.light),
@@ -70,7 +76,7 @@ void main() {
     }
 
     testWidgets(
-      'V shortcut/button opens ShadowingStudioPanel, enforces Anti-HFP recording, comparison, repeat N, echo auto-pause & silence skip',
+      'one-tap mic and V shortcut record without a drawer, then auto-compare original and WAV take',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -78,87 +84,52 @@ void main() {
         await tester.pumpWidget(buildHarness());
         await tester.pumpAndSettle();
 
-        // Open Shadowing Studio via toolbar toggle button
-        await tester.tap(find.byKey(const ValueKey<String>('player_shadow_toggle_btn')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('shadow_route_badge')), findsOneWidget);
+        final toggle =
+            find.byKey(const ValueKey<String>('player_shadow_toggle_btn'));
+        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
+            findsNothing);
 
-        // Keyboard shortcut 'V' collapses and re-expands Shadowing Studio
+        // V is the same one-tap recording action as the minimalist mic button.
         await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')), findsNothing);
-        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')), findsOneWidget);
-
-        // Start playback then tap Mic record -> pauses media, enables Anti-HFP built-in mic
-        await fakeEngine.play();
-        await tester.pump();
-
-        final recordBtn = find.byKey(const ValueKey<String>('shadow_record_btn'));
-        await tester.ensureVisible(recordBtn);
-        await tester.tap(recordBtn);
-        await tester.pump(const Duration(milliseconds: 160));
-
+        await tester.pump(const Duration(milliseconds: 250));
         expect(fakeEngine.currentState.isPlaying, isFalse);
         expect(fakeAudioBridge.currentState.mode, AudioRouteMode.shadowingAntiHfp);
         expect(fakeAudioBridge.currentState.isHfpProtected, isTrue);
-        expect(find.textContaining('Built-in Microphone'), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
+            findsNothing);
 
-        // Inject deterministic PCM samples, then stop recording -> enables comparison buttons
-        fakeRecorder.pushTestPcmChunk(Int16List.fromList(List<int>.filled(640, 12000)));
-        await tester.pump();
-        await tester.tap(recordBtn);
-        await tester.pumpAndSettle();
+        fakeRecorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(640, 12000)),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
 
+        // The second tap stops recording; it does not open a panel below controls.
+        await tester.tap(toggle);
+        await tester.pump(const Duration(milliseconds: 250));
         expect(fakeAudioBridge.currentState.mode, AudioRouteMode.playbackA2dp);
-        expect(find.textContaining('自录回放 ('), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
+            findsNothing);
 
-        await tester.tap(find.byKey(const ValueKey<String>('shadow_play_recording_btn')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('shadow_play_original_btn')));
-        await tester.pumpAndSettle();
+        // Auto-compare starts the original cue at its start position.
+        expect(fakeEngine.currentState.position,
+            const Duration(milliseconds: 3000));
         expect(fakeEngine.currentState.isPlaying, isTrue);
 
-        // Enable repeat 2x + echo auto-pause + skip silence
-        final repeat2 = find.byKey(const ValueKey<String>('shadow_repeat_2'));
-        await tester.ensureVisible(repeat2);
-        await tester.tap(repeat2);
-        await tester.pumpAndSettle();
-
-        final autoPause = find.byKey(const ValueKey<String>('shadow_autopause_switch'));
-        await tester.ensureVisible(autoPause);
-        await tester.tap(autoPause);
-        await tester.pumpAndSettle();
-
-        final skipSilence = find.byKey(const ValueKey<String>('shadow_skip_silence_switch'));
-        await tester.ensureVisible(skipSilence);
-        await tester.tap(skipSilence);
-        await tester.pumpAndSettle();
-
-        // Pass 1 hits end of cue 0 (5050ms) -> rewinds to start of cue 0 (3000ms)
-        await fakeEngine.play();
-        await fakeEngine.seek(const Duration(milliseconds: 5050));
-        await tester.pumpAndSettle();
-        expect(fakeEngine.currentState.position.inMilliseconds, 3000);
-
-        // Pass 2 stays inside cue (4200ms) then hits end (5050ms) -> auto-pauses for echo
-        await fakeEngine.seek(const Duration(milliseconds: 4200));
-        await tester.pump();
-        await fakeEngine.seek(const Duration(milliseconds: 5050));
-        await tester.pumpAndSettle();
+        // Drive the fake engine to endMs so the comparison timer and subscription
+        // complete deterministically, then assert the encoded WAV was played.
+        await fakeEngine.seek(const Duration(milliseconds: 5000));
+        await tester.pump(const Duration(milliseconds: 250));
         expect(fakeEngine.currentState.isPlaying, isFalse);
-        expect(find.byKey(const ValueKey<String>('shadow_resume_echo_btn')), findsOneWidget);
-
-        // Resume after echo & test silence skipping across 5300ms gap -> 7800ms
-        await tester.tap(find.byKey(const ValueKey<String>('shadow_resume_echo_btn')));
-        await tester.pumpAndSettle();
-        expect(fakeEngine.currentState.isPlaying, isTrue);
-
-        await fakeEngine.seek(const Duration(milliseconds: 5300));
-        await tester.pumpAndSettle();
-        expect(fakeEngine.currentState.position.inMilliseconds, 7800);
+        expect(playedWavBytes, hasLength(1));
+        expect(playedWavBytes.single.length, greaterThan(44));
+        expect(
+          String.fromCharCodes(playedWavBytes.single.sublist(0, 4)),
+          'RIFF',
+        );
+        expect(
+          String.fromCharCodes(playedWavBytes.single.sublist(8, 12)),
+          'WAVE',
+        );
       },
     );
   });
