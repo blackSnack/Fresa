@@ -48,6 +48,16 @@ final settingsAudioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
 final settingsOnAudioDevicesChangedProvider =
     Provider<void Function(String? inputId, String? outputId)?>((ref) => null);
 
+/// App-root synchronization seams for persisted audio/study preferences.
+final settingsOnExitBehaviorChangedProvider =
+    Provider<ValueChanged<SettingsExitBehavior>?>((ref) => null);
+final settingsOnShadowAutoCompareChangedProvider =
+    Provider<ValueChanged<bool>?>((ref) => null);
+final settingsOnClipMaxDurationSecChangedProvider =
+    Provider<ValueChanged<int>?>((ref) => null);
+final settingsOnShadowingConfigChangedProvider =
+    Provider<ValueChanged<ShadowingConfig>?>((ref) => null);
+
 final settingsThemeModeProvider = StateProvider<ThemeMode>(
   (ref) => ThemeMode.light,
 );
@@ -194,6 +204,26 @@ final settingsStudyPlaybackProvider =
   ref.watch(settingsRefreshTickProvider);
   return ref.watch(settingsRepositoryProvider).loadStudyPlaybackSettings();
 });
+
+/// Persisted action used when dismissing the intensive player.
+final settingsExitBehaviorProvider =
+    StateProvider<SettingsExitBehavior>((ref) => SettingsExitBehavior.pauseAndClose);
+
+/// Whether a completed shadowing take immediately plays original then self audio.
+final settingsShadowAutoCompareProvider = StateProvider<bool>((ref) => true);
+
+/// Maximum duration, in seconds, that the clipper may select at once.
+final settingsClipMaxDurationSecProvider = StateProvider<int>((ref) => 20);
+
+/// Shared Echo Shadowing Studio configuration persisted by [SettingsRepository].
+final settingsShadowingConfigProvider =
+    StateProvider<ShadowingConfig>((ref) => const ShadowingConfig());
+
+/// Settings tests and the presentation layer can override this to exercise both
+/// desktop device routing and mobile system-managed routing.
+final settingsIsDesktopPlatformProvider = Provider<bool>(
+  (_) => Platform.isWindows || Platform.isMacOS || Platform.isLinux,
+);
 
 final settingsAudioDevicesProvider =
     FutureProvider<List<AudioDeviceInfo>>((ref) async {
