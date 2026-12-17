@@ -55,29 +55,31 @@ void main() {
 
     test('Case C parses styled WebVTT and timestamped LRC', () {
       final vtt = _parse('case_c_styled.vtt');
-      expect(vtt, hasLength(3));
+      expect(vtt, hasLength(4));
       expect(vtt.first.startMs, 500);
-      expect(vtt.first.endMs, 4000);
+      expect(vtt.first.endMs, 4500);
       expect(vtt.first.text, contains('<c.yellow>'));
       expect(SubtitleNormalizer.cleanText(vtt.first.text),
-          'Listen carefully; the old gate is open.');
+          'Hold on, the gate is open!');
       expect(SubtitleNormalizer.cleanText(vtt[1].text),
-          'We can cross before sunrise.');
+          'The lantern is still warm.');
       expect(SubtitleNormalizer.cleanText(vtt[2].text),
-          'riverwaterway sounds calm tonight.');
+          'Stay close and watch the river.');
+      expect(SubtitleNormalizer.cleanText(vtt[3].text),
+          'We can cross before sunrise.');
 
       final lrc = _parse('case_c_timed.lrc');
       expect(lrc, hasLength(4));
-      expect(lrc.map((cue) => cue.startMs).toList(), [0, 3500, 7250, 11000]);
-      expect(lrc[0].endMs, 3500);
-      expect(lrc.last.endMs, 14000);
-      expect(lrc.last.text, 'Keep the map dry and stay together.');
+      expect(lrc.map((cue) => cue.startMs).toList(), [500, 5000, 10000, 14500]);
+      expect(lrc[0].endMs, 5000);
+      expect(lrc.last.endMs, 17500);
+      expect(lrc.last.text, 'We can cross before sunrise.');
     });
 
     test('Case C legacy subtitle fixtures decode without replacement characters', () {
       final fixtures = <String, String>{
-        'case_c_gbk.srt': '早上好，市场要开门了。',
-        'case_c_shift_jis.srt': 'こんにちは、渡る準備はできた？',
+        'case_c_gbk.srt': '等等，门开着！',
+        'case_c_shift_jis.srt': '等等、門が開いている！',
       };
 
       for (final entry in fixtures.entries) {

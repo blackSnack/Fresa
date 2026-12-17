@@ -45,6 +45,9 @@ void main() {
     test('filters unfamiliar tokens above configured CEFR level in < 5ms and looks up in < 30ms', () {
       const cue =
           'Hello, Mr. Snail! Look at this adorable creature and luminous cartographer.';
+      // Warm the regex and lemmatizer paths so this measures steady-state cue analysis,
+      // rather than one-time Dart lazy initialization.
+      analyzer.analyzeCue(cue, userLevel: CefrLevel.b1);
       final analyzeWatch = Stopwatch()..start();
       final tokensAtB1 = analyzer.analyzeCue(
         cue,

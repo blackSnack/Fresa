@@ -1,14 +1,19 @@
 1
-00:00:00,500 --> 00:00:04,000
-Good morning, the market is opening.
-早上好，市场要开门了。
+00:00:00,500 --> 00:00:04,500
+Hold on, the gate is open!
+等等，门开着！
 
 2
-00:00:04,500 --> 00:00:08,500
-Please keep the map dry in the rain.
-请在雨中把地图保持干燥。
+00:00:05,000 --> 00:00:09,500
+The lantern is still warm.
+灯笼还温热。
 
 3
-00:00:09,000 --> 00:00:12,500
-The old bridge is safe for everyone.
-这座老桥对大家都很安全。
+00:00:10,000 --> 00:00:14,000
+Stay close and watch the river.
+靠近一点，留意河面。
+
+4
+00:00:14,500 --> 00:00:18,500
+We can cross before sunrise.
+我们可以在日出前渡河。
