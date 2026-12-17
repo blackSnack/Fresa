@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -41,7 +43,20 @@ final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
     db: ref.watch(libraryDatabaseProvider),
     payloadStore: ref.watch(subtitlePayloadStoreProvider),
     sourceExistsCheck: ref.watch(sourceExistsCheckProvider),
+    eventBus: ref.watch(libraryEventBusProvider),
   );
+});
+
+/// Loads a persisted CAS image for a Library card. Missing or unreadable blobs
+/// resolve to null so the card can render its normal V6 cover fallback.
+final libraryCoverBytesProvider =
+    FutureProvider.family<Uint8List?, String>((ref, hash) async {
+  if (hash.trim().isEmpty) return null;
+  try {
+    return await ref.watch(libraryCasAssetStoreProvider).readBytes(hash);
+  } catch (_) {
+    return null;
+  }
 });
 
 final assetStringLoaderProvider = Provider<AssetStringLoader>((ref) {
@@ -56,8 +71,10 @@ final demoSeederProvider = Provider<DemoSeeder>((ref) {
   );
 });
 
-final libraryFilterProvider = StateProvider<MediaFilter>((ref) => MediaFilter.all);
-final librarySortProvider = StateProvider<LibrarySort>((ref) => LibrarySort.recent);
+final libraryFilterProvider =
+    StateProvider<MediaFilter>((ref) => MediaFilter.all);
+final librarySortProvider =
+    StateProvider<LibrarySort>((ref) => LibrarySort.recent);
 final librarySelectedGroupIdProvider = StateProvider<String?>((ref) => null);
 final librarySearchQueryProvider = StateProvider<String>((ref) => '');
 final libraryIsGridViewProvider = StateProvider<bool>((ref) => true);

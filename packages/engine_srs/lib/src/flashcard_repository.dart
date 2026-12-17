@@ -209,9 +209,8 @@ final class FlashcardRepository {
 
       final clipMap = <String, Clip>{};
       if (clipIds.isNotEmpty) {
-        final clipRows = await (db.select(db.clips)
-              ..where((t) => t.id.isIn(clipIds)))
-            .get();
+        final clipRows =
+            await (db.select(db.clips)..where((t) => t.id.isIn(clipIds))).get();
         for (final c in clipRows) {
           clipMap[c.id] = c;
         }
@@ -336,6 +335,62 @@ final class FlashcardRepository {
     }
   }
 
+  /// Postpones [cardId] until [dueAtMs] without scoring or deleting it.
+  ///
+  /// Postponement is a scheduling operation, not a review rating: the existing
+  /// FSRS state and review log remain unchanged while the persisted due date
+  /// moves into the future. Callers should pass the queue's intended future
+  /// timestamp (for example, the 3650-day regression fixture).
+  Future<Result<Flashcard, EchoError>> postponeCard({
+    required String cardId,
+    required int dueAtMs,
+    int? nowMs,
+  }) async {
+    try {
+      final card = await (db.select(db.flashcards)
+            ..where((t) => t.id.equals(cardId)))
+          .getSingleOrNull();
+      if (card == null) {
+        return const Err<Flashcard, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '闪卡不存在',
+          ),
+        );
+      }
+
+      final now = nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+      if (dueAtMs <= now) {
+        return const Err<Flashcard, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '闪卡延期时间必须在未来',
+          ),
+        );
+      }
+
+      await (db.update(db.flashcards)..where((t) => t.id.equals(cardId))).write(
+        FlashcardsCompanion(
+          dueAt: Value(dueAtMs),
+          updatedAt: Value(now),
+        ),
+      );
+
+      final updated = await (db.select(db.flashcards)
+            ..where((t) => t.id.equals(cardId)))
+          .getSingle();
+      return Ok<Flashcard, EchoError>(updated);
+    } catch (e) {
+      return Err<Flashcard, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '延期闪卡失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   Future<void> _upsertMistakeDictationItem({
     required Flashcard card,
     required String sentence,
@@ -440,7 +495,9 @@ final class FlashcardRepository {
 
       await (db.delete(db.flashcards)..where((t) => t.id.equals(cardId))).go();
 
-      if (card.clipId == null && card.audioBlobHash != null && casStore != null) {
+      if (card.clipId == null &&
+          card.audioBlobHash != null &&
+          casStore != null) {
         final clipsUsing = await (db.select(db.clips)
               ..where((t) => t.audioBlobHash.equals(card.audioBlobHash!)))
             .get();
@@ -481,7 +538,8 @@ final class FlashcardRepository {
   }
 
   /// Persists [settings] in `app_settings`.
-  Future<Result<void, EchoError>> saveSettings(FlashcardSettings settings) async {
+  Future<Result<void, EchoError>> saveSettings(
+      FlashcardSettings settings) async {
     try {
       await db.setSetting(settingsKey, jsonEncode(settings.toJson()));
       return const Ok<void, EchoError>(null);

@@ -246,6 +246,7 @@ final class PlayerUiState {
   final bool isSubtitleHidden;
   final bool isSingleLoopEnabled;
   final String? selectedWord;
+
   /// Word currently shown in the phone-only floating dictionary popover.
   final String? popoverWord;
   final bool isCurrentCueBookmarked;
@@ -290,8 +291,7 @@ final class PlayerUiState {
       isSingleLoopEnabled: isSingleLoopEnabled ?? this.isSingleLoopEnabled,
       selectedWord:
           clearSelectedWord ? null : (selectedWord ?? this.selectedWord),
-      popoverWord:
-          clearPopoverWord ? null : (popoverWord ?? this.popoverWord),
+      popoverWord: clearPopoverWord ? null : (popoverWord ?? this.popoverWord),
       isCurrentCueBookmarked:
           isCurrentCueBookmarked ?? this.isCurrentCueBookmarked,
       iphoneTranscriptMode: iphoneTranscriptMode ?? this.iphoneTranscriptMode,
@@ -430,20 +430,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     );
   }
 
-  static int _cueIndexAtPosition(List<PlayerCueItem> cues, int posMs) {
-    if (cues.isEmpty) return 0;
-    for (var i = 0; i < cues.length; i++) {
-      if (posMs >= cues[i].startMs && posMs <= cues[i].endMs) {
-        return i;
-      }
-    }
-    for (var i = 0; i < cues.length; i++) {
-      if (cues[i].startMs >= posMs) {
-        return i;
-      }
-    }
-    return cues.length - 1;
-  }
+  static int _cueIndexAtPosition(List<PlayerCueItem> cues, int posMs) =>
+      resolvePlayerCueIndexAtPosition(cues, posMs);
 
   Future<void> togglePlayPause() async {
     if (state.playback.isPlaying) {
@@ -466,6 +454,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         Duration(milliseconds: cue.endMs),
       );
     }
+  }
+
+  /// Seeks without changing cue selection through an implicit cue jump.
+  /// Playback ticks will resolve the cue from the resulting position.
+  Future<void> seekToPosition(Duration position) async {
+    await engine.seek(position);
   }
 
   Future<void> stepCue(int delta) async {
@@ -625,9 +619,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         final stopResult = await shadow.stopRecording();
         if (!_isShadowGenerationCurrent(generation)) return;
         final take = stopResult.valueOrNull;
-        if (take != null &&
-            _readShadowAutoCompare() &&
-            cue != null) {
+        if (take != null && _readShadowAutoCompare() && cue != null) {
           await _autoCompareTake(
             cue: cue,
             take: take,

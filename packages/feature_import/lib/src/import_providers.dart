@@ -1,5 +1,6 @@
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -29,8 +30,19 @@ final importEventBusProvider = Provider<DomainEventBus>((ref) {
 });
 
 /// Zero-copy local file & iOS Security-Scoped Bookmark seam.
-final securityBookmarkServiceProvider = Provider<SecurityBookmarkService>((ref) {
+final securityBookmarkServiceProvider =
+    Provider<SecurityBookmarkService>((ref) {
   return const LocalPathBookmarkService();
+});
+
+/// Shared CAS seam used to persist first-frame JPEGs for local video imports.
+final importCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
+  return CasAssetStore(db: ref.watch(importDatabaseProvider));
+});
+
+/// Platform metadata seam. The app overrides this with [EngineMediaMetadataProbe].
+final importMediaMetadataProbeProvider = Provider<MediaMetadataProbe>((ref) {
+  return const UnavailableMediaMetadataProbe();
 });
 
 final importRepositoryProvider = Provider<ImportRepository>((ref) {
@@ -38,6 +50,8 @@ final importRepositoryProvider = Provider<ImportRepository>((ref) {
     db: ref.watch(importDatabaseProvider),
     eventBus: ref.watch(importEventBusProvider),
     bookmarkService: ref.watch(securityBookmarkServiceProvider),
+    metadataProbe: ref.watch(importMediaMetadataProbeProvider),
+    casStore: ref.watch(importCasAssetStoreProvider),
   );
 });
 

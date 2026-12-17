@@ -9,7 +9,9 @@ void main() {
     const scheduler = FsrsScheduler();
     final baseNow = DateTime.utc(2026, 5, 1, 9, 0).millisecondsSinceEpoch;
 
-    test('Easy (rating 3) increases stability exponentially and schedules days ahead', () {
+    test(
+        'Easy (rating 3) increases stability exponentially and schedules days ahead',
+        () {
       final first = scheduler.schedule(
         stability: 0,
         difficulty: 0,
@@ -42,7 +44,9 @@ void main() {
       );
     });
 
-    test('Forgot (rating 1) schedules 1-3 minute retry, increments lapses, raises difficulty', () {
+    test(
+        'Forgot (rating 1) schedules 1-3 minute retry, increments lapses, raises difficulty',
+        () {
       final res = scheduler.schedule(
         stability: 6.0,
         difficulty: 4.5,
@@ -55,8 +59,10 @@ void main() {
       expect(res.stability, lessThan(6.0));
       expect(res.difficulty, greaterThan(4.5));
       final deltaMs = res.dueAtMs - baseNow;
-      expect(deltaMs, greaterThanOrEqualTo(const Duration(minutes: 1).inMilliseconds));
-      expect(deltaMs, lessThanOrEqualTo(const Duration(minutes: 3).inMilliseconds));
+      expect(deltaMs,
+          greaterThanOrEqualTo(const Duration(minutes: 1).inMilliseconds));
+      expect(deltaMs,
+          lessThanOrEqualTo(const Duration(minutes: 3).inMilliseconds));
     });
   });
 
@@ -113,7 +119,8 @@ void main() {
           );
     }
 
-    test('strictly isolates flashcards by language_code and category', () async {
+    test('strictly isolates flashcards by language_code and category',
+        () async {
       final now = DateTime.utc(2026, 5, 1, 9, 0).millisecondsSinceEpoch;
       await seedCard(
         id: 'en-word',
@@ -153,7 +160,8 @@ void main() {
       expect(enAll.isOk, isTrue);
       expect(enAll.valueOrNull!.map((e) => e.card.id),
           containsAll(<String>['en-word', 'en-sub', 'en-clip']));
-      expect(enAll.valueOrNull!.any((e) => e.card.languageCode == 'ja'), isFalse);
+      expect(
+          enAll.valueOrNull!.any((e) => e.card.languageCode == 'ja'), isFalse);
 
       final jaOnly = await repo.loadCards(
         languageCode: 'ja',
@@ -173,7 +181,48 @@ void main() {
       expect(clipOnly.valueOrNull!.single.card.id, 'en-clip');
     });
 
-    test('reviewCard records review_logs, emits event, and feeds Dictation mistake pool on Forgot',
+    test('postpone keeps the card and removes a 3650-day card from today queue',
+        () async {
+      final now = DateTime.utc(2026, 5, 1, 9, 0).millisecondsSinceEpoch;
+      await seedCard(
+        id: 'postponed-card',
+        lang: 'en',
+        cardType: 'word',
+        frontText: 'postponed',
+        dueAtMs: now,
+      );
+      final postponedUntil = now + const Duration(days: 3650).inMilliseconds;
+
+      final result = await repo.postponeCard(
+        cardId: 'postponed-card',
+        dueAtMs: postponedUntil,
+        nowMs: now,
+      );
+
+      expect(result.isOk, isTrue);
+      expect(result.valueOrNull!.dueAt, postponedUntil);
+      expect(result.valueOrNull!.reps, 0);
+      expect(result.valueOrNull!.lapses, 0);
+      expect(await db.select(db.reviewLogs).get(), isEmpty);
+
+      final due = await repo.loadCards(
+        languageCode: 'en',
+        statusFilter: FlashcardStatusFilter.dueToday,
+        nowMs: now,
+      );
+      expect(due.valueOrNull, isEmpty);
+
+      final all = await repo.loadCards(
+        languageCode: 'en',
+        statusFilter: FlashcardStatusFilter.all,
+        nowMs: now,
+      );
+      expect(all.valueOrNull, hasLength(1));
+      expect(all.valueOrNull!.single.card.id, 'postponed-card');
+    });
+
+    test(
+        'reviewCard records review_logs, emits event, and feeds Dictation mistake pool on Forgot',
         () async {
       final now = DateTime.utc(2026, 5, 1, 9, 0).millisecondsSinceEpoch;
       final blob = (await casStore.putBytes(
@@ -261,7 +310,8 @@ void main() {
       expect(dueAfterEasy.valueOrNull, isEmpty);
     });
 
-    test('persists settings, supports archive, edit note, and delete', () async {
+    test('persists settings, supports archive, edit note, and delete',
+        () async {
       final now = DateTime.utc(2026, 5, 1, 9, 0).millisecondsSinceEpoch;
       await seedCard(
         id: 'c-edit',

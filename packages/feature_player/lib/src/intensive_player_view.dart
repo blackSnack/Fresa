@@ -222,20 +222,23 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   Widget build(BuildContext context) {
     final engine = ref.watch(playerMediaEngineProvider);
     final subtitleRepo = ref.watch(subtitleRepositoryProvider);
-    final uiState = ref.watch(intensivePlayerControllerProvider(widget.request));
+    final uiState =
+        ref.watch(intensivePlayerControllerProvider(widget.request));
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
 
     final effectiveTrackManager = widget.onOpenTrackManager ??
         (subtitleRepo == null
             ? null
-            : () => _openDefaultTrackManager(controller, uiState.launchRequest));
+            : () =>
+                _openDefaultTrackManager(controller, uiState.launchRequest));
     final effectiveLocalSubImport =
         widget.onOpenLocalSubtitleImport ?? effectiveTrackManager;
     final effectiveOnlineSubNotice = widget.onOpenOnlineSubtitleNotice ??
         (subtitleRepo == null
             ? () => _showSnack('当前环境未挂载字幕仓库')
-            : () => _openDefaultOnlineSearch(controller, uiState.launchRequest));
+            : () =>
+                _openDefaultOnlineSearch(controller, uiState.launchRequest));
     final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
         () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始');
 
@@ -510,7 +513,6 @@ class _DesktopPlayerLayout extends StatelessWidget {
     return _PlayerBottomArea(
       uiState: uiState,
       controller: controller,
-      onOpenTrackManager: onOpenTrackManager,
       onOpenSentenceStudy: onOpenSentenceStudy,
     );
   }
@@ -527,6 +529,9 @@ class _DesktopPlayerLayout extends StatelessWidget {
               uiState: uiState,
               desktop: true,
               onTogglePlay: controller.togglePlayPause,
+              onSeek: (position) => unawaited(
+                controller.seekToPosition(position),
+              ),
             ),
           ),
         ),
@@ -620,6 +625,9 @@ class _TabletPortraitLayout extends StatelessWidget {
             engine: engine,
             uiState: uiState,
             onTogglePlay: controller.togglePlayPause,
+            onSeek: (position) => unawaited(
+              controller.seekToPosition(position),
+            ),
           ),
           const SizedBox(height: 10),
           _SubtitleStageCard(
@@ -643,7 +651,6 @@ class _TabletPortraitLayout extends StatelessWidget {
             _PlayerBottomArea(
               uiState: uiState,
               controller: controller,
-              onOpenTrackManager: onOpenTrackManager,
               onOpenSentenceStudy: onOpenSentenceStudy,
             ),
           const SizedBox(height: 10),
@@ -711,6 +718,9 @@ class _PhonePortraitLayout extends StatelessWidget {
             engine: engine,
             uiState: uiState,
             onTogglePlay: controller.togglePlayPause,
+            onSeek: (position) => unawaited(
+              controller.seekToPosition(position),
+            ),
           ),
           const SizedBox(height: 8),
           _SubtitleStageCard(
@@ -734,7 +744,6 @@ class _PhonePortraitLayout extends StatelessWidget {
             _PlayerBottomArea(
               uiState: uiState,
               controller: controller,
-              onOpenTrackManager: onOpenTrackManager,
               onOpenSentenceStudy: onOpenSentenceStudy,
             ),
         ],
@@ -744,22 +753,56 @@ class _PhonePortraitLayout extends StatelessWidget {
 }
 
 /// Locked desktop viewport and aspect-video tablet/phone stage.
-class _LockedVideoStage extends StatelessWidget {
+class _LockedVideoStage extends StatefulWidget {
   const _LockedVideoStage({
     required this.engine,
     required this.uiState,
     required this.onTogglePlay,
+    required this.onSeek,
     this.desktop = false,
   });
 
   final IMediaEngine engine;
   final PlayerUiState uiState;
   final Future<void> Function() onTogglePlay;
+  final ValueChanged<Duration> onSeek;
   final bool desktop;
+
+  @override
+  State<_LockedVideoStage> createState() => _LockedVideoStageState();
+}
+
+class _LockedVideoStageState extends State<_LockedVideoStage> {
+  final GlobalKey _videoKey = GlobalKey();
+  bool _hovering = false;
+  bool _touchControlsVisible = false;
+
+  bool get _showBottomControls =>
+      widget.desktop ? _hovering : _touchControlsVisible;
+
+  void _onStageTap() {
+    if (!widget.desktop) {
+      setState(() => _touchControlsVisible = true);
+    }
+    unawaited(widget.onTogglePlay());
+  }
+
+  void _toggleFullscreen() {
+    final videoState = _videoKey.currentState;
+    if (videoState == null) return;
+    // VideoState's fullscreen API is intentionally invoked through the
+    // media_kit widget state so platform-specific fullscreen behavior remains
+    // owned by media_kit_video.
+    (videoState as dynamic).toggleFullscreen();
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final engine = widget.engine;
+    final uiState = widget.uiState;
+    final onTogglePlay = widget.onTogglePlay;
+    final desktop = widget.desktop;
     final stage = DecoratedBox(
       decoration: BoxDecoration(
         gradient: EchoV6Palettes.coverGradient(0),
@@ -773,7 +816,8 @@ class _LockedVideoStage extends StatelessWidget {
         children: <Widget>[
           if (engine is MediaKitEngineAdapter)
             Video(
-              controller: (engine as MediaKitEngineAdapter).videoController,
+              key: _videoKey,
+              controller: engine.videoController,
               controls: (_) => const SizedBox.shrink(),
             )
           else
@@ -789,125 +833,113 @@ class _LockedVideoStage extends StatelessWidget {
                 ),
               ),
             ),
-          Center(
-            child: Material(
-              key: const ValueKey<String>('player_video_play_btn'),
-              color: uiState.playback.isPlaying
-                  ? tokens.overlayScrim
-                  : tokens.accentPrimary,
-              elevation: uiState.playback.isPlaying ? 0 : 2,
-              shape: const CircleBorder(),
-              child: InkWell(
-                onTap: () => unawaited(onTogglePlay()),
-                customBorder: const CircleBorder(),
-                child: SizedBox.square(
-                  dimension: uiState.playback.isPlaying ? 46 : 56,
-                  child: Center(
-                    child: EchoV6Icon(
-                      uiState.playback.isPlaying
-                          ? EchoV6IconKind.pause
-                          : EchoV6IconKind.play,
-                      size: uiState.playback.isPlaying ? 21 : 25,
-                      color: uiState.playback.isPlaying
-                          ? tokens.mediaOverlayForeground
-                          : tokens.onAccentPrimary,
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              ignoring: !_showBottomControls,
+              child: AnimatedOpacity(
+                opacity: _showBottomControls ? 1 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  // Consume blank control-bar taps so they cannot bubble into
+                  // the stage-level play/pause gesture.
+                  onTap: () {},
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: <Color>[
+                          tokens.overlayScrim,
+                          tokens.overlayScrim.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+                      child: Row(
+                        children: <Widget>[
+                          InkWell(
+                            key: const ValueKey<String>(
+                                'player_scrubber_play_btn'),
+                            onTap: () => unawaited(onTogglePlay()),
+                            child: EchoV6Icon(
+                              uiState.playback.isPlaying
+                                  ? EchoV6IconKind.pause
+                                  : EchoV6IconKind.play,
+                              size: 14,
+                              color: tokens.mediaOverlayForeground,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            _fmtDur(uiState.playback.position),
+                            style: TextStyle(
+                              color: tokens.mediaOverlayForeground,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ScrubberProgress(
+                              uiState: uiState,
+                              onSeek: widget.onSeek,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _fmtDur(uiState.playback.duration),
+                            style: TextStyle(
+                              color: tokens.mediaOverlayForeground,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            key:
+                                const ValueKey<String>('player_fullscreen_btn'),
+                            tooltip: '全屏',
+                            onPressed: _toggleFullscreen,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            icon: Icon(
+                              Icons.fullscreen,
+                              size: 17,
+                              color: tokens.mediaOverlayForeground,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: <Color>[
-                    tokens.overlayScrim,
-                    tokens.overlayScrim.withValues(alpha: 0),
-                  ],
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
-                child: Row(
-                  children: <Widget>[
-                    InkWell(
-                      key: const ValueKey<String>('player_scrubber_play_btn'),
-                      onTap: () => unawaited(onTogglePlay()),
-                      child: EchoV6Icon(
-                        uiState.playback.isPlaying
-                            ? EchoV6IconKind.pause
-                            : EchoV6IconKind.play,
-                        size: 14,
-                        color: tokens.mediaOverlayForeground,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Text(
-                      _fmtDur(uiState.activeCue == null
-                          ? uiState.playback.position
-                          : Duration(milliseconds: uiState.activeCue!.startMs)),
-                      style: TextStyle(
-                        color: tokens.mediaOverlayForeground,
-                        fontFamily: tokens.monoFontFamily,
-                        fontSize: 11,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _ScrubberProgress(uiState: uiState),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _fmtDur(uiState.playback.duration),
-                      style: TextStyle(
-                        color: tokens.mediaOverlayForeground,
-                        fontFamily: tokens.monoFontFamily,
-                        fontSize: 11,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    PopupMenuButton<double>(
-                      key: const ValueKey<String>('player_rate_menu'),
-                      tooltip: '播放速度',
-                      onSelected: (rate) => unawaited(
-                        context
-                            .findAncestorStateOfType<_IntensivePlayerViewState>()
-                            ?.ref
-                            .read(intensivePlayerControllerProvider(
-                              uiState.launchRequest,
-                            ).notifier)
-                            .setSpeed(rate) ??
-                            Future<void>.value(),
-                      ),
-                      itemBuilder: (_) => const <double>[0.6, 0.8, 1, 1.2, 1.4, 1.6]
-                          .map(
-                            (rate) => PopupMenuItem<double>(
-                              value: rate,
-                              child: Text('${rate.toStringAsFixed(1)}x'),
-                            ),
-                          )
-                          .toList(growable: false),
-                      child: Text(
-                        '${uiState.playback.rate.toStringAsFixed(1)}x',
-                        style: TextStyle(
-                          color: tokens.mediaOverlayForeground,
-                          fontFamily: tokens.monoFontFamily,
-                          fontSize: 10,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ],
+      ),
+    );
+
+    final interactive = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        if (desktop) setState(() => _hovering = true);
+      },
+      onExit: (_) {
+        if (desktop) setState(() => _hovering = false);
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _onStageTap,
+        child: stage,
       ),
     );
 
@@ -917,11 +949,11 @@ class _LockedVideoStage extends StatelessWidget {
       child: desktop
           ? ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 280),
-              child: stage,
+              child: interactive,
             )
           : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 210),
-              child: AspectRatio(aspectRatio: 16 / 9, child: stage),
+              child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
             ),
     );
     return clipped;
@@ -929,32 +961,68 @@ class _LockedVideoStage extends StatelessWidget {
 }
 
 class _ScrubberProgress extends StatelessWidget {
-  const _ScrubberProgress({required this.uiState});
+  const _ScrubberProgress({
+    required this.uiState,
+    required this.onSeek,
+  });
 
   final PlayerUiState uiState;
+  final ValueChanged<Duration> onSeek;
+
+  void _seekFromOffset(Offset localPosition, double width) {
+    final durationMs = uiState.playback.duration.inMilliseconds;
+    if (durationMs <= 0 || width <= 0) return;
+    final fraction = (localPosition.dx / width).clamp(0.0, 1.0).toDouble();
+    onSeek(Duration(milliseconds: (durationMs * fraction).round()));
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final duration = uiState.playback.duration.inMilliseconds;
     final position = uiState.playback.position.inMilliseconds;
-    final fraction = duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0);
-    return SizedBox(
-      height: 4,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(99),
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            ColoredBox(color: tokens.mediaOverlayTrack),
-            FractionallySizedBox(
-              alignment: Alignment.centerLeft,
-              widthFactor: fraction,
-              child: ColoredBox(color: tokens.accentPrimary),
+    final fraction =
+        duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        return MouseRegion(
+          key: const ValueKey<String>('player_scrubber_progress'),
+          cursor: SystemMouseCursors.resizeLeftRight,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (details) =>
+                _seekFromOffset(details.localPosition, width),
+            onHorizontalDragStart: (details) =>
+                _seekFromOffset(details.localPosition, width),
+            onHorizontalDragUpdate: (details) =>
+                _seekFromOffset(details.localPosition, width),
+            child: SizedBox(
+              height: 24,
+              child: Center(
+                child: SizedBox(
+                  height: 4,
+                  width: width,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        ColoredBox(color: tokens.mediaOverlayTrack),
+                        FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: fraction,
+                          child: ColoredBox(color: tokens.accentPrimary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1145,7 +1213,8 @@ class _InteractiveCueText extends ConsumerWidget {
 
         if (masked) {
           return InkWell(
-            onTap: tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+            onTap:
+                tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
             borderRadius: BorderRadius.circular(4),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
@@ -1219,7 +1288,8 @@ class _InteractiveCueText extends ConsumerWidget {
         );
 
         Widget tokenChild = wordRow;
-        EdgeInsets padding = const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
+        EdgeInsets padding =
+            const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
         BoxDecoration? decoration;
         List<Widget>? bracketChildren;
         if (isSelected) {
@@ -1281,7 +1351,8 @@ class _InteractiveCueText extends ConsumerWidget {
         }
 
         return InkWell(
-          onTap: tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+          onTap:
+              tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
           borderRadius: BorderRadius.circular(6),
           child: Container(
             padding: padding,
@@ -1448,7 +1519,8 @@ class _PhoneWordPopover extends ConsumerWidget {
                     );
                   },
                   style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                     minimumSize: Size.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     backgroundColor: tokens.accentPrimary,
@@ -1477,13 +1549,11 @@ class _PlayerBottomArea extends StatelessWidget {
   const _PlayerBottomArea({
     required this.uiState,
     required this.controller,
-    this.onOpenTrackManager,
     this.onOpenSentenceStudy,
   });
 
   final PlayerUiState uiState;
   final IntensivePlayerController controller;
-  final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenSentenceStudy;
 
   @override
@@ -1517,7 +1587,8 @@ class _PlayerBottomArea extends StatelessWidget {
                   background: uiState.shadowingState.isRecording
                       ? tokens.danger
                       : tokens.accentPrimary,
-                  onPressed: () => unawaited(controller.toggleShadowRecording()),
+                  onPressed: () =>
+                      unawaited(controller.toggleShadowRecording()),
                   child: EchoV6Icon(
                     EchoV6IconKind.mic,
                     size: 18,
@@ -1626,16 +1697,30 @@ class _PlayerBottomArea extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: KeyedSubtree(
-                    key: const ValueKey<String>('player_dock_sub_btn'),
-                    child: _DockButton(
-                      key: const ValueKey<String>('player_subtitles_track_btn'),
-                      onPressed: onOpenTrackManager,
-                      color: tokens.textSecondary,
-                      child: EchoV6Icon(
-                        EchoV6IconKind.subtitles,
-                        size: 16,
-                        color: tokens.textSecondary,
+                  child: PopupMenuButton<double>(
+                    key: const ValueKey<String>('player_rate_menu'),
+                    tooltip: '播放速度',
+                    onSelected: (rate) => unawaited(controller.setSpeed(rate)),
+                    itemBuilder: (_) =>
+                        const <double>[0.6, 0.8, 1, 1.2, 1.4, 1.6]
+                            .map(
+                              (rate) => PopupMenuItem<double>(
+                                value: rate,
+                                child: Text('${rate.toStringAsFixed(1)}x'),
+                              ),
+                            )
+                            .toList(growable: false),
+                    child: SizedBox(
+                      height: 36,
+                      child: Center(
+                        child: Text(
+                          '${uiState.playback.rate.toStringAsFixed(1)}x',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: 11,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1718,8 +1803,8 @@ class _LiveWaveBarsState extends State<_LiveWaveBars>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: List<Widget>.generate(_heights.length, (index) {
-          final wave = 0.78 + 0.22 *
-              (((_controller.value + index / _heights.length) * 2) % 1);
+          final wave = 0.78 +
+              0.22 * (((_controller.value + index / _heights.length) * 2) % 1);
           return Container(
             width: 3,
             height: _heights[index] * wave,
@@ -1754,7 +1839,8 @@ class _DockButton extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       child: SizedBox(
         height: 36,
-        child: Center(child: IconTheme(data: IconThemeData(color: color), child: child)),
+        child: Center(
+            child: IconTheme(data: IconThemeData(color: color), child: child)),
       ),
     );
   }
@@ -2024,7 +2110,8 @@ class _SyncedTranscriptCard extends StatelessWidget {
                               key: ValueKey<String>('player_cue_row_$index'),
                               onTap: () => onTapCue(index),
                               child: Padding(
-                                padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 10, 12, 10),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
@@ -2043,7 +2130,8 @@ class _SyncedTranscriptCard extends StatelessWidget {
                                                   : FontWeight.w400,
                                             ),
                                           ),
-                                          if (cue.translation.isNotEmpty) ...<Widget>[
+                                          if (cue.translation
+                                              .isNotEmpty) ...<Widget>[
                                             const SizedBox(height: 3),
                                             Text(
                                               cue.translation,
@@ -2060,7 +2148,8 @@ class _SyncedTranscriptCard extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 8),
                                     Text(
-                                      _fmtDur(Duration(milliseconds: cue.startMs)),
+                                      _fmtDur(
+                                          Duration(milliseconds: cue.startMs)),
                                       style: TextStyle(
                                         color: tokens.textTertiary,
                                         fontFamily: tokens.monoFontFamily,

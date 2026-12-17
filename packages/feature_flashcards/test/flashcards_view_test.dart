@@ -49,8 +49,13 @@ void main() {
     );
   }
 
-  Future<void> seedSampleCards({bool detachedClip = false}) async {
+  Future<void> seedSampleCards({
+    bool detachedClip = false,
+    bool postponed = false,
+  }) async {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final dueAt =
+        postponed ? now + const Duration(days: 3650).inMilliseconds : now;
     final blob = (await casStore.putBytes(
       bytes: Uint8List.fromList(<int>[9, 8, 7, 6, 5]),
       mimeType: 'audio/mp4',
@@ -99,7 +104,7 @@ void main() {
             clipId: const Value('clip-1'),
             timestampMs: const Value(5000),
             audioBlobHash: Value(blob.sha256),
-            dueAt: now,
+            dueAt: dueAt,
             updatedAt: now,
           ),
         );
@@ -113,14 +118,14 @@ void main() {
             backMeaning: const Value('adj. 雄辩的；有说服力的'),
             cefrLevel: const Value('C1'),
             mediaId: Value(detachedClip ? null : 'm1'),
-            dueAt: now,
+            dueAt: dueAt,
             updatedAt: now,
           ),
         );
   }
 
-  group('FlashcardsView frozen invariants (#14)', () {
-    testWidgets('preserves all 5 footer controls on phone (390x844) & desktop (1280x800)',
+  group('FlashcardsView remediation (#37)', () {
+    testWidgets('keeps only confirmed review controls on phone and desktop',
         (tester) async {
       await seedSampleCards();
 
@@ -129,23 +134,49 @@ void main() {
         await tester.pumpWidget(wrapView());
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const ValueKey<String>('flashcard_action_more')), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('flashcard_action_easy')), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('flashcard_action_flip')), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('flashcard_action_forgot')), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('flashcard_action_more')),
+            findsNothing);
+        expect(find.byKey(const ValueKey<String>('flashcard_action_easy')),
+            findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('flashcard_action_flip')),
+            findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('flashcard_action_forgot')),
+            findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.byKey(const ValueKey<String>('fc_cat_all')), findsNothing);
-        expect(find.byKey(const ValueKey<String>('fc_cat_word')), findsOneWidget);
+        expect(
+            find.byKey(const ValueKey<String>('fc_cat_word')), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('fc_cat_subtitle')),
           findsOneWidget,
         );
-        expect(find.byKey(const ValueKey<String>('fc_cat_clip')), findsOneWidget);
+        expect(
+            find.byKey(const ValueKey<String>('fc_cat_clip')), findsOneWidget);
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
+    });
+
+    testWidgets(
+        '3650-day postponed cards leave the review queue without a 1 / 1 scorable card',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await seedSampleCards(postponed: true);
+      await tester.pumpWidget(wrapView());
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey<String>('flashcard_empty_state')),
+          findsOneWidget);
+      expect(find.text('1 / 1'), findsNothing);
+      expect(
+        await (db.select(db.flashcards)
+              ..where((table) => table.id.equals('card-word')))
+            .get(),
+        hasLength(1),
+      );
     });
 
     testWidgets('settings opens the V6 mobile bottom sheet', (tester) async {
@@ -177,22 +208,14 @@ void main() {
       expect(find.text('闪卡设置'), findsNothing);
     });
 
-    testWidgets('Space flips the 3D card, category tabs filter, Easy finishes queue',
+    testWidgets(
+        'Space flips the 3D card, category tabs filter, Easy finishes queue',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await seedSampleCards();
 
-      String? jumpedMedia;
-      int? jumpedTs;
-      await tester.pumpWidget(
-        wrapView(
-          onJumpToSource: (mediaId, ts) {
-            jumpedMedia = mediaId;
-            jumpedTs = ts;
-          },
-        ),
-      );
+      await tester.pumpWidget(wrapView());
       await tester.pumpAndSettle();
 
       // Switch to the plain 单词 tab -> shows eloquent
@@ -201,19 +224,23 @@ void main() {
       expect(find.text('eloquent'), findsWidgets);
 
       // Flip with Space key on desktop
-      expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')),
+          findsNothing);
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')),
+          findsOneWidget);
 
-      // Jump to source media via thumbnail
-      await tester.tap(find.byKey(const ValueKey<String>('flashcard_action_source_thumb')));
-      await tester.pumpAndSettle();
-      expect(jumpedMedia, 'm1');
-      expect(jumpedTs, 0);
+      // Source jumping is intentionally removed from the review surface; the
+      // card keeps only confirmed flip, rating, and pronunciation actions.
+      expect(
+        find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
+        findsNothing,
+      );
 
       // Rate Forgot once (feeds mistake pool), then Easy clears word queue
-      await tester.tap(find.byKey(const ValueKey<String>('flashcard_action_forgot')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_action_forgot')));
       await tester.pumpAndSettle();
       expect(
         await (db.select(db.dictationItems)
@@ -222,9 +249,11 @@ void main() {
         isNotEmpty,
       );
 
-      await tester.tap(find.byKey(const ValueKey<String>('flashcard_action_easy')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_action_easy')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('flashcard_empty_state')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('flashcard_empty_state')),
+          findsOneWidget);
     });
 
     testWidgets(
@@ -245,14 +274,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('fc_cat_clip')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey<String>('flashcard_play_audio_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_play_audio_btn')));
       await tester.pumpAndSettle();
       expect(playedBytes, isNotNull);
       expect(playedBytes!, <int>[9, 8, 7, 6, 5]);
 
-      await tester.tap(find.byKey(const ValueKey<String>('flashcard_action_source_thumb')));
-      await tester.pumpAndSettle();
-      expect(find.text('原资源已移除，当前为独立音频'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
+        findsNothing,
+      );
     });
   });
 }

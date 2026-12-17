@@ -141,6 +141,7 @@ List<Override> buildRootProviderOverrides({
   EchoLogger? logger,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
+  MediaMetadataProbe? mediaMetadataProbe,
   LocalSubtitlePicker? localSubtitlePicker,
   LocalMediaPicker? localMediaPicker,
   LocalFolderPicker? localFolderPicker,
@@ -167,6 +168,12 @@ List<Override> buildRootProviderOverrides({
       securityBookmarkService ?? PlatformSecurityBookmarkService();
   final effectiveAudioBridge =
       audioSessionBridge ?? MethodChannelAudioSessionBridge();
+  final effectiveMetadataProbe = mediaMetadataProbe ??
+      (mediaEngine == null
+          ? EngineMediaMetadataProbe(
+              engineFactory: () => MediaKitEngineAdapter(),
+            )
+          : const UnavailableMediaMetadataProbe());
 
   return <Override>[
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
@@ -292,6 +299,9 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     importEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    importCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    importMediaMetadataProbeProvider.overrideWithValue(effectiveMetadataProbe),
     // Player
     playerDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
@@ -320,8 +330,7 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     settingsFeatureFlagsProvider
         .overrideWith((ref) => ref.watch(featureFlagsProvider)),
-    settingsLoggerProvider
-        .overrideWith((ref) => ref.watch(echoLoggerProvider)),
+    settingsLoggerProvider.overrideWith((ref) => ref.watch(echoLoggerProvider)),
     settingsStorageRootProvider
         .overrideWith((ref) => ref.watch(appStorageRootProvider)),
     settingsOnThemeModeChangedProvider.overrideWith(
@@ -344,7 +353,8 @@ List<Override> buildRootProviderOverrides({
           ref.read(vocabRecognitionPrefsProvider.notifier).state = prefs,
     ),
     settingsOnReplayOnboardingProvider.overrideWith(
-      (ref) => () => ref.read(onboardingCompletedProvider.notifier).state = false,
+      (ref) =>
+          () => ref.read(onboardingCompletedProvider.notifier).state = false,
     ),
     settingsOnAudioDevicesChangedProvider.overrideWith(
       (ref) => (inputId, outputId) {

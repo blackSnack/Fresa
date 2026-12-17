@@ -56,6 +56,14 @@ enum _WordSlotStatus {
 
 class _DictationTabViewState extends ConsumerState<DictationTabView>
     with TickerProviderStateMixin {
+  /// Height of the waveform's tap target / audio block. The word-slot input
+  /// area is tucked against this block's lower edge (see [_kWaveToStageGap]).
+  static const double _kWaveHitHeight = 56;
+
+  /// Small gap between the waveform's lower edge and the word-slot inputs so
+  /// the typing area reads as sitting directly beneath the audio block.
+  static const double _kWaveToStageGap = 24;
+
   late final AnimationController _breathController;
   late final AnimationController _shakeController;
   late final AnimationController _waveController;
@@ -239,9 +247,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final speed = _isSlowRate ? 0.75 : 1.0;
     if (mounted) {
       setState(() => _audioPlaying = true);
-      if (widget.animateBreathing) {
-        unawaited(_waveController.repeat(reverse: true));
-      }
+      // The waveform animates whenever audio is actually playing; on stop it
+      // settles back to its static baseline (see [_buildAudioPill]). This is
+      // intentionally independent of the ambient breathing gate.
+      unawaited(_waveController.repeat(reverse: true));
     }
 
     try {
@@ -310,13 +319,19 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _handleWordSubmitted(int index, String value) {
     if (index != _slotIndex) return;
-    _evaluateWordInput(index, value.trim());
-    if (!mounted || _stage != _DictationStage.zen) return;
-    // Enter is the sentence-level advance shortcut in Zen mode. A completed
-    // final slot is already progressing through _completeCurrentSentence.
-    if (_slotIndex < _slots.length && !_isCompleting) {
-      _skipCurrentSentence();
+    final candidate = value.trim();
+    if (candidate.isEmpty) {
+      // Nothing typed yet — keep real keyboard focus in place so the learner
+      // can keep typing without being moved on.
+      _focusActiveWord();
+      return;
     }
+    // Enter *validates in place* using the same loose rule as Space. It never
+    // abandons/skips the sentence: the learner only advances to the next
+    // sentence once every slot is complete and correct, which is handled by
+    // [_evaluateWordInput] -> [_completeCurrentSentence] when the final word is
+    // accepted. A wrong entry flashes an inline error and keeps focus instead.
+    _evaluateWordInput(index, candidate, submittedWithSpace: true);
   }
 
   void _evaluateWordInput(
@@ -394,7 +409,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _isCompleting = true;
     try {
       final item = _batch[_itemIndex];
-      final elapsedMs = DateTime.now().difference(_sentenceStart).inMilliseconds;
+      final elapsedMs =
+          DateTime.now().difference(_sentenceStart).inMilliseconds;
       await ref.read(dictationSchedulerProvider).recordAttempt(
             item: item,
             wasCorrect: wasCorrect,
@@ -463,12 +479,11 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final normalized = word.trim();
     if (normalized.isEmpty) return;
     final language = ref.read(dictationActiveLanguageProvider);
-    final result = await ref
-        .read(dictationSchedulerProvider)
-        .saveMissedWordsToFlashcards(
-          languageCode: language,
-          words: <String>[normalized],
-        );
+    final result =
+        await ref.read(dictationSchedulerProvider).saveMissedWordsToFlashcards(
+      languageCode: language,
+      words: <String>[normalized],
+    );
     if (!mounted) return;
     result.fold(
       onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
@@ -486,8 +501,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final language = ref.watch(dictationActiveLanguageProvider);
     final cefr = ref.watch(dictationCefrLevelProvider);
     final languageName = language == 'en' ? '英语' : language.toUpperCase();
-    final languageLabel =
-        '$languageName · ${cefr.label} ${cefr.descriptorZh}';
+    final languageLabel = '$languageName · ${cefr.label} ${cefr.descriptorZh}';
 
     return switch (_stage) {
       _DictationStage.entry => _buildEntryView(tokens, languageLabel),
@@ -671,7 +685,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 _buildAudioPill(tokens),
-                                const SizedBox(height: 38),
+                                const SizedBox(height: _kWaveToStageGap),
                                 _inputMode == DictationInputMode.wordByWord
                                     ? _buildWordByWordStage(tokens)
                                     : _buildFullSentenceStage(tokens),
@@ -838,7 +852,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                 _speedButton(
                   tokens: tokens,
                   key: const ValueKey<String>('dictation_tb_slow'),
-                   label: '0.75x',
+                  label: '0.75x',
                   selected: isSlow,
                   onTap: () => setState(() => _isSlowRate = true),
                 ),
@@ -846,7 +860,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                 _speedButton(
                   tokens: tokens,
                   key: const ValueKey<String>('dictation_tb_normal'),
-                   label: '1.0x',
+                  label: '1.0x',
                   selected: !isSlow,
                   onTap: () => setState(() => _isSlowRate = false),
                 ),
@@ -923,7 +937,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       borderRadius: BorderRadius.circular(tokens.pillRadius),
       onTap: _playCurrentSentenceAudio,
       child: Container(
-        height: 40,
+        height: _kWaveHitHeight,
         padding: const EdgeInsets.symmetric(horizontal: 18),
         decoration: BoxDecoration(
           color: tokens.bgSurface,
@@ -945,8 +959,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                           ? 0.28 +
                               (0.72 *
                                   ((index.isEven
-                                          ? _waveController.value
-                                          : 1 - _waveController.value)))
+                                      ? _waveController.value
+                                      : 1 - _waveController.value)))
                           : 0.28,
                       child: Container(
                         width: 3,
@@ -1048,20 +1062,21 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       ),
     );
 
-    final animatedField = status == _WordSlotStatus.error &&
-            _errorSlotIndex == index
-        ? AnimatedBuilder(
-            animation: _shakeController,
-            builder: (context, child) {
-              final offset = math.sin(_shakeController.value * math.pi * 4) * 5;
-              return Transform.translate(
-                offset: Offset(offset, 0),
-                child: child,
-              );
-            },
-            child: field,
-          )
-        : field;
+    final animatedField =
+        status == _WordSlotStatus.error && _errorSlotIndex == index
+            ? AnimatedBuilder(
+                animation: _shakeController,
+                builder: (context, child) {
+                  final offset =
+                      math.sin(_shakeController.value * math.pi * 4) * 5;
+                  return Transform.translate(
+                    offset: Offset(offset, 0),
+                    child: child,
+                  );
+                },
+                child: field,
+              )
+            : field;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -1085,7 +1100,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
               style: TextStyle(
                 color: tokens.textSecondary,
                 fontFamily: tokens.monoFontFamily,
-               fontFamilyFallback: tokens.monoFontFamilyFallback,
+                fontFamilyFallback: tokens.monoFontFamilyFallback,
                 fontSize: 18,
               ),
             ),
@@ -1177,7 +1192,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                       ? tokens.accentAcoustic
                       : tokens.danger,
                   fontFamily: tokens.monoFontFamily,
-               fontFamilyFallback: tokens.monoFontFamilyFallback,
+                  fontFamilyFallback: tokens.monoFontFamilyFallback,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1219,7 +1234,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     style: TextStyle(
                       color: tokens.textTertiary,
                       fontFamily: tokens.monoFontFamily,
-               fontFamilyFallback: tokens.monoFontFamilyFallback,
+                      fontFamilyFallback: tokens.monoFontFamilyFallback,
                       fontSize: 11,
                     ),
                   ),
@@ -1336,7 +1351,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                                   style: TextStyle(
                                     color: tokens.textPrimary,
                                     fontFamily: tokens.monoFontFamily,
-               fontFamilyFallback: tokens.monoFontFamilyFallback,
+                                    fontFamilyFallback:
+                                        tokens.monoFontFamilyFallback,
                                     fontSize: 13,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -1450,7 +1466,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       borderRadius: BorderRadius.circular(tokens.controlRadius),
       onTap: onTap,
       child: Container(
-        height: 40,
+        height: _kWaveHitHeight,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: background,

@@ -17,12 +17,15 @@ final class LibraryRepository {
     required this.db,
     SubtitlePayloadStore? payloadStore,
     SourceExistsCheck? sourceExistsCheck,
+    DomainEventBus? eventBus,
   })  : _payloadStore = payloadStore,
-        _sourceExistsCheck = sourceExistsCheck ?? _defaultSourceExists;
+        _sourceExistsCheck = sourceExistsCheck ?? _defaultSourceExists,
+        _eventBus = eventBus;
 
   final EchoDatabase db;
   final SubtitlePayloadStore? _payloadStore;
   final SourceExistsCheck _sourceExistsCheck;
+  final DomainEventBus? _eventBus;
 
   static Future<bool> _defaultSourceExists(String scheme, String uri) async {
     if (scheme == 'asset') return true;
@@ -107,9 +110,8 @@ final class LibraryRepository {
             (maxTs, e) => e.updatedAt > maxTs ? e.updatedAt : maxTs,
           );
           final schemes = eps.map((e) => e.sourceScheme).toSet();
-          final sourceLabel = schemes.isEmpty
-              ? '剧集'
-              : schemes.map(_humanScheme).join(' + ');
+          final sourceLabel =
+              schemes.isEmpty ? '剧集' : schemes.map(_humanScheme).join(' + ');
 
           entries.add(
             LibraryEntry(
@@ -140,11 +142,12 @@ final class LibraryRepository {
 
         final titleMatches = trimmedQuery.isEmpty ||
             item.title.toLowerCase().contains(lowerQuery);
-        final cueMatches = ftsMatchedMediaIds != null &&
-            ftsMatchedMediaIds.contains(item.id);
+        final cueMatches =
+            ftsMatchedMediaIds != null && ftsMatchedMediaIds.contains(item.id);
         if (!titleMatches && !cueMatches) continue;
 
-        final exists = await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
+        final exists =
+            await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
         final status = exists
             ? MediaSourceStatus.available
             : (item.sourceScheme == 'local'
@@ -190,6 +193,134 @@ final class LibraryRepository {
         ),
       );
     }
+  }
+
+  /// Renames the Library title for a media item or virtual container.
+  ///
+  /// This deliberately updates only the database title and timestamp. The
+  /// source URI is never changed, so a local disk filename remains untouched.
+  Future<Result<void, EchoError>> renameLibraryEntry({
+    required String entryId,
+    required bool isContainer,
+    required String title,
+  }) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '名称不能为空',
+        ),
+      );
+    }
+
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      if (isContainer) {
+        final container = await (db.select(db.mediaContainers)
+              ..where((t) => t.id.equals(entryId)))
+            .getSingleOrNull();
+        if (container == null) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.notFound,
+              message: '剧集不存在或已被删除',
+            ),
+          );
+        }
+        if (container.title == trimmed) {
+          return const Ok<void, EchoError>(null);
+        }
+        final conflict = await (db.select(db.mediaContainers)
+              ..where(
+                (t) =>
+                    t.title.equals(trimmed) & t.id.isNotIn(<String>[entryId]),
+              ))
+            .getSingleOrNull();
+        if (conflict != null) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.duplicateSeriesName,
+              message: '已存在同名剧集，请修改名称',
+            ),
+          );
+        }
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(entryId)))
+            .write(
+          MediaContainersCompanion(
+            title: Value(trimmed),
+            updatedAt: Value(now),
+          ),
+        );
+        _eventBus?.emit(
+          MediaLibraryChangedEvent(
+            containerId: entryId,
+            reason: 'rename',
+          ),
+        );
+        return const Ok<void, EchoError>(null);
+      }
+
+      final item = await (db.select(db.mediaItems)
+            ..where((t) => t.id.equals(entryId) & t.isDeleted.equals(false)))
+          .getSingleOrNull();
+      if (item == null) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.notFound,
+            message: '媒体不存在或已被移除',
+          ),
+        );
+      }
+      if (item.title == trimmed) {
+        return const Ok<void, EchoError>(null);
+      }
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(entryId)))
+          .write(
+        MediaItemsCompanion(
+          title: Value(trimmed),
+          updatedAt: Value(now),
+        ),
+      );
+      _eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: entryId,
+          reason: 'rename',
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '重命名媒体失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<Result<void, EchoError>> renameMedia({
+    required String mediaId,
+    required String title,
+  }) {
+    return renameLibraryEntry(
+      entryId: mediaId,
+      isContainer: false,
+      title: title,
+    );
+  }
+
+  Future<Result<void, EchoError>> renameSeries({
+    required String containerId,
+    required String title,
+  }) {
+    return renameLibraryEntry(
+      entryId: containerId,
+      isContainer: true,
+      title: title,
+    );
   }
 
   /// Lists all user-created custom groups ordered by `sortOrder` then `createdAt`.
@@ -325,7 +456,8 @@ final class LibraryRepository {
         );
       }
 
-      final exists = await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
+      final exists =
+          await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
       final status = exists
           ? MediaSourceStatus.available
           : (item.sourceScheme == 'local'
@@ -435,18 +567,16 @@ final class LibraryRepository {
       for (final p in patches) p.cueIndex: p,
     };
 
-    return aligned
-        .map((c) {
-          final p = patchByIndex[c.index];
-          return LibrarySubtitleCue(
-            index: c.index,
-            startMs: p?.startMs ?? c.startMs,
-            endMs: p?.endMs ?? c.endMs,
-            text: p?.editedText ?? c.text,
-            translation: p?.editedTrans ?? c.translation,
-          );
-        })
-        .toList(growable: false);
+    return aligned.map((c) {
+      final p = patchByIndex[c.index];
+      return LibrarySubtitleCue(
+        index: c.index,
+        startMs: p?.startMs ?? c.startMs,
+        endMs: p?.endMs ?? c.endMs,
+        text: p?.editedText ?? c.text,
+        translation: p?.editedTrans ?? c.translation,
+      );
+    }).toList(growable: false);
   }
 
   Future<List<ParsedSubtitleCue>> _readCueList(String? hash) async {
@@ -495,7 +625,8 @@ final class LibraryRepository {
 
       for (var i = 0; i < episodeRows.length; i++) {
         final row = episodeRows[i];
-        final exists = await _sourceExistsCheck(row.sourceScheme, row.sourceUri);
+        final exists =
+            await _sourceExistsCheck(row.sourceScheme, row.sourceUri);
         final status = exists
             ? MediaSourceStatus.available
             : (row.sourceScheme == 'local'

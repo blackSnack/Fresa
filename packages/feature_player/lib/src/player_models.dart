@@ -14,6 +14,7 @@ final class PlayerCueItem {
   final int endMs;
   final String text;
   final String translation;
+
   /// Optional AI/editor commentary shown by the sentence study grammar tab.
   final String? grammar;
 }
@@ -33,6 +34,59 @@ enum PlayerSubtitleDisplayMode {
         PlayerSubtitleDisplayMode.targetOnly => PlayerSubtitleDisplayMode.blind,
         PlayerSubtitleDisplayMode.blind => PlayerSubtitleDisplayMode.bilingual,
       };
+}
+
+/// Returns the cue that is valid at [positionMs].
+///
+/// Subtitle files can contain overlapping cues. In that case the cue that
+/// started most recently is the one the player should present. The fallback
+/// selection keeps the player deterministic while it is between cues: it uses
+/// the next cue, or the cue with the latest start after the final cue.
+int resolvePlayerCueIndexAtPosition(
+  List<PlayerCueItem> cues,
+  int positionMs,
+) {
+  if (cues.isEmpty) return 0;
+
+  var containingIndex = -1;
+  var containingStart = -1;
+  for (var index = 0; index < cues.length; index++) {
+    final cue = cues[index];
+    if (positionMs >= cue.startMs && positionMs <= cue.endMs) {
+      if (containingIndex < 0 ||
+          cue.startMs > containingStart ||
+          (cue.startMs == containingStart && index > containingIndex)) {
+        containingIndex = index;
+        containingStart = cue.startMs;
+      }
+    }
+  }
+  if (containingIndex >= 0) return containingIndex;
+
+  var nextIndex = -1;
+  var nextStart = 0;
+  for (var index = 0; index < cues.length; index++) {
+    final start = cues[index].startMs;
+    if (start >= positionMs &&
+        (nextIndex < 0 ||
+            start < nextStart ||
+            (start == nextStart && index < nextIndex))) {
+      nextIndex = index;
+      nextStart = start;
+    }
+  }
+  if (nextIndex >= 0) return nextIndex;
+
+  var latestIndex = 0;
+  for (var index = 1; index < cues.length; index++) {
+    final cue = cues[index];
+    final latest = cues[latestIndex];
+    if (cue.startMs > latest.startMs ||
+        (cue.startMs == latest.startMs && index > latestIndex)) {
+      latestIndex = index;
+    }
+  }
+  return latestIndex;
 }
 
 /// Input launch payload when opening a media item in [IntensivePlayerView].

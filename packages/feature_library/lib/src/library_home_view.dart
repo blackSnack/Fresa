@@ -60,7 +60,8 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final searchWidth = constraints.maxWidth >= 600 ? 192.0 : 144.0;
+                  final searchWidth =
+                      constraints.maxWidth >= 600 ? 192.0 : 144.0;
                   return Row(
                     children: <Widget>[
                       Text(
@@ -124,7 +125,8 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                         child: Tooltip(
                           message: '更多',
                           child: Material(
-                            key: const ValueKey<String>('library_more_menu_btn'),
+                            key:
+                                const ValueKey<String>('library_more_menu_btn'),
                             color: tokens.bgSurface,
                             shape: CircleBorder(
                               side: tokens.subtleBorderSide,
@@ -152,122 +154,129 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                 },
               ),
             ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: groupsAsync.when(
-            data: (groups) => _LibraryFilterRow(
-              filter: filter,
-              selectedGroup: selectedGroup,
-              groups: groups,
-              onFilter: (value) {
-                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
-                ref.read(libraryFilterProvider.notifier).state = value;
-              },
-              onGroup: (id) {
-                ref.read(libraryFilterProvider.notifier).state = MediaFilter.all;
-                ref.read(librarySelectedGroupIdProvider.notifier).state = id;
-              },
-            ),
-            loading: () => _LibraryFilterRow(
-              filter: filter,
-              selectedGroup: selectedGroup,
-              groups: const <CustomGroup>[],
-              onFilter: (value) {
-                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
-                ref.read(libraryFilterProvider.notifier).state = value;
-              },
-              onGroup: (_) {},
-            ),
-            error: (_, __) => _LibraryFilterRow(
-              filter: filter,
-              selectedGroup: selectedGroup,
-              groups: const <CustomGroup>[],
-              onFilter: (value) {
-                ref.read(librarySelectedGroupIdProvider.notifier).state = null;
-                ref.read(libraryFilterProvider.notifier).state = value;
-              },
-              onGroup: (_) {},
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Expanded(
-          child: entriesAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (err, _) => Center(
-              child: Text(
-                '加载资料库失败: $err',
-                style: TextStyle(color: tokens.danger),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: groupsAsync.when(
+                data: (groups) => _LibraryFilterRow(
+                  filter: filter,
+                  selectedGroup: selectedGroup,
+                  groups: groups,
+                  onFilter: (value) {
+                    ref.read(librarySelectedGroupIdProvider.notifier).state =
+                        null;
+                    ref.read(libraryFilterProvider.notifier).state = value;
+                  },
+                  onGroup: (id) {
+                    ref.read(libraryFilterProvider.notifier).state =
+                        MediaFilter.all;
+                    ref.read(librarySelectedGroupIdProvider.notifier).state =
+                        id;
+                  },
+                ),
+                loading: () => _LibraryFilterRow(
+                  filter: filter,
+                  selectedGroup: selectedGroup,
+                  groups: const <CustomGroup>[],
+                  onFilter: (value) {
+                    ref.read(librarySelectedGroupIdProvider.notifier).state =
+                        null;
+                    ref.read(libraryFilterProvider.notifier).state = value;
+                  },
+                  onGroup: (_) {},
+                ),
+                error: (_, __) => _LibraryFilterRow(
+                  filter: filter,
+                  selectedGroup: selectedGroup,
+                  groups: const <CustomGroup>[],
+                  onFilter: (value) {
+                    ref.read(librarySelectedGroupIdProvider.notifier).state =
+                        null;
+                    ref.read(libraryFilterProvider.notifier).state = value;
+                  },
+                  onGroup: (_) {},
+                ),
               ),
             ),
-            data: (entries) {
-              if (entries.isEmpty) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        '当前筛选条件下暂无资源',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 14,
-                        ),
-                      ),
-                      if (widget.onNavigateImport != null) ...<Widget>[
-                        const SizedBox(height: 12),
-                        OutlinedButton(
-                          onPressed: widget.onNavigateImport,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: tokens.textPrimary,
-                            side: tokens.subtleBorderSide,
-                            shape: RoundedRectangleBorder(
-                              borderRadius:
-                                  BorderRadius.circular(tokens.controlRadius),
+            const SizedBox(height: 10),
+            Expanded(
+              child: entriesAsync.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (err, _) => Center(
+                  child: Text(
+                    '加载资料库失败: $err',
+                    style: TextStyle(color: tokens.danger),
+                  ),
+                ),
+                data: (entries) {
+                  if (entries.isEmpty) {
+                    return Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '当前筛选条件下暂无资源',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 14,
                             ),
                           ),
-                          child: const Text('前往导入中心'),
+                          if (widget.onNavigateImport != null) ...<Widget>[
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              onPressed: widget.onNavigateImport,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: tokens.textPrimary,
+                                side: tokens.subtleBorderSide,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                      tokens.controlRadius),
+                                ),
+                              ),
+                              child: const Text('前往导入中心'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }
+
+                  if (!isGrid) {
+                    return _LibraryListView(
+                      entries: entries,
+                      onOpen: widget.onOpenMedia,
+                      onMore: (entry) => _openEntryActions(context, entry),
+                    );
+                  }
+
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      final columns = constraints.maxWidth > 1024
+                          ? 4
+                          : constraints.maxWidth >= 600
+                              ? 3
+                              : 2;
+                      return GridView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: columns,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          mainAxisExtent: 188,
                         ),
-                      ],
-                    ],
-                  ),
-                );
-              }
-
-              if (!isGrid) {
-                return _LibraryListView(
-                  entries: entries,
-                  onOpen: widget.onOpenMedia,
-                );
-              }
-
-              return LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = constraints.maxWidth > 1024
-                      ? 4
-                      : constraints.maxWidth >= 600
-                          ? 3
-                          : 2;
-                  return GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                    gridDelegate:
-                        SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: columns,
-                      mainAxisSpacing: 12,
-                      crossAxisSpacing: 12,
-                      mainAxisExtent: 188,
-                    ),
-                    itemCount: entries.length,
-                    itemBuilder: (_, idx) => _LibraryGridCard(
-                      entry: entries[idx],
-                      coverIndex: idx,
-                      onTap: () => widget.onOpenMedia(entries[idx]),
-                    ),
+                        itemCount: entries.length,
+                        itemBuilder: (_, idx) => _LibraryGridCard(
+                          entry: entries[idx],
+                          coverIndex: idx,
+                          onTap: () => widget.onOpenMedia(entries[idx]),
+                          onMore: () =>
+                              _openEntryActions(context, entries[idx]),
+                        ),
+                      );
+                    },
                   );
                 },
-              );
-            },
-          ),
-        ),
+              ),
+            ),
           ],
         ),
         if (_menuOpen) ...<Widget>[
@@ -316,6 +325,189 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     await showDialog<void>(
       context: context,
       builder: (_) => const _NewCustomGroupDialog(),
+    );
+  }
+
+  void _openEntryActions(BuildContext context, LibraryEntry entry) {
+    unawaited(_showEntryActions(context, entry));
+  }
+
+  Future<void> _showEntryActions(
+    BuildContext context,
+    LibraryEntry entry,
+  ) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final tokens = EchoStyleTokens.of(sheetContext);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: tokens.bgSurface,
+                borderRadius: BorderRadius.circular(tokens.sheetRadius),
+                border: Border.fromBorderSide(tokens.subtleBorderSide),
+                boxShadow: tokens.popupShadows,
+              ),
+              child: ListTile(
+                key: ValueKey<String>('library_rename_action_${entry.id}'),
+                leading: EchoV6Icon(
+                  EchoV6IconKind.more,
+                  size: 18,
+                  color: tokens.textSecondary,
+                ),
+                title: Text(
+                  '重命名',
+                  style: TextStyle(color: tokens.textPrimary),
+                ),
+                onTap: () => Navigator.of(sheetContext).pop('rename'),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || action != 'rename') return;
+    await _openRenameSheet(context, entry);
+  }
+
+  Future<void> _openRenameSheet(
+    BuildContext context,
+    LibraryEntry entry,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => _LibraryRenameDialog(entry: entry),
+    );
+  }
+}
+
+class _LibraryRenameDialog extends ConsumerStatefulWidget {
+  const _LibraryRenameDialog({required this.entry});
+
+  final LibraryEntry entry;
+
+  @override
+  ConsumerState<_LibraryRenameDialog> createState() =>
+      _LibraryRenameDialogState();
+}
+
+class _LibraryRenameDialogState extends ConsumerState<_LibraryRenameDialog> {
+  late final TextEditingController _controller;
+  String? _errorText;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.entry.title);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final title = _controller.text.trim();
+    if (title.isEmpty) {
+      setState(() => _errorText = '名称不能为空');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+    final result = await ref.read(libraryRepositoryProvider).renameLibraryEntry(
+          entryId: widget.entry.id,
+          isContainer: widget.entry.isContainer,
+          title: title,
+        );
+    if (!mounted) return;
+    if (result.isErr) {
+      setState(() {
+        _saving = false;
+        _errorText = result.errorOrNull!.message;
+      });
+      return;
+    }
+    ref.read(libraryRefreshTickProvider.notifier).state++;
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
+      borderSide: tokens.subtleBorderSide,
+    );
+    return Dialog(
+      key: const ValueKey<String>('library_rename_sheet'),
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '重命名',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const ValueKey<String>('library_rename_input'),
+                controller: _controller,
+                autofocus: true,
+                enabled: !_saving,
+                onSubmitted: (_) => _save(),
+                decoration: InputDecoration(
+                  errorText: _errorText,
+                  filled: true,
+                  fillColor: tokens.bgElevated,
+                  border: fieldBorder,
+                  enabledBorder: fieldBorder,
+                  focusedBorder: fieldBorder.copyWith(
+                    borderSide: BorderSide(color: tokens.accentPrimary),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  key: const ValueKey<String>('library_rename_save'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.accentPrimary,
+                    foregroundColor: tokens.onAccentPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(tokens.controlRadius),
+                    ),
+                  ),
+                  onPressed: _saving ? null : _save,
+                  child: const Text('保存'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -557,7 +749,8 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
                     ),
                     onPressed: () async {
                       final repo = ref.read(libraryRepositoryProvider);
-                      final res = await repo.createCustomGroup(_controller.text);
+                      final res =
+                          await repo.createCustomGroup(_controller.text);
                       if (!mounted) return;
                       if (res.isErr) {
                         setState(() => _errText = res.errorOrNull!.message);
@@ -607,7 +800,9 @@ class _FilterPill extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(tokens.pillRadius),
             border: Border.fromBorderSide(
-              selected ? BorderSide(color: tokens.textPrimary) : tokens.subtleBorderSide,
+              selected
+                  ? BorderSide(color: tokens.textPrimary)
+                  : tokens.subtleBorderSide,
             ),
           ),
           child: Text(
@@ -624,20 +819,26 @@ class _FilterPill extends StatelessWidget {
   }
 }
 
-class _LibraryGridCard extends StatelessWidget {
+class _LibraryGridCard extends ConsumerWidget {
   const _LibraryGridCard({
     required this.entry,
     required this.coverIndex,
     required this.onTap,
+    required this.onMore,
   });
 
   final LibraryEntry entry;
   final int coverIndex;
   final VoidCallback onTap;
+  final VoidCallback onMore;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
+    final coverHash = entry.coverBlobHash;
+    final coverBytes = coverHash == null
+        ? null
+        : ref.watch(libraryCoverBytesProvider(coverHash)).valueOrNull;
     final isCollection = entry.isContainer ||
         entry.mediaType == 'series' ||
         entry.mediaType == 'podcast';
@@ -651,6 +852,8 @@ class _LibraryGridCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onMore,
+        onSecondaryTap: onMore,
         borderRadius: radius,
         child: Container(
           decoration: BoxDecoration(
@@ -668,7 +871,16 @@ class _LibraryGridCard extends StatelessWidget {
                     gradient: EchoV6Palettes.coverGradient(coverIndex),
                   ),
                   child: Stack(
+                    fit: StackFit.expand,
                     children: <Widget>[
+                      if (coverBytes != null)
+                        Positioned.fill(
+                          child: Image.memory(
+                            coverBytes,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          ),
+                        ),
                       Positioned(
                         top: 8,
                         left: 8,
@@ -754,10 +966,12 @@ class _LibraryListView extends StatelessWidget {
   const _LibraryListView({
     required this.entries,
     required this.onOpen,
+    required this.onMore,
   });
 
   final List<LibraryEntry> entries;
   final OpenMediaCallback onOpen;
+  final ValueChanged<LibraryEntry> onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -779,6 +993,7 @@ class _LibraryListView extends StatelessWidget {
                 _LibraryListTile(
                   entry: entries[idx],
                   onTap: () => onOpen(entries[idx]),
+                  onMore: () => onMore(entries[idx]),
                 ),
                 if (idx < entries.length - 1)
                   Divider(height: 1, color: tokens.borderSubtle),
@@ -795,10 +1010,12 @@ class _LibraryListTile extends StatelessWidget {
   const _LibraryListTile({
     required this.entry,
     required this.onTap,
+    required this.onMore,
   });
 
   final LibraryEntry entry;
   final VoidCallback onTap;
+  final VoidCallback onMore;
 
   @override
   Widget build(BuildContext context) {
@@ -809,6 +1026,8 @@ class _LibraryListTile extends StatelessWidget {
       color: tokens.bgSurface,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onMore,
+        onSecondaryTap: onMore,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(

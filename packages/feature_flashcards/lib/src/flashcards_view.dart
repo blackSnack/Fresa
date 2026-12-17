@@ -12,7 +12,10 @@ import 'package:material_ui/material_ui.dart';
 import 'flashcard_providers.dart';
 import 'flashcard_settings_sheet.dart';
 
-/// Signature invoked when tapping the circular source thumbnail on an attached card.
+/// Host callback retained for compatibility with the shell integration.
+///
+/// The review area no longer exposes a source-jump control; card audio remains
+/// available through [PlayAudioBytesCallback] and pronunciation.
 typedef JumpToSourceCallback = void Function(String mediaId, int timestampMs);
 
 /// Signature invoked to play extracted M4A clip audio bytes at [speed].
@@ -21,7 +24,7 @@ typedef PlayAudioBytesCallback = Future<void> Function(
   double speed,
 );
 
-/// Tab 3 Flashcards review workspace with the frozen V6 five-control footer.
+/// Tab 3 Flashcards review workspace with focused flip/rating controls.
 class FlashcardsView extends ConsumerStatefulWidget {
   const FlashcardsView({
     super.key,
@@ -85,7 +88,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
   ) async {
     final hash = item.card.audioBlobHash;
     if (hash != null && hash.isNotEmpty) {
-      final bytes = await ref.read(flashcardsCasAssetStoreProvider).readBytes(hash);
+      final bytes =
+          await ref.read(flashcardsCasAssetStoreProvider).readBytes(hash);
       if (bytes != null && bytes.isNotEmpty) {
         if (widget.onPlayAudioBytes != null) {
           await widget.onPlayAudioBytes!(bytes, settings.audioSpeed);
@@ -127,82 +131,14 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     );
   }
 
-  Future<void> _handleMoreAction(FlashcardViewItem item, String action) async {
-    final repo = ref.read(flashcardRepositoryProvider);
-    if (action == 'edit_note') {
-      final controller = TextEditingController(text: item.card.backMeaning ?? '');
-      final edited = await showDialog<String>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('编辑闪卡笔记'),
-          content: TextField(
-            key: const ValueKey<String>('fc_edit_note_field'),
-            controller: controller,
-            maxLines: 3,
-            decoration: const InputDecoration(hintText: '输入释义或笔记'),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const ValueKey<String>('fc_edit_note_save_btn'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
-      );
-      controller.dispose();
-      if (edited == null || !mounted) return;
-      await repo.editCardNote(item.card.id, edited);
-      if (mounted) ref.read(flashcardRefreshTickProvider.notifier).state++;
-    } else if (action == 'toggle_archive') {
-      final archived = item.card.status == 'archived';
-      await repo.setArchived(item.card.id, archived: !archived);
-      if (mounted) {
-        setState(() {
-          _isFlipped = false;
-          _flipController.value = 0;
-        });
-        ref.read(flashcardRefreshTickProvider.notifier).state++;
-      }
-    } else if (action == 'delete') {
-      await repo.deleteCard(item.card.id);
-      if (mounted) {
-        setState(() {
-          _isFlipped = false;
-          _flipController.value = 0;
-        });
-        ref.read(flashcardRefreshTickProvider.notifier).state++;
-      }
-    }
-  }
-
-  void _handleThumbnailTap(FlashcardViewItem item) {
-    if (item.isSourceDetached || item.card.mediaId == null) {
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          const SnackBar(content: Text('原资源已移除，当前为独立音频')),
-        );
-      return;
-    }
-    final timestamp = item.card.timestampMs ?? item.clipStartMs ?? 0;
-    widget.onJumpToSource?.call(item.card.mediaId!, timestamp);
-  }
-
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final statusFilter = ref.watch(flashcardStatusFilterProvider);
     final category = ref.watch(flashcardCategoryProvider);
     final isCardMode = ref.watch(flashcardIsCardModeProvider);
-    final settings =
-        ref.watch(flashcardSettingsProvider).valueOrNull ??
-            const FlashcardSettings();
+    final settings = ref.watch(flashcardSettingsProvider).valueOrNull ??
+        const FlashcardSettings();
     final cardsAsync = ref.watch(flashcardsListProvider);
 
     return CallbackShortcuts(
@@ -295,7 +231,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                                       _resetFlipForCardChanged(items.length);
                                       ref
                                           .read(
-                                            flashcardIsCardModeProvider.notifier,
+                                            flashcardIsCardModeProvider
+                                                .notifier,
                                           )
                                           .state = true;
                                     });
@@ -399,9 +336,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
           _isFlipped = false;
           _flipController.value = 0;
         });
-        ref.read(flashcardStatusFilterProvider.notifier).state = isDue
-            ? FlashcardStatusFilter.all
-            : FlashcardStatusFilter.dueToday;
+        ref.read(flashcardStatusFilterProvider.notifier).state =
+            isDue ? FlashcardStatusFilter.all : FlashcardStatusFilter.dueToday;
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
@@ -496,13 +432,9 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
           ),
           const SizedBox(height: 16),
           _FlashcardActionBar(
-            item: item,
-            isFlipped: _isFlipped,
             onFlip: _toggleFlip,
             onEasy: () => _submitRating(item, FsrsRating.easy),
             onForgot: () => _submitRating(item, FsrsRating.forgot),
-            onMoreSelected: (action) => _handleMoreAction(item, action),
-            onThumbnailTap: () => _handleThumbnailTap(item),
           ),
         ],
       ),
@@ -689,9 +621,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     FlashcardViewItem item,
     FlashcardSettings settings,
   ) {
-    final caption = item.card.cardType == 'subtitle'
-        ? '盲听单句 · 点击翻转核对'
-        : '连续片段 · 点击翻转看全文';
+    final caption =
+        item.card.cardType == 'subtitle' ? '盲听单句 · 点击翻转核对' : '连续片段 · 点击翻转看全文';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -778,72 +709,22 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
 
 class _FlashcardActionBar extends StatelessWidget {
   const _FlashcardActionBar({
-    required this.item,
-    required this.isFlipped,
     required this.onFlip,
     required this.onEasy,
     required this.onForgot,
-    required this.onMoreSelected,
-    required this.onThumbnailTap,
   });
 
-  final FlashcardViewItem item;
-  final bool isFlipped;
   final VoidCallback onFlip;
   final VoidCallback onEasy;
   final VoidCallback onForgot;
-  final ValueChanged<String> onMoreSelected;
-  final VoidCallback onThumbnailTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final isArchived = item.card.status == 'archived';
 
     return Row(
       key: const ValueKey<String>('flashcard_footer_bar'),
       children: <Widget>[
-        SizedBox(
-          width: 40,
-          height: 40,
-          child: PopupMenuButton<String>(
-            key: const ValueKey<String>('flashcard_action_more'),
-            tooltip: '更多操作',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-            onSelected: onMoreSelected,
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: tokens.bgSurface,
-                shape: BoxShape.circle,
-                border: Border.fromBorderSide(tokens.subtleBorderSide),
-              ),
-              alignment: Alignment.center,
-              child: EchoV6Icon(
-                EchoV6IconKind.more,
-                size: 16,
-                color: tokens.textPrimary,
-              ),
-            ),
-            itemBuilder: (_) => <PopupMenuEntry<String>>[
-              const PopupMenuItem<String>(
-                value: 'edit_note',
-                child: Text('编辑笔记 / 释义'),
-              ),
-              PopupMenuItem<String>(
-                value: 'toggle_archive',
-                child: Text(isArchived ? '恢复至待复习' : '归档此闪卡'),
-              ),
-              PopupMenuItem<String>(
-                value: 'delete',
-                child: Text('删除闪卡', style: TextStyle(color: tokens.danger)),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
         Expanded(
           child: _barButton(
             key: const ValueKey<String>('flashcard_action_easy'),
@@ -884,35 +765,6 @@ class _FlashcardActionBar extends StatelessWidget {
             foreground: tokens.danger,
             background: tokens.dangerSoft,
             onTap: onForgot,
-          ),
-        ),
-        const SizedBox(width: 8),
-        InkWell(
-          key: const ValueKey<String>('flashcard_action_source_thumb'),
-          customBorder: const CircleBorder(),
-          onTap: onThumbnailTap,
-          child: Container(
-            width: 40,
-            height: 40,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: EchoV6Palettes.flashcardSourceGradient,
-            ),
-            alignment: Alignment.center,
-            child: item.isSourceDetached
-                ? Text(
-                    '音频',
-                    style: TextStyle(
-                      color: tokens.mediaOverlayForeground,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  )
-                : EchoV6Icon(
-                    EchoV6IconKind.play,
-                    size: 15,
-                    color: tokens.mediaOverlayForeground,
-                  ),
           ),
         ),
       ],
@@ -1056,7 +908,8 @@ class _QueueListPanel extends StatelessWidget {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                entry.card.backMeaning?.trim().isNotEmpty == true
+                                entry.card.backMeaning?.trim().isNotEmpty ==
+                                        true
                                     ? entry.card.backMeaning!
                                     : '（暂无释义）',
                                 maxLines: 1,

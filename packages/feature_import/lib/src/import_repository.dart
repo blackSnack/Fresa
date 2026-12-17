@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:path/path.dart' as p;
 
@@ -75,6 +76,16 @@ final class AppendEpisodesResult {
   final int skippedDuplicateCount;
 }
 
+final class _ResolvedLocalMetadata {
+  const _ResolvedLocalMetadata({
+    required this.durationMs,
+    this.firstFrameJpeg,
+  });
+
+  final int durationMs;
+  final Uint8List? firstFrameJpeg;
+}
+
 /// Handles zero-copy local & remote media import, duplicate protection,
 /// auto same-stem subtitle binding, missing-file relink, and hybrid series.
 final class ImportRepository {
@@ -82,13 +93,19 @@ final class ImportRepository {
     required this.db,
     this.eventBus,
     SecurityBookmarkService? bookmarkService,
-  }) : _bookmarkService = bookmarkService ?? const LocalPathBookmarkService();
+    MediaMetadataProbe? metadataProbe,
+    CasAssetStore? casStore,
+  })  : _bookmarkService = bookmarkService ?? const LocalPathBookmarkService(),
+        _metadataProbe = metadataProbe,
+        _casStore = casStore ?? CasAssetStore(db: db);
 
   static const String lastBrowseDirSettingKey = 'import.last_browse_dir';
 
   final EchoDatabase db;
   final DomainEventBus? eventBus;
   final SecurityBookmarkService _bookmarkService;
+  final MediaMetadataProbe? _metadataProbe;
+  final CasAssetStore _casStore;
 
   /// Imports one local video or audio file by path/bookmark reference without copying bytes.
   Future<Result<String, EchoError>> importSingleMedia({
@@ -117,6 +134,11 @@ final class ImportRepository {
         );
       }
 
+      final metadata = await _resolveLocalMetadata(
+        filePath: filePath,
+        mediaType: mediaType,
+        fallbackDurationMs: durationMs,
+      );
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final mediaId = UuidV7.generate();
       final title = p.basenameWithoutExtension(filePath);
@@ -128,10 +150,14 @@ final class ImportRepository {
               title: title.isEmpty ? p.basename(filePath) : title,
               sourceScheme: 'local',
               sourceUri: storedUri,
-              durationMs: Value(durationMs),
+              durationMs: Value(metadata.durationMs),
               updatedAt: now,
             ),
           );
+      await _attachFirstFrame(
+        mediaId: mediaId,
+        firstFrameJpeg: metadata.firstFrameJpeg,
+      );
 
       final sidecar = sidecarSubtitlePath ??
           LocalMediaScanner.findMatchingSidecarSubtitle(
@@ -322,7 +348,8 @@ final class ImportRepository {
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId))).write(
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
         MediaItemsCompanion(
           sourceUri: Value(newUri),
           updatedAt: Value(now),
@@ -354,7 +381,8 @@ final class ImportRepository {
   }) async {
     try {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId))).write(
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
         MediaItemsCompanion(
           sourceUri: Value(refreshedBookmark),
           updatedAt: Value(now),
@@ -434,6 +462,7 @@ final class ImportRepository {
               updatedAt: now,
             ),
           );
+      String? seriesCoverHash;
 
       for (var i = 0; i < episodes.length; i++) {
         final ep = episodes[i];
@@ -448,6 +477,13 @@ final class ImportRepository {
             .getSingleOrNull();
         if (dup != null) continue;
 
+        final metadata = ep.sourceScheme == 'local'
+            ? await _resolveLocalMetadata(
+                filePath: ep.filePath,
+                mediaType: ep.mediaType,
+                fallbackDurationMs: ep.durationMs,
+              )
+            : _ResolvedLocalMetadata(durationMs: ep.durationMs);
         final epId = UuidV7.generate();
         await db.into(db.mediaItems).insert(
               MediaItemsCompanion.insert(
@@ -459,15 +495,30 @@ final class ImportRepository {
                 sourceScheme: ep.sourceScheme,
                 sourceUri: uri,
                 sourceConnId: Value(ep.sourceConnId),
-                durationMs: Value(ep.durationMs),
+                durationMs: Value(metadata.durationMs),
                 updatedAt: now,
               ),
             );
+        final coverHash = await _attachFirstFrame(
+          mediaId: epId,
+          firstFrameJpeg: metadata.firstFrameJpeg,
+        );
+        if (seriesCoverHash == null && coverHash != null) {
+          seriesCoverHash = coverHash;
+        }
         await _bindSidecarOrBytes(
           mediaId: epId,
           sidecarPath: ep.sidecarSubtitlePath,
           bytes: ep.preloadedSubtitleBytes,
           fileName: ep.preloadedSubtitleFileName,
+        );
+      }
+
+      if (seriesCoverHash != null) {
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(containerId)))
+            .write(
+          MediaContainersCompanion(coverBlobHash: Value(seriesCoverHash)),
         );
       }
 
@@ -510,10 +561,13 @@ final class ImportRepository {
                   t.containerId.equals(containerId) & t.isDeleted.equals(false),
             ))
           .get();
+      final container = await (db.select(db.mediaContainers)
+            ..where((t) => t.id.equals(containerId)))
+          .getSingleOrNull();
+      String? seriesCoverHash = container?.coverBlobHash;
 
-      final existingKeys = existingItems
-          .map((e) => '${e.sourceScheme}|${e.sourceUri}')
-          .toSet();
+      final existingKeys =
+          existingItems.map((e) => '${e.sourceScheme}|${e.sourceUri}').toSet();
       var nextOrder = existingItems.fold<int>(
         0,
         (prev, e) => e.episodeOrder > prev ? e.episodeOrder : prev,
@@ -547,6 +601,13 @@ final class ImportRepository {
         }
 
         nextOrder++;
+        final metadata = ep.sourceScheme == 'local'
+            ? await _resolveLocalMetadata(
+                filePath: ep.filePath,
+                mediaType: ep.mediaType,
+                fallbackDurationMs: ep.durationMs,
+              )
+            : _ResolvedLocalMetadata(durationMs: ep.durationMs);
         final epId = UuidV7.generate();
         await db.into(db.mediaItems).insert(
               MediaItemsCompanion.insert(
@@ -558,10 +619,17 @@ final class ImportRepository {
                 sourceScheme: ep.sourceScheme,
                 sourceUri: uri,
                 sourceConnId: Value(ep.sourceConnId),
-                durationMs: Value(ep.durationMs),
+                durationMs: Value(metadata.durationMs),
                 updatedAt: now,
               ),
             );
+        final coverHash = await _attachFirstFrame(
+          mediaId: epId,
+          firstFrameJpeg: metadata.firstFrameJpeg,
+        );
+        if (seriesCoverHash == null && coverHash != null) {
+          seriesCoverHash = coverHash;
+        }
         await _bindSidecarOrBytes(
           mediaId: epId,
           sidecarPath: ep.sidecarSubtitlePath,
@@ -575,7 +643,12 @@ final class ImportRepository {
       if (added > 0) {
         await (db.update(db.mediaContainers)
               ..where((t) => t.id.equals(containerId)))
-            .write(MediaContainersCompanion(updatedAt: Value(now)));
+            .write(
+          MediaContainersCompanion(
+            updatedAt: Value(now),
+            coverBlobHash: Value(seriesCoverHash),
+          ),
+        );
       }
       if (lastBrowseDir != null && lastBrowseDir.trim().isNotEmpty) {
         await db.setSetting(
@@ -608,6 +681,70 @@ final class ImportRepository {
     }
   }
 
+  Future<_ResolvedLocalMetadata> _resolveLocalMetadata({
+    required String filePath,
+    required String mediaType,
+    required int fallbackDurationMs,
+  }) async {
+    var resolvedDuration = fallbackDurationMs < 0 ? 0 : fallbackDurationMs;
+    Uint8List? firstFrame;
+    final probe = _metadataProbe;
+    if (probe == null) {
+      return _ResolvedLocalMetadata(durationMs: resolvedDuration);
+    }
+
+    try {
+      final result = await probe.probe(
+        filePath,
+        mediaType: mediaType,
+      );
+      final metadata = result.valueOrNull;
+      if (metadata == null) {
+        return _ResolvedLocalMetadata(durationMs: resolvedDuration);
+      }
+      if (resolvedDuration <= 0 && metadata.durationMs > 0) {
+        resolvedDuration = metadata.durationMs;
+      }
+      if (mediaType == 'video' &&
+          metadata.firstFrameJpeg != null &&
+          metadata.firstFrameJpeg!.isNotEmpty) {
+        firstFrame = metadata.firstFrameJpeg;
+      }
+    } catch (_) {
+      // A broken codec, stale bookmark, or missing file must not block import.
+    }
+
+    return _ResolvedLocalMetadata(
+      durationMs: resolvedDuration,
+      firstFrameJpeg: firstFrame,
+    );
+  }
+
+  /// Persists a video first frame as a normal CAS JPEG and links it to the
+  /// media row. Errors are intentionally swallowed so media remains usable.
+  Future<String?> _attachFirstFrame({
+    required String mediaId,
+    required Uint8List? firstFrameJpeg,
+  }) async {
+    if (firstFrameJpeg == null || firstFrameJpeg.isEmpty) return null;
+    try {
+      final stored = await _casStore.putBytes(
+        bytes: firstFrameJpeg,
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+      );
+      final blob = stored.valueOrNull;
+      if (blob == null) return null;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
+        MediaItemsCompanion(coverBlobHash: Value(blob.sha256)),
+      );
+      return blob.sha256;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _bindSidecarOrBytes({
     required String mediaId,
     String? sidecarPath,
@@ -624,7 +761,9 @@ final class ImportRepository {
       resolvedName = p.basename(sidecarPath);
     }
 
-    if (resolvedBytes == null || resolvedName == null || resolvedBytes.isEmpty) {
+    if (resolvedBytes == null ||
+        resolvedName == null ||
+        resolvedBytes.isEmpty) {
       return;
     }
 

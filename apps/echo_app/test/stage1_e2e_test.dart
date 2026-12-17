@@ -6,7 +6,6 @@ import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
-import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,7 +38,7 @@ void main() {
         storageRoot: tempDir,
         assetStringLoader: (path) async => File(path).readAsStringSync(),
         mediaEngine: engine ?? FakeMediaEngine(),
-         onPlayCasAudioBytes: onPlayCasAudioBytes,
+        onPlayCasAudioBytes: onPlayCasAudioBytes,
         animateDictationBreathing: false,
       ),
       child: const EchoApp(),
@@ -67,12 +66,12 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await tester.pumpWidget(
-           pumpApp(
-             onPlayCasAudioBytes: (bytes, speed) async {
-               playedAudio.add(bytes);
-             },
-           ),
-         );
+          pumpApp(
+            onPlayCasAudioBytes: (bytes, speed) async {
+              playedAudio.add(bytes);
+            },
+          ),
+        );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -140,8 +139,8 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-        
-         final casStore = CasAssetStore(db: db, rootDir: tempDir);
+
+        final casStore = CasAssetStore(db: db, rootDir: tempDir);
         final blob = (await casStore.putBytes(
           bytes: Uint8List.fromList(<int>[11, 22, 33, 44, 55]),
           mimeType: 'audio/mp4',
@@ -190,12 +189,12 @@ void main() {
             );
 
         await tester.pumpWidget(
-           pumpApp(
-             onPlayCasAudioBytes: (bytes, speed) async {
-               playedAudio.add(bytes);
-             },
-           ),
-         );
+          pumpApp(
+            onPlayCasAudioBytes: (bytes, speed) async {
+              playedAudio.add(bytes);
+            },
+          ),
+        );
         await tester.pumpAndSettle();
 
         // Open MediaDetail -> Smart Delete keeping learning records
@@ -204,7 +203,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const ValueKey<String>('detail_delete_btn')));
+        await tester
+            .tap(find.byKey(const ValueKey<String>('detail_delete_btn')));
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -227,26 +227,24 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(find.byKey(const ValueKey<String>('fc_cat_clip')));
-         await tester.pumpAndSettle();
-         expect(find.text('Saved Adrenaline Clip'), findsWidgets);
+        await tester.pumpAndSettle();
+        expect(find.text('Saved Adrenaline Clip'), findsWidgets);
         await tester.tap(
           find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
         );
         await tester.pumpAndSettle();
         await tester.pump();
-         await tester.pump(const Duration(milliseconds: 250));
-         expect(playedAudio, hasLength(1));
-         expect(
-           playedAudio.single,
-           orderedEquals(<int>[11, 22, 33, 44, 55]),
-         );
-
-        await tester.tap(
-          find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(playedAudio, hasLength(1));
+        expect(
+          playedAudio.single,
+          orderedEquals(<int>[11, 22, 33, 44, 55]),
         );
-        await tester.pumpAndSettle();
-        expect(find.byType(FlashcardsView), findsOneWidget);
-        expect(find.text('原资源已移除，当前为独立音频'), findsOneWidget);
+
+        expect(
+          find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
+          findsNothing,
+        );
       },
     );
 
@@ -258,12 +256,12 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await tester.pumpWidget(
-           pumpApp(
-             onPlayCasAudioBytes: (bytes, speed) async {
-               playedAudio.add(bytes);
-             },
-           ),
-         );
+          pumpApp(
+            onPlayCasAudioBytes: (bytes, speed) async {
+              playedAudio.add(bytes);
+            },
+          ),
+        );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -281,20 +279,24 @@ void main() {
 
         await tester.tap(
           find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
-         );
-         await tester.pumpAndSettle();
-         await tester.tap(
-           find.byKey(const ValueKey<String>('settings_lang_row_en')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('settings_cefr_B2')));
-         await tester.pumpAndSettle();
-         if (find.byKey(const ValueKey<String>('settings_cefr_done_btn')).evaluate().isNotEmpty) {
-           await tester.tap(
-             find.byKey(const ValueKey<String>('settings_cefr_done_btn')),
-           );
-           await tester.pumpAndSettle();
-         }
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_lang_row_en')),
+        );
+        await tester.pumpAndSettle();
+        await tester
+            .tap(find.byKey(const ValueKey<String>('settings_cefr_B2')));
+        await tester.pumpAndSettle();
+        if (find
+            .byKey(const ValueKey<String>('settings_cefr_done_btn'))
+            .evaluate()
+            .isNotEmpty) {
+          await tester.tap(
+            find.byKey(const ValueKey<String>('settings_cefr_done_btn')),
+          );
+          await tester.pumpAndSettle();
+        }
         await tester.pumpAndSettle();
 
         final langBadgeFinder =
@@ -320,7 +322,7 @@ void main() {
     );
 
     testWidgets(
-      'Flashcard circular media thumbnail jumps straight to Library IntensivePlayerView for attached source',
+      'Flashcard review keeps confirmed actions without unconfirmed source-jump behavior',
       timeout: const Timeout(Duration(seconds: 30)),
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -352,12 +354,12 @@ void main() {
             );
 
         await tester.pumpWidget(
-           pumpApp(
-             onPlayCasAudioBytes: (bytes, speed) async {
-               playedAudio.add(bytes);
-             },
-           ),
-         );
+          pumpApp(
+            onPlayCasAudioBytes: (bytes, speed) async {
+              playedAudio.add(bytes);
+            },
+          ),
+        );
         await tester.pumpAndSettle();
 
         await tester.tap(
@@ -370,19 +372,11 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey<String>('fc_cat_word')));
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.byType(IntensivePlayerView), findsOneWidget);
         expect(
-          find.descendant(
-            of: find.byType(IntensivePlayerView),
-            matching: find.text('Jump Source Movie'),
-          ),
-          findsWidgets,
+          find.byKey(const ValueKey<String>('flashcard_action_source_thumb')),
+          findsNothing,
         );
+        expect(find.byType(FlashcardsView), findsOneWidget);
       },
     );
   });
