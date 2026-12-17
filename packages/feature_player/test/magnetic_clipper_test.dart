@@ -30,7 +30,8 @@ final class _SpyMediaEngine implements IMediaEngine {
     String uri, {
     Duration initialPosition = Duration.zero,
     Map<String, String>? httpHeaders,
-  }) => delegate.open(
+  }) =>
+      delegate.open(
         uri,
         initialPosition: initialPosition,
         httpHeaders: httpHeaders,
@@ -53,7 +54,8 @@ final class _SpyMediaEngine implements IMediaEngine {
       delegate.seek(position);
 
   @override
-  Future<Result<void, EchoError>> setRate(double rate) => delegate.setRate(rate);
+  Future<Result<void, EchoError>> setRate(double rate) =>
+      delegate.setRate(rate);
 
   @override
   Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
@@ -74,7 +76,8 @@ final class _SpyMediaEngine implements IMediaEngine {
   @override
   Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
     int maxWidth = 720,
-  }) => delegate.captureCurrentFrame(maxWidth: maxWidth);
+  }) =>
+      delegate.captureCurrentFrame(maxWidth: maxWidth);
 
   @override
   Future<void> dispose() => delegate.dispose();
@@ -191,27 +194,48 @@ void main() {
         find.byKey(const ValueKey<String>('player_subtitle_stage')),
         findsOneWidget,
       );
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey<String>('clipper_audition_btn')),
+            )
+            .height,
+        greaterThanOrEqualTo(44),
+      );
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey<String>('clipper_save_btn')),
+            )
+            .height,
+        greaterThanOrEqualTo(44),
+      );
 
       // Zoom 1x -> 2x -> 1x
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('clipper_zoom_label')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('clipper_zoom_label')))
             .data,
         '1.0x',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('clipper_zoom_in_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('clipper_zoom_in_btn')));
       await tester.pump();
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('clipper_zoom_label')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('clipper_zoom_label')))
             .data,
         '2.0x',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('clipper_zoom_out_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('clipper_zoom_out_btn')));
       await tester.pump();
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('clipper_zoom_label')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('clipper_zoom_label')))
             .data,
         '1.0x',
       );
@@ -252,6 +276,52 @@ void main() {
       expect(clipEvents, hasLength(1));
       expect(clipEvents.single.clipId, clips.single.id);
     });
+
+    testWidgets(
+      'keeps a handle draggable across repeated small pointer updates',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 1000,
+          endMs: 11000,
+          text: 'Drag cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-drag',
+          title: 'Drag Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        await tester.binding.setSurfaceSize(const Size(800, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 30000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+
+        final timeline = find.byKey(const ValueKey<String>('clipper_timeline'));
+        final box = tester.renderObject<RenderBox>(timeline);
+        final startX = box.size.width * (1000 / 30000);
+        final gesture = await tester.startGesture(
+          box.localToGlobal(Offset(startX, 46)),
+        );
+        for (var index = 0; index < 24; index++) {
+          await gesture.moveBy(const Offset(1, 0));
+          await tester.pump();
+        }
+        await gesture.up();
+        await tester.pump();
+
+        expect(find.text('00:01.000 — 00:11.000'), findsNothing);
+      },
+    );
 
     testWidgets(
       'renders a 300ms minimum selection cleanly on a three-hour video',

@@ -221,8 +221,8 @@ $caseAZh = Join-Path $subRoot 'case_a_dialogue.zh.srt'
 Copy-Item -LiteralPath $caseAEn -Destination (Join-Path $caseADir 'dialogue.en.srt') -Force
 Copy-Item -LiteralPath $caseAZh -Destination (Join-Path $caseADir 'dialogue.zh.srt') -Force
 $cuesA = Parse-SrtCues $caseAEn
-New-SyncedMediaFromCues -Cues $cuesA -Title 'Case A - The River Crossing' -OutMp4Path (Join-Path $caseADir 'dialogue_short.mp4')
-Write-Notice $caseADir 'Bilingual dialogue video synced word-for-word to dialogue.en.srt and dialogue.zh.srt.'
+New-SyncedMediaFromCues -Cues $cuesA -Title 'Case A - The River Crossing' -OutMp4Path (Join-Path $caseADir 'dialogue_short.mp4') -HideVideoCaptions
+Write-Notice $caseADir 'Bilingual dialogue video synced word-for-word to dialogue.en.srt and dialogue.zh.srt; captions are rendered only by Echo.'
 
 # 2. Case B: Listening-only video (No Subtitles)
 $caseBDir = Join-Path $OutputRoot 'CaseB_NoSubtitles'
@@ -244,13 +244,13 @@ $cuesC = @(
   [pscustomobject]@{ StartMs = 10000; EndMs = 14000; Text = 'Stay close and watch the river.' },
   [pscustomobject]@{ StartMs = 14500; EndMs = 18500; Text = 'We can cross before sunrise.' }
 )
-New-SyncedMediaFromCues -Cues $cuesC -Title 'Case C - Multi-Format Subtitles' -OutMp4Path (Join-Path $caseCDir 'dialogue_dirty.mp4')
+New-SyncedMediaFromCues -Cues $cuesC -Title 'Case C - Multi-Format Subtitles' -OutMp4Path (Join-Path $caseCDir 'dialogue_dirty.mp4') -HideVideoCaptions
 Copy-Item -LiteralPath (Join-Path $subRoot 'case_c_effects_bilingual.ass') -Destination (Join-Path $caseCDir 'effects_bilingual.ass') -Force
 Copy-Item -LiteralPath (Join-Path $subRoot 'case_c_styled.vtt') -Destination (Join-Path $caseCDir 'styled.vtt') -Force
 Copy-Item -LiteralPath (Join-Path $subRoot 'case_c_timed.lrc') -Destination (Join-Path $caseCDir 'timed.lrc') -Force
 Copy-Item -LiteralPath (Join-Path $subRoot 'case_c_gbk.srt') -Destination (Join-Path $caseCDir 'gbk.srt') -Force
 Copy-Item -LiteralPath (Join-Path $subRoot 'case_c_shift_jis.srt') -Destination (Join-Path $caseCDir 'shift_jis.srt') -Force
-Write-Notice $caseCDir 'Multi-format subtitle video matched word-for-word to effects_bilingual.ass.'
+Write-Notice $caseCDir 'Multi-format subtitle video matched word-for-word to effects_bilingual.ass; captions are rendered only by Echo.'
 
 # 4. Case D: Series Natural Sort (Distinct dialogue per Episode: Ep1, Ep2, Ep10 & Extras/Trailer)
 $caseDDir = Join-Path $OutputRoot 'CaseD_SeriesNaturalSort'

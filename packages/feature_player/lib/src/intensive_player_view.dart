@@ -752,6 +752,49 @@ class _PhonePortraitLayout extends StatelessWidget {
   }
 }
 
+Widget _buildMediaKitVideoControls(VideoState state) {
+  if (!state.isFullscreen()) return const SizedBox.shrink();
+  final tokens = EchoStyleTokens.of(state.context);
+  return Focus(
+    autofocus: true,
+    child: CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            unawaited(state.exitFullscreen()),
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Semantics(
+                  button: true,
+                  label: '退出全屏',
+                  onTap: () => unawaited(state.exitFullscreen()),
+                  child: Material(
+                    color: tokens.overlayScrim,
+                    shape: const CircleBorder(),
+                    child: IconButton(
+                      key: const ValueKey<String>('player_fullscreen_exit_btn'),
+                      tooltip: '退出全屏',
+                      onPressed: () => unawaited(state.exitFullscreen()),
+                      color: tokens.mediaOverlayForeground,
+                      icon: const Icon(Icons.fullscreen_exit),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Locked desktop viewport and aspect-video tablet/phone stage.
 class _LockedVideoStage extends StatefulWidget {
   const _LockedVideoStage({
@@ -789,11 +832,9 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
 
   void _toggleFullscreen() {
     final videoState = _videoKey.currentState;
-    if (videoState == null) return;
-    // VideoState's fullscreen API is intentionally invoked through the
-    // media_kit widget state so platform-specific fullscreen behavior remains
-    // owned by media_kit_video.
-    (videoState as dynamic).toggleFullscreen();
+    if (videoState is VideoState) {
+      unawaited(videoState.toggleFullscreen());
+    }
   }
 
   @override
@@ -818,7 +859,10 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
             Video(
               key: _videoKey,
               controller: engine.videoController,
-              controls: (_) => const SizedBox.shrink(),
+              controls: _buildMediaKitVideoControls,
+              subtitleViewConfiguration: const SubtitleViewConfiguration(
+                visible: false,
+              ),
             )
           else
             Center(
@@ -833,6 +877,34 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
                 ),
               ),
             ),
+          Positioned(
+            top: 10,
+            right: 10,
+            child: Semantics(
+              button: true,
+              label: '全屏',
+              onTap: _toggleFullscreen,
+              child: Material(
+                color: tokens.overlayScrim,
+                shape: const CircleBorder(),
+                child: IconButton(
+                  key: const ValueKey<String>('player_fullscreen_btn'),
+                  tooltip: '全屏',
+                  onPressed: _toggleFullscreen,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  icon: Icon(
+                    Icons.fullscreen,
+                    size: 19,
+                    color: tokens.mediaOverlayForeground,
+                  ),
+                ),
+              ),
+            ),
+          ),
           Positioned(
             left: 0,
             right: 0,
@@ -899,23 +971,6 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
                               fontSize: 11,
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            key:
-                                const ValueKey<String>('player_fullscreen_btn'),
-                            tooltip: '全屏',
-                            onPressed: _toggleFullscreen,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
-                            ),
-                            icon: Icon(
-                              Icons.fullscreen,
-                              size: 17,
-                              color: tokens.mediaOverlayForeground,
-                            ),
-                          ),
                         ],
                       ),
                     ),
@@ -960,7 +1015,7 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
   }
 }
 
-class _ScrubberProgress extends StatelessWidget {
+class _ScrubberProgress extends StatefulWidget {
   const _ScrubberProgress({
     required this.uiState,
     required this.onSeek,
@@ -969,54 +1024,166 @@ class _ScrubberProgress extends StatelessWidget {
   final PlayerUiState uiState;
   final ValueChanged<Duration> onSeek;
 
-  void _seekFromOffset(Offset localPosition, double width) {
-    final durationMs = uiState.playback.duration.inMilliseconds;
+  @override
+  State<_ScrubberProgress> createState() => _ScrubberProgressState();
+}
+
+class _ScrubberProgressState extends State<_ScrubberProgress> {
+  static const _seekInterval = Duration(milliseconds: 40);
+
+  bool _hovering = false;
+  bool _dragging = false;
+  Timer? _seekTimer;
+  double? _pendingFraction;
+
+  bool get _showHandle => _hovering || _dragging;
+
+  void _queueSeek(Offset localPosition, double width, {bool flush = false}) {
+    final durationMs = widget.uiState.playback.duration.inMilliseconds;
     if (durationMs <= 0 || width <= 0) return;
-    final fraction = (localPosition.dx / width).clamp(0.0, 1.0).toDouble();
-    onSeek(Duration(milliseconds: (durationMs * fraction).round()));
+    _pendingFraction = (localPosition.dx / width).clamp(0.0, 1.0).toDouble();
+    if (flush) {
+      _flushPendingSeek();
+      return;
+    }
+    _seekTimer ??= Timer(_seekInterval, () {
+      _seekTimer = null;
+      _flushPendingSeek();
+    });
+  }
+
+  void _flushPendingSeek() {
+    _seekTimer?.cancel();
+    _seekTimer = null;
+    final fraction = _pendingFraction;
+    _pendingFraction = null;
+    if (fraction == null) return;
+    final durationMs = widget.uiState.playback.duration.inMilliseconds;
+    widget.onSeek(Duration(milliseconds: (durationMs * fraction).round()));
+  }
+
+  void _setDragging(bool value) {
+    if (!mounted || _dragging == value) return;
+    setState(() => _dragging = value);
+  }
+
+  @override
+  void dispose() {
+    _seekTimer?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final duration = uiState.playback.duration.inMilliseconds;
-    final position = uiState.playback.position.inMilliseconds;
+    final duration = widget.uiState.playback.duration.inMilliseconds;
+    final position = widget.uiState.playback.position.inMilliseconds;
     final fraction =
-        duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0);
+        duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
+        final width =
+            constraints.maxWidth.isFinite ? constraints.maxWidth : 0.0;
+        const handleDiameter = 16.0;
+        final maxHandleLeft =
+            width <= handleDiameter ? 0.0 : width - handleDiameter;
+        final handleLeft = (width * fraction - handleDiameter / 2)
+            .clamp(0.0, maxHandleLeft)
+            .toDouble();
         return MouseRegion(
           key: const ValueKey<String>('player_scrubber_progress'),
           cursor: SystemMouseCursors.resizeLeftRight,
+          onEnter: (_) {
+            if (mounted) setState(() => _hovering = true);
+          },
+          onExit: (_) {
+            if (mounted && !_dragging) setState(() => _hovering = false);
+          },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: (details) =>
-                _seekFromOffset(details.localPosition, width),
-            onHorizontalDragStart: (details) =>
-                _seekFromOffset(details.localPosition, width),
+            // Consume taps so the ancestor video stage does not toggle play.
+            onTap: () {},
+            onTapDown: (details) {
+              _setDragging(true);
+              _queueSeek(details.localPosition, width);
+            },
+            onTapUp: (details) {
+              _queueSeek(details.localPosition, width, flush: true);
+              _setDragging(false);
+            },
+            onHorizontalDragStart: (details) {
+              _setDragging(true);
+              _queueSeek(details.localPosition, width);
+            },
             onHorizontalDragUpdate: (details) =>
-                _seekFromOffset(details.localPosition, width),
-            child: SizedBox(
-              height: 24,
-              child: Center(
-                child: SizedBox(
-                  height: 4,
-                  width: width,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(99),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: <Widget>[
-                        ColoredBox(color: tokens.mediaOverlayTrack),
-                        FractionallySizedBox(
-                          alignment: Alignment.centerLeft,
-                          widthFactor: fraction,
-                          child: ColoredBox(color: tokens.accentPrimary),
+                _queueSeek(details.localPosition, width),
+            onHorizontalDragEnd: (_) {
+              _flushPendingSeek();
+              _setDragging(false);
+            },
+            onHorizontalDragCancel: () {
+              _flushPendingSeek();
+              _setDragging(false);
+            },
+            child: Semantics(
+              label: '播放进度',
+              value: '${(fraction * 100).round()}%',
+              child: SizedBox(
+                height: 32,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 14,
+                      child: SizedBox(
+                        height: 5,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              ColoredBox(color: tokens.mediaOverlayTrack),
+                              FractionallySizedBox(
+                                alignment: Alignment.centerLeft,
+                                widthFactor: fraction,
+                                child: ColoredBox(color: tokens.accentPrimary),
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+                    Positioned(
+                      key: const ValueKey<String>('player_scrubber_thumb'),
+                      left: handleLeft,
+                      top: 8,
+                      child: AnimatedOpacity(
+                        opacity: _showHandle ? 1 : 0,
+                        duration: const Duration(milliseconds: 100),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: tokens.accentPrimary,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: tokens.onAccentPrimary,
+                              width: 2,
+                            ),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color:
+                                    tokens.accentPrimary.withValues(alpha: 0.4),
+                                blurRadius: 4,
+                              ),
+                            ],
+                          ),
+                          child:
+                              const SizedBox.square(dimension: handleDiameter),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1069,11 +1236,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
           widget.controller.stepCue(-1);
         }
       },
-      onVerticalDragEnd: (details) {
-        if ((details.primaryVelocity ?? 0).abs() > 150) {
-          widget.controller.cycleDisplayMode();
-        }
-      },
+      // On phones this card lives inside a vertical ScrollView. Let that
+      // scroll gesture win instead of claiming the arena and appearing frozen.
+      onVerticalDragEnd: widget.isPhone
+          ? null
+          : (details) {
+              if ((details.primaryVelocity ?? 0).abs() > 150) {
+                widget.controller.cycleDisplayMode();
+              }
+            },
       onLongPressStart: (_) => widget.controller.beginTempSlowSpeed(),
       onLongPressEnd: (_) => widget.controller.endTempSlowSpeed(),
       child: Container(

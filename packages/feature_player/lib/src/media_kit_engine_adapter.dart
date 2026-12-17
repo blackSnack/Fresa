@@ -25,6 +25,10 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         _emitState(_state.copyWith(rate: rate));
       }),
       _player.stream.tracks.listen((tracks) {
+        // Echo renders parsed subtitle cues in its own card. Keep media_kit's
+        // native subtitle output disabled even when an embedded track is
+        // auto-selected by mpv after the media opens.
+        unawaited(_disableEmbeddedSubtitles());
         final mapped = tracks.audio
             .where((a) => a.id != 'auto' && a.id != 'no')
             .map(
@@ -61,6 +65,17 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   MediaPlaybackState _state = const MediaPlaybackState();
   bool _isRewindingLoop = false;
 
+  Future<void> _disableEmbeddedSubtitles() async {
+    if (_player.state.track.subtitle.id == 'no') return;
+    try {
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+    } catch (_) {
+      // Some media backends expose no subtitle track at all. The Flutter video
+      // surface is still configured with visible=false below, so this native
+      // safeguard remains best-effort.
+    }
+  }
+
   VideoController get videoController => _videoController;
 
   @override
@@ -87,6 +102,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         ),
         play: false,
       );
+      await _disableEmbeddedSubtitles();
       _throttler.shouldEmit(force: true);
       _emitState(
         _state.copyWith(
@@ -217,7 +233,8 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   }
 
   @override
-  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) async {
+  Future<Result<void, EchoError>> setAbLoop(
+      Duration start, Duration end) async {
     final res = _loopController.setLoop(start, end);
     return res.fold(
       onOk: (range) {

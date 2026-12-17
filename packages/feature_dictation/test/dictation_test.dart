@@ -19,7 +19,8 @@ void main() {
     });
 
     test('tokenizes sentence preserving pre-filled punctuation slots', () {
-      final slots = DictationGrader.tokenizeSentenceForSlots("Wait, don't run!");
+      final slots =
+          DictationGrader.tokenizeSentenceForSlots("Wait, don't run!");
       expect(slots, hasLength(3));
       expect(slots[0].word, 'Wait');
       expect(slots[0].trailingPunctuation, ',');
@@ -67,7 +68,8 @@ void main() {
       return res.valueOrNull!.sha256;
     }
 
-    test('respects language isolation, 3 source toggles, media exclusions, detached clips, and batchSize',
+    test(
+        'respects language isolation, 3 source toggles, media exclusions, detached clips, and batchSize',
         () async {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final hash = await seedBlob();
@@ -168,7 +170,8 @@ void main() {
 
       final batchRes = await scheduler.scheduleBatch('en');
       expect(batchRes.isOk, isTrue);
-      final sentences = batchRes.valueOrNull!.map((e) => e.sentenceText).toList();
+      final sentences =
+          batchRes.valueOrNull!.map((e) => e.sentenceText).toList();
       expect(sentences, contains("Hold on, don't fall."));
       expect(sentences, contains('We welcome aboard the navigator.'));
       expect(sentences, contains('Look at this adorable creature.'));
@@ -191,7 +194,8 @@ void main() {
           <String>['We welcome aboard the navigator.']);
     });
 
-    test('recordAttempt writes dictation review_logs, populates mistake pool, and saves missed words',
+    test(
+        'recordAttempt writes dictation review_logs, populates mistake pool, and saves missed words',
         () async {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await db.into(db.dictationItems).insert(
@@ -224,7 +228,8 @@ void main() {
             ..where((t) => t.sourceKind.equals('mistake')))
           .get();
       expect(mistakes, hasLength(1));
-      expect(mistakes.single.sentenceText, 'Eloquent speakers inspire courage.');
+      expect(
+          mistakes.single.sentenceText, 'Eloquent speakers inspire courage.');
 
       final savedRes = await scheduler.saveMissedWordsToFlashcards(
         languageCode: 'en',
@@ -235,7 +240,8 @@ void main() {
       expect(savedRes.valueOrNull, 2);
 
       final wordCards = await (db.select(db.flashcards)
-            ..where((t) => t.cardType.equals('word') & t.status.equals('active')))
+            ..where(
+                (t) => t.cardType.equals('word') & t.status.equals('active')))
           .get();
       expect(wordCards.map((c) => c.frontText),
           containsAll(<String>['eloquent', 'courage']));
@@ -265,7 +271,9 @@ void main() {
         ],
         child: MaterialApp(
           theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+            extensions: <ThemeExtension<dynamic>>[
+              EchoStyleRegistry.cobaltLight
+            ],
           ),
           home: Scaffold(
             body: DictationTabView(
@@ -296,14 +304,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('英语 · B1 中级'), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('dictation_start_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_start_btn')),
+          findsOneWidget);
       // Frozen invariant: NO deck preview list or checkboxes on entry page
       expect(find.byType(Checkbox), findsNothing);
       expect(find.byType(ListView), findsNothing);
 
       // Verify non-B1 CEFR descriptors do not hardcode "中级"
       final container = ProviderScope.containerOf(
-        tester.element(find.byKey(const ValueKey<String>('dictation_start_btn'))),
+        tester
+            .element(find.byKey(const ValueKey<String>('dictation_start_btn'))),
       );
       container.read(dictationCefrLevelProvider.notifier).state = CefrLevel.a2;
       await tester.pumpAndSettle();
@@ -319,15 +329,20 @@ void main() {
       await tester.pumpWidget(wrapDictation());
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey<String>('dictation_empty_hint')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+      expect(find.byKey(const ValueKey<String>('dictation_empty_hint')),
+          findsOneWidget);
+      await tester
+          .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('dictation_empty_hint')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_empty_hint')),
+          findsOneWidget);
     });
 
     testWidgets(
         'Zen word-by-word slots, full-sentence diff, V6 summary and per-word flashcards',
         (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await db.into(db.dictationItems).insert(
             DictationItemsCompanion.insert(
@@ -375,25 +390,38 @@ void main() {
       await tester.pumpAndSettle();
 
       // Enter Zen Mode
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isTrue);
+      final zenBodyRect = tester.getRect(
+        find.byKey(const ValueKey<String>('dictation_zen_body_scroll')),
+      );
+      final audioRect = tester.getRect(
+        find.byKey(const ValueKey<String>('dictation_replay_pill')),
+      );
+      expect(audioRect.top, greaterThan(zenBodyRect.top + 100));
 
       // V6 Zen controls: replay pill, hint, and next sentence.
-      expect(find.byKey(const ValueKey<String>('dictation_replay_pill')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('dictation_tb_hint')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('dictation_tb_next')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_replay_pill')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_tb_hint')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_tb_next')),
+          findsOneWidget);
       expect(find.text('Tab 重播 · Ctrl+H 提示 · Enter 提交'), findsOneWidget);
 
       // Sentence 1 (d-good: "Don't go!"): type "dont " (loose apostrophe + Space), then "go "
-      final wordField = find.byKey(const ValueKey<String>('dictation_word_input_field'));
+      final wordField =
+          find.byKey(const ValueKey<String>('dictation_word_input_field'));
       await tester.enterText(wordField, 'dont ');
       await tester.pumpAndSettle();
       await tester.enterText(wordField, 'go ');
       await tester.pumpAndSettle();
 
       // Now on Sentence 2 ("Stay brave."): switch to full-sentence blind mode via `...`
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('整句盲打'));
       await tester.pumpAndSettle();
@@ -406,13 +434,15 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey<String>('dictation_diff_result')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_diff_result')),
+          findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
       await tester.pumpAndSettle();
 
       // Summary screen shown with missed word `brave`
-      expect(find.byKey(const ValueKey<String>('dictation_summary_view')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget);
       expect(find.textContaining('brave'), findsWidgets);
 
       // Each missed word owns its own flashcard action.
@@ -428,7 +458,8 @@ void main() {
       expect(wordCards.map((e) => e.frontText), contains('brave'));
 
       // Exit Zen Mode resets provider cleanly.
-      await tester.tap(find.byKey(const ValueKey<String>('dictation_finish_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('dictation_finish_btn')));
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isFalse);
     });

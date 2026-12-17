@@ -1,6 +1,7 @@
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,10 +69,13 @@ void main() {
       await tester.pumpWidget(buildHarness());
       await tester.pumpAndSettle();
 
-      final videoStage = find.byKey(const ValueKey<String>('player_video_stage'));
+      final videoStage =
+          find.byKey(const ValueKey<String>('player_video_stage'));
       expect(videoStage, findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_dict_card')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_dict_card')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_transcript_card')),
+          findsOneWidget);
 
       final initialHeight = tester.getSize(videoStage).height;
 
@@ -83,14 +87,17 @@ void main() {
       // Keyboard: ArrowRight steps to cue 1 and seeks
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
-      expect(fakeEngine.currentState.position, const Duration(milliseconds: 6000));
+      expect(
+          fakeEngine.currentState.position, const Duration(milliseconds: 6000));
       expect(tester.getSize(videoStage).height, initialHeight);
 
       // Keyboard: KeyR enables single-cue A-B loop
       await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
       await tester.pump();
-      expect(fakeEngine.currentState.abLoop?.start, const Duration(milliseconds: 6000));
-      expect(fakeEngine.currentState.abLoop?.end, const Duration(milliseconds: 11500));
+      expect(fakeEngine.currentState.abLoop?.start,
+          const Duration(milliseconds: 6000));
+      expect(fakeEngine.currentState.abLoop?.end,
+          const Duration(milliseconds: 11500));
       expect(tester.getSize(videoStage).height, initialHeight);
 
       // Keyboard: KeyM toggles Blind mode
@@ -114,7 +121,38 @@ void main() {
       expect(tester.getSize(videoStage).height, initialHeight);
     });
 
-    testWidgets('iPad portrait (768x1024) shows 2-column inspector below video stage',
+    testWidgets(
+        'hovering the player scrubber exposes a circular handle and accepts a drag',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final stage = find.byKey(const ValueKey<String>('player_video_stage'));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final stageCenter = tester.getCenter(stage);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(stageCenter);
+      await tester.pump();
+
+      final scrubber =
+          find.byKey(const ValueKey<String>('player_scrubber_progress'));
+      expect(scrubber, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('player_scrubber_thumb')),
+        findsOneWidget,
+      );
+
+      await tester.drag(scrubber, const Offset(240, 0));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(fakeEngine.currentState.position, greaterThan(Duration.zero));
+      await mouse.removePointer();
+    });
+
+    testWidgets(
+        'iPad portrait (768x1024) shows 2-column inspector below video stage',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(768, 1024));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -126,11 +164,14 @@ void main() {
         find.byKey(const ValueKey<String>('tablet_two_col_inspector')),
         findsOneWidget,
       );
-      expect(find.byKey(const ValueKey<String>('player_dict_card')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_dict_card')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_transcript_card')),
+          findsOneWidget);
     });
 
-    testWidgets('iPhone portrait (390x844) keeps the clean subtitle-only V6 flow',
+    testWidgets(
+        'iPhone portrait (390x844) keeps the clean subtitle-only V6 flow',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -138,13 +179,20 @@ void main() {
       await tester.pumpWidget(buildHarness());
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey<String>('player_video_stage')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_subtitle_stage')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_control_dock')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_sub_mode_btn')), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('player_dict_card')), findsNothing);
-      expect(find.byKey(const ValueKey<String>('player_transcript_card')), findsNothing);
-      expect(find.byKey(const ValueKey<String>('iphone_view_mode_toggle')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('player_video_stage')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_subtitle_stage')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_control_dock')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          findsOneWidget);
+      expect(
+          find.byKey(const ValueKey<String>('player_dict_card')), findsNothing);
+      expect(find.byKey(const ValueKey<String>('player_transcript_card')),
+          findsNothing);
+      expect(find.byKey(const ValueKey<String>('iphone_view_mode_toggle')),
+          findsNothing);
     });
   });
 }

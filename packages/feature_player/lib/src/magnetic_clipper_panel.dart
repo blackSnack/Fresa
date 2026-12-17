@@ -54,6 +54,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   late int _baseViewportSpanMs;
   WaveformData? _waveform;
   _DragHandleMode _dragMode = _DragHandleMode.none;
+  ClipSelection? _dragOriginSelection;
+  int _dragAccumulatedMs = 0;
   StreamSubscription<MediaPlaybackState>? _auditionSub;
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
@@ -116,7 +118,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
 
   void _resetViewport() {
     final cue = widget.activeCue;
-    final cueLength = cue == null ? _selection.durationMs : cue.endMs - cue.startMs;
+    final cueLength =
+        cue == null ? _selection.durationMs : cue.endMs - cue.startMs;
     _baseViewportSpanMs = math.min(
       _safeDurationMs,
       math.max(30000, cueLength * 4),
@@ -125,10 +128,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         ? (_selection.startMs + _selection.endMs) / 2
         : (cue.startMs + cue.endMs) / 2;
     final maxStart = math.max(0, _safeDurationMs - _baseViewportSpanMs);
-    _viewStartMs = (center - _baseViewportSpanMs / 2)
-        .round()
-        .clamp(0, maxStart)
-        .toInt();
+    _viewStartMs =
+        (center - _baseViewportSpanMs / 2).round().clamp(0, maxStart).toInt();
     _viewEndMs = _viewStartMs + _baseViewportSpanMs;
     _zoom = 1.0;
   }
@@ -150,6 +151,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   @override
   void didUpdateWidget(covariant MagneticClipperPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_dragMode != _DragHandleMode.none) return;
     if (oldWidget.activeCue?.index != widget.activeCue?.index ||
         oldWidget.totalDurationMs != widget.totalDurationMs) {
       setState(() {
@@ -174,11 +176,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
 
   void _setZoom(double nextZoom) {
     final next = MagneticSnapMath.clampZoom(nextZoom);
-    final center = (_viewStartMs + _viewEndMs) / 2;
-    final span = math.max(
-      MagneticSnapMath.minSpanMs,
-      (_baseViewportSpanMs / next).round(),
-    ).clamp(MagneticSnapMath.minSpanMs, _safeDurationMs).toInt();
+    final selectionSpan = _selection.durationMs;
+    final requestedSpan = (_baseViewportSpanMs / next).round();
+    final span = math
+        .max(
+          MagneticSnapMath.minSpanMs,
+          math.max(selectionSpan, requestedSpan),
+        )
+        .clamp(MagneticSnapMath.minSpanMs, _safeDurationMs)
+        .toInt();
+    final center = (_selection.startMs + _selection.endMs) / 2;
     final maxStart = math.max(0, _safeDurationMs - span);
     final nextStart = (center - span / 2).round().clamp(0, maxStart).toInt();
     setState(() {
@@ -195,17 +202,26 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         .toDouble();
   }
 
-  void _autoPanForPointer(double pointerX, double viewportWidth) {
-    if (viewportWidth <= 0) return;
+  void _autoPanForPointer(
+    double pointerX,
+    double viewportWidth,
+    double deltaX,
+  ) {
+    if (viewportWidth <= 0 || deltaX == 0) return;
     final edge = viewportWidth * 0.12;
     final span = _viewEndMs - _viewStartMs;
-    var shift = 0;
-    if (pointerX < edge) {
-      shift = -math.max(1, (span * 0.08).round());
-    } else if (pointerX > viewportWidth - edge) {
-      shift = math.max(1, (span * 0.08).round());
+    var direction = 0;
+    if (pointerX < edge && deltaX < 0) {
+      direction = -1;
+    } else if (pointerX > viewportWidth - edge && deltaX > 0) {
+      direction = 1;
     }
-    if (shift == 0) return;
+    if (direction == 0) return;
+    // Pan by no more than the physical pointer movement. The previous fixed
+    // 8% jump per event moved the viewport under the handle and clamped it to
+    // an edge after only a few pixels.
+    final pointerMs = (deltaX.abs() / viewportWidth * span).round();
+    final shift = direction * math.max(1, pointerMs);
     final maxStart = math.max(0, _safeDurationMs - span);
     final nextStart = (_viewStartMs + shift).clamp(0, maxStart).toInt();
     _viewStartMs = nextStart;
@@ -349,7 +365,13 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final endX = _timeToX(_selection.endMs, viewportWidth);
     final startDistance = (localPos.dx - startX).abs();
     final endDistance = (localPos.dx - endX).abs();
-    if (startDistance <= 16 && startDistance <= endDistance) {
+    if (startDistance <= 16 && endDistance <= 16) {
+      // Short cues can put both 14px handles inside the same hit band. Split
+      // the overlap at the midpoint so the Out handle remains selectable.
+      _dragMode = localPos.dx <= (startX + endX) / 2
+          ? _DragHandleMode.start
+          : _DragHandleMode.end;
+    } else if (startDistance <= 16) {
       _dragMode = _DragHandleMode.start;
     } else if (endDistance <= 16) {
       _dragMode = _DragHandleMode.end;
@@ -358,6 +380,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     } else {
       _dragMode = _DragHandleMode.none;
     }
+    _dragOriginSelection =
+        _dragMode == _DragHandleMode.none ? null : _selection;
+    _dragAccumulatedMs = 0;
+  }
+
+  void _finishDrag() {
+    _dragMode = _DragHandleMode.none;
+    _dragOriginSelection = null;
+    _dragAccumulatedMs = 0;
   }
 
   void _onDragUpdate(
@@ -368,13 +399,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (_dragMode == _DragHandleMode.none || viewportWidth <= 0) return;
     final deltaMs =
         ((deltaX / viewportWidth) * (_viewEndMs - _viewStartMs)).round();
+    final origin = _dragOriginSelection ?? _selection;
+    _dragAccumulatedMs += deltaMs;
     setState(() {
       switch (_dragMode) {
         case _DragHandleMode.start:
           _selection = _clampSelectionDuration(
             MagneticSnapMath.adjustStart(
-              current: _selection,
-              rawStartMs: _selection.startMs + deltaMs,
+              current: origin,
+              rawStartMs: origin.startMs + _dragAccumulatedMs,
               durationMs: _safeDurationMs,
               cues: _cueSpans,
             ),
@@ -382,8 +415,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         case _DragHandleMode.end:
           _selection = _clampSelectionDuration(
             MagneticSnapMath.adjustEnd(
-              current: _selection,
-              rawEndMs: _selection.endMs + deltaMs,
+              current: origin,
+              rawEndMs: origin.endMs + _dragAccumulatedMs,
               durationMs: _safeDurationMs,
               cues: _cueSpans,
             ),
@@ -391,15 +424,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         case _DragHandleMode.pan:
           _selection = _clampSelectionDuration(
             MagneticSnapMath.panSelection(
-              current: _selection,
-              deltaMs: deltaMs,
+              current: origin,
+              deltaMs: _dragAccumulatedMs,
               durationMs: _safeDurationMs,
             ),
           );
         case _DragHandleMode.none:
           break;
       }
-      _autoPanForPointer(pointerX, viewportWidth);
+      _autoPanForPointer(pointerX, viewportWidth, deltaX);
     });
   }
 
@@ -486,7 +519,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
               final viewportWidth = constraints.maxWidth;
               final selectionLeft = _timeToX(_selection.startMs, viewportWidth);
               final selectionRight = _timeToX(_selection.endMs, viewportWidth);
-              final maxHandleLeft = math.max(0.0, viewportWidth - 14).toDouble();
+              final maxHandleLeft =
+                  math.max(0.0, viewportWidth - 14).toDouble();
               return Listener(
                 onPointerSignal: (event) {
                   if (event is PointerScrollEvent) {
@@ -494,6 +528,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                   }
                 },
                 child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onHorizontalDragStart: (details) =>
                       _onDragStart(details.localPosition, viewportWidth),
                   onHorizontalDragUpdate: (details) => _onDragUpdate(
@@ -501,9 +536,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                     details.localPosition.dx,
                     viewportWidth,
                   ),
-                  onHorizontalDragEnd: (_) =>
-                      _dragMode = _DragHandleMode.none,
+                  onHorizontalDragEnd: (_) => _finishDrag(),
+                  onHorizontalDragCancel: _finishDrag,
                   child: SizedBox(
+                    key: const ValueKey<String>('clipper_timeline'),
                     width: viewportWidth,
                     height: 92,
                     child: Stack(
@@ -521,6 +557,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                           ),
                         ),
                         Positioned(
+                          key: const ValueKey<String>('clipper_start_handle'),
                           left: (selectionLeft - 7)
                               .clamp(0.0, maxHandleLeft)
                               .toDouble(),
@@ -534,6 +571,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                           ),
                         ),
                         Positioned(
+                          key: const ValueKey<String>('clipper_end_handle'),
                           left: (selectionRight - 7)
                               .clamp(0.0, maxHandleLeft)
                               .toDouble(),
@@ -582,9 +620,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                 ),
                 label: Text(_auditioning ? '停止' : '试听'),
                 style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  minimumSize: const Size(88, 44),
+                  tapTargetSize: MaterialTapTargetSize.padded,
                 ),
               ),
               const Spacer(),
@@ -603,9 +642,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                 style: FilledButton.styleFrom(
                   backgroundColor: tokens.accentPrimary,
                   foregroundColor: tokens.onAccentPrimary,
-                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  minimumSize: const Size(112, 44),
+                  tapTargetSize: MaterialTapTargetSize.padded,
                 ),
                 child: const Text('保存切片'),
               ),
@@ -714,7 +754,8 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
                 Expanded(
                   child: OutlinedButton(
                     key: const ValueKey<String>('trim_cancel_btn'),
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                    onPressed:
+                        _saving ? null : () => Navigator.of(context).pop(),
                     child: const Text('取消'),
                   ),
                 ),

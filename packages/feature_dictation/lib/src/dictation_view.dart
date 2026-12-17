@@ -673,26 +673,41 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                   children: <Widget>[
                     _buildZenTopBar(tokens),
                     Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 22,
-                        ),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 720),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                _buildAudioPill(tokens),
-                                const SizedBox(height: _kWaveToStageGap),
-                                _inputMode == DictationInputMode.wordByWord
-                                    ? _buildWordByWordStage(tokens)
-                                    : _buildFullSentenceStage(tokens),
-                              ],
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final minBodyHeight =
+                              math.max(0.0, constraints.maxHeight - 44);
+                          return SingleChildScrollView(
+                            key: const ValueKey<String>(
+                                'dictation_zen_body_scroll'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 22,
                             ),
-                          ),
-                        ),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minHeight: minBodyHeight,
+                              ),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 720),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      _buildAudioPill(tokens),
+                                      const SizedBox(height: _kWaveToStageGap),
+                                      _inputMode ==
+                                              DictationInputMode.wordByWord
+                                          ? _buildWordByWordStage(tokens)
+                                          : _buildFullSentenceStage(tokens),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ),
                     _buildZenToolbar(tokens),
