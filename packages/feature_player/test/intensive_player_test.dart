@@ -152,6 +152,28 @@ void main() {
     });
 
     testWidgets(
+        'keeps fullscreen beside the scrubber in the bottom control row',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final scrubberRect = tester.getRect(
+        find.byKey(const ValueKey<String>('player_scrubber_progress')),
+      );
+      final fullscreenRect = tester.getRect(
+        find.byKey(const ValueKey<String>('player_fullscreen_btn')),
+      );
+      expect(
+        (fullscreenRect.center.dy - scrubberRect.center.dy).abs(),
+        lessThanOrEqualTo(24),
+      );
+      expect(fullscreenRect.left, greaterThan(scrubberRect.right));
+    });
+
+    testWidgets(
         'iPad portrait (768x1024) shows 2-column inspector below video stage',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(768, 1024));

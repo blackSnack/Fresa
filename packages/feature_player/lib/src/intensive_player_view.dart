@@ -757,6 +757,14 @@ Widget _buildMediaKitVideoControls(VideoState state) {
   final tokens = EchoStyleTokens.of(state.context);
   return Focus(
     autofocus: true,
+    onKeyEvent: (_, event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape) {
+        unawaited(state.exitFullscreen());
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    },
     child: CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -878,34 +886,6 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
               ),
             ),
           Positioned(
-            top: 10,
-            right: 10,
-            child: Semantics(
-              button: true,
-              label: '全屏',
-              onTap: _toggleFullscreen,
-              child: Material(
-                color: tokens.overlayScrim,
-                shape: const CircleBorder(),
-                child: IconButton(
-                  key: const ValueKey<String>('player_fullscreen_btn'),
-                  tooltip: '全屏',
-                  onPressed: _toggleFullscreen,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 36,
-                    minHeight: 36,
-                  ),
-                  icon: Icon(
-                    Icons.fullscreen,
-                    size: 19,
-                    color: tokens.mediaOverlayForeground,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
             left: 0,
             right: 0,
             bottom: 0,
@@ -969,6 +949,28 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
                               color: tokens.mediaOverlayForeground,
                               fontFamily: tokens.monoFontFamily,
                               fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Semantics(
+                            button: true,
+                            label: '全屏',
+                            onTap: _toggleFullscreen,
+                            child: IconButton(
+                              key: const ValueKey<String>(
+                                  'player_fullscreen_btn'),
+                              tooltip: '全屏',
+                              onPressed: _toggleFullscreen,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 36,
+                                minHeight: 36,
+                              ),
+                              icon: Icon(
+                                Icons.fullscreen,
+                                size: 19,
+                                color: tokens.mediaOverlayForeground,
+                              ),
                             ),
                           ),
                         ],
