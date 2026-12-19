@@ -1,0 +1,197 @@
+import 'dart:io';
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('Result', () {
+    test('Ok carries value and transforms via map/fold', () {
+      const Result<int, EchoError> res = Ok(21);
+      expect(res.isOk, isTrue);
+      expect(res.isErr, isFalse);
+      expect(res.valueOrNull, 21);
+      expect(res.errorOrNull, isNull);
+
+      final doubled = res.map((v) => v * 2);
+      expect(
+        doubled.fold(
+          onOk: (v) => 'ok:$v',
+          onErr: (e) => 'err:${e.code}',
+        ),
+        'ok:42',
+      );
+    });
+
+    test('Err carries EchoError and short-circuits map', () {
+      const err = EchoError(
+        code: EchoErrorCode.fileMoved,
+        message: 'Source file moved',
+      );
+      const Result<int, EchoError> res = Err(err);
+      expect(res.isOk, isFalse);
+      expect(res.isErr, isTrue);
+      expect(res.valueOrNull, isNull);
+      expect(res.errorOrNull, err);
+
+      final mapped = res.map((v) => v * 2);
+      expect(mapped.errorOrNull?.code, EchoErrorCode.fileMoved);
+    });
+  });
+
+  group('CancelToken & TaskProgress', () {
+    test('notifies listeners once on cancel and tracks reason', () {
+      final token = CancelToken();
+      var calls = 0;
+      token.addListener(() => calls++);
+
+      expect(token.isCancelled, isFalse);
+      token.cancel('user aborted');
+      expect(token.isCancelled, isTrue);
+      expect(token.reason, 'user aborted');
+      expect(calls, 1);
+
+      // Idempotent repeat cancel does not re-fire
+      token.cancel('again');
+      expect(calls, 1);
+
+      // Late listener fires immediately
+      var lateCalls = 0;
+      token.addListener(() => lateCalls++);
+      expect(lateCalls, 1);
+    });
+
+    test('TaskProgress clamps ratio and exposes completion state', () {
+      const p1 = TaskProgress(completed: 3, total: 10, message: 'parsing');
+      expect(p1.fraction, closeTo(0.3, 1e-6));
+      expect(p1.isDone, isFalse);
+
+      const p2 = TaskProgress(completed: 10, total: 10, isDone: true);
+      expect(p2.fraction, 1.0);
+      expect(p2.isDone, isTrue);
+    });
+  });
+
+  group('DomainEventBus', () {
+    test('delivers typed events to matching subscribers only', () async {
+      final bus = DomainEventBus();
+      final clipEvents = <ClipCreatedEvent>[];
+      final detachEvents = <MediaDetachedEvent>[];
+
+      final sub1 = bus.on<ClipCreatedEvent>().listen(clipEvents.add);
+      final sub2 = bus.on<MediaDetachedEvent>().listen(detachEvents.add);
+
+      bus.emit(
+        ClipCreatedEvent(
+          clipId: 'c1',
+          mediaId: 'm1',
+          languageCode: 'en',
+        ),
+      );
+      bus.emit(MediaDetachedEvent(mediaId: 'm1', keptLearningRecords: true));
+
+      await Future<void>.delayed(Duration.zero);
+
+      expect(clipEvents, hasLength(1));
+      expect(clipEvents.single.clipId, 'c1');
+      expect(detachEvents, hasLength(1));
+      expect(detachEvents.single.keptLearningRecords, isTrue);
+
+      await sub1.cancel();
+      await sub2.cancel();
+      await bus.dispose();
+    });
+  });
+
+  group('UuidV7', () {
+    test('generates valid v7 UUIDs that preserve time ordering', () async {
+      final ids = <String>[];
+      for (var i = 0; i < 20; i++) {
+        ids.add(UuidV7.generate());
+      }
+      final v7Pattern = RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      );
+      for (final id in ids) {
+        expect(v7Pattern.hasMatch(id), isTrue, reason: 'Invalid UUIDv7: $id');
+      }
+      final sorted = [...ids]..sort();
+      expect(ids, sorted);
+      expect(ids.toSet(), hasLength(20));
+    });
+  });
+
+  group('FeatureFlags', () {
+    test('unlocks core Stage 1 capabilities by default without paywall', () {
+      const flags = FeatureFlags.stage1Defaults();
+      expect(flags.paywallEnabled, isFalse);
+      expect(flags.cloudRelayEnabled, isFalse);
+      expect(flags.onlineSubtitleGatewayEnabled, isFalse);
+      expect(flags.unlimitedLocalLibrary, isTrue);
+    });
+  });
+
+  group('EchoLogger', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('echo_logger_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('redacts sensitive secrets and exports combined log bundle', () async {
+      final logger = EchoLogger(
+        logDirectory: tempDir,
+        maxFileBytes: 4096,
+        maxBackupFiles: 2,
+      );
+
+      await logger.info(
+        'Connecting token=secret_abc_123 password=MySecret! authorization: Bearer jwt_xyz_999 path=C:\\Users\\Alice\\secret.mp4',
+      );
+      await logger.warn('Normal diagnostic entry');
+
+      final logContent = await logger.readRecentLogs();
+      expect(logContent, isNot(contains('secret_abc_123')));
+      expect(logContent, isNot(contains('MySecret!')));
+      expect(logContent, isNot(contains('jwt_xyz_999')));
+      expect(logContent, isNot(contains('Alice')));
+      expect(logContent, contains('[REDACTED]'));
+      expect(logContent, contains('[REDACTED_USER]'));
+
+      final exported = await logger.exportSanitizedArchive(
+        Directory(tempDir.path),
+      );
+      expect(exported.isOk, isTrue);
+      final archiveFile = File(exported.valueOrNull!);
+      expect(await archiveFile.exists(), isTrue);
+      final bytes = await archiveFile.readAsBytes();
+      expect(bytes, isNotEmpty);
+      await logger.dispose();
+    });
+
+    test('rotates log files when exceeding maxFileBytes', () async {
+      final logger = EchoLogger(
+        logDirectory: tempDir,
+        maxFileBytes: 256,
+        maxBackupFiles: 2,
+      );
+      for (var i = 0; i < 20; i++) {
+        await logger.warn('Rotation padding entry #$i abcdefghijklmnopqrstuvwxyz');
+      }
+
+      final recent = await logger.readRecentLogs();
+      expect(recent, contains('Rotation padding entry #19'));
+      expect(recent, isNot(contains('Rotation padding entry #0')));
+      expect(
+        File('${tempDir.path}${Platform.pathSeparator}echo.log.1').existsSync(),
+        isTrue,
+      );
+      await logger.dispose();
+    });
+  });
+}

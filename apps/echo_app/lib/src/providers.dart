@@ -1,0 +1,442 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:engine_vfs/engine_vfs.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
+import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:feature_settings/feature_settings.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
+
+import 'cas_audio_player.dart';
+import 'platform_audio_extractor.dart';
+import 'platform_audio_session.dart';
+import 'platform_bookmarks.dart';
+import 'platform_file_pickers.dart';
+import 'platform_pronunciation_speaker.dart';
+import 'platform_shadow_recorder.dart';
+
+/// Fills in missing duration/cover metadata for legacy library rows without
+/// blocking the list render.
+Future<bool> _backfillLibraryEntryMetadata({
+  required EchoDatabase db,
+  required MediaMetadataProbe probe,
+  required CasAssetStore casStore,
+  required LibraryEntry entry,
+}) async {
+  final uri = entry.sourceUri;
+  if (uri == null || uri.isEmpty) return false;
+  final result = await probe.probe(uri, mediaType: entry.mediaType);
+  final metadata = result.valueOrNull;
+  if (metadata == null) return false;
+
+  var companion = const MediaItemsCompanion();
+  var changed = false;
+  if (entry.durationMs <= 0 && metadata.durationMs > 0) {
+    companion = companion.copyWith(durationMs: Value(metadata.durationMs));
+    changed = true;
+  }
+  final frame = metadata.firstFrameJpeg;
+  if (entry.coverBlobHash == null && frame != null && frame.isNotEmpty) {
+    final stored = await casStore.putBytes(
+      bytes: frame,
+      mimeType: 'image/jpeg',
+      extension: 'jpg',
+    );
+    final blob = stored.valueOrNull;
+    if (blob != null) {
+      companion = companion.copyWith(coverBlobHash: Value(blob.sha256));
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  await (db.update(db.mediaItems)..where((t) => t.id.equals(entry.id)))
+      .write(companion);
+  return true;
+}
+
+/// Primary 5-Tab navigation destinations (frozen product invariant).
+enum EchoNavTab {
+  library,
+  dictation,
+  flashcards,
+  importCenter,
+  profile,
+}
+
+/// Optional root directory for `PersistentAssets/`, `TempCache/`, and logs.
+final appStorageRootProvider = Provider<Directory?>((ref) => null);
+
+/// Rolling credential-redacting logger shared across app & Settings.
+final echoLoggerProvider = Provider<EchoLogger>((ref) {
+  final root = ref.watch(appStorageRootProvider);
+  final dir = root != null
+      ? Directory('${root.path}/logs')
+      : Directory('${Directory.systemTemp.path}/echo_speak_logs');
+  final logger = EchoLogger(logDirectory: dir);
+  ref.onDispose(() {
+    unawaited(logger.dispose());
+  });
+  return logger;
+});
+
+/// Shared Content-Addressed Asset Store (`PersistentAssets/`) used across all modules.
+final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
+  return CasAssetStore(
+    db: ref.watch(echoDatabaseProvider),
+    rootDir: ref.watch(appStorageRootProvider),
+  );
+});
+
+/// Root database seam; tests override this with [EchoDatabase.inMemory].
+final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
+  final db = EchoDatabase.inMemory();
+  ref.onDispose(() {
+    db.close();
+  });
+  return db;
+});
+
+/// Shared cross-feature domain event bus.
+final domainEventBusProvider = Provider<DomainEventBus>((ref) {
+  final bus = DomainEventBus();
+  ref.onDispose(() {
+    bus.dispose();
+  });
+  return bus;
+});
+
+/// Silent commercial/stage feature flag seam.
+final featureFlagsProvider = Provider<FeatureFlags>((ref) {
+  return const FeatureFlags.stage1Defaults();
+});
+
+/// Active theme mode (defaults to Light Cobalt Paper).
+final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.light);
+
+/// Active style preset identifier (Stage 1 locks to Cobalt Paper).
+final styleIdProvider =
+    StateProvider<String>((ref) => EchoStyleRegistry.defaultStyleId);
+
+/// Active UI locale (defaults to Simplified Chinese per V6 baseline).
+final localeProvider = StateProvider<Locale>((ref) => const Locale('zh'));
+
+/// Active navigation tab index preserved across layout/breakpoint changes.
+final activeTabProvider =
+    StateProvider<EchoNavTab>((ref) => EchoNavTab.library);
+
+/// Cross-tab jump request from Flashcards source thumbnail into Tab 1 Player.
+final pendingSourceJumpProvider =
+    StateProvider<({String mediaId, int timestampMs})?>((ref) => null);
+
+/// Requests Tab 5 (`我的`) to open directly on `设置`.
+final profileOpenSettingsRequestProvider = StateProvider<bool>((ref) => false);
+
+/// Controls whether Dictation entry runs continuous ambient breathing animation
+/// (overridden to `false` in widget tests using `pumpAndSettle`).
+final dictationAnimateBreathingProvider = Provider<bool>((ref) => true);
+
+/// Whether the 3-step first-launch onboarding flow has been completed/skipped.
+/// Defaults to `true` in isolated test harnesses unless explicitly overridden.
+final onboardingCompletedProvider = StateProvider<bool>((ref) => true);
+
+/// Dedicated `media_kit`-backed CAS byte-buffer audio player shared by
+/// Dictation and Flashcards offline playback.
+final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
+  final player = CasAudioBytesPlayer(
+    storageRoot: ref.watch(appStorageRootProvider),
+  );
+  ref.onDispose(() {
+    unawaited(player.dispose());
+  });
+  return player;
+});
+
+/// Playback callback wired into [DictationTabView] and [FlashcardsView].
+final casAudioPlayBytesProvider =
+    Provider<Future<void> Function(Uint8List m4aBytes, double speed)>((ref) {
+  final player = ref.watch(casAudioBytesPlayerProvider);
+  return player.playBytes;
+});
+
+/// Wires root database, CAS store, logger, settings callbacks, and event bus into
+/// all feature packages in a single top-level [ProviderScope].
+List<Override> buildRootProviderOverrides({
+  EchoDatabase? database,
+  DomainEventBus? eventBus,
+  Directory? storageRoot,
+  EchoLogger? logger,
+  AssetStringLoader? assetStringLoader,
+  IMediaEngine? mediaEngine,
+  MediaMetadataProbe? mediaMetadataProbe,
+  LocalSubtitlePicker? localSubtitlePicker,
+  LocalMediaPicker? localMediaPicker,
+  LocalFolderPicker? localFolderPicker,
+  LocalGalleryPicker? localGalleryPicker,
+  PronunciationSpeaker? pronunciationSpeaker,
+  AudioExtractor? audioExtractor,
+  http.Client? vfsHttpClient,
+  SubtitleGatewayClient? subtitleGatewayClient,
+  SmbTransport? smbTransport,
+  SecurityBookmarkService? securityBookmarkService,
+  AudioSessionPlatformBridge? audioSessionBridge,
+  ShadowAudioRecorder? shadowAudioRecorder,
+  Future<void> Function(Uint8List m4aBytes, double speed)? onPlayCasAudioBytes,
+  bool animateDictationBreathing = true,
+  ThemeMode? initialThemeMode,
+  String? initialStyleId,
+  Locale? initialLocale,
+  CefrLevel? initialCefrLevel,
+  VocabRecognitionPrefs? initialVocabPrefs,
+  String? initialSubtitleGatewayBaseUrl,
+  bool onboardingCompleted = true,
+}) {
+  final effectiveBookmarks =
+      securityBookmarkService ?? PlatformSecurityBookmarkService();
+  final effectiveAudioBridge =
+      audioSessionBridge ?? MethodChannelAudioSessionBridge();
+  final effectiveMetadataProbe = mediaMetadataProbe ??
+      (mediaEngine == null
+          ? EngineMediaMetadataProbe(
+              engineFactory: () => MediaKitEngineAdapter(),
+            )
+          : const UnavailableMediaMetadataProbe());
+
+  return <Override>[
+    if (database != null) echoDatabaseProvider.overrideWithValue(database),
+    if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
+    if (storageRoot != null)
+      appStorageRootProvider.overrideWithValue(storageRoot),
+    if (logger != null) echoLoggerProvider.overrideWithValue(logger),
+    if (assetStringLoader != null)
+      assetStringLoaderProvider.overrideWithValue(assetStringLoader),
+    if (mediaEngine != null)
+      playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    onboardingCompletedProvider.overrideWith((_) => onboardingCompleted),
+    if (initialThemeMode != null) ...<Override>[
+      themeModeProvider.overrideWith((_) => initialThemeMode),
+      settingsThemeModeProvider.overrideWith((_) => initialThemeMode),
+    ],
+    if (initialStyleId != null) ...<Override>[
+      styleIdProvider.overrideWith((_) => initialStyleId),
+      settingsStyleIdProvider.overrideWith((_) => initialStyleId),
+    ],
+    if (initialLocale != null) ...<Override>[
+      localeProvider.overrideWith((_) => initialLocale),
+      settingsLocaleProvider.overrideWith((_) => initialLocale),
+    ],
+    if (initialCefrLevel != null) ...<Override>[
+      activeCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+      settingsCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+      dictationCefrLevelProvider.overrideWith((_) => initialCefrLevel),
+    ],
+    if (initialVocabPrefs != null) ...<Override>[
+      vocabRecognitionPrefsProvider.overrideWith((_) => initialVocabPrefs),
+      settingsVocabPrefsProvider.overrideWith((_) => initialVocabPrefs),
+    ],
+    if (initialSubtitleGatewayBaseUrl != null) ...<Override>[
+      subtitleGatewayBaseUrlProvider.overrideWith(
+        (_) => initialSubtitleGatewayBaseUrl,
+      ),
+      settingsSubtitleGatewayUrlProvider.overrideWith(
+        (_) => initialSubtitleGatewayBaseUrl,
+      ),
+    ],
+    if (onPlayCasAudioBytes != null)
+      casAudioPlayBytesProvider.overrideWithValue(onPlayCasAudioBytes),
+    playerPlayAudioBytesProvider.overrideWith(
+      (ref) => ref.watch(casAudioPlayBytesProvider),
+    ),
+    dictationAnimateBreathingProvider.overrideWithValue(
+      animateDictationBreathing,
+    ),
+    localSubtitlePickerProvider.overrideWithValue(
+      localSubtitlePicker ?? platformSubtitlePicker,
+    ),
+    localMediaPickerProvider.overrideWithValue(
+      localMediaPicker ?? platformMediaPicker,
+    ),
+    localFolderPickerProvider.overrideWithValue(
+      localFolderPicker ?? platformFolderPicker,
+    ),
+    if (localGalleryPicker != null)
+      localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
+    if (vfsHttpClient != null)
+      vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
+    if (subtitleGatewayClient != null)
+      subtitleGatewayClientProvider.overrideWithValue(subtitleGatewayClient),
+    if (smbTransport != null)
+      smbTransportProvider.overrideWithValue(smbTransport),
+    securityBookmarkServiceProvider.overrideWithValue(effectiveBookmarks),
+    audioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
+    settingsAudioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
+    shadowAudioRecorderProvider.overrideWith((ref) {
+      if (shadowAudioRecorder != null) return shadowAudioRecorder;
+      final recorder = PlatformShadowAudioRecorder();
+      ref.onDispose(() {
+        unawaited(recorder.dispose());
+      });
+      return recorder;
+    }),
+    audioExtractorProvider.overrideWith((ref) {
+      if (audioExtractor != null) return audioExtractor;
+      final root = ref.watch(appStorageRootProvider);
+      return PlatformAudioExtractor(
+        tempDirectory: root != null
+            ? Directory('${root.path}${Platform.pathSeparator}TempCache')
+            : null,
+        bookmarkService: effectiveBookmarks,
+      );
+    }),
+    sourceExistsCheckProvider.overrideWithValue(
+      (scheme, uri) async {
+        if (scheme == 'asset') return true;
+        if (scheme == 'local') {
+          if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
+            return effectiveBookmarks.exists(uri);
+          }
+          return File(uri).existsSync();
+        }
+        return true;
+      },
+    ),
+    pronunciationSpeakerProvider.overrideWith((ref) {
+      if (pronunciationSpeaker != null) return pronunciationSpeaker;
+      final speaker = PlatformPronunciationSpeaker();
+      ref.onDispose(() {
+        unawaited(speaker.stop());
+      });
+      return speaker;
+    }),
+    flashcardsPronunciationProvider.overrideWith(
+      (ref) => ref.watch(pronunciationSpeakerProvider),
+    ),
+    dictationPronunciationProvider.overrideWith(
+      (ref) => ref.watch(pronunciationSpeakerProvider),
+    ),
+    // Tab 1: Library
+    libraryDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    libraryEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    libraryCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    libraryMetadataBackfillerProvider.overrideWith((ref) {
+      final db = ref.watch(echoDatabaseProvider);
+      final casStore = ref.watch(libraryCasAssetStoreProvider);
+      return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
+            db: db,
+            probe: effectiveMetadataProbe,
+            casStore: casStore,
+            entry: entry,
+          );
+    }),
+    // Tab 4: Import
+    importDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    importEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    importCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    importMediaMetadataProbeProvider.overrideWithValue(effectiveMetadataProbe),
+    // Player
+    playerDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    playerEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    casAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 3: Flashcards
+    flashcardsDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    flashcardsEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    flashcardsCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 2: Dictation
+    dictationDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    dictationEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    dictationCasAssetStoreProvider
+        .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    // Tab 5: Profile & Settings
+    settingsDatabaseProvider
+        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    settingsEventBusProvider
+        .overrideWith((ref) => ref.watch(domainEventBusProvider)),
+    settingsFeatureFlagsProvider
+        .overrideWith((ref) => ref.watch(featureFlagsProvider)),
+    settingsLoggerProvider.overrideWith((ref) => ref.watch(echoLoggerProvider)),
+    settingsStorageRootProvider
+        .overrideWith((ref) => ref.watch(appStorageRootProvider)),
+    settingsOnThemeModeChangedProvider.overrideWith(
+      (ref) => (mode) => ref.read(themeModeProvider.notifier).state = mode,
+    ),
+    settingsOnStyleIdChangedProvider.overrideWith(
+      (ref) => (styleId) => ref.read(styleIdProvider.notifier).state = styleId,
+    ),
+    settingsOnLocaleChangedProvider.overrideWith(
+      (ref) => (locale) => ref.read(localeProvider.notifier).state = locale,
+    ),
+    settingsOnCefrChangedProvider.overrideWith(
+      (ref) => (cefr) {
+        ref.read(activeCefrLevelProvider.notifier).state = cefr;
+        ref.read(dictationCefrLevelProvider.notifier).state = cefr;
+      },
+    ),
+    settingsOnVocabPrefsChangedProvider.overrideWith(
+      (ref) => (prefs) =>
+          ref.read(vocabRecognitionPrefsProvider.notifier).state = prefs,
+    ),
+    settingsOnReplayOnboardingProvider.overrideWith(
+      (ref) =>
+          () => ref.read(onboardingCompletedProvider.notifier).state = false,
+    ),
+    settingsOnAudioDevicesChangedProvider.overrideWith(
+      (ref) => (inputId, outputId) {
+        ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
+        ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+      },
+    ),
+    settingsOnExitBehaviorChangedProvider.overrideWith(
+      (ref) => (behavior) {
+        ref.read(playerExitBehaviorProvider.notifier).state =
+            behavior == SettingsExitBehavior.miniFloatingPlayer
+                ? PlayerExitBehavior.miniFloatingPlayer
+                : PlayerExitBehavior.pauseAndClose;
+      },
+    ),
+    settingsOnShadowAutoCompareChangedProvider.overrideWith(
+      (ref) => (enabled) {
+        ref.read(playerShadowAutoCompareProvider.notifier).state = enabled;
+      },
+    ),
+    settingsOnClipMaxDurationSecChangedProvider.overrideWith(
+      (ref) => (seconds) {
+        ref.read(playerClipMaxDurationSecProvider.notifier).state = seconds;
+      },
+    ),
+    settingsOnShadowingConfigChangedProvider.overrideWith(
+      (ref) => (config) {
+        ref.read(shadowingConfigProvider.notifier).state = config;
+      },
+    ),
+    settingsOnSubtitleGatewayUrlChangedProvider.overrideWith(
+      (ref) => (url) =>
+          ref.read(subtitleGatewayBaseUrlProvider.notifier).state = url,
+    ),
+  ];
+}

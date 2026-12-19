@@ -1,0 +1,37 @@
+name: feature_player
+description: Collapse-free 3-breakpoint intensive player shell backed by stock media_kit IMediaEngine.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  core_style:
+    path: ../core_style
+  engine_audio_shadow:
+    path: ../engine_audio_shadow
+  engine_language:
+    path: ../engine_language
+  engine_media:
+    path: ../engine_media
+  engine_subtitle:
+    path: ../engine_subtitle
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  http: ^1.2.0
+  material_ui: ^1.1.0
+  media_kit: ^1.2.5
+  media_kit_libs_video: ^1.0.7
+  media_kit_video: ^2.0.1
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

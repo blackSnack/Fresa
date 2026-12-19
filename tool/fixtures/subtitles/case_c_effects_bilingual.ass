@@ -1,0 +1,17 @@
+[Script Info]
+; Stage 2.5.6 multi-format stress fixture
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 360
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding
+Style: Default,Arial,28,16777215,16776960,0,0,-1,0,1,2,1,2,24,24,28,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:04.50,Default,,0,0,0,,{\k20}Hold on, the gate is open!\N等等，门开着！
+Dialogue: 0,0:00:05.00,0:00:09.50,Default,,0,0,0,,{\pos(320,240)}The lantern is still warm.\N灯笼还温热。
+Dialogue: 0,0:00:10.00,0:00:14.00,Default,,0,0,0,,{\an8}Stay close and watch the river.\N靠近一点，留意河面。
+Dialogue: 0,0:00:14.50,0:00:18.50,Default,,0,0,0,,{\k20\an8\pos(320,240)}We can cross before sunrise.\N我们可以在日出前渡河。

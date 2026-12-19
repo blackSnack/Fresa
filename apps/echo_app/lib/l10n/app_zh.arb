@@ -1,0 +1,16 @@
+{
+  "@@locale": "zh",
+  "appTitle": "Echo Speak",
+  "tabLibrary": "资料库",
+  "tabDictation": "听写",
+  "tabFlashcards": "闪卡",
+  "tabImport": "导入",
+  "tabProfile": "我的",
+  "currentLanguageLevel": "英语 · B1 中级",
+  "librarySubtitle": "统一影音库 · 自动随主字幕切换学习语种",
+  "dictationSubtitle": "极简呼吸听写入口 · Stage 1 占位视图",
+  "flashcardsSubtitle": "FSRS 间隔重复闪卡 · Stage 1 占位视图",
+  "importSubtitle": "本地导入与虚拟剧集 · Stage 1 占位视图",
+  "profileSubtitle": "语言等级、外观与诊断 · Stage 1 占位视图",
+  "themeToggleLabel": "切换浅色/深色"
+}

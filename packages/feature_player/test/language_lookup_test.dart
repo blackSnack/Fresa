@@ -1,0 +1,212 @@
+import 'package:core_database/core_database.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  late FakeMediaEngine fakeEngine;
+  late FakePronunciationSpeaker fakeSpeaker;
+  late EchoDatabase db;
+
+  setUp(() {
+    fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
+    fakeSpeaker = FakePronunciationSpeaker();
+    db = EchoDatabase.inMemory();
+  });
+
+  tearDown(() async {
+    await fakeEngine.dispose();
+    await db.close();
+  });
+
+  Widget buildHarness({
+    required PlayerLaunchRequest request,
+    CefrLevel initialLevel = CefrLevel.b1,
+    VocabRecognitionPrefs initialPrefs = const VocabRecognitionPrefs.defaults(),
+  }) {
+    final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+    return ProviderScope(
+      overrides: [
+        playerMediaEngineProvider.overrideWithValue(fakeEngine),
+        playerDatabaseProvider.overrideWithValue(db),
+        pronunciationSpeakerProvider.overrideWithValue(fakeSpeaker),
+        activeCefrLevelProvider.overrideWith((_) => initialLevel),
+        vocabRecognitionPrefsProvider.overrideWith((_) => initialPrefs),
+      ],
+      child: MaterialApp(
+        theme: buildEchoTheme(tokens, Brightness.light),
+        home: Scaffold(
+          body: IntensivePlayerView(
+            request: request,
+            onBack: () {},
+          ),
+        ),
+      ),
+    );
+  }
+
+  group('Ticket #5: Offline EN CEFR highlighting, Blind Mode & lookup', () {
+    testWidgets(
+        'highlights only words above CEFR threshold and reveals only unfamiliar words in Blind Mode',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const request = PlayerLaunchRequest(
+        mediaId: 'lang-1',
+        title: 'CEFR Test',
+        sourceScheme: 'asset',
+        sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+        primaryLanguageCode: 'en',
+        cues: <PlayerCueItem>[
+          PlayerCueItem(
+            index: 0,
+            startMs: 500,
+            endMs: 5000,
+            text: 'Hello, adorable creature cartographers!',
+            translation: '你好，可爱的生物制图师！',
+          ),
+        ],
+      );
+
+      final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+      final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
+      Finder stageText(String s) =>
+          find.descendant(of: stage, matching: find.text(s));
+
+      await tester.pumpWidget(buildHarness(request: request));
+      await tester.pumpAndSettle();
+
+      // At B1: Hello, (A1) & creature (B1) stay textPrimary; adorable (C1) & cartographers! (C2) highlight
+      final helloStyle = tester.widget<Text>(stageText('Hello,')).style!;
+      final adorableStyle = tester.widget<Text>(stageText('adorable')).style!;
+      final cartoStyle =
+          tester.widget<Text>(stageText('cartographers!')).style!;
+      expect(helloStyle.color, tokens.textPrimary);
+      expect(adorableStyle.color, tokens.textPrimary);
+      // V6 underline uses an accent-acoustic container border while the word itself stays textPrimary.
+      expect(adorableStyle.decoration, isNull);
+      expect(cartoStyle.color, tokens.textPrimary);
+
+      // Cycle twice -> Blind Mode: known words masked, only C1/C2 unfamiliar words revealed
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pump();
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pump();
+
+      expect(stageText('Hello,'), findsNothing);
+      expect(stageText('creature'), findsNothing);
+      expect(stageText('adorable'), findsOneWidget);
+      expect(stageText('cartographers!'), findsOneWidget);
+
+      // Toggling blindRevealUnfamiliarOnly OFF masks even unfamiliar words immediately
+      final container = ProviderScope.containerOf(tester.element(stage));
+      container.read(vocabRecognitionPrefsProvider.notifier).state =
+          const VocabRecognitionPrefs(
+        highlightUnfamiliar: true,
+        blindRevealUnfamiliarOnly: false,
+      );
+      await tester.pump();
+      expect(stageText('adorable'), findsNothing);
+      expect(stageText('cartographers!'), findsNothing);
+    });
+
+    testWidgets(
+        'tap-to-lookup pauses playback, pronounces UK/US distinctly, opens (i) sheet, and saves flashcard only on click',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const request = PlayerLaunchRequest(
+        mediaId: 'lang-2',
+        title: 'Lookup Test',
+        sourceScheme: 'asset',
+        sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+        primaryLanguageCode: 'en',
+        cues: <PlayerCueItem>[
+          PlayerCueItem(
+            index: 0,
+            startMs: 500,
+            endMs: 5000,
+            text: 'Look at these cartographers!',
+            translation: '看看这些制图师！',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(buildHarness(request: request));
+      await tester.pumpAndSettle();
+
+      await fakeEngine.play();
+      await tester.pump();
+      expect(fakeEngine.currentState.isPlaying, isTrue);
+
+      final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
+      await tester.tap(
+        find.descendant(of: stage, matching: find.text('cartographers!')),
+      );
+      await tester.pumpAndSettle();
+
+      // Pauses playback, lemmatizes to cartographer, shows C2 + definition, zero flashcards auto-created
+      expect(fakeEngine.currentState.isPlaying, isFalse);
+      expect(find.text('cartographer'), findsWidgets);
+      expect(find.textContaining('n. 地图制图师'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('player_dict_card')),
+          matching: find.text('C2'),
+        ),
+        findsOneWidget,
+      );
+      expect(await db.select(db.flashcards).get(), isEmpty);
+
+      // Tapping the word itself already auto-pronounces it (UK default).
+      expect(fakeSpeaker.spoken, hasLength(1));
+      expect(fakeSpeaker.spoken[0].text, 'cartographer');
+      expect(fakeSpeaker.spoken[0].accent, PronunciationAccent.uk);
+
+      // Distinct UK & US PronunciationSpeaker calls from the dictionary card
+      await tester.tap(find.byKey(const ValueKey<String>('pronounce_uk_btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey<String>('pronounce_us_btn')));
+      await tester.pump();
+      expect(fakeSpeaker.spoken, hasLength(3));
+      expect(fakeSpeaker.spoken[1].text, 'cartographer');
+      expect(fakeSpeaker.spoken[1].accent, PronunciationAccent.uk);
+      expect(fakeSpeaker.spoken[2].text, 'cartographer');
+      expect(fakeSpeaker.spoken[2].accent, PronunciationAccent.us);
+
+      // Explicit "+ 收入闪卡" inserts 1 'word' card
+      await tester.tap(
+        find.byKey(const ValueKey<String>('add_word_flashcard_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      final cards = await db.select(db.flashcards).get();
+      expect(cards, hasLength(1));
+      expect(cards.single.cardType, 'word');
+      expect(cards.single.frontText, 'cartographer');
+      expect(cards.single.languageCode, 'en');
+
+      // Open (i) Sentence Deep-Study sheet
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_sentence_info_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('单词'), findsOneWidget);
+      expect(find.text('跟读'), findsOneWidget);
+      expect(find.text('语法'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sentence_study_close_btn')),
+      );
+      await tester.pumpAndSettle();
+    });
+  });
+}

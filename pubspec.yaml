@@ -1,0 +1,46 @@
+name: echo_speak_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.6.0
+
+workspace:
+  - apps/echo_app
+  - packages/core_foundation
+  - packages/core_database
+  - packages/core_style
+  - packages/engine_audio_shadow
+  - packages/engine_language
+  - packages/engine_media
+  - packages/engine_srs
+  - packages/engine_subtitle
+  - packages/engine_vfs
+  - packages/feature_dictation
+  - packages/feature_flashcards
+  - packages/feature_import
+  - packages/feature_library
+  - packages/feature_player
+  - packages/feature_settings
+
+dev_dependencies:
+  lints: ^6.0.0
+  melos: ^8.11.0
+  test: ^1.25.0
+
+melos:
+  scripts:
+    guard:
+      run: dart run tool/check_architecture.dart
+      description: Verify module dependency direction and design-token boundaries.
+
+    analyze:
+      run: dart run melos exec --concurrency=1 -- "flutter analyze --fatal-infos"
+      description: Run static analysis across all workspace packages.
+
+    test:unit:
+      run: dart run melos exec --concurrency=1 --dir-exists="test" -- "flutter test"
+      description: Run unit and widget tests sequentially across all workspace packages.
+
+    codegen:
+      run: dart run melos exec --concurrency=1 --depends-on="build_runner" -- "dart run build_runner build"
+      description: Generate Drift SQLite code.

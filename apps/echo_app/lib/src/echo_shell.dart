@@ -1,0 +1,999 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:engine_vfs/engine_vfs.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
+import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:feature_settings/feature_settings.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../l10n/app_localizations.dart';
+import 'providers.dart';
+
+/// Responsive primary navigation shell enforcing Frozen Invariants:
+/// - `width <= 1024` (iPhone & iPad Portrait): bottom 5-Tab bar
+/// - `width > 1024` (Windows Desktop & iPad Landscape): fixed left sidebar
+/// - Dictation Zen Mode: hides BOTH bottom bar and desktop sidebar.
+class EchoShell extends ConsumerStatefulWidget {
+  const EchoShell({super.key});
+
+  static const double desktopBreakpoint = 1024.0;
+  static const double sidebarWidth = 208.0;
+
+  @override
+  ConsumerState<EchoShell> createState() => _EchoShellState();
+}
+
+class _EchoShellState extends ConsumerState<EchoShell> {
+  final GlobalKey<_LibraryTabHostState> _libraryHostKey =
+      GlobalKey<_LibraryTabHostState>();
+  StreamSubscription<LanguageChangedEvent>? _langSub;
+  StreamSubscription<ClipCreatedEvent>? _clipSub;
+  StreamSubscription<MediaDetachedEvent>? _detachSub;
+  StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
+  StreamSubscription<MediaLibraryChangedEvent>? _libSub;
+  StreamSubscription<MediaPlaybackState>? _mediaStateSub;
+  PlayerLaunchRequest? _miniPlayerRequest;
+  MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
+
+  @override
+  void initState() {
+    super.initState();
+    final mediaEngine = ref.read(playerMediaEngineProvider);
+    _miniPlaybackState = mediaEngine.currentState;
+    _mediaStateSub = mediaEngine.stateStream.listen((next) {
+      if (!mounted || _miniPlayerRequest == null) return;
+      setState(() => _miniPlaybackState = next);
+    });
+    final bus = ref.read(domainEventBusProvider);
+    _langSub = bus.on<LanguageChangedEvent>().listen((event) {
+      if (!mounted) return;
+      final level = CefrLevel.parse(event.cefrLevel);
+      ref.read(activeCefrLevelProvider.notifier).state = level;
+      ref.read(dictationCefrLevelProvider.notifier).state = level;
+      ref.read(settingsCefrLevelProvider.notifier).state = level;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+    });
+    _clipSub = bus.on<ClipCreatedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+    });
+    _detachSub = bus.on<MediaDetachedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    });
+    _reviewSub = bus.on<FlashcardReviewedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+    });
+    _libSub = bus.on<MediaLibraryChangedEvent>().listen((_) {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+      ref.read(dictationRefreshTickProvider.notifier).state++;
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_langSub?.cancel());
+    unawaited(_clipSub?.cancel());
+    unawaited(_detachSub?.cancel());
+    unawaited(_reviewSub?.cancel());
+    unawaited(_libSub?.cancel());
+    unawaited(_mediaStateSub?.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final tokens = EchoStyleTokens.of(context);
+    final activeTab = ref.watch(activeTabProvider);
+    final activeCefr = ref.watch(activeCefrLevelProvider);
+    final isZenMode = ref.watch(dictationZenModeProvider);
+    final animateBreathing = ref.watch(dictationAnimateBreathingProvider) &&
+        activeTab == EchoNavTab.dictation;
+    final openSettingsDirect = ref.watch(profileOpenSettingsRequestProvider);
+    final onPlayAudioBytes = ref.watch(casAudioPlayBytesProvider);
+    final casAudioPlayer = ref.watch(casAudioBytesPlayerProvider);
+    ref.listen<EchoNavTab>(activeTabProvider, (previous, next) {
+      if (previous != next) {
+        unawaited(casAudioPlayer.stop());
+        unawaited(ref.read(flashcardsPronunciationProvider).stop());
+        unawaited(ref.read(pronunciationSpeakerProvider).stop());
+      }
+    });
+
+    final destinations = <_NavDestination>[
+      _NavDestination(
+        tab: EchoNavTab.library,
+        label: l10n.tabLibrary,
+        icon: EchoV6IconKind.library,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.dictation,
+        label: l10n.tabDictation,
+        icon: EchoV6IconKind.dictation,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.flashcards,
+        label: l10n.tabFlashcards,
+        icon: EchoV6IconKind.cards,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.importCenter,
+        label: l10n.tabImport,
+        icon: EchoV6IconKind.importIcon,
+      ),
+      _NavDestination(
+        tab: EchoNavTab.profile,
+        label: l10n.tabProfile,
+        icon: EchoV6IconKind.me,
+      ),
+    ];
+
+    final content = IndexedStack(
+      key: const ValueKey<String>('echo_tab_stack'),
+      index: activeTab.index,
+      children: <Widget>[
+        _LibraryTabHost(
+          key: _libraryHostKey,
+          onMiniPlayerChanged: _handleMiniPlayerChanged,
+        ),
+        DictationTabView(
+          animateBreathing: animateBreathing,
+          onOpenLibrary: () {
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+          },
+          onOpenSettings: () {
+            ref.read(profileOpenSettingsRequestProvider.notifier).state = true;
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
+          },
+          onPlayAudioBytes: onPlayAudioBytes,
+          onStopAudio: casAudioPlayer.stop,
+        ),
+        FlashcardsView(
+          onJumpToSource: (mediaId, timestampMs) {
+            ref.read(pendingSourceJumpProvider.notifier).state = (
+              mediaId: mediaId,
+              timestampMs: timestampMs,
+            );
+            ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+          },
+          onPlayAudioBytes: onPlayAudioBytes,
+          audioPlaying: casAudioPlayer.playingListenable,
+          onStopAudio: casAudioPlayer.stop,
+        ),
+        const ImportCenterView(),
+        ProfileTabView(initialShowSettings: openSettingsDirect),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWideDesktop =
+            constraints.maxWidth > EchoShell.desktopBreakpoint;
+
+        // Keep one stable Scaffold/Row/SafeArea slot topology across the
+        // desktop <-> mobile breakpoint so resizing never remounts the active
+        // tab (e.g. the intensive player) and loses its open state.
+        return Scaffold(
+          backgroundColor: tokens.bgCanvas,
+          body: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  if (isWideDesktop && !isZenMode)
+                    _DesktopSidebar(
+                      key: const ValueKey<String>('echo_desktop_sidebar'),
+                      destinations: destinations,
+                      activeTab: activeTab,
+                      activeCefr: activeCefr,
+                      onSelectTab: (tab) => _selectTab(ref, tab),
+                      onTapLanguageBadge: () => _openLanguageSettings(ref),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  Expanded(
+                    child: SafeArea(bottom: false, child: content),
+                  ),
+                ],
+              ),
+              if (_miniPlayerRequest != null)
+                Positioned(
+                  right: 16,
+                  bottom: isWideDesktop ? 16 : 68,
+                  child: _EchoMiniPlayerBar(
+                    request: _miniPlayerRequest!,
+                    isPlaying: _miniPlaybackState.isPlaying,
+                    onTogglePlayback: _toggleMiniPlayback,
+                    onReopen: _reopenMiniPlayer,
+                    onClose: _closeMiniPlayer,
+                  ),
+                ),
+            ],
+          ),
+          bottomNavigationBar: !isZenMode && !isWideDesktop
+              ? _EchoBottomNav(
+                  key: const ValueKey<String>('echo_bottom_nav'),
+                  destinations: destinations,
+                  activeTab: activeTab,
+                  onSelectTab: (tab) => _selectTab(ref, tab),
+                )
+              : null,
+        );
+      },
+    );
+  }
+
+  void _selectTab(WidgetRef ref, EchoNavTab tab) {
+    if (tab != EchoNavTab.profile) {
+      ref.read(profileOpenSettingsRequestProvider.notifier).state = false;
+    }
+    ref.read(activeTabProvider.notifier).state = tab;
+  }
+
+  void _openLanguageSettings(WidgetRef ref) {
+    final notifier = ref.read(profileOpenSettingsRequestProvider.notifier);
+    if (notifier.state) {
+      notifier.state = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          notifier.state = true;
+        }
+      });
+    } else {
+      notifier.state = true;
+    }
+    ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
+  }
+
+  void _handleMiniPlayerChanged(PlayerLaunchRequest? request) {
+    if (!mounted) return;
+    setState(() {
+      _miniPlayerRequest = request;
+      _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
+    });
+  }
+
+  void _toggleMiniPlayback() {
+    final engine = ref.read(playerMediaEngineProvider);
+    unawaited(
+      _miniPlaybackState.isPlaying ? engine.pause() : engine.play(),
+    );
+  }
+
+  void _reopenMiniPlayer() {
+    final request = _miniPlayerRequest;
+    if (request == null) return;
+    setState(() {
+      _miniPlayerRequest = null;
+      _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
+    });
+    ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
+    _libraryHostKey.currentState?.reopenPlayer(request);
+  }
+
+  void _closeMiniPlayer() {
+    unawaited(ref.read(playerMediaEngineProvider).pause());
+    if (!mounted) return;
+    setState(() => _miniPlayerRequest = null);
+  }
+}
+
+class _EchoMiniPlayerBar extends StatelessWidget {
+  const _EchoMiniPlayerBar({
+    required this.request,
+    required this.isPlaying,
+    required this.onTogglePlayback,
+    required this.onReopen,
+    required this.onClose,
+  });
+
+  final PlayerLaunchRequest request;
+  final bool isPlaying;
+  final VoidCallback onTogglePlayback;
+  final VoidCallback onReopen;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Material(
+          key: const ValueKey<String>('echo_mini_player_bar'),
+          color: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onReopen,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          request.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          isPlaying ? '正在播放 · 点击打开播放器' : '已暂停 · 点击打开播放器',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>(
+                      'echo_mini_player_play_pause_btn',
+                    ),
+                    tooltip: isPlaying ? '暂停' : '播放',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onTogglePlayback,
+                    icon: EchoV6Icon(
+                      isPlaying ? EchoV6IconKind.pause : EchoV6IconKind.play,
+                      size: 17,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>('echo_mini_player_reopen_btn'),
+                    tooltip: '打开播放器',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onReopen,
+                    icon: EchoV6Icon(
+                      EchoV6IconKind.chev,
+                      size: 17,
+                      color: tokens.accentPrimary,
+                    ),
+                  ),
+                  IconButton(
+                    key: const ValueKey<String>('echo_mini_player_close_btn'),
+                    tooltip: '关闭',
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(6),
+                    onPressed: onClose,
+                    icon: Text(
+                      '×',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 20,
+                        height: 1,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _NavDestination {
+  const _NavDestination({
+    required this.tab,
+    required this.label,
+    required this.icon,
+  });
+
+  final EchoNavTab tab;
+  final String label;
+  final EchoV6IconKind icon;
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    super.key,
+    required this.destinations,
+    required this.activeTab,
+    required this.activeCefr,
+    required this.onSelectTab,
+    required this.onTapLanguageBadge,
+  });
+
+  final List<_NavDestination> destinations;
+  final EchoNavTab activeTab;
+  final CefrLevel activeCefr;
+  final ValueChanged<EchoNavTab> onSelectTab;
+  final VoidCallback onTapLanguageBadge;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+
+    return Container(
+      width: EchoShell.sidebarWidth,
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        border: Border(
+          right: tokens.subtleBorderSide,
+        ),
+      ),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Material(
+            key: const ValueKey<String>('sidebar_lang_badge'),
+            color: tokens.bgElevated,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
+            ),
+            child: InkWell(
+              onTap: onTapLanguageBadge,
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '英语',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            '${activeCefr.label} ${activeCefr.descriptorZh}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '›',
+                      style: TextStyle(
+                        color: tokens.textTertiary,
+                        fontSize: 18,
+                        height: 1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          for (final item in destinations)
+            _SidebarItem(
+              destination: item,
+              selected: item.tab == activeTab,
+              onTap: () => onSelectTab(item.tab),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EchoBottomNav extends StatelessWidget {
+  const _EchoBottomNav({
+    super.key,
+    required this.destinations,
+    required this.activeTab,
+    required this.onSelectTab,
+  });
+
+  static const double barHeight = 56.0;
+
+  final List<_NavDestination> destinations;
+  final EchoNavTab activeTab;
+  final ValueChanged<EchoNavTab> onSelectTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgSurface,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(top: tokens.subtleBorderSide),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: barHeight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (final destination in destinations)
+                    _BottomNavItem(
+                      destination: destination,
+                      selected: destination.tab == activeTab,
+                      onTap: () => onSelectTab(destination.tab),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomNavItem extends StatelessWidget {
+  const _BottomNavItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _NavDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final color = selected ? tokens.accentPrimary : tokens.textSecondary;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: destination.label,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(tokens.buttonRadius),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              EchoV6Icon(
+                destination.icon,
+                size: 17,
+                color: color,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                destination.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 10,
+                  height: 1.15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarItem extends StatelessWidget {
+  const _SidebarItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _NavDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final color = selected ? tokens.accentPrimary : tokens.textSecondary;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: selected ? tokens.accentPrimarySoft : tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: <Widget>[
+                EchoV6Icon(
+                  destination.icon,
+                  size: 17,
+                  color: color,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    destination.label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: color,
+                      fontWeight: FontWeight.w500,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryTabHost extends ConsumerStatefulWidget {
+  const _LibraryTabHost({
+    super.key,
+    this.onMiniPlayerChanged,
+  });
+
+  final ValueChanged<PlayerLaunchRequest?>? onMiniPlayerChanged;
+
+  @override
+  ConsumerState<_LibraryTabHost> createState() => _LibraryTabHostState();
+}
+
+class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
+  String? _selectedContainerId;
+  String? _selectedMediaId;
+  PlayerLaunchRequest? _activePlayerRequest;
+
+  void reopenPlayer(PlayerLaunchRequest request) {
+    if (!mounted) return;
+    setState(() => _activePlayerRequest = request);
+  }
+
+  Future<void> _relinkMediaSource(String mediaId) async {
+    final picker = ref.read(localMediaPickerProvider);
+    final picked = await picker(mediaType: 'video', allowMultiple: false);
+    if (picked == null || picked.filePaths.isEmpty || !mounted) return;
+
+    final repo = ref.read(importRepositoryProvider);
+    final res = await repo.relinkMissingMedia(
+      mediaId: mediaId,
+      newFilePath: picked.filePaths.first,
+    );
+    if (!mounted) return;
+    res.fold(
+      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已重新定位原文件，所有字幕、切片与闪卡已保留')),
+      ),
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  Future<void> _openAddEpisodes(String containerId) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AddEpisodesSheet(containerId: containerId),
+    );
+  }
+
+  Future<void> _handleSmartDeleteMedia(String mediaId) async {
+    final service = ref.read(smartDeleteServiceProvider);
+    final impactRes = await service.inspectMediaReferences(mediaId);
+    if (!mounted) return;
+    if (impactRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(impactRes.errorOrNull!.message)),
+      );
+      return;
+    }
+    final detailRes =
+        await ref.read(libraryRepositoryProvider).loadMediaDetail(mediaId);
+    if (!mounted) return;
+    final title = detailRes.valueOrNull?.title ?? '媒体';
+    final mode = await showSmartDeleteDialog(
+      context,
+      title: title,
+      impact: impactRes.valueOrNull!,
+    );
+    if (mode == null || !mounted) return;
+
+    final delRes = await service.deleteMedia(mediaId: mediaId, mode: mode);
+    if (!mounted) return;
+    delRes.fold(
+      onOk: (report) {
+        setState(() => _selectedMediaId = null);
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              mode == SmartDeleteMode.keepLearningRecords &&
+                      report.detachedClipCount > 0
+                  ? '已移除原资源并保留 ${report.detachedClipCount} 条切片学习记录'
+                  : '已从资料库移除（原始本地文件未受影响）',
+            ),
+          ),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  Future<void> _handleSmartDeleteSeries(String containerId) async {
+    final service = ref.read(smartDeleteServiceProvider);
+    final impactRes = await service.inspectSeriesReferences(containerId);
+    if (!mounted) return;
+    if (impactRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(impactRes.errorOrNull!.message)),
+      );
+      return;
+    }
+    final detailRes =
+        await ref.read(libraryRepositoryProvider).loadSeriesDetail(containerId);
+    if (!mounted) return;
+    final title = detailRes.valueOrNull?.title ?? '剧集';
+    final mode = await showSmartDeleteDialog(
+      context,
+      title: title,
+      impact: impactRes.valueOrNull!,
+      isSeries: true,
+    );
+    if (mode == null || !mounted) return;
+
+    final delRes =
+        await service.deleteSeries(containerId: containerId, mode: mode);
+    if (!mounted) return;
+    delRes.fold(
+      onOk: (_) {
+        setState(() => _selectedContainerId = null);
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已移除剧集（原始本地文件未受影响）')),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
+  Future<void> _openMediaInPlayer(
+    String mediaId, {
+    int initialPositionMs = 0,
+  }) async {
+    final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
+    if (!mounted) return;
+    if (detailRes.isErr) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(detailRes.errorOrNull!.message)),
+      );
+      return;
+    }
+
+    final detail = detailRes.valueOrNull!;
+    var effectiveUri = detail.sourceUri;
+    if (detail.sourceScheme == 'local' &&
+        detail.sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
+      final bookmarkRes = await ref
+          .read(securityBookmarkServiceProvider)
+          .resolveBookmark(detail.sourceUri);
+      if (!mounted) return;
+      if (bookmarkRes.isErr) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(bookmarkRes.errorOrNull!.message)),
+        );
+        return;
+      }
+      final resolved = bookmarkRes.valueOrNull!;
+      effectiveUri = resolved.resolvedPath;
+      if (resolved.status == BookmarkResolveStatus.staleRefreshed &&
+          resolved.refreshedBookmark != null) {
+        unawaited(
+          ref.read(importRepositoryProvider).updateResolvedBookmark(
+                mediaId: detail.id,
+                refreshedBookmark: resolved.refreshedBookmark!,
+              ),
+        );
+      }
+    } else if (detail.sourceScheme == 'smb' && Platform.isWindows) {
+      final smbRes = validateSmbUrl(detail.sourceUri);
+      if (smbRes.isOk) {
+        effectiveUri = smbRes.valueOrNull!.toUncPath('/');
+      }
+    }
+
+    Map<String, String>? playbackHeaders;
+    if (detail.sourceScheme == 'webdav' && detail.sourceConnId != null) {
+      final credsRes = await ref
+          .read(remoteConnectionRepositoryProvider)
+          .loadCredentials(detail.sourceConnId!);
+      if (!mounted) return;
+      final creds = credsRes.valueOrNull;
+      if (creds != null &&
+          (creds.username.isNotEmpty || creds.password.isNotEmpty)) {
+        playbackHeaders = <String, String>{
+          'Authorization': creds.toBasicAuthHeader(),
+        };
+      }
+    }
+
+    widget.onMiniPlayerChanged?.call(null);
+    setState(() {
+      _selectedMediaId = mediaId;
+      _activePlayerRequest = PlayerLaunchRequest(
+        mediaId: detail.id,
+        title: detail.title,
+        sourceScheme: detail.sourceScheme,
+        sourceUri: effectiveUri,
+        initialPositionMs: initialPositionMs,
+        primaryLanguageCode: detail.primaryLanguageCode,
+        primarySlotLabel: detail.primaryLanguageCode != null
+            ? '主字幕 · ${detail.primaryLanguageCode}'
+            : '未绑定主字幕',
+        httpHeaders: playbackHeaders,
+        cues: detail.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+    });
+  }
+
+  void _handlePlayerBack() {
+    final request = _activePlayerRequest;
+    if (request == null) return;
+    final engine = ref.read(playerMediaEngineProvider);
+    final shouldKeepMiniPlayer = ref.read(playerExitBehaviorProvider) ==
+            PlayerExitBehavior.miniFloatingPlayer &&
+        engine.currentState.isPlaying;
+    if (shouldKeepMiniPlayer) {
+      widget.onMiniPlayerChanged?.call(request);
+    } else {
+      widget.onMiniPlayerChanged?.call(null);
+      unawaited(engine.pause());
+    }
+    setState(() => _activePlayerRequest = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<({String mediaId, int timestampMs})?>(
+      pendingSourceJumpProvider,
+      (_, next) {
+        if (next == null) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          ref.read(pendingSourceJumpProvider.notifier).state = null;
+          unawaited(
+            _openMediaInPlayer(
+              next.mediaId,
+              initialPositionMs: next.timestampMs,
+            ),
+          );
+        });
+      },
+    );
+
+    if (_activePlayerRequest != null) {
+      return IntensivePlayerView(
+        request: _activePlayerRequest!,
+        onBack: _handlePlayerBack,
+        onTrackUpdated: (_) =>
+            ref.read(libraryRefreshTickProvider.notifier).state++,
+      );
+    }
+
+    if (_selectedMediaId != null) {
+      return MediaDetailView(
+        mediaId: _selectedMediaId!,
+        onBack: () => setState(() => _selectedMediaId = null),
+        onRelinkSource: _relinkMediaSource,
+        onSmartDelete: _handleSmartDeleteMedia,
+        onOpenPlayer: (mediaId, {initialPositionMs = 0}) => _openMediaInPlayer(
+          mediaId,
+          initialPositionMs: initialPositionMs,
+        ),
+      );
+    }
+
+    if (_selectedContainerId != null) {
+      return SeriesDetailView(
+        containerId: _selectedContainerId!,
+        onBack: () => setState(() => _selectedContainerId = null),
+        onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
+        onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+        onRefreshPodcast: (containerId) async {
+          final res = await ref
+              .read(rssPodcastServiceProvider)
+              .refreshPodcastContainer(containerId);
+          if (!mounted) {
+            return const Err<int, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: '页面已关闭'),
+            );
+          }
+          if (res.isOk) {
+            ref.read(libraryRefreshTickProvider.notifier).state++;
+          }
+          return res.map((r) => r.addedCount);
+        },
+        onSmartDelete: _handleSmartDeleteSeries,
+      );
+    }
+
+    return LibraryHomeView(
+      onOpenMedia: (entry) {
+        if (entry.isContainer) {
+          setState(() => _selectedContainerId = entry.id);
+        } else {
+          setState(() => _selectedMediaId = entry.id);
+        }
+      },
+      onNavigateImport: () =>
+          ref.read(activeTabProvider.notifier).state = EchoNavTab.importCenter,
+    );
+  }
+}

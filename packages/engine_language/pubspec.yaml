@@ -1,0 +1,20 @@
+name: engine_language
+description: Pure-Dart offline English CEFR proficiency engine, SQLite core dictionary, lemmatizer, and dual-accent pronunciation interface.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  drift: ^2.26.0
+  sqlite3: ^3.0.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

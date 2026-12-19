@@ -1,0 +1,23 @@
+# ADR-0001: Global & 6-Station Product Decisions (DEC-01 to DEC-14)
+
+- **Status**: Accepted (Frozen Baseline from Product Discovery & V6 Review)
+- **Source**: Imported from `docs/reference/02_Decision_Log_ADR.md`
+
+## Decisions
+
+| ID | Topic | Final Decision | Rationale & Rejected Alternatives |
+| :--- | :--- | :--- | :--- |
+| **DEC-01** | Primary Navigation Architecture | iPhone (`<600px`) and iPad Portrait (`600–1024px`) MUST use a bottom **5-Tab** bar (`资料库 / 听写 / 闪卡 / 导入 / 我的`); Windows desktop and iPad Landscape (`>1024px`) use a fixed left sidebar. | Rejected iPad Portrait sidebar because narrow portrait width squeezes the player and dual-pane inspector and fragments mobile ergonomics. |
+| **DEC-02** | Dictation Typewriter Modes | Default to **word-by-word underlined instant feedback** (space validates word, errors shake gently); overflow `...` menu toggles **full-sentence blind typing + Enter Diff**. | Balances low-friction flow with advanced whole-sentence comprehension practice without forcing one mode. |
+| **DEC-03** | Sentence Deep-Study `(i)` Panel | Preserve 3 tabs: `单词 \| 跟读 \| 语法`, reserving `语法` for on-demand AI syntax & idiom breakdown. | Keeps sentence deep-study mental model intact while avoiding heavy rule engines in MVP. |
+| **DEC-04** | Playback Subtitle Model | **Dual slots (Primary Target + Secondary Native) × 4 sources**, with playback display cycling strictly `双语 ↔ 仅学习语 ↔ 盲听` plus an independent hide toggle. | Removed low-value "native-only" quick-cycle state; separates presentation control from track management. |
+| **DEC-05** | Smart Delete & Asset Retention | Stripping clips/flashcards silently saves **~80KB lightweight audio + keyframe** into CAS; deleting media defaults to **keeping learning records** (`is_source_detached = 1`) and NEVER deletes disk originals. | Resolves tension between reclaiming gigabytes of disk space and keeping clip/flashcard audio permanently playable. |
+| **DEC-06** | Cross-Device Clip Audio Sync | Relay syncs ~80KB stripped clip audio blobs alongside learning state. | Enables desktop clipping and mobile 5G dictation/flashcard review without transferring multi-GB source videos. |
+| **DEC-07** | Dictation Entry & Deck Sources | **3 sources** (Saved Clips + Smart Intensive Sentences + Mistake Pool) configured in Settings (all enabled by default); Dictation entry shows ONLY current language+level and centered breathing `开始` button. | Prevents deck lists and checkboxes from cluttering the dictation entry point. |
+| **DEC-08** | Unified Media Library & Language Isolation | Media library NEVER hides videos/audios by language; playback detects learning language from the bound primary subtitle, while vocab, flashcards, and dictation isolate strictly by `language_code`. | One multi-audio film can be studied for English now and Japanese later without polluting either study history. |
+| **DEC-09** | Mobile Photo Library Video Import | Do not create a separate "Photos" card in Import Center; tapping `导入视频` on mobile offers `从「文件」选择` or `从「相册」选择`. | Preserves the clean 7-card Import Center layout while supporting mobile camera roll imports. |
+| **DEC-10** | Virtual Series Storage Model | Virtual logical containers allowing mixed local, SMB, and WebDAV episodes plus `+ 添加分集`; folder import scans current directory only (non-recursive) and blocks duplicate series titles. | Prevents rigid folder binding from blocking cross-source episode appending or pulling bonus extras recursively. |
+| **DEC-11** | Unsubtitled Media & Smart Translation | Unsubtitled media shows inline 3-action guide (`本地外挂字幕 / 在线检索字幕 / AI 生成字幕`); secondary slot provides one-tap `智能翻译`; UI copy MUST say `AI 生成字幕` (never "Whisper"). | Removes developer jargon for end users and shortens time-to-first-subtitle. |
+| **DEC-12** | Dictation Batch Size & Loose Grading | Default `10 句/轮` (configurable `5/10/20/无限` in Settings); mobile portrait brings up system keyboard directly; **loose grading** ignores case, punctuation, and missing apostrophes (`dont == don't`). | Keeps learner focus on listening comprehension and word stems without punctuation friction. |
+| **DEC-13** | Flashcard Consistency & Capture Policy | Flashcards stay focused on fast flipping (no spelling mixed in); bottom **5-control bar** (`... / 简单 / 翻转 / 忘记 / 原片缩略图`) is frozen; auto-add unfamiliar words defaults to **OFF**. | Prevents flooding the review queue with hundreds of low-frequency words from a single movie. |
+| **DEC-14** | Built-In Demo Media & Default Skin | Fresh installs seed one ~1–2 min bilingual demo clip; default theme locks to **纸墨钴蓝 (Cobalt Paper)** with Light/Dark support. | Eliminates cold-start friction so first-time users can test every Stage 1 loop immediately. |

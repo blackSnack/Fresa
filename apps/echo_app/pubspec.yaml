@@ -1,0 +1,67 @@
+name: echo_app
+description: Echo Speak cross-platform intensive listening, clipping, dictation & FSRS flashcard app.
+publish_to: 'none'
+version: 0.2.0+5
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../../packages/core_database
+  core_foundation:
+    path: ../../packages/core_foundation
+  core_style:
+    path: ../../packages/core_style
+  cupertino_icons: ^1.0.8
+  cupertino_ui: ^1.1.0
+  engine_audio_shadow:
+    path: ../../packages/engine_audio_shadow
+  engine_language:
+    path: ../../packages/engine_language
+  engine_media:
+    path: ../../packages/engine_media
+  engine_srs:
+    path: ../../packages/engine_srs
+  engine_subtitle:
+    path: ../../packages/engine_subtitle
+  engine_vfs:
+    path: ../../packages/engine_vfs
+  feature_dictation:
+    path: ../../packages/feature_dictation
+  feature_flashcards:
+    path: ../../packages/feature_flashcards
+  feature_import:
+    path: ../../packages/feature_import
+  feature_library:
+    path: ../../packages/feature_library
+  feature_player:
+    path: ../../packages/feature_player
+  feature_settings:
+    path: ../../packages/feature_settings
+  file_selector: ^1.0.3
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  http: ^1.2.0
+  intl: any
+  material_ui: ^1.1.0
+  media_kit: ^1.2.5
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  drift: ^2.26.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+flutter:
+  generate: true
+  uses-material-design: true
+  assets:
+    - assets/demo/

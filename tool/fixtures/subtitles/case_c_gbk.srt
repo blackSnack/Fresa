@@ -1,0 +1,19 @@
+1
+00:00:00,500 --> 00:00:04,500
+Hold on, the gate is open!
+等等，门开着！
+
+2
+00:00:05,000 --> 00:00:09,500
+The lantern is still warm.
+灯笼还温热。
+
+3
+00:00:10,000 --> 00:00:14,000
+Stay close and watch the river.
+靠近一点，留意河面。
+
+4
+00:00:14,500 --> 00:00:18,500
+We can cross before sunrise.
+我们可以在日出前渡河。

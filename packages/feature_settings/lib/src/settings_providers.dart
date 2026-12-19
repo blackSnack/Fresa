@@ -1,0 +1,243 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'settings_repository.dart';
+import 'storage_maintenance_service.dart';
+
+/// Shared database provider expected to be overridden at app root `ProviderScope`.
+final settingsDatabaseProvider = Provider<EchoDatabase>((ref) {
+  throw UnimplementedError('settingsDatabaseProvider must be overridden');
+});
+
+/// Optional cross-feature domain event bus seam.
+final settingsEventBusProvider = Provider<DomainEventBus?>((ref) => null);
+
+/// Feature flag seam for Stage 1 vs commercial modules.
+final settingsFeatureFlagsProvider = Provider<FeatureFlags>(
+  (ref) => const FeatureFlags.stage1Defaults(),
+);
+
+/// Rolling credential-redacting logger seam.
+final settingsLoggerProvider = Provider<EchoLogger>((ref) {
+  final dir = Directory('${Directory.systemTemp.path}/echo_speak_logs');
+  final logger = EchoLogger(logDirectory: dir);
+  ref.onDispose(() {
+    unawaited(logger.dispose());
+  });
+  return logger;
+});
+
+/// App storage root (`TempCache/`, `PersistentAssets/`). Defaults to null
+/// in pure in-memory environments; override on desktop/mobile and in storage tests.
+final settingsStorageRootProvider = Provider<Directory?>((ref) => null);
+
+/// Cross-platform audio routing bridge (iOS AVAudioSession / Windows WASAPI).
+final settingsAudioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
+  (ref) => FakeAudioSessionBridge(),
+);
+
+/// Optional synchronization callback when audio input/output selection changes.
+final settingsOnAudioDevicesChangedProvider =
+    Provider<void Function(String? inputId, String? outputId)?>((ref) => null);
+
+/// App-root synchronization seams for persisted audio/study preferences.
+final settingsOnExitBehaviorChangedProvider =
+    Provider<ValueChanged<SettingsExitBehavior>?>((ref) => null);
+final settingsOnShadowAutoCompareChangedProvider =
+    Provider<ValueChanged<bool>?>((ref) => null);
+final settingsOnClipMaxDurationSecChangedProvider =
+    Provider<ValueChanged<int>?>((ref) => null);
+final settingsOnShadowingConfigChangedProvider =
+    Provider<ValueChanged<ShadowingConfig>?>((ref) => null);
+
+final settingsThemeModeProvider = StateProvider<ThemeMode>(
+  (ref) => ThemeMode.light,
+);
+final settingsStyleIdProvider = StateProvider<String>(
+  (ref) => EchoStyleRegistry.defaultStyleId,
+);
+final settingsLocaleProvider = StateProvider<Locale>(
+  (ref) => const Locale('zh'),
+);
+final settingsActiveLanguageProvider = StateProvider<String>((ref) => 'en');
+final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
+final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
+  (ref) => const VocabRecognitionPrefs.defaults(),
+);
+final settingsSubtitleGatewayUrlProvider = StateProvider<String>((ref) => '');
+
+/// Connectivity probe signature used by Settings to verify the configured gateway.
+typedef GatewayConnectivityChecker = Future<Result<bool, EchoError>> Function(
+  String baseUrl,
+);
+
+/// Probing hook for subtitle/translation gateway `/health` endpoint.
+final settingsGatewayHealthCheckProvider = Provider<GatewayConnectivityChecker>(
+  (ref) => _defaultProbeGatewayHealth,
+);
+
+Future<Result<bool, EchoError>> _defaultProbeGatewayHealth(
+  String baseUrl,
+) async {
+  final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+  if (normalized.isEmpty) {
+    return const Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '尚未配置字幕与智能翻译网关地址，请填写后重试',
+      ),
+    );
+  }
+  final uri = Uri.tryParse('$normalized/health');
+  if (uri == null ||
+      !uri.hasScheme ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return const Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '网关地址格式无效，请输入以 http:// 或 https:// 开头的服务地址',
+      ),
+    );
+  }
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  try {
+    final request = await client.getUrl(uri);
+    final response = await request.close().timeout(const Duration(seconds: 5));
+    await response.drain<void>();
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return const Ok<bool, EchoError>(true);
+    }
+    return Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.networkError,
+        message: '网关返回 HTTP ${response.statusCode}，请确认已部署 Echo Speak Gateway',
+      ),
+    );
+  } catch (e) {
+    return Err<bool, EchoError>(
+      EchoError(
+        code: EchoErrorCode.networkError,
+        message: '网关不可达（$normalized），请检查网络连接或确认服务已启动',
+        cause: e,
+      ),
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// Optional app-root synchronization callbacks wired in `apps/echo_app`.
+final settingsOnThemeModeChangedProvider =
+    Provider<ValueChanged<ThemeMode>?>((ref) => null);
+final settingsOnStyleIdChangedProvider =
+    Provider<ValueChanged<String>?>((ref) => null);
+final settingsOnLocaleChangedProvider =
+    Provider<ValueChanged<Locale>?>((ref) => null);
+final settingsOnCefrChangedProvider =
+    Provider<ValueChanged<CefrLevel>?>((ref) => null);
+final settingsOnVocabPrefsChangedProvider =
+    Provider<ValueChanged<VocabRecognitionPrefs>?>((ref) => null);
+final settingsOnReplayOnboardingProvider =
+    Provider<VoidCallback?>((ref) => null);
+final settingsOnSubtitleGatewayUrlChangedProvider =
+    Provider<ValueChanged<String>?>((ref) => null);
+
+final settingsRefreshTickProvider = StateProvider<int>((ref) => 0);
+
+final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
+  return SettingsRepository(
+    db: ref.watch(settingsDatabaseProvider),
+    eventBus: ref.watch(settingsEventBusProvider),
+  );
+});
+
+final storageMaintenanceProvider = Provider<StorageMaintenanceService>((ref) {
+  return StorageMaintenanceService(
+    db: ref.watch(settingsDatabaseProvider),
+    storageRoot: ref.watch(settingsStorageRootProvider),
+  );
+});
+
+final settingsInstallIdProvider = FutureProvider<String>((ref) async {
+  return ref.watch(settingsRepositoryProvider).loadOrCreateInstallId();
+});
+
+final settingsStorageStatsProvider = FutureProvider<StorageStats>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  final res = await ref.watch(storageMaintenanceProvider).inspectStorage();
+  return res.fold(
+    onOk: (v) => v,
+    onErr: (_) => const StorageStats(
+      tempCacheBytes: 0,
+      persistentAssetBytes: 0,
+      orphanBlobCount: 0,
+    ),
+  );
+});
+
+final settingsDictationConfigProvider =
+    FutureProvider<DictationDeckSettings>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  final lang = ref.watch(settingsActiveLanguageProvider);
+  final res = await ref.watch(settingsRepositoryProvider).loadDictationConfig(lang);
+  return res.fold(onOk: (v) => v, onErr: (_) => const DictationDeckSettings());
+});
+
+final settingsMediaOptionsProvider =
+    FutureProvider<List<DictationMediaOption>>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  final lang = ref.watch(settingsActiveLanguageProvider);
+  return ref.watch(settingsRepositoryProvider).loadMediaOptions(lang);
+});
+
+final settingsStudyPlaybackProvider =
+    FutureProvider<StudyPlaybackSettings>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  return ref.watch(settingsRepositoryProvider).loadStudyPlaybackSettings();
+});
+
+/// Persisted action used when dismissing the intensive player.
+final settingsExitBehaviorProvider =
+    StateProvider<SettingsExitBehavior>((ref) => SettingsExitBehavior.pauseAndClose);
+
+/// Whether a completed shadowing take immediately plays original then self audio.
+final settingsShadowAutoCompareProvider = StateProvider<bool>((ref) => true);
+
+/// Maximum duration, in seconds, that the clipper may select at once.
+final settingsClipMaxDurationSecProvider = StateProvider<int>((ref) => 20);
+
+/// Shared Echo Shadowing Studio configuration persisted by [SettingsRepository].
+final settingsShadowingConfigProvider =
+    StateProvider<ShadowingConfig>((ref) => const ShadowingConfig());
+
+/// Settings tests and the presentation layer can override this to exercise both
+/// desktop device routing and mobile system-managed routing.
+final settingsIsDesktopPlatformProvider = Provider<bool>(
+  (_) => Platform.isWindows || Platform.isMacOS || Platform.isLinux,
+);
+
+final settingsAudioDevicesProvider =
+    FutureProvider<List<AudioDeviceInfo>>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  final res =
+      await ref.watch(settingsAudioSessionBridgeProvider).listAudioDevices();
+  return res.fold(
+    onOk: (devices) => devices,
+    onErr: (_) => const <AudioDeviceInfo>[],
+  );
+});
+
+final settingsAudioDevicePrefsProvider =
+    FutureProvider<AudioDevicePrefs>((ref) async {
+  ref.watch(settingsRefreshTickProvider);
+  return ref.watch(settingsRepositoryProvider).loadAudioDevicePrefs();
+});

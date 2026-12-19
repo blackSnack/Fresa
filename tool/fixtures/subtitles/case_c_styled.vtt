@@ -1,0 +1,19 @@
+WEBVTT
+Kind: captions
+Language: en
+
+NOTE
+The cue body intentionally includes WebVTT styling tags.
+Cue text matches the Case C speech track word-for-word.
+
+00:00:00.500 --> 00:00:04.500 align:start position:12% size:76%
+<c.yellow><i>Hold on</i></c>, the gate is open!
+
+00:00:05.000 --> 00:00:09.500
+<v Maya><c.green>The lantern is still warm.</c>
+
+00:00:10.000 --> 00:00:14.000
+Stay close and <u>watch the river</u>.
+
+00:00:14.500 --> 00:00:18.500
+<b>We can cross</b> before sunrise.

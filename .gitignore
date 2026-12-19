@@ -1,0 +1,45 @@
+# Dart / Flutter / Melos
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+# Downloaded scenario media is reproducible and must stay untracked.
+build/test_fixtures/
+pubspec_overrides.yaml
+.pub-cache/
+.pub/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+*.iml
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Ephemeral platform build artifacts
+apps/*/windows/flutter/ephemeral/
+apps/*/macos/Flutter/ephemeral/
+apps/*/ios/Flutter/ephemeral/
+apps/*/ios/Pods/
+apps/*/ios/.symlinks/
+apps/*/ios/Runner.xcworkspace/xcuserdata/
+apps/*/macos/Runner.xcworkspace/xcuserdata/
+apps/*/build/
+
+# Local scratch & secrets
+.scratch/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.mobileprovision
+
+# Node / Cloudflare Workers backend
+node_modules/
+.wrangler/
+apps/echo_backend/dist/
+coverage/

@@ -1,0 +1,19 @@
+name: engine_srs
+description: Pure-Dart FSRS spaced repetition scheduler, isolated flashcard repository, and mistake-pool feedback loop.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  core_database:
+    path: ../core_database
+  core_foundation:
+    path: ../core_foundation
+  drift: ^2.26.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0

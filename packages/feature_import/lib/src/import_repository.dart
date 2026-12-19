@@ -1,0 +1,780 @@
+import 'dart:io';
+
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:drift/drift.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:path/path.dart' as p;
+
+import 'local_media_scanner.dart';
+import 'natural_sort.dart';
+import 'security_bookmark_service.dart';
+
+/// File selection payload returned by desktop/mobile pickers or drag-and-drop.
+final class PickedLocalFiles {
+  const PickedLocalFiles({required this.filePaths});
+
+  final List<String> filePaths;
+}
+
+/// Summary returned after importing a batch of individually selected media files.
+final class SingleBatchImportResult {
+  const SingleBatchImportResult({
+    required this.importedMediaIds,
+    required this.duplicatePaths,
+    this.autoBoundSubtitleCount = 0,
+  });
+
+  final List<String> importedMediaIds;
+  final List<String> duplicatePaths;
+  final int autoBoundSubtitleCount;
+}
+
+/// Editable episode item queued for virtual series creation or append.
+final class SeriesEpisodeDraft {
+  const SeriesEpisodeDraft({
+    required this.filePath,
+    required this.title,
+    required this.mediaType,
+    this.sidecarSubtitlePath,
+    this.sourceScheme = 'local',
+    this.sourceConnId,
+    this.durationMs = 0,
+    this.preloadedSubtitleBytes,
+    this.preloadedSubtitleFileName,
+  });
+
+  factory SeriesEpisodeDraft.fromScanned(ScannedMediaFile scanned) {
+    return SeriesEpisodeDraft(
+      filePath: scanned.filePath,
+      title: scanned.title,
+      mediaType: scanned.mediaType,
+      sidecarSubtitlePath: scanned.sidecarSubtitlePath,
+    );
+  }
+
+  final String filePath;
+  final String title;
+  final String mediaType;
+  final String? sidecarSubtitlePath;
+  final String sourceScheme;
+  final String? sourceConnId;
+  final int durationMs;
+  final Uint8List? preloadedSubtitleBytes;
+  final String? preloadedSubtitleFileName;
+}
+
+/// Result returned when appending episodes to an existing virtual series.
+final class AppendEpisodesResult {
+  const AppendEpisodesResult({
+    required this.addedCount,
+    required this.skippedDuplicateCount,
+  });
+
+  final int addedCount;
+  final int skippedDuplicateCount;
+}
+
+final class _ResolvedLocalMetadata {
+  const _ResolvedLocalMetadata({
+    required this.durationMs,
+    this.firstFrameJpeg,
+  });
+
+  final int durationMs;
+  final Uint8List? firstFrameJpeg;
+}
+
+/// Handles zero-copy local & remote media import, duplicate protection,
+/// auto same-stem subtitle binding, missing-file relink, and hybrid series.
+final class ImportRepository {
+  ImportRepository({
+    required this.db,
+    this.eventBus,
+    SecurityBookmarkService? bookmarkService,
+    MediaMetadataProbe? metadataProbe,
+    CasAssetStore? casStore,
+  })  : _bookmarkService = bookmarkService ?? const LocalPathBookmarkService(),
+        _metadataProbe = metadataProbe,
+        _casStore = casStore ?? CasAssetStore(db: db);
+
+  static const String lastBrowseDirSettingKey = 'import.last_browse_dir';
+
+  final EchoDatabase db;
+  final DomainEventBus? eventBus;
+  final SecurityBookmarkService _bookmarkService;
+  final MediaMetadataProbe? _metadataProbe;
+  final CasAssetStore _casStore;
+
+  /// Imports one local video or audio file by path/bookmark reference without copying bytes.
+  Future<Result<String, EchoError>> importSingleMedia({
+    required String filePath,
+    required String mediaType,
+    String? sidecarSubtitlePath,
+    List<String> companionSubtitlePaths = const <String>[],
+    int durationMs = 0,
+  }) async {
+    try {
+      final storedUri = await _bookmarkService.createBookmark(filePath);
+      final dup = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.sourceScheme.equals('local') &
+                  t.sourceUri.equals(storedUri) &
+                  t.isDeleted.equals(false),
+            ))
+          .getSingleOrNull();
+      if (dup != null) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.duplicatePath,
+            message: '资料库中已存在',
+          ),
+        );
+      }
+
+      final metadata = await _resolveLocalMetadata(
+        filePath: filePath,
+        mediaType: mediaType,
+        fallbackDurationMs: durationMs,
+      );
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final mediaId = UuidV7.generate();
+      final title = p.basenameWithoutExtension(filePath);
+
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: mediaId,
+              mediaType: mediaType,
+              title: title.isEmpty ? p.basename(filePath) : title,
+              sourceScheme: 'local',
+              sourceUri: storedUri,
+              durationMs: Value(metadata.durationMs),
+              updatedAt: now,
+            ),
+          );
+      await _attachFirstFrame(
+        mediaId: mediaId,
+        firstFrameJpeg: metadata.firstFrameJpeg,
+      );
+
+      final sidecar = sidecarSubtitlePath ??
+          LocalMediaScanner.findMatchingSidecarSubtitle(
+            filePath,
+            companionSubtitlePaths: companionSubtitlePaths,
+          );
+      await _bindSidecarOrBytes(mediaId: mediaId, sidecarPath: sidecar);
+
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: mediaId,
+          reason: 'import_single',
+        ),
+      );
+      return Ok<String, EchoError>(mediaId);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '导入本地媒体失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Imports a remote WebDAV / RSS / direct stream media item with deduplication
+  /// on `(sourceScheme, sourceUri)` and optional downloaded sidecar subtitle bytes.
+  Future<Result<String, EchoError>> importRemoteMedia({
+    required String sourceScheme,
+    required String sourceUri,
+    required String title,
+    required String mediaType,
+    String? sourceConnId,
+    int durationMs = 0,
+    Uint8List? sidecarSubtitleBytes,
+    String? sidecarSubtitleFileName,
+  }) async {
+    final trimmedUri = sourceUri.trim();
+    if (trimmedUri.isEmpty) {
+      return const Err<String, EchoError>(
+        EchoError(code: EchoErrorCode.invalidInput, message: '媒体地址不能为空'),
+      );
+    }
+
+    try {
+      final dup = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.sourceScheme.equals(sourceScheme) &
+                  t.sourceUri.equals(trimmedUri) &
+                  t.isDeleted.equals(false),
+            ))
+          .getSingleOrNull();
+      if (dup != null) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.duplicatePath,
+            message: '资料库中已存在',
+          ),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final mediaId = UuidV7.generate();
+      final cleanTitle = title.trim().isEmpty ? trimmedUri : title.trim();
+
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: mediaId,
+              mediaType: mediaType,
+              title: cleanTitle,
+              sourceScheme: sourceScheme,
+              sourceUri: trimmedUri,
+              sourceConnId: Value(sourceConnId),
+              durationMs: Value(durationMs),
+              updatedAt: now,
+            ),
+          );
+
+      await _bindSidecarOrBytes(
+        mediaId: mediaId,
+        bytes: sidecarSubtitleBytes,
+        fileName: sidecarSubtitleFileName,
+      );
+
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: mediaId,
+          reason: 'import_remote',
+        ),
+      );
+      return Ok<String, EchoError>(mediaId);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '导入远程媒体失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Imports individually selected files, automatically pairing co-selected
+  /// same-stem subtitle files with their corresponding media files.
+  Future<Result<SingleBatchImportResult, EchoError>> importPickedFiles(
+    PickedLocalFiles picked, {
+    String? fallbackMediaType,
+  }) async {
+    final mediaPaths = <String>[];
+    final subtitlePaths = <String>[];
+
+    for (final rawPath in picked.filePaths) {
+      if (LocalMediaScanner.isSubtitleFile(rawPath)) {
+        subtitlePaths.add(rawPath);
+      } else if (LocalMediaScanner.classifyMediaType(rawPath) != null ||
+          fallbackMediaType != null) {
+        mediaPaths.add(rawPath);
+      }
+    }
+
+    final importedIds = <String>[];
+    final duplicatePaths = <String>[];
+    var boundSubs = 0;
+
+    for (final mediaPath in mediaPaths) {
+      final inferred =
+          LocalMediaScanner.classifyMediaType(mediaPath) ?? fallbackMediaType;
+      if (inferred == null) continue;
+
+      final sidecar = LocalMediaScanner.findMatchingSidecarSubtitle(
+        mediaPath,
+        companionSubtitlePaths: subtitlePaths,
+      );
+      final res = await importSingleMedia(
+        filePath: mediaPath,
+        mediaType: inferred,
+        sidecarSubtitlePath: sidecar,
+        companionSubtitlePaths: subtitlePaths,
+      );
+      res.fold(
+        onOk: (id) {
+          importedIds.add(id);
+          if (sidecar != null) boundSubs++;
+        },
+        onErr: (err) {
+          if (err.code == EchoErrorCode.duplicatePath) {
+            duplicatePaths.add(mediaPath);
+          }
+        },
+      );
+    }
+
+    return Ok<SingleBatchImportResult, EchoError>(
+      SingleBatchImportResult(
+        importedMediaIds: importedIds,
+        duplicatePaths: duplicatePaths,
+        autoBoundSubtitleCount: boundSubs,
+      ),
+    );
+  }
+
+  /// Rebinds a missing local media entry to [newFilePath] while keeping all
+  /// linked subtitle bindings, clips, and flashcards intact.
+  Future<Result<void, EchoError>> relinkMissingMedia({
+    required String mediaId,
+    required String newFilePath,
+  }) async {
+    try {
+      final newUri = await _bookmarkService.createBookmark(newFilePath);
+      final conflict = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.sourceScheme.equals('local') &
+                  t.sourceUri.equals(newUri) &
+                  t.isDeleted.equals(false) &
+                  t.id.isNotIn(<String>[mediaId]),
+            ))
+          .getSingleOrNull();
+      if (conflict != null) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.duplicatePath,
+            message: '目标路径已被其他媒体条目占用',
+          ),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
+        MediaItemsCompanion(
+          sourceUri: Value(newUri),
+          updatedAt: Value(now),
+        ),
+      );
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: mediaId,
+          reason: 'relink',
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '重新定位原文件失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Persists a stale-refreshed iOS Security-Scoped Bookmark back into `media_items`
+  /// without emitting an error if a background refresh finishes cleanly.
+  Future<Result<void, EchoError>> updateResolvedBookmark({
+    required String mediaId,
+    required String refreshedBookmark,
+  }) async {
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
+        MediaItemsCompanion(
+          sourceUri: Value(refreshedBookmark),
+          updatedAt: Value(now),
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '更新安全书签失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Checks whether [title] collides with an existing virtual container title.
+  Future<bool> isSeriesNameTaken(String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) return false;
+    final existing = await (db.select(db.mediaContainers)
+          ..where((t) => t.title.equals(trimmed)))
+        .getSingleOrNull();
+    return existing != null;
+  }
+
+  Future<String> _resolveEpisodeUri(SeriesEpisodeDraft ep) async {
+    if (ep.sourceScheme == 'local') {
+      return _bookmarkService.createBookmark(ep.filePath);
+    }
+    return ep.filePath;
+  }
+
+  /// Creates a virtual series container + naturally ordered child episodes (local or remote).
+  Future<Result<String, EchoError>> createVirtualSeries({
+    required String title,
+    required List<SeriesEpisodeDraft> episodes,
+    String? lastBrowseDir,
+  }) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) {
+      return const Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '剧集名称不能为空',
+        ),
+      );
+    }
+    if (episodes.isEmpty) {
+      return const Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '请至少保留一集媒体文件',
+        ),
+      );
+    }
+
+    try {
+      if (await isSeriesNameTaken(trimmed)) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.duplicateSeriesName,
+            message: '已存在同名剧集，请修改名称',
+          ),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final containerId = UuidV7.generate();
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: containerId,
+              kind: 'series',
+              title: trimmed,
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      String? seriesCoverHash;
+
+      for (var i = 0; i < episodes.length; i++) {
+        final ep = episodes[i];
+        final uri = await _resolveEpisodeUri(ep);
+        final dup = await (db.select(db.mediaItems)
+              ..where(
+                (t) =>
+                    t.sourceScheme.equals(ep.sourceScheme) &
+                    t.sourceUri.equals(uri) &
+                    t.isDeleted.equals(false),
+              ))
+            .getSingleOrNull();
+        if (dup != null) continue;
+
+        final metadata = ep.sourceScheme == 'local'
+            ? await _resolveLocalMetadata(
+                filePath: ep.filePath,
+                mediaType: ep.mediaType,
+                fallbackDurationMs: ep.durationMs,
+              )
+            : _ResolvedLocalMetadata(durationMs: ep.durationMs);
+        final epId = UuidV7.generate();
+        await db.into(db.mediaItems).insert(
+              MediaItemsCompanion.insert(
+                id: epId,
+                mediaType: ep.mediaType,
+                title: ep.title,
+                containerId: Value(containerId),
+                episodeOrder: Value(i + 1),
+                sourceScheme: ep.sourceScheme,
+                sourceUri: uri,
+                sourceConnId: Value(ep.sourceConnId),
+                durationMs: Value(metadata.durationMs),
+                updatedAt: now,
+              ),
+            );
+        final coverHash = await _attachFirstFrame(
+          mediaId: epId,
+          firstFrameJpeg: metadata.firstFrameJpeg,
+        );
+        if (seriesCoverHash == null && coverHash != null) {
+          seriesCoverHash = coverHash;
+        }
+        await _bindSidecarOrBytes(
+          mediaId: epId,
+          sidecarPath: ep.sidecarSubtitlePath,
+          bytes: ep.preloadedSubtitleBytes,
+          fileName: ep.preloadedSubtitleFileName,
+        );
+      }
+
+      if (seriesCoverHash != null) {
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(containerId)))
+            .write(
+          MediaContainersCompanion(coverBlobHash: Value(seriesCoverHash)),
+        );
+      }
+
+      if (lastBrowseDir != null && lastBrowseDir.trim().isNotEmpty) {
+        await db.setSetting(
+          lastBrowseDirSettingKey,
+          lastBrowseDir,
+          updatedAtMs: now,
+        );
+      }
+
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          containerId: containerId,
+          reason: 'create_series',
+        ),
+      );
+      return Ok<String, EchoError>(containerId);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '创建虚拟剧集失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Appends new episodes (local or remote) to [containerId], skipping existing `(scheme, uri)`.
+  Future<Result<AppendEpisodesResult, EchoError>> appendEpisodesToSeries({
+    required String containerId,
+    required List<SeriesEpisodeDraft> candidates,
+    String? lastBrowseDir,
+  }) async {
+    try {
+      final existingItems = await (db.select(db.mediaItems)
+            ..where(
+              (t) =>
+                  t.containerId.equals(containerId) & t.isDeleted.equals(false),
+            ))
+          .get();
+      final container = await (db.select(db.mediaContainers)
+            ..where((t) => t.id.equals(containerId)))
+          .getSingleOrNull();
+      String? seriesCoverHash = container?.coverBlobHash;
+
+      final existingKeys =
+          existingItems.map((e) => '${e.sourceScheme}|${e.sourceUri}').toSet();
+      var nextOrder = existingItems.fold<int>(
+        0,
+        (prev, e) => e.episodeOrder > prev ? e.episodeOrder : prev,
+      );
+
+      final sorted = List<SeriesEpisodeDraft>.from(candidates)
+        ..sort((a, b) => NaturalSort.compare(a.title, b.title));
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      var added = 0;
+      var skipped = 0;
+
+      for (final ep in sorted) {
+        final uri = await _resolveEpisodeUri(ep);
+        final key = '${ep.sourceScheme}|$uri';
+        if (existingKeys.contains(key)) {
+          skipped++;
+          continue;
+        }
+        final globalDup = await (db.select(db.mediaItems)
+              ..where(
+                (t) =>
+                    t.sourceScheme.equals(ep.sourceScheme) &
+                    t.sourceUri.equals(uri) &
+                    t.isDeleted.equals(false),
+              ))
+            .getSingleOrNull();
+        if (globalDup != null) {
+          skipped++;
+          continue;
+        }
+
+        nextOrder++;
+        final metadata = ep.sourceScheme == 'local'
+            ? await _resolveLocalMetadata(
+                filePath: ep.filePath,
+                mediaType: ep.mediaType,
+                fallbackDurationMs: ep.durationMs,
+              )
+            : _ResolvedLocalMetadata(durationMs: ep.durationMs);
+        final epId = UuidV7.generate();
+        await db.into(db.mediaItems).insert(
+              MediaItemsCompanion.insert(
+                id: epId,
+                mediaType: ep.mediaType,
+                title: ep.title,
+                containerId: Value(containerId),
+                episodeOrder: Value(nextOrder),
+                sourceScheme: ep.sourceScheme,
+                sourceUri: uri,
+                sourceConnId: Value(ep.sourceConnId),
+                durationMs: Value(metadata.durationMs),
+                updatedAt: now,
+              ),
+            );
+        final coverHash = await _attachFirstFrame(
+          mediaId: epId,
+          firstFrameJpeg: metadata.firstFrameJpeg,
+        );
+        if (seriesCoverHash == null && coverHash != null) {
+          seriesCoverHash = coverHash;
+        }
+        await _bindSidecarOrBytes(
+          mediaId: epId,
+          sidecarPath: ep.sidecarSubtitlePath,
+          bytes: ep.preloadedSubtitleBytes,
+          fileName: ep.preloadedSubtitleFileName,
+        );
+        existingKeys.add(key);
+        added++;
+      }
+
+      if (added > 0) {
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(containerId)))
+            .write(
+          MediaContainersCompanion(
+            updatedAt: Value(now),
+            coverBlobHash: Value(seriesCoverHash),
+          ),
+        );
+      }
+      if (lastBrowseDir != null && lastBrowseDir.trim().isNotEmpty) {
+        await db.setSetting(
+          lastBrowseDirSettingKey,
+          lastBrowseDir,
+          updatedAtMs: now,
+        );
+      }
+
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          containerId: containerId,
+          reason: 'append_episodes',
+        ),
+      );
+      return Ok<AppendEpisodesResult, EchoError>(
+        AppendEpisodesResult(
+          addedCount: added,
+          skippedDuplicateCount: skipped,
+        ),
+      );
+    } catch (e) {
+      return Err<AppendEpisodesResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '添加分集失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<_ResolvedLocalMetadata> _resolveLocalMetadata({
+    required String filePath,
+    required String mediaType,
+    required int fallbackDurationMs,
+  }) async {
+    var resolvedDuration = fallbackDurationMs < 0 ? 0 : fallbackDurationMs;
+    Uint8List? firstFrame;
+    final probe = _metadataProbe;
+    if (probe == null) {
+      return _ResolvedLocalMetadata(durationMs: resolvedDuration);
+    }
+
+    try {
+      final result = await probe.probe(
+        filePath,
+        mediaType: mediaType,
+      );
+      final metadata = result.valueOrNull;
+      if (metadata == null) {
+        return _ResolvedLocalMetadata(durationMs: resolvedDuration);
+      }
+      if (resolvedDuration <= 0 && metadata.durationMs > 0) {
+        resolvedDuration = metadata.durationMs;
+      }
+      if (mediaType == 'video' &&
+          metadata.firstFrameJpeg != null &&
+          metadata.firstFrameJpeg!.isNotEmpty) {
+        firstFrame = metadata.firstFrameJpeg;
+      }
+    } catch (_) {
+      // A broken codec, stale bookmark, or missing file must not block import.
+    }
+
+    return _ResolvedLocalMetadata(
+      durationMs: resolvedDuration,
+      firstFrameJpeg: firstFrame,
+    );
+  }
+
+  /// Persists a video first frame as a normal CAS JPEG and links it to the
+  /// media row. Errors are intentionally swallowed so media remains usable.
+  Future<String?> _attachFirstFrame({
+    required String mediaId,
+    required Uint8List? firstFrameJpeg,
+  }) async {
+    if (firstFrameJpeg == null || firstFrameJpeg.isEmpty) return null;
+    try {
+      final stored = await _casStore.putBytes(
+        bytes: firstFrameJpeg,
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+      );
+      final blob = stored.valueOrNull;
+      if (blob == null) return null;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
+        MediaItemsCompanion(coverBlobHash: Value(blob.sha256)),
+      );
+      return blob.sha256;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _bindSidecarOrBytes({
+    required String mediaId,
+    String? sidecarPath,
+    Uint8List? bytes,
+    String? fileName,
+  }) async {
+    Uint8List? resolvedBytes = bytes;
+    String? resolvedName = fileName;
+
+    if (resolvedBytes == null && sidecarPath != null) {
+      final subFile = File(sidecarPath);
+      if (!subFile.existsSync()) return;
+      resolvedBytes = subFile.readAsBytesSync();
+      resolvedName = p.basename(sidecarPath);
+    }
+
+    if (resolvedBytes == null ||
+        resolvedName == null ||
+        resolvedBytes.isEmpty) {
+      return;
+    }
+
+    final subRepo = SubtitleRepository(db: db);
+    await subRepo.bindLocalSubtitle(
+      mediaId: mediaId,
+      slot: SubtitleSlot.primaryTarget,
+      languageCode: 'en',
+      bytes: resolvedBytes,
+      fileName: resolvedName,
+      splitBilingual: true,
+    );
+  }
+}

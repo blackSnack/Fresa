@@ -1,0 +1,4 @@
+Demo Media & Subtitle Assets Notice
+
+- Subtitle cue dialogue inspired by Blender Open Movie "Sprite Fright" (CC BY 4.0, Blender Studio) and authored for Echo Speak Stage 1 development verification.
+- The bundled lightweight MP4 sample (`demo_sprite_fright.mp4`) is a CC0/MIT-compatible generated placeholder clip for Stage 1 offline playback and CI verification. High-resolution release demo footage will be packaged in Stage 3.

@@ -1,0 +1,3185 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import 'magnetic_clipper_panel.dart';
+import 'media_kit_engine_adapter.dart';
+import 'online_subtitle_search_dialog.dart';
+import 'player_models.dart';
+import 'player_providers.dart';
+import 'sentence_study_sheet.dart';
+import 'subtitle_track_manager_sheet.dart';
+
+class _TogglePlayIntent extends Intent {
+  const _TogglePlayIntent();
+}
+
+class _PrevCueIntent extends Intent {
+  const _PrevCueIntent();
+}
+
+class _NextCueIntent extends Intent {
+  const _NextCueIntent();
+}
+
+class _ToggleLoopIntent extends Intent {
+  const _ToggleLoopIntent();
+}
+
+class _ToggleBlindIntent extends Intent {
+  const _ToggleBlindIntent();
+}
+
+class _ToggleShadowingIntent extends Intent {
+  const _ToggleShadowingIntent();
+}
+
+String _fmtDur(Duration duration) {
+  final total = duration.inSeconds;
+  final mins = (total ~/ 60).toString().padLeft(2, '0');
+  final secs = (total % 60).toString().padLeft(2, '0');
+  return '$mins:$secs';
+}
+
+/// Collapse-free V6 intensive listening player shell.
+class IntensivePlayerView extends ConsumerStatefulWidget {
+  const IntensivePlayerView({
+    super.key,
+    required this.request,
+    required this.onBack,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
+    this.onTrackUpdated,
+    this.onTapWord,
+    this.customWordLookupBuilder,
+  });
+
+  final PlayerLaunchRequest request;
+  final VoidCallback onBack;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
+  final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final ValueChanged<String>? onTapWord;
+  final Widget Function(
+    BuildContext context,
+    String? selectedWord,
+    PlayerCueItem? cue,
+  )? customWordLookupBuilder;
+
+  @override
+  ConsumerState<IntensivePlayerView> createState() =>
+      _IntensivePlayerViewState();
+}
+
+class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
+  final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
+  late final _ClipperPanelHost _clipperPanelHost;
+
+  @override
+  void initState() {
+    super.initState();
+    // Keep the clipper subtree identity stable while playback ticks update the
+    // surrounding player. The host below selects only cue/duration changes, so
+    // thumbnail work and timeline layout are not rebuilt on every position tick.
+    _clipperPanelHost = _ClipperPanelHost(request: widget.request);
+  }
+
+  @override
+  void dispose() {
+    _shortcutFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _showSnack(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openSentenceStudy(PlayerUiState uiState) async {
+    final cue = uiState.activeCue;
+    if (cue == null) return;
+    final tokens = EchoStyleTokens.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.bgCanvas,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
+      builder: (_) => SentenceStudySheet(
+        cue: cue,
+        mediaId: uiState.launchRequest.mediaId,
+        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'en',
+      ),
+    );
+  }
+
+  void _applyAlignedTrack(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+    AlignedSubtitleTrack aligned,
+  ) {
+    controller.updateCues(
+      PlayerLaunchRequest(
+        mediaId: currentRequest.mediaId,
+        title: currentRequest.title,
+        sourceScheme: currentRequest.sourceScheme,
+        sourceUri: currentRequest.sourceUri,
+        initialPositionMs: currentRequest.initialPositionMs,
+        primaryLanguageCode: aligned.primaryLanguageCode,
+        primarySlotLabel: aligned.primaryLanguageCode != null
+            ? '主字幕 · ${aligned.primaryLanguageCode}'
+            : '未绑定主字幕',
+        secondarySlotLabel: aligned.secondaryLanguageCode != null
+            ? '副字幕 · ${aligned.secondaryLanguageCode}'
+            : '未绑定副字幕',
+        secondaryOffsetMs: aligned.secondaryOffsetMs,
+        httpHeaders: currentRequest.httpHeaders,
+        cues: aligned.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      ),
+    );
+    widget.onTrackUpdated?.call(aligned);
+  }
+
+  Future<void> _openDefaultOnlineSearch(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+  ) async {
+    final repo = ref.read(subtitleRepositoryProvider);
+    if (repo == null) {
+      _showSnack('当前环境未挂载字幕仓库');
+      return;
+    }
+    final gateway = ref.read(subtitleGatewayClientProvider);
+    await showDialog<AlignedSubtitleTrack>(
+      context: context,
+      builder: (_) => OnlineSubtitleSearchDialog(
+        mediaId: currentRequest.mediaId,
+        repository: repo,
+        initialQuery: currentRequest.title,
+        gatewayClient: gateway,
+        onBound: (aligned) => _applyAlignedTrack(
+          controller,
+          currentRequest,
+          aligned,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openDefaultTrackManager(
+    IntensivePlayerController controller,
+    PlayerLaunchRequest currentRequest,
+  ) async {
+    final repo = ref.read(subtitleRepositoryProvider);
+    if (repo == null) {
+      _showSnack('当前环境未挂载字幕仓库');
+      return;
+    }
+    final picker = ref.read(localSubtitlePickerProvider);
+    final tokens = EchoStyleTokens.of(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: tokens.bgCanvas,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
+      builder: (_) => SubtitleTrackManagerSheet(
+        mediaId: currentRequest.mediaId,
+        repository: repo,
+        pickLocalSubtitle: picker,
+        initialSearchQuery: currentRequest.title,
+        onTrackUpdated: (aligned) => _applyAlignedTrack(
+          controller,
+          currentRequest,
+          aligned,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final engine = ref.watch(playerMediaEngineProvider);
+    final subtitleRepo = ref.watch(subtitleRepositoryProvider);
+    final uiState =
+        ref.watch(intensivePlayerControllerProvider(widget.request));
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+
+    final effectiveTrackManager = widget.onOpenTrackManager ??
+        (subtitleRepo == null
+            ? null
+            : () =>
+                _openDefaultTrackManager(controller, uiState.launchRequest));
+    final effectiveLocalSubImport =
+        widget.onOpenLocalSubtitleImport ?? effectiveTrackManager;
+    final effectiveOnlineSubNotice = widget.onOpenOnlineSubtitleNotice ??
+        (subtitleRepo == null
+            ? () => _showSnack('当前环境未挂载字幕仓库')
+            : () =>
+                _openDefaultOnlineSearch(controller, uiState.launchRequest));
+    final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
+        () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始');
+
+    return Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.space): _TogglePlayIntent(),
+        SingleActivator(LogicalKeyboardKey.arrowLeft): _PrevCueIntent(),
+        SingleActivator(LogicalKeyboardKey.arrowRight): _NextCueIntent(),
+        SingleActivator(LogicalKeyboardKey.keyR): _ToggleLoopIntent(),
+        SingleActivator(LogicalKeyboardKey.keyM): _ToggleBlindIntent(),
+        SingleActivator(LogicalKeyboardKey.keyV): _ToggleShadowingIntent(),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _TogglePlayIntent: CallbackAction<_TogglePlayIntent>(
+            onInvoke: (_) {
+              controller.togglePlayPause();
+              return null;
+            },
+          ),
+          _PrevCueIntent: CallbackAction<_PrevCueIntent>(
+            onInvoke: (_) {
+              controller.stepCue(-1);
+              return null;
+            },
+          ),
+          _NextCueIntent: CallbackAction<_NextCueIntent>(
+            onInvoke: (_) {
+              controller.stepCue(1);
+              return null;
+            },
+          ),
+          _ToggleLoopIntent: CallbackAction<_ToggleLoopIntent>(
+            onInvoke: (_) {
+              controller.toggleSingleCueLoop();
+              return null;
+            },
+          ),
+          _ToggleBlindIntent: CallbackAction<_ToggleBlindIntent>(
+            onInvoke: (_) {
+              controller.toggleBlindModeShortcut();
+              return null;
+            },
+          ),
+          _ToggleShadowingIntent: CallbackAction<_ToggleShadowingIntent>(
+            onInvoke: (_) {
+              unawaited(controller.toggleShadowRecording());
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          focusNode: _shortcutFocusNode,
+          autofocus: !uiState.isClipperExpanded,
+          canRequestFocus: !uiState.isClipperExpanded,
+          descendantsAreFocusable: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _PlayerHeader(
+                title: uiState.launchRequest.title,
+                onBack: () {
+                  unawaited(
+                    controller.handleExitPlayer().then((_) {
+                      if (mounted) widget.onBack();
+                    }),
+                  );
+                },
+              ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = constraints.maxWidth;
+                    final height = constraints.maxHeight;
+                    // Short windows fall back to the scrollable tablet/phone
+                    // stack instead of overflowing the fixed-height columns
+                    // while the user resizes the window.
+                    final desktopHeightOk = !height.isFinite || height >= 560;
+                    if (width > 1024 && desktopHeightOk) {
+                      return _DesktopPlayerLayout(
+                        engine: engine,
+                        uiState: uiState,
+                        controller: controller,
+                        player: widget,
+                        clipperPanel: _clipperPanelHost,
+                        onOpenTrackManager: effectiveTrackManager,
+                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
+                      );
+                    }
+                    if (width >= 600) {
+                      return _TabletPortraitLayout(
+                        engine: engine,
+                        uiState: uiState,
+                        controller: controller,
+                        player: widget,
+                        clipperPanel: _clipperPanelHost,
+                        onOpenTrackManager: effectiveTrackManager,
+                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
+                      );
+                    }
+                    return _PhonePortraitLayout(
+                      engine: engine,
+                      uiState: uiState,
+                      controller: controller,
+                      player: widget,
+                      clipperPanel: _clipperPanelHost,
+                      onOpenTrackManager: effectiveTrackManager,
+                      onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                      onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                      onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                      onOpenSentenceStudy: () => _openSentenceStudy(uiState),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerHeader extends StatelessWidget {
+  const _PlayerHeader({
+    required this.title,
+    required this.onBack,
+  });
+
+  final String title;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return SizedBox(
+      height: 48,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          border: Border(bottom: tokens.subtleBorderSide),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Positioned.fill(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 56),
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 16,
+              top: 8,
+              child: _HeaderCircleButton(
+                key: const ValueKey<String>('player_back_btn'),
+                onPressed: onBack,
+                child: EchoV6Icon(
+                  EchoV6IconKind.back,
+                  size: 16,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderCircleButton extends StatelessWidget {
+  const _HeaderCircleButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+  });
+
+  final VoidCallback onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgElevated,
+      shape: const CircleBorder(),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(dimension: 32, child: Center(child: child)),
+      ),
+    );
+  }
+}
+
+/// Stable boundary for the expensive clipper subtree. The surrounding player
+/// consumes high-frequency playback ticks, while this host only selects values
+/// that can actually change the clipper's input (cue, media request, duration).
+class _ClipperPanelHost extends ConsumerWidget {
+  const _ClipperPanelHost({required this.request});
+
+  final PlayerLaunchRequest request;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = intensivePlayerControllerProvider(request);
+    final launchRequest = ref.watch(
+      provider.select((state) => state.launchRequest),
+    );
+    final activeCue = ref.watch(provider.select((state) => state.activeCue));
+    final duration = ref.watch(
+      provider.select((state) => state.playback.duration),
+    );
+    final controller = ref.read(provider.notifier);
+    return MagneticClipperPanel(
+      request: launchRequest,
+      activeCue: activeCue,
+      totalDurationMs: duration.inMilliseconds,
+      onClose: controller.toggleClipperExpanded,
+      onClipRangeChanged: controller.updateClipSelection,
+      onPreviewSeek: (positionMs) {
+        unawaited(controller.previewClipSeek(positionMs));
+      },
+    );
+  }
+}
+
+class _DesktopPlayerLayout extends StatelessWidget {
+  const _DesktopPlayerLayout({
+    required this.engine,
+    required this.uiState,
+    required this.controller,
+    required this.player,
+    required this.clipperPanel,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
+  });
+
+  final IMediaEngine engine;
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+  final IntensivePlayerView player;
+  final Widget clipperPanel;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
+
+  Widget _bottomOrClipper() {
+    if (uiState.isClipperExpanded) {
+      return clipperPanel;
+    }
+    return _PlayerBottomArea(
+      uiState: uiState,
+      controller: controller,
+      onOpenTrackManager: onOpenTrackManager,
+      onOpenSentenceStudy: onOpenSentenceStudy,
+    );
+  }
+
+  Widget _leftWorkspace() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 140),
+            child: _LockedVideoStage(
+              engine: engine,
+              uiState: uiState,
+              desktop: true,
+              onTogglePlay: controller.togglePlayPause,
+              onSeek: (position) => unawaited(
+                controller.seekToPosition(position),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        _SubtitleStageCard(
+          uiState: uiState,
+          controller: controller,
+          player: player,
+          isPhone: false,
+          onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+          onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+          onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
+          onOpenTrackManager: onOpenTrackManager,
+        ),
+        const SizedBox(height: 10),
+        _bottomOrClipper(),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(child: _leftWorkspace()),
+          const SizedBox(width: 16),
+          SizedBox(width: 1, child: ColoredBox(color: tokens.borderSubtle)),
+          SizedBox(
+            width: 330,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _DictionaryInspectorCard(
+                    uiState: uiState,
+                    customBuilder: player.customWordLookupBuilder,
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: _SyncedTranscriptCard(
+                      cues: uiState.launchRequest.cues,
+                      activeIndex: uiState.activeCueIndex,
+                      onTapCue: controller.jumpToCue,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabletPortraitLayout extends StatelessWidget {
+  const _TabletPortraitLayout({
+    required this.engine,
+    required this.uiState,
+    required this.controller,
+    required this.player,
+    required this.clipperPanel,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
+  });
+
+  final IMediaEngine engine;
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+  final IntensivePlayerView player;
+  final Widget clipperPanel;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Stack(
+          children: <Widget>[
+            SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _LockedVideoStage(
+                    engine: engine,
+                    uiState: uiState,
+                    onTogglePlay: controller.togglePlayPause,
+                    onSeek: (position) => unawaited(
+                      controller.seekToPosition(position),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _SubtitleStageCard(
+                    uiState: uiState,
+                    controller: controller,
+                    player: player,
+                    isPhone: false,
+                    onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+                    onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+                    onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
+                    onOpenTrackManager: onOpenTrackManager,
+                  ),
+                  const SizedBox(height: 10),
+                  if (uiState.isClipperExpanded)
+                    clipperPanel
+                  else
+                    _PlayerBottomArea(
+                      uiState: uiState,
+                      controller: controller,
+                      onOpenTrackManager: onOpenTrackManager,
+                      onOpenSentenceStudy: onOpenSentenceStudy,
+                    ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    key: const ValueKey<String>('tablet_two_col_inspector'),
+                    height: 360,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Expanded(
+                          child: SingleChildScrollView(
+                            child: _DictionaryInspectorCard(
+                              uiState: uiState,
+                              customBuilder: player.customWordLookupBuilder,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _SyncedTranscriptCard(
+                            cues: uiState.launchRequest.cues,
+                            activeIndex: uiState.activeCueIndex,
+                            onTapCue: controller.jumpToCue,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              right: 8,
+              top: 190,
+              child: _TabletTranscriptFloatingButton(
+                uiState: uiState,
+                controller: controller,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TabletTranscriptFloatingButton extends StatelessWidget {
+  const _TabletTranscriptFloatingButton({
+    required this.uiState,
+    required this.controller,
+  });
+
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: tokens.bgSurface,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        key: const ValueKey<String>('tablet_transcript_floating_btn'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => showModalBottomSheet<void>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          builder: (_) => SizedBox(
+            height: math.min(460, MediaQuery.sizeOf(context).height * 0.62),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+              child: _SyncedTranscriptCard(
+                cues: uiState.launchRequest.cues,
+                activeIndex: uiState.activeCueIndex,
+                onTapCue: (index) {
+                  Navigator.of(context).pop();
+                  controller.jumpToCue(index);
+                },
+              ),
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          child: RotatedBox(
+            quarterTurns: 3,
+            child: Text(
+              '字幕流',
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PhonePortraitLayout extends StatelessWidget {
+  const _PhonePortraitLayout({
+    required this.engine,
+    required this.uiState,
+    required this.controller,
+    required this.player,
+    required this.clipperPanel,
+    this.onOpenTrackManager,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
+    this.onOpenSentenceStudy,
+  });
+
+  final IMediaEngine engine;
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+  final IntensivePlayerView player;
+  final Widget clipperPanel;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
+  final VoidCallback? onOpenSentenceStudy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: <Widget>[
+        SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _LockedVideoStage(
+                engine: engine,
+                uiState: uiState,
+                onTogglePlay: controller.togglePlayPause,
+                onSeek: (position) => unawaited(
+                  controller.seekToPosition(position),
+                ),
+              ),
+              const SizedBox(height: 8),
+              _SubtitleStageCard(
+                uiState: uiState,
+                controller: controller,
+                player: player,
+                isPhone: true,
+                onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+                onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+                onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
+                onOpenTrackManager: onOpenTrackManager,
+              ),
+              const SizedBox(height: 10),
+              if (uiState.isClipperExpanded)
+                clipperPanel
+              else
+                _PlayerBottomArea(
+                  uiState: uiState,
+                  controller: controller,
+                  onOpenTrackManager: onOpenTrackManager,
+                  onOpenSentenceStudy: onOpenSentenceStudy,
+                ),
+            ],
+          ),
+        ),
+        if (MediaQuery.sizeOf(context).width >= 260)
+          Positioned(
+            right: 6,
+            top: 176,
+            child: Material(
+              color: EchoStyleTokens.of(context).bgSurface,
+              elevation: 3,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                key: const ValueKey<String>('phone_transcript_floating_btn'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  useSafeArea: true,
+                  isScrollControlled: true,
+                  builder: (_) => SizedBox(
+                    height:
+                        math.min(420, MediaQuery.sizeOf(context).height * 0.62),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+                      child: _SyncedTranscriptCard(
+                        cues: uiState.launchRequest.cues,
+                        activeIndex: uiState.activeCueIndex,
+                        onTapCue: (index) {
+                          Navigator.of(context).pop();
+                          controller.jumpToCue(index);
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                  child: RotatedBox(
+                    quarterTurns: 3,
+                    child: Text(
+                      '字幕流',
+                      style: TextStyle(
+                        color: EchoStyleTokens.of(context).textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Fullscreen controls live in a route pushed by `media_kit_video`, so they
+/// cannot rely on the player page's gesture or hover state. This widget owns
+/// its keyboard handling, click-to-toggle behaviour and 3s auto-hide timer.
+class _FullscreenPlayerControls extends ConsumerStatefulWidget {
+  const _FullscreenPlayerControls({
+    required this.state,
+    required this.request,
+    required this.desktop,
+  });
+
+  final VideoState state;
+  final PlayerLaunchRequest request;
+  final bool desktop;
+
+  @override
+  ConsumerState<_FullscreenPlayerControls> createState() =>
+      _FullscreenPlayerControlsState();
+}
+
+class _FullscreenPlayerControlsState
+    extends ConsumerState<_FullscreenPlayerControls> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_controls');
+  Timer? _hideTimer;
+  bool _visible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _focusNode.requestFocus();
+      _restartHideTimer();
+    });
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      unawaited(widget.state.exitFullscreen());
+      return true;
+    }
+    return false;
+  }
+
+  void _restartHideTimer() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _visible = false);
+    });
+  }
+
+  void _reveal() {
+    if (!_visible) setState(() => _visible = true);
+    _restartHideTimer();
+  }
+
+  /// The mouse left the player: keep the current visibility instead of
+  /// hiding immediately, and stop the pending timer so it cannot flip later.
+  void _freezeVisibility() {
+    _hideTimer?.cancel();
+  }
+
+  void _togglePlay() {
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    unawaited(controller.togglePlayPause());
+    _reveal();
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _hideTimer?.cancel();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final uiState =
+        ref.watch(intensivePlayerControllerProvider(widget.request));
+    void exit() => unawaited(widget.state.exitFullscreen());
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.escape) {
+          exit();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.basic,
+        onHover: (_) {
+          if (widget.desktop) _reveal();
+        },
+        onEnter: (_) {
+          if (widget.desktop) _reveal();
+        },
+        onExit: (_) {
+          if (widget.desktop) _freezeVisibility();
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => _reveal(),
+              onTap: widget.desktop ? _togglePlay : null,
+              onDoubleTap: widget.desktop ? null : _togglePlay,
+            ),
+            if (!uiState.isClipperExpanded)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  ignoring: !_visible,
+                  child: AnimatedOpacity(
+                    opacity: _visible ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: Listener(
+                      onPointerDown: (_) => _reveal(),
+                      onPointerMove: (_) => _reveal(),
+                      child: MouseRegion(
+                        onHover: (_) => _reveal(),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              colors: <Color>[
+                                tokens.overlayScrim,
+                                tokens.overlayScrim.withValues(alpha: 0),
+                              ],
+                            ),
+                          ),
+                          child: SafeArea(
+                            top: false,
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 26, 18, 14),
+                              child: _PlayerBottomBar(
+                                uiState: uiState,
+                                onTogglePlay: () {
+                                  unawaited(ref
+                                      .read(intensivePlayerControllerProvider(
+                                              widget.request)
+                                          .notifier)
+                                      .togglePlayPause());
+                                  _reveal();
+                                },
+                                onSeek: (position) => unawaited(
+                                  ref
+                                      .read(intensivePlayerControllerProvider(
+                                              widget.request)
+                                          .notifier)
+                                      .seekToPosition(position),
+                                ),
+                                isFullscreen: true,
+                                onFullscreenToggle: exit,
+                                onInteraction: _reveal,
+                                onRateSelected: widget.desktop
+                                    ? (rate) => unawaited(ref
+                                        .read(intensivePlayerControllerProvider(
+                                                widget.request)
+                                            .notifier)
+                                        .setSpeed(rate))
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (uiState.isClipperExpanded)
+              _ClipPreviewProgressBar(
+                uiState: uiState,
+                onSeek: (position) => unawaited(
+                  ref
+                      .read(intensivePlayerControllerProvider(widget.request)
+                          .notifier)
+                      .previewClipSeek(position.inMilliseconds),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared bottom control row used by both the inline stage and fullscreen.
+/// Keeping one implementation guarantees the play button, scrubber and
+/// fullscreen toggle stay on the same horizontal line in both modes.
+class _PlayerBottomBar extends StatelessWidget {
+  const _PlayerBottomBar({
+    required this.uiState,
+    required this.onTogglePlay,
+    required this.onSeek,
+    required this.isFullscreen,
+    required this.onFullscreenToggle,
+    this.onInteraction,
+    this.onRateSelected,
+  });
+
+  final PlayerUiState uiState;
+  final VoidCallback onTogglePlay;
+  final ValueChanged<Duration> onSeek;
+  final bool isFullscreen;
+  final VoidCallback onFullscreenToggle;
+  final VoidCallback? onInteraction;
+  final ValueChanged<double>? onRateSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    // The fullscreen route pushed by media_kit_video has no Material ancestor,
+    // so an unadorned InkWell here threw "No Material widget found" and the
+    // whole fullscreen surface turned into a red ErrorWidget. Providing our
+    // own transparent Material keeps the controls valid in both the inline
+    // stage and the fullscreen route.
+    return Material(
+      type: MaterialType.transparency,
+      child: Listener(
+        onPointerDown: (_) => onInteraction?.call(),
+        onPointerMove: (_) => onInteraction?.call(),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // Consume blank control-bar taps so they cannot bubble into the
+          // stage-level play/pause gesture.
+          onTap: () {},
+          child: Row(
+            children: <Widget>[
+              InkWell(
+                key: const ValueKey<String>('player_scrubber_play_btn'),
+                onTap: () {
+                  onInteraction?.call();
+                  onTogglePlay();
+                },
+                child: EchoV6Icon(
+                  uiState.playback.isPlaying
+                      ? EchoV6IconKind.pause
+                      : EchoV6IconKind.play,
+                  size: 14,
+                  color: tokens.mediaOverlayForeground,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                _fmtDur(uiState.playback.position),
+                style: TextStyle(
+                  color: tokens.mediaOverlayForeground,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ScrubberProgress(
+                  uiState: uiState,
+                  onSeek: onSeek,
+                  onInteraction: onInteraction,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _fmtDur(uiState.playback.duration),
+                style: TextStyle(
+                  color: tokens.mediaOverlayForeground,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(width: 4),
+              if (onRateSelected != null)
+                PopupMenuButton<double>(
+                  key: ValueKey<String>(
+                    isFullscreen
+                        ? 'fullscreen_rate_menu'
+                        : 'player_bar_rate_menu',
+                  ),
+                  tooltip: '播放速度',
+                  padding: EdgeInsets.zero,
+                  onSelected: (rate) {
+                    onInteraction?.call();
+                    onRateSelected!(rate);
+                  },
+                  itemBuilder: (_) => const <double>[0.5, 1.0, 1.2, 1.5, 2.0]
+                      .map(
+                        (rate) => PopupMenuItem<double>(
+                          value: rate,
+                          child: Text('${rate.toStringAsFixed(1)}x'),
+                        ),
+                      )
+                      .toList(growable: false),
+                  child: SizedBox(
+                    height: 36,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          '${uiState.playback.rate.toStringAsFixed(1)}x',
+                          style: TextStyle(
+                            color: tokens.mediaOverlayForeground,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Semantics(
+                button: true,
+                label: isFullscreen ? '退出全屏' : '全屏',
+                onTap: onFullscreenToggle,
+                child: IconButton(
+                  key: ValueKey<String>(
+                    isFullscreen
+                        ? 'player_fullscreen_exit_btn'
+                        : 'player_fullscreen_btn',
+                  ),
+                  tooltip: isFullscreen ? '退出全屏' : '全屏',
+                  onPressed: () {
+                    onInteraction?.call();
+                    onFullscreenToggle();
+                  },
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  icon: Icon(
+                    isFullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                    size: 19,
+                    color: tokens.mediaOverlayForeground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Locked desktop viewport and aspect-video tablet/phone stage.
+class _ClipPreviewProgressBar extends StatelessWidget {
+  const _ClipPreviewProgressBar({
+    required this.uiState,
+    required this.onSeek,
+  });
+
+  final PlayerUiState uiState;
+  final ValueChanged<Duration> onSeek;
+
+  @override
+  Widget build(BuildContext context) {
+    final start = uiState.clipStartMs;
+    final end = uiState.clipEndMs;
+    if (start == null || end == null || end <= start) {
+      return const SizedBox.shrink();
+    }
+    final tokens = EchoStyleTokens.of(context);
+    return Positioned(
+      left: 12,
+      right: 12,
+      bottom: 10,
+      child: LayoutBuilder(
+        builder: (context, barConstraints) {
+          final span = math.max(1, end - start);
+          final fraction = (uiState.clipPosition.inMilliseconds / span)
+              .clamp(0.0, 1.0)
+              .toDouble();
+          void seekFraction(double f) {
+            if (barConstraints.maxWidth <= 0) return;
+            final absolute = start + (f.clamp(0.0, 1.0) * span).round();
+            onSeek(Duration(milliseconds: absolute));
+          }
+
+          return GestureDetector(
+            key: const ValueKey<String>('clip_progress_bar'),
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (details) => seekFraction(
+              details.localPosition.dx / barConstraints.maxWidth,
+            ),
+            onHorizontalDragUpdate: (details) => seekFraction(
+              details.localPosition.dx / barConstraints.maxWidth,
+            ),
+            onTapDown: (details) => seekFraction(
+              details.localPosition.dx / barConstraints.maxWidth,
+            ),
+            child: SizedBox(
+              height: 18,
+              child: Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: Stack(
+                    children: <Widget>[
+                      Container(
+                        height: 4,
+                        color: tokens.mediaOverlayTrack,
+                      ),
+                      FractionallySizedBox(
+                        widthFactor: fraction,
+                        child: Container(
+                          height: 4,
+                          color: tokens.accentPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _LockedVideoStage extends StatefulWidget {
+  const _LockedVideoStage({
+    required this.engine,
+    required this.uiState,
+    required this.onTogglePlay,
+    required this.onSeek,
+    this.desktop = false,
+  });
+
+  final IMediaEngine engine;
+  final PlayerUiState uiState;
+  final Future<void> Function() onTogglePlay;
+  final ValueChanged<Duration> onSeek;
+  final bool desktop;
+
+  @override
+  State<_LockedVideoStage> createState() => _LockedVideoStageState();
+}
+
+class _LockedVideoStageState extends State<_LockedVideoStage> {
+  final GlobalKey _videoKey = GlobalKey();
+  Timer? _hideTimer;
+  bool _controlsVisible = false;
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    super.dispose();
+  }
+
+  void _restartHideTimer() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _controlsVisible = false);
+    });
+  }
+
+  void _revealControls() {
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _restartHideTimer();
+  }
+
+  /// The mouse left the player: keep the current visibility rather than
+  /// hiding at once, and stop the pending timer so it cannot flip later.
+  void _freezeControls() {
+    _hideTimer?.cancel();
+  }
+
+  void _togglePlay() {
+    _restartHideTimer();
+    unawaited(widget.onTogglePlay());
+  }
+
+  Widget _buildVideoControls(VideoState state) {
+    if (!state.isFullscreen()) return const SizedBox.shrink();
+    return _FullscreenPlayerControls(
+      state: state,
+      request: widget.uiState.launchRequest,
+      desktop: widget.desktop,
+    );
+  }
+
+  void _toggleFullscreen() {
+    final videoState = _videoKey.currentState;
+    if (videoState is VideoState) {
+      unawaited(videoState.toggleFullscreen());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final engine = widget.engine;
+    final uiState = widget.uiState;
+    final desktop = widget.desktop;
+    final stage = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: EchoV6Palettes.coverGradient(0),
+        border: Border.all(
+          color: tokens.borderSubtle,
+          width: tokens.borderWidth,
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          if (engine is MediaKitEngineAdapter)
+            Video(
+              key: _videoKey,
+              controller: engine.videoController,
+              controls: _buildVideoControls,
+              subtitleViewConfiguration: const SubtitleViewConfiguration(
+                visible: false,
+              ),
+            )
+          else
+            Center(
+              child: Text(
+                uiState.launchRequest.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.mediaOverlayForeground,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          if (uiState.isClipperExpanded && uiState.activeCue != null)
+            Positioned(
+              key: const ValueKey<String>('clip_preview_overlay'),
+              left: 12,
+              top: 12,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: tokens.overlayScrim,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: tokens.mediaOverlayForeground),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    '切片预览  ${_fmtDur(uiState.clipPosition)} / '
+                    '${_fmtDur(uiState.clipDuration ?? Duration.zero)}',
+                    style: TextStyle(
+                      color: tokens.mediaOverlayForeground,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          // Clip preview owns the transport controls. Do not keep the
+          // full-video scrubber mounted underneath it: both bars were at the
+          // same bottom edge and visually overlapped when the clipper opened.
+          if (!uiState.isClipperExpanded)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                ignoring: !_controlsVisible,
+                child: AnimatedOpacity(
+                  opacity: _controlsVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: <Color>[
+                          tokens.overlayScrim,
+                          tokens.overlayScrim.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 18, 12, 8),
+                      child: _PlayerBottomBar(
+                        uiState: uiState,
+                        onTogglePlay: _togglePlay,
+                        onSeek: widget.onSeek,
+                        isFullscreen: false,
+                        onFullscreenToggle: _toggleFullscreen,
+                        onInteraction: _revealControls,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (uiState.isClipperExpanded)
+            _ClipPreviewProgressBar(
+              uiState: uiState,
+              onSeek: widget.onSeek,
+            ),
+        ],
+      ),
+    );
+
+    final interactive = MouseRegion(
+      key: const ValueKey<String>('player_video_stage_mouse_region'),
+      cursor: SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (desktop) _revealControls();
+      },
+      onHover: (_) {
+        if (desktop) _revealControls();
+      },
+      onExit: (_) {
+        if (desktop) _freezeControls();
+      },
+      child: Listener(
+        onPointerDown: (_) {
+          if (!desktop) _revealControls();
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) {
+            if (!desktop) _revealControls();
+          },
+          onTap: desktop ? _togglePlay : null,
+          onDoubleTap: desktop ? null : _togglePlay,
+          child: stage,
+        ),
+      ),
+    );
+
+    final clipped = ClipRRect(
+      key: const ValueKey<String>('player_video_stage'),
+      borderRadius: BorderRadius.circular(tokens.cardRadius),
+      child: desktop
+          ? ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 140),
+              child: interactive,
+            )
+          : ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 210),
+              child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
+            ),
+    );
+    return clipped;
+  }
+}
+
+class _ScrubberProgress extends StatefulWidget {
+  const _ScrubberProgress({
+    required this.uiState,
+    required this.onSeek,
+    this.onInteraction,
+  });
+
+  final PlayerUiState uiState;
+  final ValueChanged<Duration> onSeek;
+  final VoidCallback? onInteraction;
+
+  @override
+  State<_ScrubberProgress> createState() => _ScrubberProgressState();
+}
+
+class _ScrubberProgressState extends State<_ScrubberProgress> {
+  bool _hovering = false;
+  bool _dragging = false;
+
+  /// While dragging, the handle follows the pointer locally and the engine is
+  /// only seeked once on release. Seeking mpv every 40 ms during a drag made
+  /// scrubbing feel extremely laggy because each seek triggers a full decode
+  /// + whole-player rebuild.
+  double? _dragFraction;
+
+  bool get _showHandle => _hovering || _dragging;
+
+  double _fractionFor(Offset localPosition, double width) {
+    if (width <= 0) return 0;
+    return (localPosition.dx / width).clamp(0.0, 1.0).toDouble();
+  }
+
+  void _beginDrag(Offset localPosition, double width) {
+    widget.onInteraction?.call();
+    setState(() {
+      _dragging = true;
+      _dragFraction = _fractionFor(localPosition, width);
+    });
+  }
+
+  void _updateDrag(Offset localPosition, double width) {
+    widget.onInteraction?.call();
+    final next = _fractionFor(localPosition, width);
+    if (next == _dragFraction) return;
+    setState(() => _dragFraction = next);
+  }
+
+  void _cancelTap() {
+    if (!mounted) return;
+    setState(() {
+      _dragFraction = null;
+      _dragging = false;
+    });
+  }
+
+  void _commitDrag() {
+    final fraction = _dragFraction;
+    if (fraction != null) {
+      final durationMs = widget.uiState.playback.duration.inMilliseconds;
+      if (durationMs > 0) {
+        widget.onSeek(
+          Duration(milliseconds: (durationMs * fraction).round()),
+        );
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _dragFraction = null;
+      _dragging = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final duration = widget.uiState.playback.duration.inMilliseconds;
+    final position = widget.uiState.playback.position.inMilliseconds;
+    final playbackFraction =
+        duration <= 0 ? 0.0 : (position / duration).clamp(0.0, 1.0).toDouble();
+    final fraction = _dragFraction ?? playbackFraction;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width =
+            constraints.maxWidth.isFinite ? constraints.maxWidth : 0.0;
+        const handleDiameter = 16.0;
+        final maxHandleLeft =
+            width <= handleDiameter ? 0.0 : width - handleDiameter;
+        final handleLeft = (width * fraction - handleDiameter / 2)
+            .clamp(0.0, maxHandleLeft)
+            .toDouble();
+        return MouseRegion(
+          key: const ValueKey<String>('player_scrubber_progress'),
+          // A seek bar is clickable/draggable, not a panel splitter: the old
+          // resizeLeftRight arrow cursor made users think it resized the
+          // window instead of scrubbing playback.
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) {
+            if (mounted) setState(() => _hovering = true);
+            widget.onInteraction?.call();
+          },
+          onExit: (_) {
+            if (mounted && !_dragging) setState(() => _hovering = false);
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // Consume taps so the ancestor video stage does not toggle play.
+            onTap: () {},
+            onTapDown: (details) {
+              _beginDrag(details.localPosition, width);
+            },
+            onTapUp: (details) => _commitDrag(),
+            onTapCancel: _cancelTap,
+            onHorizontalDragStart: (details) {
+              _beginDrag(details.localPosition, width);
+            },
+            onHorizontalDragUpdate: (details) {
+              _updateDrag(details.localPosition, width);
+            },
+            onHorizontalDragEnd: (_) => _commitDrag(),
+            onHorizontalDragCancel: _commitDrag,
+            child: Semantics(
+              label: '播放进度',
+              value: '${(fraction * 100).round()}%',
+              child: SizedBox(
+                height: 32,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: 14,
+                      child: SizedBox(
+                        height: 5,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              ColoredBox(color: tokens.mediaOverlayTrack),
+                              FractionallySizedBox(
+                                alignment: Alignment.centerLeft,
+                                widthFactor: fraction,
+                                child: ColoredBox(color: tokens.accentPrimary),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      key: const ValueKey<String>('player_scrubber_thumb'),
+                      left: handleLeft,
+                      top: 8,
+                      child: AnimatedOpacity(
+                        opacity: _showHandle ? 1 : 0,
+                        duration: const Duration(milliseconds: 100),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: tokens.accentPrimary,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: tokens.onAccentPrimary,
+                              width: 2,
+                            ),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color:
+                                    tokens.accentPrimary.withValues(alpha: 0.4),
+                                blurRadius: 4,
+                              ),
+                            ],
+                          ),
+                          child:
+                              const SizedBox.square(dimension: handleDiameter),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SubtitleStageCard extends ConsumerStatefulWidget {
+  const _SubtitleStageCard({
+    required this.uiState,
+    required this.controller,
+    required this.player,
+    required this.isPhone,
+    this.onOpenLocalSubtitleImport,
+    this.onOpenOnlineSubtitleNotice,
+    this.onOpenAiSubtitleNotice,
+    this.onOpenTrackManager,
+  });
+
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+  final IntensivePlayerView player;
+  final bool isPhone;
+  final VoidCallback? onOpenLocalSubtitleImport;
+  final VoidCallback? onOpenOnlineSubtitleNotice;
+  final VoidCallback? onOpenAiSubtitleNotice;
+
+  /// Track manager has no dedicated header button anymore; a double-tap (or
+  /// tapping the empty-state guide) opens it without cluttering the header.
+  final VoidCallback? onOpenTrackManager;
+
+  @override
+  ConsumerState<_SubtitleStageCard> createState() => _SubtitleStageCardState();
+}
+
+class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final cue = widget.uiState.activeCue;
+    final cuesEmpty = widget.uiState.launchRequest.cues.isEmpty;
+    final showPopover =
+        widget.isPhone && widget.uiState.popoverWord != null && cue != null;
+    final card = GestureDetector(
+      key: const ValueKey<String>('player_subtitle_stage'),
+      onTap: () {
+        if (cuesEmpty && widget.onOpenTrackManager != null) {
+          widget.onOpenTrackManager!.call();
+          return;
+        }
+        widget.controller.clearWordPopover();
+      },
+      // Right-clicking the subtitle card is the non-visual shortcut to the
+      // track manager; it never competes with word taps or double-taps.
+      onSecondaryTap: widget.onOpenTrackManager,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity < -150) {
+          widget.controller.stepCue(1);
+        } else if (velocity > 150) {
+          widget.controller.stepCue(-1);
+        }
+      },
+      // On phones this card lives inside a vertical ScrollView. Let that
+      // scroll gesture win instead of claiming the arena and appearing frozen.
+      onVerticalDragEnd: widget.isPhone
+          ? null
+          : (details) {
+              if ((details.primaryVelocity ?? 0).abs() > 150) {
+                widget.controller.cycleDisplayMode();
+              }
+            },
+      onLongPressStart: (_) => widget.controller.beginTempSlowSpeed(),
+      onLongPressEnd: (_) => widget.controller.endTempSlowSpeed(),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 116),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: cuesEmpty
+            ? const _EmptySubtitleGuide()
+            : widget.uiState.isSubtitleHidden
+                ? Text(
+                    '字幕已隐藏',
+                    style: TextStyle(
+                      color: tokens.textTertiary,
+                      fontSize: 14,
+                    ),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _InteractiveCueText(
+                        text: cue?.text ?? '',
+                        displayMode: widget.uiState.displayMode,
+                        selectedWord: widget.uiState.selectedWord,
+                        onTapWord: (word) {
+                          widget.controller.selectWord(word);
+                          final hostCallback = widget.player.onTapWord;
+                          if (hostCallback != null) {
+                            hostCallback(word);
+                            return;
+                          }
+                          // No host override: tapping a subtitle word speaks
+                          // it immediately. The dictionary card's UK/US
+                          // buttons remain for explicit accent switching.
+                          final speaker =
+                              ref.read(pronunciationSpeakerProvider);
+                          final analyzer = ref.read(cefrAnalyzerProvider);
+                          unawaited(
+                            speaker.speak(
+                              analyzer.lemmatize(word),
+                              accent: PronunciationAccent.uk,
+                            ),
+                          );
+                        },
+                      ),
+                      if (widget.uiState.displayMode ==
+                              PlayerSubtitleDisplayMode.bilingual &&
+                          (cue?.translation ?? '').isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          cue!.translation,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+      ),
+    );
+
+    if (!showPopover) return card;
+    return Padding(
+      padding: const EdgeInsets.only(top: 112),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          card,
+          Positioned(
+            left: 0,
+            right: 0,
+            top: -104,
+            child: Center(
+              child: _PhoneWordPopover(
+                word: widget.uiState.popoverWord!,
+                onDismiss: widget.controller.clearWordPopover,
+                mediaId: widget.uiState.launchRequest.mediaId,
+                languageCode:
+                    widget.uiState.launchRequest.primaryLanguageCode ?? 'en',
+                cue: cue,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptySubtitleGuide extends StatelessWidget {
+  const _EmptySubtitleGuide();
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Text(
+      '当前资源尚未绑定字幕',
+      textAlign: TextAlign.center,
+      style: TextStyle(color: tokens.textTertiary, fontSize: 13),
+    );
+  }
+}
+
+class _InteractiveCueText extends ConsumerWidget {
+  const _InteractiveCueText({
+    required this.text,
+    required this.displayMode,
+    required this.selectedWord,
+    required this.onTapWord,
+  });
+
+  final String text;
+  final PlayerSubtitleDisplayMode displayMode;
+  final String? selectedWord;
+  final ValueChanged<String> onTapWord;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = EchoStyleTokens.of(context);
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final userLevel = ref.watch(activeCefrLevelProvider);
+    final prefs = ref.watch(vocabRecognitionPrefsProvider);
+    final analyzedTokens = analyzer.analyzeCue(
+      text,
+      userLevel: userLevel,
+      prefs: prefs,
+    );
+
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 4,
+      runSpacing: 5,
+      children: analyzedTokens.map((tok) {
+        final isSelected = selectedWord != null &&
+            tok.normalized.isNotEmpty &&
+            tok.normalized == selectedWord!.toLowerCase();
+        final revealInBlind =
+            prefs.blindRevealUnfamiliarOnly && tok.isUnfamiliar;
+        final masked = displayMode == PlayerSubtitleDisplayMode.blind &&
+            tok.isWord &&
+            !revealInBlind;
+        final highlighted = !masked && tok.isUnfamiliar;
+        final label = tok.cefr?.label ?? '';
+        final surface = tok.surface;
+        final parts = _splitTrailingPunctuation(surface);
+
+        if (masked) {
+          return InkWell(
+            onTap:
+                tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Container(
+                    width: (parts.word.length * 11.0).clamp(24.0, 150.0),
+                    height: 27,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: tokens.textTertiary,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (parts.punctuation.isNotEmpty)
+                    Text(
+                      parts.punctuation,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontFamily: tokens.subtitleFontFamily,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        height: 1.55,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        final wordRow = Wrap(
+          crossAxisAlignment: WrapCrossAlignment.start,
+          spacing: 2,
+          runSpacing: 0,
+          children: <Widget>[
+            Text(
+              surface,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontFamily: tokens.subtitleFontFamily,
+                fontSize: 20,
+                fontWeight: highlighted || isSelected
+                    ? FontWeight.w600
+                    : FontWeight.w500,
+                height: 1.55,
+              ),
+            ),
+            if (highlighted && label.isNotEmpty)
+              Transform.translate(
+                offset: const Offset(0, -4),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 2),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      height: 1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+
+        Widget tokenChild = wordRow;
+        EdgeInsets padding =
+            const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
+        BoxDecoration? decoration;
+        List<Widget>? bracketChildren;
+        if (highlighted) {
+          // Keep the active vocabulary skin (underline / brush / bracket)
+          // visible after the word is tapped; selection only layers a tint.
+          switch (tokens.vocabHighlightStyle) {
+            case VocabHighlightStyle.underline:
+              decoration = BoxDecoration(
+                color: isSelected ? tokens.accentPrimarySoft : null,
+                borderRadius: isSelected ? BorderRadius.circular(4) : null,
+                border: Border(
+                  bottom: BorderSide(color: tokens.accentAcoustic, width: 2),
+                ),
+              );
+            case VocabHighlightStyle.brush:
+              padding = const EdgeInsets.symmetric(horizontal: 5, vertical: 1);
+              decoration = BoxDecoration(
+                color: tokens.accentAcousticSoft,
+                borderRadius: BorderRadius.circular(6),
+                border: isSelected
+                    ? Border.all(color: tokens.accentPrimary, width: 1.5)
+                    : null,
+              );
+            case VocabHighlightStyle.bracket:
+              padding = const EdgeInsets.symmetric(horizontal: 3, vertical: 1);
+              decoration = BoxDecoration(
+                color: tokens.bgElevated,
+                border: Border.all(
+                  color:
+                      isSelected ? tokens.accentPrimary : tokens.borderSubtle,
+                  width: isSelected ? 1.5 : 1,
+                ),
+                borderRadius: BorderRadius.circular(4),
+              );
+              bracketChildren = <Widget>[
+                Text(
+                  '[',
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                wordRow,
+                Text(
+                  ']',
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ];
+          }
+        } else if (isSelected) {
+          decoration = BoxDecoration(
+            color: tokens.accentPrimarySoft,
+            borderRadius: BorderRadius.circular(4),
+          );
+        }
+
+        if (bracketChildren != null) {
+          tokenChild = Wrap(
+            crossAxisAlignment: WrapCrossAlignment.start,
+            children: bracketChildren,
+          );
+        }
+
+        return InkWell(
+          onTap:
+              tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: padding,
+            decoration: decoration,
+            child: tokenChild,
+          ),
+        );
+      }).toList(growable: false),
+    );
+  }
+}
+
+({String word, String punctuation}) _splitTrailingPunctuation(String surface) {
+  final match = RegExp(r'^(.*?)([.,!?;:]+)?$').firstMatch(surface);
+  if (match == null) return (word: surface, punctuation: '');
+  return (
+    word: match.group(1) ?? surface,
+    punctuation: match.group(2) ?? '',
+  );
+}
+
+class _PhoneWordPopover extends ConsumerWidget {
+  const _PhoneWordPopover({
+    required this.word,
+    required this.onDismiss,
+    required this.mediaId,
+    required this.languageCode,
+    required this.cue,
+  });
+
+  final String word;
+  final VoidCallback onDismiss;
+  final String mediaId;
+  final String languageCode;
+  final PlayerCueItem cue;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = EchoStyleTokens.of(context);
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    final entry = analyzer.lookup(word) ??
+        DictEntry(
+          lemma: analyzer.lemmatize(word),
+          cefr: CefrLevel.c1,
+          ipaUk: '',
+          ipaUs: '',
+          pos: 'word',
+          meaningZh: '离线词库暂无详释',
+          meaningEn: '',
+        );
+    final savedFlashcard = ref
+            .watch(
+              wordFlashcardSavedProvider(
+                (languageCode: languageCode, lemma: entry.lemma),
+              ),
+            )
+            .valueOrNull ??
+        false;
+    final chipStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: tokens.textPrimary,
+      backgroundColor: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        side: tokens.subtleBorderSide,
+      ),
+    );
+
+    return Material(
+      key: const ValueKey<String>('player_word_popover'),
+      color: tokens.bgSurface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: Container(
+        width: double.infinity,
+        constraints: const BoxConstraints(maxWidth: 248),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    entry.lemma,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  entry.cefr.label,
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('phone_pronounce_uk_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                  ),
+                  style: chipStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('UK'),
+                ),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('phone_pronounce_us_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                  ),
+                  style: chipStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('US'),
+                ),
+                FilledButton(
+                  key: const ValueKey<String>('phone_add_word_flashcard_btn'),
+                  onPressed: () async {
+                    if (profileService == null) {
+                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                        const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
+                      );
+                      return;
+                    }
+                    final result = savedFlashcard
+                        ? await profileService.deleteWordFromFlashcard(
+                            languageCode: languageCode,
+                            lemma: entry.lemma,
+                          )
+                        : await profileService.saveWordToFlashcard(
+                            languageCode: languageCode,
+                            entry: entry,
+                            contextSentence: cue.text,
+                            contextTrans: cue.translation,
+                            mediaId: mediaId,
+                            timestampMs: cue.startMs,
+                          );
+                    if (!context.mounted) return;
+                    if (result.isOk) {
+                      ref.invalidate(
+                        wordFlashcardSavedProvider(
+                          (languageCode: languageCode, lemma: entry.lemma),
+                        ),
+                      );
+                    }
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          result.isOk
+                              ? (savedFlashcard
+                                  ? '已删除单词闪卡：${entry.lemma}'
+                                  : '已收入单词闪卡：${entry.lemma}')
+                              : result.errorOrNull!.message,
+                        ),
+                      ),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: savedFlashcard
+                        ? tokens.dangerSoft
+                        : tokens.accentPrimary,
+                    foregroundColor:
+                        savedFlashcard ? tokens.danger : tokens.onAccentPrimary,
+                    disabledBackgroundColor: tokens.bgElevated,
+                    disabledForegroundColor: tokens.textSecondary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                  ),
+                  child: Text(
+                    savedFlashcard ? '删除闪卡' : '+ 闪卡',
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${entry.pos} ${entry.meaningZh}',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerBottomArea extends StatelessWidget {
+  const _PlayerBottomArea({
+    required this.uiState,
+    required this.controller,
+    this.onOpenTrackManager,
+    this.onOpenSentenceStudy,
+  });
+
+  final PlayerUiState uiState;
+  final IntensivePlayerController controller;
+  final VoidCallback? onOpenTrackManager;
+  final VoidCallback? onOpenSentenceStudy;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final infoButton = _RoundActionButton(
+      key: const ValueKey<String>('player_sentence_info_btn'),
+      size: 40,
+      background: tokens.bgSurface,
+      border: tokens.borderSubtle,
+      onPressed: onOpenSentenceStudy,
+      child: EchoV6Icon(
+        EchoV6IconKind.info,
+        size: 16,
+        color: tokens.textPrimary,
+      ),
+    );
+    final micButton = _RoundActionButton(
+      key: const ValueKey<String>('player_shadow_toggle_btn'),
+      size: 48,
+      background: uiState.shadowingState.isRecording
+          ? tokens.danger
+          : tokens.accentPrimary,
+      onPressed: () => unawaited(controller.toggleShadowRecording()),
+      child: uiState.shadowingState.isRecording
+          ? _LiveWaveBars(
+              key: const ValueKey<String>('player_recording_waveform'),
+              color: tokens.onAccentPrimary,
+            )
+          : EchoV6Icon(
+              EchoV6IconKind.mic,
+              size: 18,
+              color: tokens.onAccentPrimary,
+            ),
+    );
+    final bookmarkButton = _RoundActionButton(
+      key: const ValueKey<String>('player_bookmark_btn'),
+      size: 40,
+      background: tokens.bgSurface,
+      border: tokens.borderSubtle,
+      onPressed: controller.toggleCurrentCueBookmark,
+      child: EchoV6Icon(
+        uiState.isCurrentCueBookmarked
+            ? EchoV6IconKind.bookmarkOn
+            : EchoV6IconKind.bookmark,
+        size: 16,
+        color: uiState.isCurrentCueBookmarked
+            ? tokens.accentPrimary
+            : tokens.textPrimary,
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 280) {
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: <Widget>[
+                  infoButton,
+                  micButton,
+                  bookmarkButton,
+                ],
+              );
+            }
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                infoButton,
+                const SizedBox(width: 28),
+                micButton,
+                const SizedBox(width: 28),
+                bookmarkButton,
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        DecoratedBox(
+          key: const ValueKey<String>('player_control_dock'),
+          decoration: BoxDecoration(
+            color: tokens.bgSurface,
+            borderRadius: BorderRadius.circular(tokens.cardRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+            boxShadow: tokens.cardShadows,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_loop_btn'),
+                    onPressed: controller.toggleSingleCueLoop,
+                    color: uiState.cueLoopMode != PlayerCueLoopMode.off
+                        ? tokens.accentPrimary
+                        : tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.loop,
+                      size: 16,
+                      color: uiState.cueLoopMode != PlayerCueLoopMode.off
+                          ? tokens.accentPrimary
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_sub_hide_btn'),
+                    onPressed: controller.toggleSubtitleHidden,
+                    color: uiState.isSubtitleHidden
+                        ? tokens.accentAcoustic
+                        : tokens.textSecondary,
+                    child: EchoV6Icon(
+                      uiState.isSubtitleHidden
+                          ? EchoV6IconKind.eyeOff
+                          : EchoV6IconKind.eye,
+                      size: 16,
+                      color: uiState.isSubtitleHidden
+                          ? tokens.accentAcoustic
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_sub_mode_btn'),
+                    onPressed: controller.cycleDisplayMode,
+                    color: tokens.textPrimary,
+                    child: Text(
+                      uiState.displayMode.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_subtitle_mgr_btn'),
+                    semanticLabel: '字幕设置',
+                    onPressed: onOpenTrackManager,
+                    color: onOpenTrackManager == null
+                        ? tokens.textTertiary
+                        : tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.subtitles,
+                      size: 16,
+                      color: onOpenTrackManager == null
+                          ? tokens.textTertiary
+                          : tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _DockButton(
+                    key: const ValueKey<String>('player_clipper_toggle_btn'),
+                    semanticLabel: '打开切片器',
+                    onPressed: controller.toggleClipperExpanded,
+                    color: tokens.textSecondary,
+                    child: EchoV6Icon(
+                      EchoV6IconKind.slice,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: PopupMenuButton<double>(
+                    key: const ValueKey<String>('player_rate_menu'),
+                    tooltip: '播放速度',
+                    padding: EdgeInsets.zero,
+                    onSelected: (rate) => unawaited(controller.setSpeed(rate)),
+                    itemBuilder: (_) => const <double>[0.5, 1.0, 1.2, 1.5, 2.0]
+                        .map(
+                          (rate) => PopupMenuItem<double>(
+                            value: rate,
+                            child: Text('${rate.toStringAsFixed(1)}x'),
+                          ),
+                        )
+                        .toList(growable: false),
+                    child: SizedBox(
+                      height: 36,
+                      width: double.infinity,
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '${uiState.playback.rate.toStringAsFixed(1)}x',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RoundActionButton extends StatelessWidget {
+  const _RoundActionButton({
+    super.key,
+    required this.size,
+    required this.background,
+    required this.onPressed,
+    required this.child,
+    this.border,
+  });
+
+  final double size;
+  final Color background;
+  final Color? border;
+  final VoidCallback? onPressed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: background,
+      shape: CircleBorder(
+        side: border == null
+            ? BorderSide.none
+            : BorderSide(color: border!, width: tokens.borderWidth),
+      ),
+      child: InkWell(
+        onTap: onPressed,
+        customBorder: const CircleBorder(),
+        child: SizedBox.square(
+          dimension: size,
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveWaveBars extends StatefulWidget {
+  const _LiveWaveBars({super.key, required this.color});
+
+  final Color color;
+
+  @override
+  State<_LiveWaveBars> createState() => _LiveWaveBarsState();
+}
+
+class _LiveWaveBarsState extends State<_LiveWaveBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+  )..repeat();
+
+  static const List<double> _heights = <double>[10, 18, 24, 14, 22, 16];
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, __) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: List<Widget>.generate(_heights.length, (index) {
+          final wave = 0.78 +
+              0.22 * (((_controller.value + index / _heights.length) * 2) % 1);
+          return Container(
+            width: 3,
+            height: _heights[index] * wave,
+            margin: const EdgeInsets.only(right: 3),
+            decoration: BoxDecoration(
+              color: widget.color,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+class _DockButton extends StatelessWidget {
+  const _DockButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    required this.color,
+    this.semanticLabel,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final Color color;
+  final String? semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      onTap: onPressed,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(8),
+        child: SizedBox(
+          height: 36,
+          child: Center(
+              child:
+                  IconTheme(data: IconThemeData(color: color), child: child)),
+        ),
+      ),
+    );
+  }
+}
+
+class _DictionaryInspectorCard extends ConsumerWidget {
+  const _DictionaryInspectorCard({
+    required this.uiState,
+    this.customBuilder,
+  });
+
+  final PlayerUiState uiState;
+  final Widget Function(
+    BuildContext context,
+    String? selectedWord,
+    PlayerCueItem? cue,
+  )? customBuilder;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = EchoStyleTokens.of(context);
+    if (customBuilder != null) {
+      return customBuilder!(context, uiState.selectedWord, uiState.activeCue);
+    }
+
+    final selected = uiState.selectedWord;
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    final activeLevel = ref.watch(activeCefrLevelProvider);
+    final entry = selected == null
+        ? null
+        : (analyzer.lookup(selected) ??
+            DictEntry(
+              lemma: analyzer.lemmatize(selected),
+              cefr: CefrLevel.c1,
+              ipaUk: '',
+              ipaUs: '',
+              pos: 'word',
+              meaningZh: '离线词库暂无详释',
+              meaningEn: '',
+            ));
+    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'en';
+    final savedFlashcard = entry == null
+        ? false
+        : (ref
+                .watch(
+                  wordFlashcardSavedProvider(
+                    (languageCode: languageCode, lemma: entry.lemma),
+                  ),
+                )
+                .valueOrNull ??
+            false);
+    final compactButtonStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: tokens.textPrimary,
+      backgroundColor: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        side: tokens.subtleBorderSide,
+      ),
+    );
+
+    return Container(
+      key: const ValueKey<String>('player_dict_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '词典精析',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                entry?.cefr.label ?? activeLevel.label,
+                style: TextStyle(
+                  color: tokens.accentAcoustic,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          if (entry == null)
+            Text(
+              '点击字幕中的任意单词查看释义与双口音发音',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            )
+          else ...<Widget>[
+            Text(
+              entry.lemma,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('pronounce_uk_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                  ),
+                  style: compactButtonStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('UK'),
+                ),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('pronounce_us_btn'),
+                  onPressed: () => unawaited(
+                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                  ),
+                  style: compactButtonStyle,
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.vol,
+                    size: 13,
+                    color: tokens.textSecondary,
+                  ),
+                  label: const Text('US'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Text(
+              '${entry.pos} ${entry.meaningZh}',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const ValueKey<String>('add_word_flashcard_btn'),
+                onPressed: () async {
+                  if (profileService == null) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
+                    );
+                    return;
+                  }
+                  final result = savedFlashcard
+                      ? await profileService.deleteWordFromFlashcard(
+                          languageCode: languageCode,
+                          lemma: entry.lemma,
+                        )
+                      : await profileService.saveWordToFlashcard(
+                          languageCode: languageCode,
+                          entry: entry,
+                          contextSentence: uiState.activeCue?.text,
+                          contextTrans: uiState.activeCue?.translation,
+                          mediaId: uiState.launchRequest.mediaId,
+                          timestampMs: uiState.activeCue?.startMs,
+                        );
+                  if (!context.mounted) return;
+                  if (result.isOk) {
+                    ref.invalidate(
+                      wordFlashcardSavedProvider(
+                        (languageCode: languageCode, lemma: entry.lemma),
+                      ),
+                    );
+                  }
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        result.isOk
+                            ? (savedFlashcard
+                                ? '已删除单词闪卡：${entry.lemma}'
+                                : '已收入单词闪卡：${entry.lemma}')
+                            : result.errorOrNull!.message,
+                      ),
+                    ),
+                  );
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor:
+                      savedFlashcard ? tokens.dangerSoft : tokens.accentPrimary,
+                  foregroundColor:
+                      savedFlashcard ? tokens.danger : tokens.onAccentPrimary,
+                  disabledBackgroundColor: tokens.bgElevated,
+                  disabledForegroundColor: tokens.textSecondary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  ),
+                ),
+                child: Text(savedFlashcard ? '删除闪卡' : '+ 收入闪卡'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SyncedTranscriptCard extends StatefulWidget {
+  const _SyncedTranscriptCard({
+    required this.cues,
+    required this.activeIndex,
+    required this.onTapCue,
+  });
+
+  final List<PlayerCueItem> cues;
+  final int activeIndex;
+  final ValueChanged<int> onTapCue;
+
+  @override
+  State<_SyncedTranscriptCard> createState() => _SyncedTranscriptCardState();
+}
+
+class _SyncedTranscriptCardState extends State<_SyncedTranscriptCard> {
+  static const double _textRowExtent = 56;
+  static const double _translationRowExtent = 74;
+  static const double _separatorExtent = 1;
+
+  final ScrollController _controller = ScrollController();
+  int _lastRevealedIndex = -1;
+
+  /// While the user scrolls the transcript by hand (drag or wheel) we stop
+  /// auto-following until playback actually advances to another cue.
+  bool _userScrolling = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleReveal(initial: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SyncedTranscriptCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeIndex != widget.activeIndex ||
+        oldWidget.cues.length != widget.cues.length) {
+      // A new cue arrived: resume following it.
+      _userScrolling = false;
+      _lastRevealedIndex = -1;
+      _scheduleReveal();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _beginManualScroll() {
+    _userScrolling = true;
+  }
+
+  double _extentAt(int index) {
+    final cue = widget.cues[index];
+    return cue.translation.isEmpty ? _textRowExtent : _translationRowExtent;
+  }
+
+  double _offsetForIndex(int index) {
+    var offset = 0.0;
+    for (var i = 0; i < index; i++) {
+      offset += _extentAt(i);
+    }
+    return offset;
+  }
+
+  void _scheduleReveal({bool initial = false}) {
+    if (!initial && _userScrolling) return;
+    final index = widget.activeIndex;
+    if (index < 0 || index >= widget.cues.length) return;
+    if (!initial && index == _lastRevealedIndex) return;
+    _lastRevealedIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _userScrolling) return;
+      if (!_controller.hasClients) {
+        _lastRevealedIndex = -1;
+        return;
+      }
+      if (index >= widget.cues.length) return;
+      final position = _controller.position;
+      final itemStart = _offsetForIndex(index);
+      final itemEnd = itemStart + _extentAt(index);
+      final viewport = position.viewportDimension;
+      final current = position.pixels;
+      // Already comfortably inside the visible window: don't jitter.
+      if (itemStart >= current + viewport * 0.12 &&
+          itemEnd <= current + viewport * 0.88) {
+        return;
+      }
+      final target = (itemStart - viewport * 0.32)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      if ((target - current).abs() < 0.5) return;
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final cues = widget.cues;
+    final activeIndex = widget.activeIndex;
+    return Container(
+      key: const ValueKey<String>('player_transcript_card'),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            decoration: BoxDecoration(
+              border: Border(bottom: tokens.subtleBorderSide),
+            ),
+            child: Text(
+              '同步字幕流',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: cues.isEmpty
+                ? Center(
+                    child: Text(
+                      '暂无字幕轨道',
+                      style: TextStyle(color: tokens.textTertiary),
+                    ),
+                  )
+                : Listener(
+                    onPointerDown: (_) => _beginManualScroll(),
+                    onPointerSignal: (event) {
+                      if (event is PointerScrollEvent) {
+                        _beginManualScroll();
+                      }
+                    },
+                    child: Scrollbar(
+                      controller: _controller,
+                      child: ListView.builder(
+                        key: const ValueKey<String>('player_transcript_list'),
+                        controller: _controller,
+                        padding: EdgeInsets.zero,
+                        // Fixed per-row extents keep 1000+ cue tracks cheap to
+                        // lay out and allow deterministic active-cue reveal.
+                        itemExtentBuilder: (index, _) => _extentAt(index),
+                        itemCount: cues.length,
+                        itemBuilder: (_, index) {
+                          final cue = cues[index];
+                          final active = index == activeIndex;
+                          return RepaintBoundary(
+                            child: Stack(
+                              children: <Widget>[
+                                if (active)
+                                  Positioned(
+                                    left: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    child: SizedBox(
+                                      width: 2.5,
+                                      child: ColoredBox(
+                                        color: tokens.accentPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                Material(
+                                  color: active
+                                      ? tokens.accentPrimarySoft
+                                      : tokens.bgSurface,
+                                  child: InkWell(
+                                    key: ValueKey<String>(
+                                      'player_cue_row_$index',
+                                    ),
+                                    onTap: () => widget.onTapCue(index),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          bottom: BorderSide(
+                                            color: tokens.borderSubtle,
+                                            width: _separatorExtent,
+                                          ),
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.fromLTRB(
+                                        14,
+                                        10,
+                                        12,
+                                        10,
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: <Widget>[
+                                                Text(
+                                                  cue.text,
+                                                  maxLines:
+                                                      cue.translation.isEmpty
+                                                          ? 2
+                                                          : 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: tokens.textPrimary,
+                                                    fontSize: 12.5,
+                                                    height: 1.3,
+                                                    fontWeight: active
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w400,
+                                                  ),
+                                                ),
+                                                if (cue.translation
+                                                    .isNotEmpty) ...<Widget>[
+                                                  const SizedBox(height: 3),
+                                                  Text(
+                                                    cue.translation,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color:
+                                                          tokens.textSecondary,
+                                                      fontSize: 11,
+                                                      height: 1.25,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            _fmtDur(
+                                              Duration(
+                                                milliseconds: cue.startMs,
+                                              ),
+                                            ),
+                                            style: TextStyle(
+                                              color: tokens.textTertiary,
+                                              fontFamily: tokens.monoFontFamily,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
