@@ -111,6 +111,14 @@ class _EchoShellState extends ConsumerState<EchoShell> {
         activeTab == EchoNavTab.dictation;
     final openSettingsDirect = ref.watch(profileOpenSettingsRequestProvider);
     final onPlayAudioBytes = ref.watch(casAudioPlayBytesProvider);
+    final casAudioPlayer = ref.watch(casAudioBytesPlayerProvider);
+    ref.listen<EchoNavTab>(activeTabProvider, (previous, next) {
+      if (previous != next) {
+        unawaited(casAudioPlayer.stop());
+        unawaited(ref.read(flashcardsPronunciationProvider).stop());
+        unawaited(ref.read(pronunciationSpeakerProvider).stop());
+      }
+    });
 
     final destinations = <_NavDestination>[
       _NavDestination(
@@ -158,6 +166,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
             ref.read(activeTabProvider.notifier).state = EchoNavTab.profile;
           },
           onPlayAudioBytes: onPlayAudioBytes,
+          onStopAudio: casAudioPlayer.stop,
         ),
         FlashcardsView(
           onJumpToSource: (mediaId, timestampMs) {
@@ -168,6 +177,8 @@ class _EchoShellState extends ConsumerState<EchoShell> {
             ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
           },
           onPlayAudioBytes: onPlayAudioBytes,
+          audioPlaying: casAudioPlayer.playingListenable,
+          onStopAudio: casAudioPlayer.stop,
         ),
         const ImportCenterView(),
         ProfileTabView(initialShowSettings: openSettingsDirect),
@@ -176,55 +187,39 @@ class _EchoShellState extends ConsumerState<EchoShell> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWideDesktop = constraints.maxWidth > EchoShell.desktopBreakpoint;
+        final isWideDesktop =
+            constraints.maxWidth > EchoShell.desktopBreakpoint;
 
-        if (isWideDesktop) {
-          return Scaffold(
-            backgroundColor: tokens.bgCanvas,
-            body: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    if (!isZenMode)
-                      _DesktopSidebar(
-                        key: const ValueKey<String>('echo_desktop_sidebar'),
-                        destinations: destinations,
-                        activeTab: activeTab,
-                        activeCefr: activeCefr,
-                        onSelectTab: (tab) => _selectTab(ref, tab),
-                        onTapLanguageBadge: () => _openLanguageSettings(ref),
-                      ),
-                    Expanded(child: content),
-                  ],
-                ),
-                if (_miniPlayerRequest != null)
-                  Positioned(
-                    right: 16,
-                    bottom: 16,
-                    child: _EchoMiniPlayerBar(
-                      request: _miniPlayerRequest!,
-                      isPlaying: _miniPlaybackState.isPlaying,
-                      onTogglePlayback: _toggleMiniPlayback,
-                      onReopen: _reopenMiniPlayer,
-                      onClose: _closeMiniPlayer,
-                    ),
-                  ),
-              ],
-            ),
-          );
-        }
-
+        // Keep one stable Scaffold/Row/SafeArea slot topology across the
+        // desktop <-> mobile breakpoint so resizing never remounts the active
+        // tab (e.g. the intensive player) and loses its open state.
         return Scaffold(
           backgroundColor: tokens.bgCanvas,
           body: Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              SafeArea(bottom: false, child: content),
+              Row(
+                children: <Widget>[
+                  if (isWideDesktop && !isZenMode)
+                    _DesktopSidebar(
+                      key: const ValueKey<String>('echo_desktop_sidebar'),
+                      destinations: destinations,
+                      activeTab: activeTab,
+                      activeCefr: activeCefr,
+                      onSelectTab: (tab) => _selectTab(ref, tab),
+                      onTapLanguageBadge: () => _openLanguageSettings(ref),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  Expanded(
+                    child: SafeArea(bottom: false, child: content),
+                  ),
+                ],
+              ),
               if (_miniPlayerRequest != null)
                 Positioned(
                   right: 16,
-                  bottom: 68,
+                  bottom: isWideDesktop ? 16 : 68,
                   child: _EchoMiniPlayerBar(
                     request: _miniPlayerRequest!,
                     isPlaying: _miniPlaybackState.isPlaying,
@@ -235,14 +230,14 @@ class _EchoShellState extends ConsumerState<EchoShell> {
                 ),
             ],
           ),
-          bottomNavigationBar: isZenMode
-              ? null
-              : _EchoBottomNav(
+          bottomNavigationBar: !isZenMode && !isWideDesktop
+              ? _EchoBottomNav(
                   key: const ValueKey<String>('echo_bottom_nav'),
                   destinations: destinations,
                   activeTab: activeTab,
                   onSelectTab: (tab) => _selectTab(ref, tab),
-                ),
+                )
+              : null,
         );
       },
     );
@@ -301,7 +296,6 @@ class _EchoShellState extends ConsumerState<EchoShell> {
     if (!mounted) return;
     setState(() => _miniPlayerRequest = null);
   }
-
 }
 
 class _EchoMiniPlayerBar extends StatelessWidget {
@@ -477,7 +471,8 @@ class _DesktopSidebar extends StatelessWidget {
               onTap: onTapLanguageBadge,
               borderRadius: BorderRadius.circular(tokens.controlRadius),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 child: Row(
                   children: <Widget>[
                     Expanded(
@@ -912,8 +907,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final request = _activePlayerRequest;
     if (request == null) return;
     final engine = ref.read(playerMediaEngineProvider);
-    final shouldKeepMiniPlayer =
-        ref.read(playerExitBehaviorProvider) ==
+    final shouldKeepMiniPlayer = ref.read(playerExitBehaviorProvider) ==
             PlayerExitBehavior.miniFloatingPlayer &&
         engine.currentState.isPlaying;
     if (shouldKeepMiniPlayer) {

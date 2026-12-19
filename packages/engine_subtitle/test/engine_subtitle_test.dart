@@ -11,10 +11,13 @@ import 'package:test/test.dart';
 
 void main() {
   group('Stage 1: EncodingDetector', () {
-    test('detects and decodes UTF-8 BOM, UTF-8, GBK, Big5, Shift-JIS, and EUC-KR without mojibake', () {
+    test(
+        'detects and decodes UTF-8 BOM, UTF-8, GBK, Big5, Shift-JIS, and EUC-KR without mojibake',
+        () {
       const zhSimp = '1\n00:00:01,000 --> 00:00:03,000\n你好，暗物质制图师！欢迎登船。\n';
       const zhTrad = '1\n00:00:01,000 --> 00:00:03,000\n歡迎來到繁體字幕與電腦語言學習。\n';
-      const jaText = '1\n00:00:01,000 --> 00:00:03,000\nこんにちは、これは日本語の字幕テストです。\n';
+      const jaText =
+          '1\n00:00:01,000 --> 00:00:03,000\nこんにちは、これは日本語の字幕テストです。\n';
       const koText = '1\n00:00:01,000 --> 00:00:03,000\n안녕하세요 한국어 자막 테스트입니다.\n';
 
       // UTF-8 with BOM
@@ -55,7 +58,8 @@ void main() {
   });
 
   group('Stage 2: FormatParser (6 text formats + image track rejection)', () {
-    test('rejects .sup / .sub Blu-ray image tracks with unsupportedImageTrack', () {
+    test('rejects .sup / .sub Blu-ray image tracks with unsupportedImageTrack',
+        () {
       final supRes = FormatParser.parse(
         rawText: '',
         fileName: 'movie.sup',
@@ -79,7 +83,8 @@ void main() {
 00:00:01,500 --> 00:00:04,200
 Hello world!
 ''';
-      final srtCues = FormatParser.parse(rawText: srt, fileName: 'a.srt').valueOrNull!;
+      final srtCues =
+          FormatParser.parse(rawText: srt, fileName: 'a.srt').valueOrNull!;
       expect(srtCues, hasLength(1));
       expect(srtCues.single.startMs, 1500);
       expect(srtCues.single.endMs, 4200);
@@ -91,7 +96,8 @@ WEBVTT
 00:02.000 --> 00:05.250
 <c.highlight>Dark</c> matter cartographer.
 ''';
-      final vttCues = FormatParser.parse(rawText: vtt, fileName: 'b.vtt').valueOrNull!;
+      final vttCues =
+          FormatParser.parse(rawText: vtt, fileName: 'b.vtt').valueOrNull!;
       expect(vttCues, hasLength(1));
       expect(vttCues.single.startMs, 2000);
       expect(vttCues.single.endMs, 5250);
@@ -105,7 +111,8 @@ Title: Test
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr. Snail!\\NLook at this.
 ''';
-      final assCues = FormatParser.parse(rawText: ass, fileName: 'c.ass').valueOrNull!;
+      final assCues =
+          FormatParser.parse(rawText: ass, fileName: 'c.ass').valueOrNull!;
       expect(assCues, hasLength(1));
       expect(assCues.single.startMs, 10000);
       expect(assCues.single.endMs, 14500);
@@ -115,7 +122,8 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
 [00:12.30]First lyric line
 [00:18.80]Second lyric line
 ''';
-      final lrcCues = FormatParser.parse(rawText: lrc, fileName: 'd.lrc').valueOrNull!;
+      final lrcCues =
+          FormatParser.parse(rawText: lrc, fileName: 'd.lrc').valueOrNull!;
       expect(lrcCues, hasLength(2));
       expect(lrcCues[0].startMs, 12300);
       expect(lrcCues[0].endMs, 18800);
@@ -129,7 +137,8 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
 </BODY>
 </SAMI>
 ''';
-      final smiCues = FormatParser.parse(rawText: smi, fileName: 'e.smi').valueOrNull!;
+      final smiCues =
+          FormatParser.parse(rawText: smi, fileName: 'e.smi').valueOrNull!;
       expect(smiCues, hasLength(1));
       expect(smiCues.single.startMs, 1200);
       expect(smiCues.single.endMs, 4600);
@@ -138,7 +147,9 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
   });
 
   group('Stage 3 & 4: Normalizer, Bilingual Split & DualTrackAligner', () {
-    test('cleans ASS tags, builds stable contentFingerprint, and splits bilingual cues', () {
+    test(
+        'cleans ASS tags, builds stable contentFingerprint, and splits bilingual cues',
+        () {
       final rawCues = <ParsedSubtitleCue>[
         const ParsedSubtitleCue(
           index: 0,
@@ -169,13 +180,35 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
         '暗物质制图师。',
       ]);
 
-      final fp1 = SubtitleNormalizer.computeContentFingerprint(split.primaryCues);
-      final fp2 = SubtitleNormalizer.computeContentFingerprint(split.primaryCues);
+      final fp1 =
+          SubtitleNormalizer.computeContentFingerprint(split.primaryCues);
+      final fp2 =
+          SubtitleNormalizer.computeContentFingerprint(split.primaryCues);
       expect(fp1, hasLength(64));
       expect(fp1, fp2);
     });
 
-    test('aligns secondary track onto primary cues by overlap and ±100ms offset', () {
+    test(
+        'removes leading speaker continuation markers from every subtitle line',
+        () {
+      expect(
+        SubtitleNormalizer.cleanText('>> Maya: Hold on!\n>> 继续。'),
+        'Maya: Hold on!\n继续。',
+      );
+      final normalized = SubtitleNormalizer.normalize(const <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 0,
+          endMs: 1000,
+          text: '>> Hello\n>> 你好',
+        ),
+      ]);
+      expect(normalized.single.text, 'Hello\n你好');
+    });
+
+    test(
+        'aligns secondary track onto primary cues by overlap and ±100ms offset',
+        () {
       const primary = <ParsedSubtitleCue>[
         ParsedSubtitleCue(index: 0, startMs: 1000, endMs: 4000, text: 'Line 1'),
         ParsedSubtitleCue(index: 1, startMs: 5000, endMs: 8000, text: 'Line 2'),
@@ -220,7 +253,9 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
       await db.close();
     });
 
-    test('binds bilingual subtitle, persists offset & patches without mutating source, and updates FTS5', () async {
+    test(
+        'binds bilingual subtitle, persists offset & patches without mutating source, and updates FTS5',
+        () async {
       const bilingualSrt = '''
 1
 00:00:01,000 --> 00:00:04,000

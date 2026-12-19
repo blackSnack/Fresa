@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_srs/engine_srs.dart' show FlashcardViewItem, FsrsRating;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,10 +31,14 @@ class FlashcardsView extends ConsumerStatefulWidget {
     super.key,
     this.onJumpToSource,
     this.onPlayAudioBytes,
+    this.audioPlaying,
+    this.onStopAudio,
   });
 
   final JumpToSourceCallback? onJumpToSource;
   final PlayAudioBytesCallback? onPlayAudioBytes;
+  final ValueListenable<bool>? audioPlaying;
+  final VoidCallback? onStopAudio;
 
   @override
   ConsumerState<FlashcardsView> createState() => _FlashcardsViewState();
@@ -103,6 +108,25 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
         ? PronunciationAccent.us
         : PronunciationAccent.uk;
     await speaker.speak(item.card.frontText, accent: accent);
+  }
+
+  Future<void> _deleteCard(FlashcardViewItem item) async {
+    final result =
+        await ref.read(flashcardRepositoryProvider).deleteCard(item.card.id);
+    if (!mounted) return;
+    result.fold(
+      onOk: (_) {
+        setState(() {
+          _selectedListIndex = 0;
+          _isFlipped = false;
+          _flipController.value = 0;
+        });
+        ref.read(flashcardRefreshTickProvider.notifier).state++;
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
   }
 
   Future<void> _submitRating(
@@ -424,11 +448,21 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _buildFlipCard(
-            tokens: tokens,
-            item: item,
-            settings: settings,
-            positionLabel: positionLabel,
+          Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              _buildFlipCard(
+                tokens: tokens,
+                item: item,
+                settings: settings,
+                positionLabel: positionLabel,
+              ),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: _buildDeleteButton(tokens, item),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           _FlashcardActionBar(
@@ -437,6 +471,28 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
             onForgot: () => _submitRating(item, FsrsRating.forgot),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDeleteButton(
+    EchoStyleTokens tokens,
+    FlashcardViewItem item,
+  ) {
+    return Material(
+      color: tokens.bgSurface,
+      shape: const CircleBorder(),
+      child: IconButton(
+        key: const ValueKey<String>('flashcard_action_delete'),
+        tooltip: '删除闪卡',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+        onPressed: () => _deleteCard(item),
+        icon: Icon(
+          Icons.delete_outline,
+          size: 17,
+          color: tokens.danger,
+        ),
       ),
     );
   }
@@ -509,12 +565,15 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                 fontSize: 11,
               ),
             ),
-            Text(
-              'due · ${_formatFsrsInterval(item)}',
-              style: TextStyle(
-                color: tokens.textTertiary,
-                fontFamily: tokens.monoFontFamily,
-                fontSize: 11,
+            Padding(
+              padding: const EdgeInsets.only(right: 36),
+              child: Text(
+                'due · ${_formatFsrsInterval(item)}',
+                style: TextStyle(
+                  color: tokens.textTertiary,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 11,
+                ),
               ),
             ),
           ],
@@ -626,25 +685,18 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        InkWell(
-          key: const ValueKey<String>('flashcard_play_audio_btn'),
-          customBorder: const CircleBorder(),
-          onTap: () => _playCardAudio(item, settings),
-          child: Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: tokens.accentPrimary,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: EchoV6Icon(
-              EchoV6IconKind.play,
-              size: 18,
-              color: tokens.onAccentPrimary,
+        if (widget.audioPlaying == null)
+          _buildMediaPlayButton(tokens, item, settings, isPlaying: false)
+        else
+          ValueListenableBuilder<bool>(
+            valueListenable: widget.audioPlaying!,
+            builder: (context, isPlaying, _) => _buildMediaPlayButton(
+              tokens,
+              item,
+              settings,
+              isPlaying: isPlaying,
             ),
           ),
-        ),
         const SizedBox(height: 12),
         Text(
           caption,
@@ -701,6 +753,35 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMediaPlayButton(
+    EchoStyleTokens tokens,
+    FlashcardViewItem item,
+    FlashcardSettings settings, {
+    required bool isPlaying,
+  }) {
+    return InkWell(
+      key: const ValueKey<String>('flashcard_play_audio_btn'),
+      customBorder: const CircleBorder(),
+      onTap: isPlaying && widget.onStopAudio != null
+          ? widget.onStopAudio
+          : () => _playCardAudio(item, settings),
+      child: Container(
+        width: 56,
+        height: 56,
+        decoration: BoxDecoration(
+          color: isPlaying ? tokens.danger : tokens.accentPrimary,
+          shape: BoxShape.circle,
+        ),
+        alignment: Alignment.center,
+        child: EchoV6Icon(
+          isPlaying ? EchoV6IconKind.pause : EchoV6IconKind.play,
+          size: 18,
+          color: tokens.onAccentPrimary,
         ),
       ),
     );

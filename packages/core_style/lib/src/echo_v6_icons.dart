@@ -29,6 +29,7 @@ enum EchoV6IconKind {
   flip,
   filter,
   refresh,
+  fit,
   film,
   wave,
   folderStack,
@@ -58,7 +59,10 @@ class EchoV6Icon extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokenColor = theme.extension<EchoStyleTokens>()?.textPrimary;
-    final resolvedColor = color ?? IconTheme.of(context).color ?? tokenColor ?? theme.colorScheme.onSurface;
+    final resolvedColor = color ??
+        IconTheme.of(context).color ??
+        tokenColor ??
+        theme.colorScheme.onSurface;
     return SizedBox.square(
       dimension: size,
       child: CustomPaint(
@@ -220,7 +224,8 @@ final class _EchoV6IconPainter extends CustomPainter {
           )
           ..lineTo(3, 15);
         canvas.drawPath(path, _strokePaint());
-        _polyline(canvas, const <Offset>[Offset(7, 10), Offset(12, 15), Offset(17, 10)]);
+        _polyline(canvas,
+            const <Offset>[Offset(7, 10), Offset(12, 15), Offset(17, 10)]);
         _line(canvas, 12, 15, 12, 3);
       case EchoV6IconKind.me:
         canvas.drawCircle(const Offset(12, 8), 4, _strokePaint());
@@ -230,14 +235,20 @@ final class _EchoV6IconPainter extends CustomPainter {
           ..cubicTo(16.42, 13, 20, 16.58, 20, 21);
         canvas.drawPath(path, _strokePaint());
       case EchoV6IconKind.back:
-        _polyline(canvas, const <Offset>[Offset(15, 18), Offset(9, 12), Offset(15, 6)], width: 2);
+        _polyline(canvas,
+            const <Offset>[Offset(15, 18), Offset(9, 12), Offset(15, 6)],
+            width: 2);
       case EchoV6IconKind.chev:
-        _polyline(canvas, const <Offset>[Offset(9, 18), Offset(15, 12), Offset(9, 6)], width: 2);
+        _polyline(
+            canvas, const <Offset>[Offset(9, 18), Offset(15, 12), Offset(9, 6)],
+            width: 2);
       case EchoV6IconKind.close:
         _line(canvas, 18, 6, 6, 18, width: 2);
         _line(canvas, 6, 6, 18, 18, width: 2);
       case EchoV6IconKind.check:
-        _polyline(canvas, const <Offset>[Offset(20, 6), Offset(9, 17), Offset(4, 12)], width: 2.6);
+        _polyline(
+            canvas, const <Offset>[Offset(20, 6), Offset(9, 17), Offset(4, 12)],
+            width: 2.6);
       case EchoV6IconKind.play:
         final path = Path()
           ..moveTo(6, 4)
@@ -356,8 +367,10 @@ final class _EchoV6IconPainter extends CustomPainter {
         _line(canvas, 2, 2, 22, 22);
       case EchoV6IconKind.slice:
         _roundedRect(canvas, 6, 5, 12, 14, 2);
-        _polyline(canvas, const <Offset>[Offset(3, 9), Offset(1, 12), Offset(3, 15)]);
-        _polyline(canvas, const <Offset>[Offset(21, 9), Offset(23, 12), Offset(21, 15)]);
+        _polyline(
+            canvas, const <Offset>[Offset(3, 9), Offset(1, 12), Offset(3, 15)]);
+        _polyline(canvas,
+            const <Offset>[Offset(21, 9), Offset(23, 12), Offset(21, 15)]);
       case EchoV6IconKind.subtitles:
         _roundedRect(canvas, 2, 5, 20, 14, 2);
         _line(canvas, 6, 12, 10, 12);
@@ -388,14 +401,18 @@ final class _EchoV6IconPainter extends CustomPainter {
           ..cubicTo(9.34, 3, 6.82, 4.09, 5.26, 5.74)
           ..lineTo(3, 8);
         canvas.drawPath(first, _strokePaint(width: 2));
-        _polyline(canvas, const <Offset>[Offset(3, 3), Offset(3, 8), Offset(8, 8)], width: 2);
+        _polyline(
+            canvas, const <Offset>[Offset(3, 3), Offset(3, 8), Offset(8, 8)],
+            width: 2);
         final second = Path()
           ..moveTo(3, 12)
           ..cubicTo(3, 16.97, 7.03, 21, 12, 21)
           ..cubicTo(14.66, 21, 17.18, 19.91, 18.74, 18.26)
           ..lineTo(21, 16);
         canvas.drawPath(second, _strokePaint(width: 2));
-        _polyline(canvas, const <Offset>[Offset(16, 16), Offset(21, 16), Offset(21, 21)], width: 2);
+        _polyline(canvas,
+            const <Offset>[Offset(16, 16), Offset(21, 16), Offset(21, 21)],
+            width: 2);
       case EchoV6IconKind.filter:
         _line(canvas, 4, 6, 20, 6, width: 2);
         _line(canvas, 7, 12, 17, 12, width: 2);
@@ -407,14 +424,28 @@ final class _EchoV6IconPainter extends CustomPainter {
           ..cubicTo(15.34, 3, 18.18, 4.82, 19.74, 7)
           ..lineTo(21, 8);
         canvas.drawPath(first, _strokePaint(width: 2));
-        _polyline(canvas, const <Offset>[Offset(21, 3), Offset(21, 8), Offset(16, 8)], width: 2);
+        _polyline(
+            canvas, const <Offset>[Offset(21, 3), Offset(21, 8), Offset(16, 8)],
+            width: 2);
         final second = Path()
           ..moveTo(21, 12)
           ..cubicTo(21, 16.97, 16.97, 21, 12, 21)
           ..cubicTo(8.66, 21, 5.82, 19.18, 4.26, 17)
           ..lineTo(3, 16);
         canvas.drawPath(second, _strokePaint(width: 2));
-        _polyline(canvas, const <Offset>[Offset(8, 16), Offset(3, 16), Offset(3, 21)], width: 2);
+        _polyline(
+            canvas, const <Offset>[Offset(8, 16), Offset(3, 16), Offset(3, 21)],
+            width: 2);
+      case EchoV6IconKind.fit:
+        // Four corner brackets: fit the entire media/timeline into view.
+        _line(canvas, 4, 8, 4, 4, width: 2);
+        _line(canvas, 4, 4, 8, 4, width: 2);
+        _line(canvas, 16, 4, 20, 4, width: 2);
+        _line(canvas, 20, 4, 20, 8, width: 2);
+        _line(canvas, 4, 16, 4, 20, width: 2);
+        _line(canvas, 4, 20, 8, 20, width: 2);
+        _line(canvas, 16, 20, 20, 20, width: 2);
+        _line(canvas, 20, 20, 20, 16, width: 2);
       case EchoV6IconKind.film:
         _roundedRect(canvas, 2, 4, 20, 16, 2);
         _line(canvas, 7, 4, 7, 20, width: 2);

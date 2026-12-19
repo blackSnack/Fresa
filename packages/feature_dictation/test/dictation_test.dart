@@ -463,5 +463,137 @@ void main() {
       await tester.pumpAndSettle();
       expect(container.read(dictationZenModeProvider), isFalse);
     });
+
+    testWidgets(
+        'wrong word followed by Space restores the active keyboard connection',
+        (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.dictationItems).insert(
+            DictationItemsCompanion.insert(
+              id: 'd-focus-recovery',
+              languageCode: 'en',
+              sourceKind: 'intensive',
+              sentenceText: 'Stay brave.',
+              updatedAt: now,
+            ),
+          );
+
+      await tester.pumpWidget(wrapDictation());
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('dictation_start_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      final field =
+          find.byKey(const ValueKey<String>('dictation_word_input_field'));
+      await tester.enterText(field, 'wron ');
+      await tester.pump();
+      await tester.pump();
+
+      final textField = tester.widget<TextField>(field);
+      expect(textField.focusNode?.hasFocus, isTrue);
+      expect(textField.controller?.text, 'wron');
+
+      // Send the next edit through the existing text-input connection without
+      // tapping the field again. This is the exact user interaction that used
+      // to be swallowed on Windows.
+      tester.testTextInput.enterText('wrong');
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller?.text, 'wrong');
+
+      // Clearing the whole word is another real desktop path; the next
+      // character must still arrive without a second mouse click.
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: ''),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<TextField>(field).focusNode?.hasFocus, isTrue);
+      tester.testTextInput.enterText('b');
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller?.text, 'b');
+    });
+
+    testWidgets(
+        'hint placeholders are replaced from the first underscore, not appended after it',
+        (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.dictationItems).insert(
+            DictationItemsCompanion.insert(
+              id: 'd-hint-cursor',
+              languageCode: 'en',
+              sourceKind: 'intensive',
+              sentenceText: 'bright.',
+              updatedAt: now,
+            ),
+          );
+
+      await tester.pumpWidget(wrapDictation());
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('dictation_start_btn')),
+      );
+      await tester.pumpAndSettle();
+      final field =
+          find.byKey(const ValueKey<String>('dictation_word_input_field'));
+
+      await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_hint')));
+      await tester.pump();
+      var textField = tester.widget<TextField>(field);
+      expect(textField.controller?.text, 'b_____');
+      expect(textField.controller?.selection,
+          const TextSelection(baseOffset: 1, extentOffset: 2));
+
+      // Simulate typing r and a into successive selected underscores.
+      tester.testTextInput.enterText('br____');
+      await tester.pump();
+      textField = tester.widget<TextField>(field);
+      expect(textField.controller?.selection,
+          const TextSelection(baseOffset: 2, extentOffset: 3));
+      tester.testTextInput.enterText('bra___');
+      await tester.pump();
+      textField = tester.widget<TextField>(field);
+      expect(textField.controller?.selection,
+          const TextSelection(baseOffset: 3, extentOffset: 4));
+    });
+
+    testWidgets(
+        'entry view never overflows on short windows or during dynamic resize',
+        (tester) async {
+      final errors = <FlutterErrorDetails>[];
+      final previousOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = previousOnError);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      await tester.pumpWidget(wrapDictation());
+      await tester.pumpAndSettle();
+      for (final size in const <Size>[
+        Size(1024, 600),
+        Size(768, 420),
+        Size(600, 300),
+        Size(390, 220),
+        Size(390, 844),
+        Size(1280, 800),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.takeException(), isNull, reason: 'resize $size');
+      }
+      // The start button remains reachable by scrolling when short.
+      await tester.binding.setSurfaceSize(const Size(390, 240));
+      await tester.pump();
+      await tester.drag(
+          find.byType(SingleChildScrollView).first, const Offset(0, -160));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('dictation_start_btn')),
+        findsOneWidget,
+      );
+      expect(errors, isEmpty);
+    });
   });
 }

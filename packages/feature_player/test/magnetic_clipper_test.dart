@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -107,11 +109,14 @@ void main() {
       required PlayerCueItem activeCue,
       required int totalDurationMs,
       required VoidCallback onClose,
+      ClipThumbnailFetcher? thumbnailFetcher,
     }) {
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       return ProviderScope(
         overrides: [
           playerMediaEngineProvider.overrideWithValue(engine),
+          if (thumbnailFetcher != null)
+            clipThumbnailFetcherProvider.overrideWithValue(thumbnailFetcher),
         ],
         child: MaterialApp(
           theme: buildEchoTheme(tokens, Brightness.light),
@@ -211,34 +216,38 @@ void main() {
         greaterThanOrEqualTo(44),
       );
 
-      // Zoom 1x -> 2x -> 1x
+      // Zoom is a visual progress track only: no percentage or x-multiplier
+      // text is rendered.
+      LinearProgressIndicator zoomProgress() =>
+          tester.widget<LinearProgressIndicator>(
+            find.byKey(const ValueKey<String>('clipper_zoom_label')),
+          );
+      expect(zoomProgress().value, closeTo(0.0, 0.001));
+      final clipperScope =
+          find.byKey(const ValueKey<String>('magnetic_clipper_panel'));
       expect(
-        tester
-            .widget<Text>(
-                find.byKey(const ValueKey<String>('clipper_zoom_label')))
-            .data,
-        '1.0x',
+        find.descendant(
+          of: clipperScope,
+          matching: find.textContaining('%'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: clipperScope, matching: find.textContaining('x')),
+        findsNothing,
       );
       await tester
           .tap(find.byKey(const ValueKey<String>('clipper_zoom_in_btn')));
       await tester.pump();
-      expect(
-        tester
-            .widget<Text>(
-                find.byKey(const ValueKey<String>('clipper_zoom_label')))
-            .data,
-        '2.0x',
-      );
+      expect(zoomProgress().value, greaterThan(0.0));
       await tester
           .tap(find.byKey(const ValueKey<String>('clipper_zoom_out_btn')));
       await tester.pump();
-      expect(
-        tester
-            .widget<Text>(
-                find.byKey(const ValueKey<String>('clipper_zoom_label')))
-            .data,
-        '1.0x',
-      );
+      expect(zoomProgress().value, closeTo(0.0, 0.001));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('clipper_zoom_fit_btn')));
+      await tester.pump();
+      expect(zoomProgress().value, closeTo(0.0, 0.001));
 
       // Name & save clip -> writes CAS blob, clip, flashcard('clip'), dictation('intensive') & emits ClipCreatedEvent
       await tester.ensureVisible(
@@ -320,6 +329,45 @@ void main() {
         await tester.pump();
 
         expect(find.text('00:01.000 — 00:11.000'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'vertical motion over the timeline does not move the selection',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 1000,
+          endMs: 11000,
+          text: 'Vertical cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-vertical',
+          title: 'Vertical Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        await tester.binding.setSurfaceSize(const Size(800, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 30000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+        expect(find.text('00:01.000 — 00:11.000'), findsOneWidget);
+        final timeline = find.byKey(const ValueKey<String>('clipper_timeline'));
+        final gesture = await tester.startGesture(tester.getCenter(timeline));
+        await gesture.moveBy(const Offset(0, 80));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump();
+        expect(find.text('00:01.000 — 00:11.000'), findsOneWidget);
       },
     );
 
@@ -463,6 +511,332 @@ void main() {
         expect(fakeEngine.currentState.isPlaying, isFalse);
         expect(spy.clearAbLoopCalls, greaterThanOrEqualTo(2));
         expect(find.text('试听'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'max-duration badge overlays without shifting layout and the Out handle cannot extend past the cap',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 10000,
+          text: 'Capped cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-cap',
+          title: 'Cap Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 60000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+
+        final timelineFinder =
+            find.byKey(const ValueKey<String>('clipper_timeline'));
+        final semanticsFinder = find.byKey(
+          const ValueKey<String>('clipper_timeline_semantics'),
+        );
+        String viewWindow() =>
+            tester.widget<Semantics>(semanticsFinder).properties.value ?? '';
+        final viewBefore = viewWindow();
+        final saveFinder =
+            find.byKey(const ValueKey<String>('clipper_save_btn'));
+        final timelineRectBefore = tester.getRect(timelineFinder);
+        final saveRectBefore = tester.getRect(saveFinder);
+        final panelHeightBefore = tester
+            .getSize(
+                find.byKey(const ValueKey<String>('magnetic_clipper_panel')))
+            .height;
+
+        final start = tester.getCenter(
+          find.byKey(const ValueKey<String>('clipper_end_handle')),
+        );
+        final drag = await tester.startGesture(start);
+        for (var i = 0; i < 45; i++) {
+          await drag.moveBy(const Offset(12, 0));
+          await tester.pump();
+        }
+        await drag.up();
+        await tester.pump();
+
+        // First gesture extends 0-10s up to the 20s cap and stops there
+        // without auto-panning the timeline.
+        expect(find.text('00:00.000 — 00:20.000'), findsOneWidget);
+        expect(viewWindow(), viewBefore);
+        expect(
+          find.byKey(const ValueKey<String>('clipper_max_duration_badge')),
+          findsOneWidget,
+        );
+        // Overlay badge must not change any layout metrics.
+        expect(tester.getRect(timelineFinder), timelineRectBefore);
+        expect(tester.getRect(saveFinder), saveRectBefore);
+        expect(
+          tester
+              .getSize(
+                  find.byKey(const ValueKey<String>('magnetic_clipper_panel')))
+              .height,
+          panelHeightBefore,
+        );
+
+        // Second gesture at the cap slides the 20s window forward so it can be
+        // pulled out, while the timeline viewport itself stays fixed.
+        final second = await tester.startGesture(
+          tester.getCenter(
+            find.byKey(const ValueKey<String>('clipper_end_handle')),
+          ),
+        );
+        for (var i = 0; i < 24; i++) {
+          await second.moveBy(const Offset(10, 0));
+          await tester.pump();
+        }
+        await second.up();
+        await tester.pump();
+        final rangeLine = find
+            .descendant(
+              of: find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+              matching: find.byType(Text),
+            )
+            .evaluate()
+            .map((e) => (e.widget as Text).data ?? '')
+            .firstWhere((t) => t.contains(' — '));
+        final rangeMatch =
+            RegExp(r'^(\d\d):(\d\d)\.(\d{3}) — (\d\d):(\d\d)\.(\d{3})$')
+                .firstMatch(rangeLine)!;
+        int clockMs(int minutes, int seconds, int millis) =>
+            minutes * 60000 + seconds * 1000 + millis;
+        final movedStart = clockMs(
+          int.parse(rangeMatch.group(1)!),
+          int.parse(rangeMatch.group(2)!),
+          int.parse(rangeMatch.group(3)!),
+        );
+        final movedEnd = clockMs(
+          int.parse(rangeMatch.group(4)!),
+          int.parse(rangeMatch.group(5)!),
+          int.parse(rangeMatch.group(6)!),
+        );
+        expect(movedStart, greaterThan(0));
+        expect(movedEnd - movedStart, 20000);
+        expect(viewWindow(), viewBefore);
+
+        // A third drag at the end of the video cannot extend past the
+        // duration or pan the timeline.
+        final third = await tester.startGesture(
+          tester.getCenter(
+            find.byKey(const ValueKey<String>('clipper_end_handle')),
+          ),
+        );
+        for (var i = 0; i < 60; i++) {
+          await third.moveBy(const Offset(12, 0));
+          await tester.pump();
+        }
+        await third.up();
+        await tester.pump();
+        expect(find.text('00:40.000 — 01:00.000'), findsOneWidget);
+        expect(viewWindow(), viewBefore);
+      },
+    );
+
+    testWidgets(
+      'a 20s capped selection at the far left of a full-video overview can be dragged out',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 20000,
+          text: 'Capped overview cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-cap-fit',
+          title: 'Cap Fit Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 20 * 60 * 1000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_zoom_fit_btn')),
+        );
+        await tester.pump();
+        expect(find.text('00:00.000 — 00:20.000'), findsOneWidget);
+        final viewBefore = tester
+            .widget<Semantics>(
+              find.byKey(const ValueKey<String>('clipper_timeline_semantics')),
+            )
+            .properties
+            .value;
+        final endHandle =
+            find.byKey(const ValueKey<String>('clipper_end_handle'));
+        final drag = await tester.startGesture(tester.getCenter(endHandle));
+        for (var i = 0; i < 12; i++) {
+          await drag.moveBy(const Offset(10, 0));
+          await tester.pump();
+        }
+        await drag.up();
+        await tester.pump();
+        // Selection window moved into the timeline and kept its 20s duration.
+        expect(find.text('00:00.000 — 00:20.000'), findsNothing);
+        final viewAfter = tester
+            .widget<Semantics>(
+              find.byKey(const ValueKey<String>('clipper_timeline_semantics')),
+            )
+            .properties
+            .value;
+        expect(viewAfter, viewBefore);
+      },
+    );
+
+    testWidgets(
+      'zoom range derives from video duration, shows percentage, supports fit and two-finger pinch',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 300,
+          text: 'Short cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-3h-zoom',
+          title: 'Three Hour Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 3 * 60 * 60 * 1000,
+            onClose: () {},
+          ),
+        );
+        await tester.pump();
+
+        final timeline = find.byKey(const ValueKey<String>('clipper_timeline'));
+        final rect = tester.getRect(timeline);
+        final progressFinder =
+            find.byKey(const ValueKey<String>('clipper_zoom_label'));
+        double progress() =>
+            tester.widget<LinearProgressIndicator>(progressFinder).value ?? 0;
+        expect(progress(), greaterThan(0.0));
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+            matching: find.textContaining('%'),
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_zoom_fit_btn')),
+        );
+        await tester.pump();
+        expect(progress(), closeTo(0.0, 0.001));
+
+        // Zoom in all the way: the track reaches its end without a number.
+        for (var i = 0; i < 20; i++) {
+          await tester
+              .tap(find.byKey(const ValueKey<String>('clipper_zoom_in_btn')));
+          await tester.pump();
+        }
+        expect(progress(), closeTo(1.0, 0.001));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('clipper_zoom_fit_btn')),
+        );
+        await tester.pump();
+        expect(progress(), closeTo(0.0, 0.001));
+        final p1 = await tester.startGesture(
+          Offset(rect.left + rect.width * 0.4, rect.center.dy),
+          pointer: 1,
+        );
+        final p2 = await tester.startGesture(
+          Offset(rect.left + rect.width * 0.6, rect.center.dy),
+          pointer: 2,
+        );
+        for (var i = 0; i < 10; i++) {
+          await p1.moveBy(const Offset(-10, 0));
+          await p2.moveBy(const Offset(10, 0));
+          await tester.pump();
+        }
+        await p1.up();
+        await p2.up();
+        await tester.pump();
+        expect(progress(), greaterThan(0.0));
+      },
+    );
+
+    testWidgets(
+      'renders frame thumbnails for visible cues when the thumbnail fetcher returns bytes',
+      (tester) async {
+        const cue = PlayerCueItem(
+          index: 0,
+          startMs: 2000,
+          endMs: 9000,
+          text: 'Thumb cue',
+        );
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-thumb',
+          title: 'Thumb Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[cue],
+        );
+        // 1x1 transparent PNG
+        final pngBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        );
+        final fetched = <Duration>[];
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cue,
+            totalDurationMs: 30000,
+            onClose: () {},
+            thumbnailFetcher: (uri, position) async {
+              fetched.add(position);
+              return pngBytes;
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(fetched, isNotEmpty);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+            matching: find.textContaining('%'),
+          ),
+          findsNothing,
+        );
+        expect(find.byType(Image), findsWidgets);
       },
     );
   });

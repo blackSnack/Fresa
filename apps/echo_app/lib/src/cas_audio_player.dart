@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
 /// Abstraction over a `media_kit.Player` instance for temp-file CAS playback.
@@ -56,8 +56,11 @@ final class CasAudioBytesPlayer {
   StreamSubscription<bool>? _completedSub;
   File? _activeTempFile;
   Timer? _safetyCleanupTimer;
+  final ValueNotifier<bool> _playingNotifier = ValueNotifier<bool>(false);
   bool _disposed = false;
   int _counter = 0;
+
+  ValueListenable<bool> get playingListenable => _playingNotifier;
 
   static CasAudioPlaybackBackend _defaultBackendFactory() =>
       _MediaKitCasPlaybackBackend(Player());
@@ -81,6 +84,7 @@ final class CasAudioBytesPlayer {
       _backend = created;
       _completedSub = created.completedStream.listen((completed) {
         if (completed) {
+          _playingNotifier.value = false;
           _deleteActiveTempFile();
         }
       });
@@ -154,20 +158,22 @@ final class CasAudioBytesPlayer {
 
     final clampedSpeed = speed.clamp(0.5, 2.0).toDouble();
     try {
-      await backend.setPitch(1.0);
       await backend.setRate(clampedSpeed);
       await backend.openAndPlay(tempFile.path);
+      _playingNotifier.value = true;
       _safetyCleanupTimer = Timer(const Duration(minutes: 5), () {
         if (identical(_activeTempFile, tempFile)) {
           _deleteActiveTempFile();
         }
       });
     } catch (_) {
+      _playingNotifier.value = false;
       _deleteActiveTempFile();
     }
   }
 
   Future<void> stop() async {
+    _playingNotifier.value = false;
     try {
       await _backend?.stop();
     } catch (_) {}
@@ -177,6 +183,7 @@ final class CasAudioBytesPlayer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _playingNotifier.value = false;
     await _completedSub?.cancel();
     _completedSub = null;
     try {
@@ -185,5 +192,6 @@ final class CasAudioBytesPlayer {
     } catch (_) {}
     _backend = null;
     _deleteActiveTempFile();
+    _playingNotifier.dispose();
   }
 }

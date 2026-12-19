@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
@@ -7,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 
@@ -27,12 +30,21 @@ class MagneticClipperPanel extends ConsumerStatefulWidget {
     required this.activeCue,
     required this.totalDurationMs,
     required this.onClose,
+    this.onClipRangeChanged,
+    this.onPreviewSeek,
   });
 
   final PlayerLaunchRequest request;
   final PlayerCueItem? activeCue;
   final int totalDurationMs;
   final VoidCallback onClose;
+
+  /// Host hook: clip In/Out changed, so the player can show clip-relative
+  /// duration/progress. Null in standalone panel tests.
+  final void Function(int startMs, int endMs)? onClipRangeChanged;
+
+  /// Host hook: scrub the preview to an absolute media time inside the clip.
+  final void Function(int positionMs)? onPreviewSeek;
 
   @override
   ConsumerState<MagneticClipperPanel> createState() =>
@@ -48,11 +60,12 @@ enum _DragHandleMode {
 
 class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   late ClipSelection _selection;
-  double _zoom = 1.0;
+  double _zoomProgress = 0.0;
   late int _viewStartMs;
   late int _viewEndMs;
   late int _baseViewportSpanMs;
-  WaveformData? _waveform;
+  bool _viewAdjusted = false;
+  bool _selectionEdited = false;
   _DragHandleMode _dragMode = _DragHandleMode.none;
   ClipSelection? _dragOriginSelection;
   int _dragAccumulatedMs = 0;
@@ -60,16 +73,62 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
   IMediaEngine? _mediaEngine;
+  ClipThumbnailFetcher? _thumbnailFetcherOverride;
   int _auditionGeneration = 0;
   bool _auditioning = false;
+  bool _closing = false;
+  bool _disposed = false;
+  final Stopwatch _dragSeekClock = Stopwatch();
 
-  int get _safeDurationMs {
-    final cueMax = widget.request.cues.fold<int>(
+  // Timeline frame thumbnails keyed by the sample timestamp. Up to three
+  // frames are fetched in parallel, in-flight results always land in the LRU
+  // cache even when the viewport moved on, and rendering falls back to the
+  // nearest cached frame while an exact tile is still being fetched. This
+  // keeps zooming/panning responsive instead of flashing blank tiles or
+  // repeatedly re-seeking the same frames.
+  static const int _thumbnailCacheLimit = 192;
+  static const int _maxThumbnailConcurrency = 3;
+  final LinkedHashMap<int, Uint8List> _thumbnails =
+      LinkedHashMap<int, Uint8List>();
+  // Timestamps of the 12 evenly spaced samples for the CURRENT view. Only
+  // these are rendered as exact targets, so stale cached frames from a
+  // previous zoom window can never overlap or duplicate the active strip.
+  final List<int> _targetSamples = <int>[];
+  final Set<int> _thumbnailsInFlight = <int>{};
+  final List<int> _thumbnailQueue = <int>[];
+  final Map<int, int> _thumbnailAttempts = <int, int>{};
+  final Map<int, Timer> _thumbnailRetryTimers = <int, Timer>{};
+  Timer? _thumbnailDebounce;
+  Timer? _wheelZoomIdleTimer;
+  bool _wheelZooming = false;
+  int _thumbnailEpoch = 0;
+  int _thumbnailActive = 0;
+  bool _liveFrameAttempted = false;
+
+  // Pinch-zoom gesture bookkeeping.
+  final Set<int> _timelinePointers = <int>{};
+  Offset? _timelinePointerDown;
+  bool _timelineDragStarted = false;
+  bool _timelineVerticalGesture = false;
+  bool _pinching = false;
+  double _pinchStartSpanMs = 1;
+  int _pinchAnchorTimeMs = 0;
+  double _pinchAnchorFraction = 0.5;
+
+  double get _deepestSpanMs => MagneticSnapMath.deepestZoomSpanMs(
+        durationMs: _safeDurationMs,
+        maxClipDurationMs: _maxClipDurationMs,
+      ).toDouble();
+
+  int _safeDurationFor(MagneticClipperPanel panel) {
+    final cueMax = panel.request.cues.fold<int>(
       0,
       (prev, cue) => cue.endMs > prev ? cue.endMs : prev,
     );
-    return math.max(10000, math.max(widget.totalDurationMs, cueMax));
+    return math.max(10000, math.max(panel.totalDurationMs, cueMax));
   }
+
+  int get _safeDurationMs => _safeDurationFor(widget);
 
   int get _maxClipDurationMs => math.max(
         MagneticSnapMath.minSpanMs,
@@ -120,18 +179,23 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final cue = widget.activeCue;
     final cueLength =
         cue == null ? _selection.durationMs : cue.endMs - cue.startMs;
-    _baseViewportSpanMs = math.min(
-      _safeDurationMs,
-      math.max(30000, cueLength * 4),
+    final duration = _safeDurationMs;
+    final deepest = _deepestSpanMs.toInt();
+    final preferred = math.max(30000, cueLength * 4);
+    _baseViewportSpanMs = preferred.clamp(deepest, duration).toInt();
+    _zoomProgress = MagneticSnapMath.zoomProgressForSpan(
+      durationMs: duration,
+      maxClipDurationMs: _maxClipDurationMs,
+      spanMs: _baseViewportSpanMs,
     );
     final center = cue == null
         ? (_selection.startMs + _selection.endMs) / 2
         : (cue.startMs + cue.endMs) / 2;
-    final maxStart = math.max(0, _safeDurationMs - _baseViewportSpanMs);
+    final maxStart = math.max(0, duration - _baseViewportSpanMs);
     _viewStartMs =
         (center - _baseViewportSpanMs / 2).round().clamp(0, maxStart).toInt();
     _viewEndMs = _viewStartMs + _baseViewportSpanMs;
-    _zoom = 1.0;
+    _viewAdjusted = false;
   }
 
   @override
@@ -139,60 +203,433 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     super.initState();
     _selection = _selectionForCue(widget.activeCue);
     _resetViewport();
-    unawaited(_loadWaveform());
+    _computeTargetSamples();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _mediaEngine = ref.read(playerMediaEngineProvider);
+    // Cache providers that async continuations need after the element may
+    // already be deactivated: reading them lazily from timers or fetch
+    // callbacks would hit "looking up a deactivated widget's ancestor".
+    _thumbnailFetcherOverride = ref.read(clipThumbnailFetcherProvider);
+    _scheduleThumbnailStrip();
+    // Publish the initial clip selection so the player shows clip-relative
+    // duration/progress and can clamp preview seeks to the clip. Deferred to
+    // the end of the current frame: mutating the player controller here
+    // synchronously would modify a provider while the tree is building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_disposed) {
+        _syncClipRangeToController();
+      }
+    });
+  }
+
+  void _syncClipRangeToController() {
+    widget.onClipRangeChanged?.call(_selection.startMs, _selection.endMs);
+  }
+
+  Future<void> _scrubPreviewTo(int positionMs, {bool throttle = true}) async {
+    final seek = widget.onPreviewSeek;
+    if (seek == null) return;
+    if (throttle &&
+        _dragSeekClock.isRunning &&
+        _dragSeekClock.elapsedMilliseconds < 60) {
+      return;
+    }
+    _dragSeekClock
+      ..reset()
+      ..start();
+    seek(positionMs);
+  }
+
+  /// Computes the 12 timestamps for the current visible window synchronously
+  /// so the very first build after a zoom/pan already renders cached frames or
+  /// starts loading the right tiles instead of waiting for a post-frame tick.
+  void _computeTargetSamples() {
+    const sampleCount = 12;
+    final start = _viewStartMs;
+    final span = math.max(1, _viewEndMs - _viewStartMs);
+    final maxMs = math.max(start, _safeDurationMs);
+    final targets = <int>[];
+    void addTarget(int sampleMs) {
+      if (targets.length >= sampleCount || targets.contains(sampleMs)) return;
+      targets.add(sampleMs);
+    }
+
+    // The main player is already decoded at the cue's first frame when the
+    // clipper opens. Prioritise that timestamp so a real image appears before
+    // the isolated workers finish the rest of the overview.
+    addTarget(_selection.startMs.clamp(start, maxMs).toInt());
+    for (var index = 0; index < sampleCount; index++) {
+      addTarget(
+        (start + ((index + 0.5) * span / sampleCount).round())
+            .clamp(0, maxMs)
+            .toInt(),
+      );
+    }
+    _targetSamples
+      ..clear()
+      ..addAll(targets);
+  }
+
+  Iterable<({int sampleMs, double left, double right, Uint8List bytes})>
+      _visibleThumbnails(double viewportWidth) sync* {
+    if (viewportWidth <= 0 || _targetSamples.isEmpty) return;
+    final visibleSpan = math.max(1, _viewEndMs - _viewStartMs);
+    final tileSpan = visibleSpan / 12;
+    for (final sampleMs in _targetSamples) {
+      var bytes = _thumbnails[sampleMs];
+      if (bytes == null || bytes.isEmpty) {
+        // Show the nearest cached frame within a reasonable distance while
+        // the exact tile is still loading. This removes blank flashes while
+        // zooming or panning without drawing a far-away unrelated frame.
+        final maxDistance = (tileSpan * 0.85).round().clamp(1, 1 << 60);
+        var bestDistance = maxDistance + 1;
+        Uint8List? nearest;
+        for (final entry in _thumbnails.entries) {
+          final distance = (entry.key - sampleMs).abs();
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            nearest = entry.value;
+          }
+        }
+        if (bestDistance <= maxDistance) bytes = nearest;
+      }
+      if (bytes == null || bytes.isEmpty) continue;
+      final left = _timeToX((sampleMs - tileSpan / 2).round(), viewportWidth);
+      final right = _timeToX((sampleMs + tileSpan / 2).round(), viewportWidth);
+      if (right - left < 8) continue;
+      yield (
+        sampleMs: sampleMs,
+        left: left,
+        right: right,
+        bytes: bytes,
+      );
+    }
   }
 
   @override
   void didUpdateWidget(covariant MagneticClipperPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_dragMode != _DragHandleMode.none) return;
-    if (oldWidget.activeCue?.index != widget.activeCue?.index ||
-        oldWidget.totalDurationMs != widget.totalDurationMs) {
+    // Subtitle playback boundaries must never reset the user's zoom window or
+    // edited clip selection. Only an actual media change, or the first time
+    // the real video duration arrives before any manual interaction, resets.
+    final mediaChanged = oldWidget.request.mediaId != widget.request.mediaId ||
+        oldWidget.request.sourceUri != widget.request.sourceUri;
+    if (mediaChanged) {
+      ++_thumbnailEpoch;
+      _liveFrameAttempted = false;
+      _thumbnailQueue.clear();
+      _thumbnails.clear();
+      _thumbnailAttempts.clear();
+      _thumbnailsInFlight.clear();
+      for (final timer in _thumbnailRetryTimers.values) {
+        timer.cancel();
+      }
+      _thumbnailRetryTimers.clear();
       setState(() {
         _selection = _selectionForCue(widget.activeCue);
+        _selectionEdited = false;
         _resetViewport();
       });
+      _scheduleThumbnailStrip();
+      return;
+    }
+    final oldSafe = _safeDurationFor(oldWidget);
+    final newSafe = _safeDurationMs;
+    if (oldSafe != newSafe) {
+      if (!_viewAdjusted && !_selectionEdited) {
+        setState(() {
+          _selection = _selectionForCue(widget.activeCue);
+          _resetViewport();
+        });
+        _scheduleThumbnailStrip();
+      } else {
+        setState(() {
+          _selection = _clampSelectionDuration(_selection);
+          if (_viewEndMs > newSafe || _viewStartMs < 0) {
+            final span = math.min(_viewEndMs - _viewStartMs, newSafe);
+            final start =
+                _viewStartMs.clamp(0, math.max(0, newSafe - span)).toInt();
+            _viewStartMs = start;
+            _viewEndMs = start + span;
+          }
+        });
+        _scheduleThumbnailStrip();
+      }
     }
   }
 
-  Future<void> _loadWaveform() async {
-    final res = await const WaveformExtractor().extractPeaks(
-      sourceUri: widget.request.playableUri,
-      durationMs: _safeDurationMs,
-      sampleCount: 64,
-    );
-    if (!mounted) return;
-    res.fold(
-      onOk: (data) => setState(() => _waveform = data),
-      onErr: (_) {},
-    );
+  Future<Uint8List?> _fetchThumbnail(Duration position) async {
+    final override = _thumbnailFetcherOverride;
+    if (override != null) {
+      return override(widget.request.playableUri, position);
+    }
+    final engine = _mediaEngine;
+    if (engine is MediaKitEngineAdapter) {
+      // The main player is already open and paused at the cue start when the
+      // panel mounts. Reuse that decoded frame for the first tile instead of
+      // waiting for an isolated mpv worker to cold-start. Remaining samples
+      // continue through the worker pool and never disturb live playback.
+      final livePosition = engine.currentState.position.inMilliseconds;
+      final targetPosition = position.inMilliseconds;
+      if (!_liveFrameAttempted &&
+          targetPosition == _selection.startMs &&
+          (livePosition - targetPosition).abs() <= 1000) {
+        _liveFrameAttempted = true;
+        try {
+          final frame = await engine.captureCurrentFrame(maxWidth: 96);
+          if (frame.isOk) return frame.valueOrNull?.jpegBytes;
+        } catch (_) {
+          // Fall through to the isolated worker when the live surface is not
+          // ready yet (for example during the first native video frame).
+        }
+      }
+      return engine.captureFrameAt(position, maxWidth: 96);
+    }
+    return null;
   }
 
-  void _setZoom(double nextZoom) {
-    final next = MagneticSnapMath.clampZoom(nextZoom);
-    final selectionSpan = _selection.durationMs;
-    final requestedSpan = (_baseViewportSpanMs / next).round();
-    final span = math
-        .max(
-          MagneticSnapMath.minSpanMs,
-          math.max(selectionSpan, requestedSpan),
-        )
-        .clamp(MagneticSnapMath.minSpanMs, _safeDurationMs)
-        .toInt();
-    final center = (_selection.startMs + _selection.endMs) / 2;
-    final maxStart = math.max(0, _safeDurationMs - span);
-    final nextStart = (center - span / 2).round().clamp(0, maxStart).toInt();
-    setState(() {
-      _zoom = next;
-      _viewStartMs = nextStart;
-      _viewEndMs = nextStart + span;
+  void _putThumbnail(int sampleMs, Uint8List bytes) {
+    _thumbnails.remove(sampleMs);
+    _thumbnails[sampleMs] = bytes;
+    while (_thumbnails.length > _thumbnailCacheLimit) {
+      _thumbnails.remove(_thumbnails.keys.first);
+    }
+  }
+
+  void _pruneThumbnailWindow() {
+    final targetSet = _targetSamples.toSet();
+    _thumbnailQueue.removeWhere(
+      (sampleMs) =>
+          !targetSet.contains(sampleMs) ||
+          _thumbnails.containsKey(sampleMs) ||
+          _thumbnailsInFlight.contains(sampleMs),
+    );
+    final staleRetries = _thumbnailRetryTimers.entries
+        .where((entry) => !targetSet.contains(entry.key))
+        .toList(growable: false);
+    for (final entry in staleRetries) {
+      entry.value.cancel();
+      _thumbnailRetryTimers.remove(entry.key);
+    }
+    _thumbnailAttempts
+        .removeWhere((sampleMs, _) => !targetSet.contains(sampleMs));
+  }
+
+  void _syncThumbnailQueue() {
+    final desired = <int>[];
+    for (final sampleMs in _targetSamples) {
+      if (_thumbnails.containsKey(sampleMs) ||
+          _thumbnailsInFlight.contains(sampleMs)) {
+        continue;
+      }
+      if (_thumbnailQueue.contains(sampleMs)) {
+        desired.add(sampleMs);
+        continue;
+      }
+      if ((_thumbnailAttempts[sampleMs] ?? 0) >= 3) continue;
+      desired.add(sampleMs);
+    }
+    _thumbnailQueue
+      ..clear()
+      ..addAll(desired);
+  }
+
+  /// Schedules evenly spaced frames across the currently visible timeline.
+  /// This intentionally samples the whole viewport rather than just the
+  /// active subtitle cue, so the strip remains a real video overview.
+  void _scheduleThumbnailStrip({bool immediate = true}) {
+    _computeTargetSamples();
+    if (!immediate) {
+      _thumbnailDebounce?.cancel();
+      _thumbnailDebounce = Timer(const Duration(milliseconds: 90), () {
+        _thumbnailDebounce = null;
+        if (!mounted) return;
+        _pruneThumbnailWindow();
+        _syncThumbnailQueue();
+        _pumpThumbnailQueue();
+      });
+      return;
+    }
+    _thumbnailDebounce?.cancel();
+    _thumbnailDebounce = null;
+    _pruneThumbnailWindow();
+    _syncThumbnailQueue();
+    _pumpThumbnailQueue();
+  }
+
+  void _retryThumbnail(int sampleMs, int epoch) {
+    // Fake/test engines intentionally have no decodable video frames; do not
+    // leave delayed timers behind when there is no extraction backend. The
+    // fetcher override is cached from didChangeDependencies, so this check
+    // never touches ref once the element is deactivated.
+    if (_thumbnailFetcherOverride == null &&
+        _mediaEngine is! MediaKitEngineAdapter) {
+      return;
+    }
+    if (epoch != _thumbnailEpoch ||
+        !mounted ||
+        !_targetSamples.contains(sampleMs) ||
+        _thumbnails.containsKey(sampleMs)) {
+      return;
+    }
+    final attempts = _thumbnailAttempts[sampleMs] ?? 0;
+    if (attempts >= 3) return;
+    _thumbnailAttempts[sampleMs] = attempts + 1;
+    _thumbnailRetryTimers.remove(sampleMs)?.cancel();
+    late final Timer timer;
+    timer = Timer(const Duration(milliseconds: 350), () {
+      if (identical(_thumbnailRetryTimers[sampleMs], timer)) {
+        _thumbnailRetryTimers.remove(sampleMs);
+      }
+      if (!mounted ||
+          epoch != _thumbnailEpoch ||
+          !_targetSamples.contains(sampleMs) ||
+          _thumbnails.containsKey(sampleMs) ||
+          _thumbnailsInFlight.contains(sampleMs)) {
+        return;
+      }
+      if (!_thumbnailQueue.contains(sampleMs)) {
+        _thumbnailQueue.add(sampleMs);
+      }
+      _pumpThumbnailQueue();
     });
+    _thumbnailRetryTimers[sampleMs] = timer;
+  }
+
+  void _pumpThumbnailQueue() {
+    if (!mounted) return;
+    while (_thumbnailActive < _maxThumbnailConcurrency &&
+        _thumbnailQueue.isNotEmpty) {
+      final sampleMs = _thumbnailQueue.removeAt(0);
+      if (_thumbnails.containsKey(sampleMs) ||
+          _thumbnailsInFlight.contains(sampleMs)) {
+        continue;
+      }
+      _startThumbnailFetch(sampleMs);
+    }
+  }
+
+  void _startThumbnailFetch(int sampleMs) {
+    final requestEpoch = _thumbnailEpoch;
+    _thumbnailActive++;
+    _thumbnailsInFlight.add(sampleMs);
+    unawaited(() async {
+      try {
+        final bytes = await _fetchThumbnail(Duration(milliseconds: sampleMs));
+        if (!mounted || requestEpoch != _thumbnailEpoch) return;
+        if (bytes != null && bytes.isNotEmpty) {
+          _thumbnailAttempts.remove(sampleMs);
+          _putThumbnail(sampleMs, bytes);
+          if (mounted) setState(() {});
+        } else if (_targetSamples.contains(sampleMs)) {
+          _retryThumbnail(sampleMs, requestEpoch);
+        }
+      } catch (_) {
+        if (mounted &&
+            requestEpoch == _thumbnailEpoch &&
+            _targetSamples.contains(sampleMs)) {
+          _retryThumbnail(sampleMs, requestEpoch);
+        }
+      } finally {
+        _thumbnailsInFlight.remove(sampleMs);
+        _thumbnailActive--;
+        if (mounted) {
+          _pumpThumbnailQueue();
+        }
+      }
+    }());
+  }
+
+  int _spanForProgress(double progress) => MagneticSnapMath.spanForZoomProgress(
+        durationMs: _safeDurationMs,
+        maxClipDurationMs: _maxClipDurationMs,
+        progress: progress,
+      );
+
+  void _beginWheelZoom() {
+    if (!_wheelZooming) {
+      _wheelZooming = true;
+      ++_thumbnailEpoch;
+      _thumbnailQueue.clear();
+    }
+    _wheelZoomIdleTimer?.cancel();
+    _wheelZoomIdleTimer = Timer(const Duration(milliseconds: 150), () {
+      _wheelZoomIdleTimer = null;
+      _wheelZooming = false;
+      if (mounted) _scheduleThumbnailStrip();
+    });
+  }
+
+  void _setZoomProgress(
+    double nextProgress, {
+    double? anchorFraction,
+    bool debounce = false,
+  }) {
+    final duration = _safeDurationMs;
+    final progress = nextProgress.clamp(0.0, 1.0).toDouble();
+    final span = _spanForProgress(progress);
+    final selectionCenter =
+        ((_selection.startMs + _selection.endMs) / 2).round();
+    final double anchorTime;
+    final double anchorPosition;
+    if (anchorFraction != null) {
+      final fraction = anchorFraction.clamp(0.0, 1.0).toDouble();
+      anchorTime = _viewStartMs +
+          ((_viewEndMs - _viewStartMs) * fraction).round().toDouble();
+      anchorPosition = span * fraction;
+    } else {
+      // Keep the clip selection in view when zooming: anchoring on the center
+      // of the current viewport would lose a short selection off-screen after
+      // zooming out to fit and then back in.
+      anchorTime = selectionCenter.toDouble();
+      anchorPosition = span / 2;
+    }
+    final maxStart = math.max(0, duration - span);
+    final nextStart =
+        (anchorTime - anchorPosition).round().clamp(0, maxStart).toInt();
+    final nextEnd = nextStart + span;
+    if (progress == _zoomProgress &&
+        nextStart == _viewStartMs &&
+        nextEnd == _viewEndMs) {
+      return;
+    }
+    if (debounce) {
+      setState(() {
+        _zoomProgress = progress;
+        _viewStartMs = nextStart;
+        _viewEndMs = nextEnd;
+        _viewAdjusted = true;
+      });
+      if (!_wheelZooming) _scheduleThumbnailStrip(immediate: false);
+      return;
+    }
+    setState(() {
+      _zoomProgress = progress;
+      _viewStartMs = nextStart;
+      _viewEndMs = nextEnd;
+      _viewAdjusted = true;
+    });
+    _scheduleThumbnailStrip();
+  }
+
+  void _fitTimeline() {
+    if (_zoomProgress == 0.0 &&
+        _viewStartMs == 0 &&
+        _viewEndMs == _safeDurationMs) {
+      return;
+    }
+    setState(() {
+      _zoomProgress = 0;
+      _viewStartMs = 0;
+      _viewEndMs = _safeDurationMs;
+      _viewAdjusted = true;
+    });
+    _scheduleThumbnailStrip();
   }
 
   double _timeToX(int timeMs, double viewportWidth) {
@@ -226,6 +663,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final nextStart = (_viewStartMs + shift).clamp(0, maxStart).toInt();
     _viewStartMs = nextStart;
     _viewEndMs = nextStart + span;
+    _viewAdjusted = true;
   }
 
   Future<void> _auditionRange() async {
@@ -281,7 +719,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       if (generation == _auditionGeneration) {
         await engine.clearAbLoop();
         _auditioning = false;
-        if (mounted) setState(() {});
+        if (mounted && !_disposed) setState(() {});
       }
     }
   }
@@ -303,12 +741,18 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       unawaited(engine.clearAbLoop());
     }
     _auditioning = false;
-    if (mounted) setState(() {});
+    if (mounted && !_disposed) setState(() {});
     await sub?.cancel();
     if (engine != null) {
       await engine.clearAbLoop();
       await engine.pause();
     }
+  }
+
+  void _closePanel() {
+    _closing = true;
+    unawaited(_cancelAudition());
+    if (mounted) widget.onClose();
   }
 
   Future<String?> _saveNamedClip(String rawTitle) async {
@@ -331,6 +775,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(content: Text('已保存切片：${clip.title}')),
         );
+        _closePanel();
         return null;
       },
       onErr: (error) => error.message,
@@ -386,9 +831,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   void _finishDrag() {
+    final hadDrag = _dragMode != _DragHandleMode.none;
     _dragMode = _DragHandleMode.none;
     _dragOriginSelection = null;
     _dragAccumulatedMs = 0;
+    if (hadDrag && mounted) {
+      _syncClipRangeToController();
+      _dragSeekClock.reset();
+      unawaited(_scrubPreviewTo(_selection.startMs, throttle: false));
+      _scheduleThumbnailStrip();
+    }
   }
 
   void _onDragUpdate(
@@ -399,45 +851,125 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (_dragMode == _DragHandleMode.none || viewportWidth <= 0) return;
     final deltaMs =
         ((deltaX / viewportWidth) * (_viewEndMs - _viewStartMs)).round();
+    if (deltaMs == 0) return;
     final origin = _dragOriginSelection ?? _selection;
     _dragAccumulatedMs += deltaMs;
-    setState(() {
-      switch (_dragMode) {
-        case _DragHandleMode.start:
-          _selection = _clampSelectionDuration(
-            MagneticSnapMath.adjustStart(
-              current: origin,
-              rawStartMs: origin.startMs + _dragAccumulatedMs,
-              durationMs: _safeDurationMs,
-              cues: _cueSpans,
-            ),
-          );
-        case _DragHandleMode.end:
-          _selection = _clampSelectionDuration(
-            MagneticSnapMath.adjustEnd(
-              current: origin,
-              rawEndMs: origin.endMs + _dragAccumulatedMs,
-              durationMs: _safeDurationMs,
-              cues: _cueSpans,
-            ),
-          );
-        case _DragHandleMode.pan:
-          _selection = _clampSelectionDuration(
+    final maxSpan = math.min(_safeDurationMs, _maxClipDurationMs);
+    final previous = _selection;
+    final atCap = origin.durationMs >= maxSpan;
+    var next = origin;
+    var suppressAutoPan = false;
+    switch (_dragMode) {
+      case _DragHandleMode.start:
+        final rawStart = origin.startMs + _dragAccumulatedMs;
+        if (atCap && rawStart < origin.startMs) {
+          // Already at max duration: dragging the In handle further left
+          // slides the window left instead of doing nothing, without moving
+          // the timeline viewport.
+          next = _clampSelectionDuration(
             MagneticSnapMath.panSelection(
               current: origin,
-              deltaMs: _dragAccumulatedMs,
+              deltaMs: rawStart - origin.startMs,
               durationMs: _safeDurationMs,
             ),
           );
-        case _DragHandleMode.none:
-          break;
+          suppressAutoPan = true;
+        } else if (!atCap && rawStart < origin.endMs - maxSpan) {
+          next = _clampSelectionDuration(
+            ClipSelection(
+              startMs: origin.endMs - maxSpan,
+              endMs: origin.endMs,
+            ),
+          );
+          suppressAutoPan = true;
+        } else {
+          next = _clampSelectionDuration(
+            MagneticSnapMath.adjustStart(
+              current: origin,
+              rawStartMs: rawStart,
+              durationMs: _safeDurationMs,
+              cues: _cueSpans,
+              maxSpanMs: maxSpan,
+            ),
+          );
+        }
+      case _DragHandleMode.end:
+        final rawEnd = origin.endMs + _dragAccumulatedMs;
+        if (atCap && rawEnd > origin.endMs) {
+          // The clip is already at the configured cap: sliding the Out handle
+          // right moves the selected window right (so it can be pulled out of
+          // a narrow full-video overview) but never auto-pans the timeline.
+          next = _clampSelectionDuration(
+            MagneticSnapMath.panSelection(
+              current: origin,
+              deltaMs: rawEnd - origin.endMs,
+              durationMs: _safeDurationMs,
+            ),
+          );
+          suppressAutoPan = true;
+        } else if (!atCap && rawEnd > origin.startMs + maxSpan) {
+          next = _clampSelectionDuration(
+            ClipSelection(
+              startMs: origin.startMs,
+              endMs: origin.startMs + maxSpan,
+            ),
+          );
+          suppressAutoPan = true;
+        } else {
+          next = _clampSelectionDuration(
+            MagneticSnapMath.adjustEnd(
+              current: origin,
+              rawEndMs: rawEnd,
+              durationMs: _safeDurationMs,
+              cues: _cueSpans,
+              maxSpanMs: maxSpan,
+            ),
+          );
+        }
+      case _DragHandleMode.pan:
+        next = _clampSelectionDuration(
+          MagneticSnapMath.panSelection(
+            current: origin,
+            deltaMs: _dragAccumulatedMs,
+            durationMs: _safeDurationMs,
+          ),
+        );
+      case _DragHandleMode.none:
+        break;
+    }
+    final changed =
+        next.startMs != previous.startMs || next.endMs != previous.endMs;
+    if (!changed && _dragMode == _DragHandleMode.none) return;
+    if (changed) _selectionEdited = true;
+    setState(() {
+      _selection = next;
+      if (!suppressAutoPan) {
+        _autoPanForPointer(pointerX, viewportWidth, deltaX);
       }
-      _autoPanForPointer(pointerX, viewportWidth, deltaX);
     });
+    if (changed) {
+      _syncClipRangeToController();
+      final handleMs = switch (_dragMode) {
+        _DragHandleMode.end => next.endMs,
+        _ => next.startMs,
+      };
+      unawaited(_scrubPreviewTo(handleMs));
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    ++_thumbnailEpoch;
+    _thumbnailDebounce?.cancel();
+    _thumbnailDebounce = null;
+    _wheelZoomIdleTimer?.cancel();
+    _wheelZoomIdleTimer = null;
+    _wheelZooming = false;
+    for (final timer in _thumbnailRetryTimers.values) {
+      timer.cancel();
+    }
+    _thumbnailRetryTimers.clear();
     ++_auditionGeneration;
     _auditionTimer?.cancel();
     _auditionTimer = null;
@@ -447,9 +979,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (done != null && !done.isCompleted) done.complete();
     _auditionDone = null;
     final engine = _mediaEngine;
-    if (engine != null) {
-      unawaited(engine.pause());
-      unawaited(engine.clearAbLoop());
+    if (_auditioning && !_closing && engine != null) {
+      unawaited(_cancelAudition());
     }
     super.dispose();
   }
@@ -490,26 +1021,62 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                   ),
                 ),
               ),
+              // Keep the fit icon, progress track and +/- controls on one
+              // vertical centerline. There is deliberately no visible number.
+              Tooltip(
+                message: '自动缩放到整个视频',
+                child: IconButton(
+                  key: const ValueKey<String>('clipper_zoom_fit_btn'),
+                  onPressed: _fitTimeline,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
+                  icon: EchoV6Icon(
+                    EchoV6IconKind.fit,
+                    size: 16,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
               _ClipperIconTextButton(
                 key: const ValueKey<String>('clipper_zoom_out_btn'),
                 label: '−',
                 tooltip: '缩小时间轴',
-                onPressed: () => _setZoom(_zoom - 1),
+                onPressed: () => _setZoomProgress(
+                  _zoomProgress - MagneticSnapMath.zoomProgressStep,
+                ),
               ),
-              Text(
-                '${_zoom.toStringAsFixed(1)}x',
-                key: const ValueKey<String>('clipper_zoom_label'),
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
+              SizedBox(
+                key: const ValueKey<String>('clipper_zoom_progress'),
+                width: 76,
+                height: 32,
+                child: Center(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: SizedBox(
+                      height: 5,
+                      child: LinearProgressIndicator(
+                        key: const ValueKey<String>('clipper_zoom_label'),
+                        value: _zoomProgress,
+                        minHeight: 5,
+                        backgroundColor: tokens.bgElevated,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          tokens.accentPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               _ClipperIconTextButton(
                 key: const ValueKey<String>('clipper_zoom_in_btn'),
                 label: '+',
                 tooltip: '放大时间轴',
-                onPressed: () => _setZoom(_zoom + 1),
+                onPressed: () => _setZoomProgress(
+                  _zoomProgress + MagneticSnapMath.zoomProgressStep,
+                ),
               ),
             ],
           ),
@@ -522,91 +1089,278 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
               final maxHandleLeft =
                   math.max(0.0, viewportWidth - 14).toDouble();
               return Listener(
+                onPointerDown: (event) {
+                  if (event.kind == PointerDeviceKind.mouse &&
+                      event.buttons != kPrimaryButton) {
+                    return;
+                  }
+                  _timelinePointers.add(event.pointer);
+                  if (_timelinePointers.length >= 2) {
+                    _pinching = true;
+                    _timelineDragStarted = false;
+                    _timelineVerticalGesture = false;
+                    _finishDrag();
+                  } else {
+                    _pinching = false;
+                    _timelinePointerDown = event.localPosition;
+                    _timelineDragStarted = false;
+                    _timelineVerticalGesture = false;
+                  }
+                },
+                onPointerMove: (event) {
+                  if (_pinching ||
+                      _timelinePointers.length != 1 ||
+                      _timelineVerticalGesture) {
+                    return;
+                  }
+                  final down = _timelinePointerDown;
+                  if (down == null) return;
+                  final totalDelta = event.localPosition - down;
+                  if (!_timelineDragStarted) {
+                    if (totalDelta.distance < 6) return;
+                    if (totalDelta.dy.abs() > totalDelta.dx.abs()) {
+                      // Leave a vertical gesture to the surrounding
+                      // SingleChildScrollView instead of moving the selection.
+                      _timelineVerticalGesture = true;
+                      _finishDrag();
+                      return;
+                    }
+                    _timelineDragStarted = true;
+                    _onDragStart(down, viewportWidth);
+                  }
+                  _onDragUpdate(
+                    event.delta.dx,
+                    event.localPosition.dx,
+                    viewportWidth,
+                  );
+                },
+                onPointerUp: (event) {
+                  _timelinePointers.remove(event.pointer);
+                  if (_timelinePointers.isEmpty) {
+                    _pinching = false;
+                    _timelinePointerDown = null;
+                    _timelineDragStarted = false;
+                    _timelineVerticalGesture = false;
+                    _finishDrag();
+                  }
+                },
+                onPointerCancel: (event) {
+                  _timelinePointers.remove(event.pointer);
+                  if (_timelinePointers.isEmpty) {
+                    _pinching = false;
+                    _timelinePointerDown = null;
+                    _timelineDragStarted = false;
+                    _timelineVerticalGesture = false;
+                    _finishDrag();
+                  }
+                },
                 onPointerSignal: (event) {
                   if (event is PointerScrollEvent) {
-                    _setZoom(_zoom + (event.scrollDelta.dy < 0 ? 0.5 : -0.5));
+                    _beginWheelZoom();
+                    _setZoomProgress(
+                      _zoomProgress +
+                          (event.scrollDelta.dy < 0
+                              ? MagneticSnapMath.zoomProgressStep
+                              : -MagneticSnapMath.zoomProgressStep),
+                      debounce: true,
+                    );
                   }
                 },
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onHorizontalDragStart: (details) =>
-                      _onDragStart(details.localPosition, viewportWidth),
-                  onHorizontalDragUpdate: (details) => _onDragUpdate(
-                    details.delta.dx,
-                    details.localPosition.dx,
-                    viewportWidth,
-                  ),
-                  onHorizontalDragEnd: (_) => _finishDrag(),
-                  onHorizontalDragCancel: _finishDrag,
-                  child: SizedBox(
-                    key: const ValueKey<String>('clipper_timeline'),
-                    width: viewportWidth,
-                    height: 92,
-                    child: Stack(
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: _MagneticTimelinePainter(
-                              tokens: tokens,
-                              viewStartMs: _viewStartMs,
-                              viewEndMs: _viewEndMs,
-                              selection: _selection,
-                              peaks: _waveform?.peaks ?? const <double>[],
-                              cues: _cueSpans,
+                  onScaleStart: (details) {
+                    if (details.pointerCount >= 2) {
+                      _pinching = true;
+                      _pinchStartSpanMs =
+                          (_viewEndMs - _viewStartMs).toDouble();
+                      final fraction = viewportWidth <= 0
+                          ? 0.5
+                          : (details.localFocalPoint.dx / viewportWidth)
+                              .clamp(0.0, 1.0)
+                              .toDouble();
+                      _pinchAnchorFraction = fraction;
+                      _pinchAnchorTimeMs =
+                          _viewStartMs + (_pinchStartSpanMs * fraction).round();
+                      _finishDrag();
+                    } else {
+                      // Single-pointer movement is handled by Listener above.
+                      _pinching = false;
+                    }
+                  },
+                  onScaleUpdate: (details) {
+                    if (details.pointerCount >= 2 || _pinching) {
+                      if (!_pinching || viewportWidth <= 0) return;
+                      final duration = _safeDurationMs;
+                      final deepest = _deepestSpanMs;
+                      final scale = details.scale <= 0 ? 1.0 : details.scale;
+                      final span = (_pinchStartSpanMs / scale)
+                          .clamp(deepest, duration.toDouble())
+                          .round();
+                      final maxStart = math.max(0, duration - span);
+                      final nextStart =
+                          (_pinchAnchorTimeMs - span * _pinchAnchorFraction)
+                              .round()
+                              .clamp(0, maxStart)
+                              .toInt();
+                      final progress = MagneticSnapMath.zoomProgressForSpan(
+                        durationMs: duration,
+                        maxClipDurationMs: _maxClipDurationMs,
+                        spanMs: span,
+                      );
+                      if (nextStart == _viewStartMs &&
+                          span == _viewEndMs - _viewStartMs &&
+                          progress == _zoomProgress) {
+                        return;
+                      }
+                      setState(() {
+                        _zoomProgress = progress;
+                        _viewStartMs = nextStart;
+                        _viewEndMs = nextStart + span;
+                        _viewAdjusted = true;
+                      });
+                      _scheduleThumbnailStrip(immediate: false);
+                    } else {
+                      // Single-pointer movement is handled by Listener above.
+                      return;
+                    }
+                  },
+                  onScaleEnd: (_) {
+                    _pinching = false;
+                    _finishDrag();
+                    if (mounted) _scheduleThumbnailStrip();
+                  },
+                  child: Semantics(
+                    key: const ValueKey<String>('clipper_timeline_semantics'),
+                    label: '时间线',
+                    value: '$_viewStartMs-$_viewEndMs',
+                    child: SizedBox(
+                      key: const ValueKey<String>('clipper_timeline'),
+                      width: viewportWidth,
+                      height: 108,
+                      child: Stack(
+                        children: <Widget>[
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _MagneticTimelinePainter(
+                                tokens: tokens,
+                                viewStartMs: _viewStartMs,
+                                viewEndMs: _viewEndMs,
+                                cues: _cueSpans,
+                              ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          key: const ValueKey<String>('clipper_start_handle'),
-                          left: (selectionLeft - 7)
-                              .clamp(0.0, maxHandleLeft)
-                              .toDouble(),
-                          top: 24,
-                          child: IgnorePointer(
-                            child: _SelectionHandle(
-                              label: '‹',
-                              color: tokens.accentPrimary,
-                              foreground: tokens.onAccentPrimary,
+                          // Contact-sheet frames cover the whole visible time
+                          // window, rather than only the active cue.
+                          for (final entry in _visibleThumbnails(viewportWidth))
+                            Positioned(
+                              left: entry.left + 1,
+                              top: 4,
+                              width: math.max(0, entry.right - entry.left - 2),
+                              height: 58,
+                              child: IgnorePointer(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(3),
+                                  child: ColoredBox(
+                                    color: tokens.mediaOverlayTrack,
+                                    child: Image.memory(
+                                      entry.bytes,
+                                      key: ValueKey<String>(
+                                        'clipper_thumb_${entry.sampleMs}',
+                                      ),
+                                      // Show the complete frame in every tile;
+                                      // never crop the speaker's face to fill it.
+                                      fit: BoxFit.contain,
+                                      gaplessPlayback: true,
+                                      errorBuilder: (_, __, ___) =>
+                                          const SizedBox.shrink(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _TimelineSelectionOverlayPainter(
+                                  tokens: tokens,
+                                  viewStartMs: _viewStartMs,
+                                  viewEndMs: _viewEndMs,
+                                  selection: _selection,
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          key: const ValueKey<String>('clipper_end_handle'),
-                          left: (selectionRight - 7)
-                              .clamp(0.0, maxHandleLeft)
-                              .toDouble(),
-                          top: 24,
-                          child: IgnorePointer(
-                            child: _SelectionHandle(
-                              label: '›',
-                              color: tokens.accentPrimary,
-                              foreground: tokens.onAccentPrimary,
+                          Positioned(
+                            key: const ValueKey<String>('clipper_start_handle'),
+                            left: (selectionLeft - 7)
+                                .clamp(0.0, maxHandleLeft)
+                                .toDouble(),
+                            top: 32,
+                            child: IgnorePointer(
+                              child: _SelectionHandle(
+                                label: '‹',
+                                color: tokens.accentPrimary,
+                                foreground: tokens.onAccentPrimary,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                          Positioned(
+                            key: const ValueKey<String>('clipper_end_handle'),
+                            left: (selectionRight - 7)
+                                .clamp(0.0, maxHandleLeft)
+                                .toDouble(),
+                            top: 32,
+                            child: IgnorePointer(
+                              child: _SelectionHandle(
+                                label: '›',
+                                color: tokens.accentPrimary,
+                                foreground: tokens.onAccentPrimary,
+                              ),
+                            ),
+                          ),
+                          // The cap notice overlays the timeline; it must not
+                          // insert a new row or shift the buttons below.
+                          if (_selection.durationMs >= configuredMaxDurationMs)
+                            Positioned(
+                              left: 6,
+                              top: 6,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: tokens.bgSurface,
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.fromBorderSide(
+                                      tokens.subtleBorderSide,
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    child: Text(
+                                      '已达到片段上限 ${_fmtMs(configuredMaxDurationMs)}',
+                                      key: const ValueKey<String>(
+                                        'clipper_max_duration_badge',
+                                      ),
+                                      style: TextStyle(
+                                        color: tokens.textTertiary,
+                                        fontFamily: tokens.monoFontFamily,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               );
             },
           ),
-          if (_selection.durationMs >= configuredMaxDurationMs)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 5),
-                child: Text(
-                  '已达到片段上限 ${_fmtMs(configuredMaxDurationMs)}',
-                  key: const ValueKey<String>('clipper_max_duration_badge'),
-                  style: TextStyle(
-                    color: tokens.textTertiary,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 10,
-                  ),
-                ),
-              ),
-            ),
           const SizedBox(height: 8),
           Row(
             children: <Widget>[
@@ -629,10 +1383,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
               const Spacer(),
               TextButton(
                 key: const ValueKey<String>('clipper_cancel_btn'),
-                onPressed: () {
-                  unawaited(_cancelAudition());
-                  widget.onClose();
-                },
+                onPressed: _closePanel,
                 child: const Text('取消'),
               ),
               const SizedBox(width: 6),
@@ -851,16 +1602,12 @@ class _MagneticTimelinePainter extends CustomPainter {
     required this.tokens,
     required this.viewStartMs,
     required this.viewEndMs,
-    required this.selection,
-    required this.peaks,
     required this.cues,
   });
 
   final EchoStyleTokens tokens;
   final int viewStartMs;
   final int viewEndMs;
-  final ClipSelection selection;
-  final List<double> peaks;
   final List<CueTimeSpan> cues;
 
   double _mapTime(int timeMs, double width) {
@@ -876,65 +1623,139 @@ class _MagneticTimelinePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = border.width;
     final trackRect = Rect.fromLTWH(0, 0, size.width, size.height);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(trackRect, Radius.circular(tokens.cardRadius)),
-      Paint()..color = tokens.bgElevated,
+    final outerRRect = RRect.fromRectAndRadius(
+      trackRect,
+      Radius.circular(tokens.cardRadius),
     );
+    canvas.drawRRect(outerRRect, Paint()..color = tokens.bgElevated);
 
-    const splitY = 48.0;
+    // Video contact strip occupies the top 62px; subtitle lane sits below.
+    const videoStripBottom = 64.0;
     canvas.drawLine(
-      const Offset(0, splitY),
-      Offset(size.width, splitY),
+      const Offset(0, videoStripBottom + 2),
+      Offset(size.width, videoStripBottom + 2),
       borderPaint,
     );
 
-    final wavePaint = Paint()
-      ..color = tokens.accentAcoustic
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round;
-    final bars = List<double>.generate(64, (index) {
-      if (peaks.isEmpty) {
-        return (0.25 + ((index * 17) % 70) / 100).clamp(0.2, 0.95);
-      }
-      final sourceIndex =
-          (index * peaks.length / 64).floor().clamp(0, peaks.length - 1);
-      return peaks[sourceIndex].clamp(0.2, 1.0);
-    });
-    final barWidth = size.width / 64;
-    for (var index = 0; index < bars.length; index++) {
-      final x = (index + 0.5) * barWidth;
-      final height = (bars[index] * 34).clamp(5.0, 38.0);
-      canvas.drawLine(
-        Offset(x, splitY / 2 - height / 2),
-        Offset(x, splitY / 2 + height / 2),
-        wavePaint,
-      );
-    }
-
-    final cuePaint = Paint()..color = tokens.bgElevated;
-    for (final cue in cues) {
-      final left = _mapTime(cue.startMs, size.width);
+    final cuePaint = Paint()..color = tokens.bgSurface;
+    // Lay out visible cues in up to two collision-free lanes so overlapping
+    // subtitle timestamps never stack text on top of each other.
+    final sortedCues = cues.toList()
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+    final laneEndMs = <int>[viewStartMs, viewStartMs];
+    final placed = <({CueTimeSpan cue, double left, double right, int lane})>[];
+    for (final cue in sortedCues) {
+      var left = _mapTime(cue.startMs, size.width);
       final right = _mapTime(cue.endMs, size.width);
-      if (right <= left) continue;
-      final rect = Rect.fromLTRB(left, splitY + 8, right, size.height - 8);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-        cuePaint,
-      );
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(4)),
-        borderPaint,
-      );
+      if (right <= left || right <= 0 || left >= size.width) continue;
+      var lane = 0;
+      if (laneEndMs[0] > cue.startMs) {
+        if (laneEndMs[1] <= cue.startMs) {
+          lane = 1;
+        } else {
+          lane = laneEndMs[0] <= laneEndMs[1] ? 0 : 1;
+          final trimmedLeft = _mapTime(laneEndMs[lane], size.width);
+          if (trimmedLeft > left) left = trimmedLeft;
+          if (right - left < 8) continue;
+        }
+      }
+      laneEndMs[lane] = cue.endMs;
+      placed.add((cue: cue, left: left, right: right, lane: lane));
     }
 
+    const laneTop = videoStripBottom + 4;
+    final laneTotalHeight = math.max(16.0, size.height - laneTop - 4);
+    final twoLanes = placed.any((entry) => entry.lane == 1);
+    final laneGap = twoLanes ? 2.0 : 0.0;
+    final laneHeight =
+        twoLanes ? (laneTotalHeight - laneGap) / 2 : laneTotalHeight;
+    final fontSize = twoLanes ? 11.5 : 12.5;
+    for (final entry in placed) {
+      final top = laneTop + entry.lane * (laneHeight + laneGap);
+      final rect =
+          Rect.fromLTRB(entry.left + 1, top, entry.right - 1, top + laneHeight);
+      if (rect.width < 8 || rect.height < 8) continue;
+      final cueRRect = RRect.fromRectAndRadius(
+        rect,
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(cueRRect, cuePaint);
+      canvas.drawRRect(cueRRect, borderPaint);
+      final label = entry.cue.label.trim();
+      if (label.isEmpty || rect.width < 12) continue;
+      canvas.save();
+      canvas.clipRect(rect.deflate(1));
+      final textPainter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: tokens.textPrimary,
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            height: 1.1,
+          ),
+        ),
+        maxLines: 1,
+        ellipsis: '…',
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: math.max(0, rect.width - 8));
+      textPainter.paint(
+        canvas,
+        Offset(
+          rect.left + 4,
+          rect.top + math.max(0, (rect.height - textPainter.height) / 2),
+        ),
+      );
+      canvas.restore();
+    }
+
+    canvas.drawRRect(outerRRect, borderPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MagneticTimelinePainter oldDelegate) {
+    if (oldDelegate.viewStartMs != viewStartMs ||
+        oldDelegate.viewEndMs != viewEndMs ||
+        oldDelegate.tokens != tokens) {
+      return true;
+    }
+    if (oldDelegate.cues.length != cues.length) return true;
+    for (var i = 0; i < cues.length; i++) {
+      final a = oldDelegate.cues[i];
+      final b = cues[i];
+      if (a.startMs != b.startMs || a.endMs != b.endMs || a.label != b.label) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+class _TimelineSelectionOverlayPainter extends CustomPainter {
+  const _TimelineSelectionOverlayPainter({
+    required this.tokens,
+    required this.viewStartMs,
+    required this.viewEndMs,
+    required this.selection,
+  });
+
+  final EchoStyleTokens tokens;
+  final int viewStartMs;
+  final int viewEndMs;
+  final ClipSelection selection;
+
+  double _mapTime(int timeMs, double width) {
+    final span = math.max(1, viewEndMs - viewStartMs);
+    return ((timeMs - viewStartMs) / span * width).clamp(0.0, width).toDouble();
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
     final selectionLeft = _mapTime(selection.startMs, size.width);
     final selectionRight = _mapTime(selection.endMs, size.width);
-    final selectionRect = Rect.fromLTRB(
-      math.min(selectionLeft, selectionRight),
-      0,
-      math.max(selectionLeft, selectionRight),
-      size.height,
-    );
+    final left = math.min(selectionLeft, selectionRight);
+    final right = math.max(selectionLeft, selectionRight);
+    final selectionRect = Rect.fromLTRB(left, 0, right, size.height);
     final selectionRRect = RRect.fromRectAndRadius(
       selectionRect,
       Radius.circular(tokens.cardRadius),
@@ -943,25 +1764,20 @@ class _MagneticTimelinePainter extends CustomPainter {
       selectionRRect,
       Paint()..color = tokens.accentPrimary.withValues(alpha: 0.14),
     );
-    final selectionPaint = Paint()
-      ..color = tokens.accentPrimary
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2;
-    canvas.drawRRect(selectionRRect, selectionPaint);
-
     canvas.drawRRect(
-      RRect.fromRectAndRadius(trackRect, Radius.circular(tokens.cardRadius)),
-      borderPaint,
+      selectionRRect,
+      Paint()
+        ..color = tokens.accentPrimary
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
     );
   }
 
   @override
-  bool shouldRepaint(covariant _MagneticTimelinePainter oldDelegate) {
+  bool shouldRepaint(covariant _TimelineSelectionOverlayPainter oldDelegate) {
     return oldDelegate.selection != selection ||
         oldDelegate.viewStartMs != viewStartMs ||
         oldDelegate.viewEndMs != viewEndMs ||
-        oldDelegate.peaks.length != peaks.length ||
-        oldDelegate.cues.length != cues.length ||
         oldDelegate.tokens != tokens;
   }
 }

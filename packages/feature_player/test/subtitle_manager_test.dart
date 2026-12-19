@@ -6,11 +6,26 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+
+Future<void> _openTrackManagerFromSubtitleStage(WidgetTester tester) async {
+  // The header subtitle button was removed; right-clicking the subtitle stage
+  // opens the track manager without adding another visible button.
+  final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
+  expect(stage, findsOneWidget);
+  final spot = tester.getRect(stage).topLeft + const Offset(10, 10);
+  await tester.tapAt(
+    spot,
+    buttons: kSecondaryButton,
+    kind: PointerDeviceKind.mouse,
+  );
+  await tester.pumpAndSettle();
+}
 
 void main() {
   late FakeMediaEngine fakeEngine;
@@ -110,56 +125,71 @@ void main() {
           find.descendant(of: stage, matching: find.text(text));
 
       // Starts in Bilingual (双语)
-      expect(find.descendant(
-          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
-          matching: find.text('双语'),
-        ), findsOneWidget);
+      expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+            matching: find.text('双语'),
+          ),
+          findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsOneWidget);
 
       // Cycle -> Target Only (仅学习语)
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.descendant(
-          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
-          matching: find.text('仅学习语'),
-        ), findsOneWidget);
+      expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+            matching: find.text('仅学习语'),
+          ),
+          findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsNothing);
 
       // Independent hide toggle hides cue text while preserving 仅学习语 mode
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
       await tester.pump();
       expect(stageText('字幕已隐藏'), findsOneWidget);
       expect(stageText('adorable'), findsNothing);
-      expect(find.descendant(
-          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
-          matching: find.text('仅学习语'),
-        ), findsOneWidget);
+      expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+            matching: find.text('仅学习语'),
+          ),
+          findsOneWidget);
 
       // Restore hide toggle -> still 仅学习语
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
       await tester.pump();
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsNothing);
 
       // Cycle -> Blind (盲听) -> back to 双语
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.descendant(
-          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
-          matching: find.text('盲听'),
-        ), findsOneWidget);
+      expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+            matching: find.text('盲听'),
+          ),
+          findsOneWidget);
       // Known A1 word 'Hello' is masked while C1 'adorable' is revealed by default
       expect(stageText('Hello'), findsNothing);
       expect(stageText('adorable'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      expect(find.descendant(
-          of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
-          matching: find.text('双语'),
-        ), findsOneWidget);
+      expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+            matching: find.text('双语'),
+          ),
+          findsOneWidget);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('你好可爱的小生物。'), findsOneWidget);
     });
@@ -258,14 +288,12 @@ void main() {
       await tester.pumpWidget(buildHarness(request: request, overrideDb: db));
       await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
-      );
-      await tester.pumpAndSettle();
+      await _openTrackManagerFromSubtitleStage(tester);
 
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('sub_offset_value')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('sub_offset_value')))
             .data,
         '0.0s',
       );
@@ -277,7 +305,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('sub_offset_value')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('sub_offset_value')))
             .data,
         '0.1s',
       );
@@ -297,7 +326,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<Text>(find.byKey(const ValueKey<String>('sub_offset_value')))
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('sub_offset_value')))
             .data,
         '-0.1s',
       );
@@ -360,17 +390,14 @@ Welcome aboard our explorer.
       expectMinimalEmptyGuide(tester);
 
       // Open Track Manager from the minimalist empty state
-      await tester.tap(
-        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
-      );
-      await tester.pumpAndSettle();
+      await _openTrackManagerFromSubtitleStage(tester);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_primary_slot_card')),
-       );
-       await tester.pumpAndSettle();
-       await tester.tap(
-         find.byKey(const ValueKey<String>('sub_import_local_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_import_local_btn')),
       );
       await tester.pumpAndSettle();
 
@@ -526,10 +553,7 @@ Welcome aboard our explorer.
       expectMinimalEmptyGuide(tester);
 
       // 1. Open Track Manager from the minimalist empty guide, choose the primary slot, then search & bind
-      await tester.tap(
-        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
-      );
-      await tester.pumpAndSettle();
+      await _openTrackManagerFromSubtitleStage(tester);
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_primary_slot_card')),
       );
@@ -570,16 +594,13 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
 
       // 2. Open Track Manager & run Smart Translation
+      await _openTrackManagerFromSubtitleStage(tester);
       await tester.tap(
-        find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
       );
       await tester.pumpAndSettle();
       await tester.tap(
-        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
-       );
-       await tester.pumpAndSettle();
-       await tester.tap(
-         find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
       );
       await tester.pumpAndSettle();
 

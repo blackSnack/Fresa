@@ -177,6 +177,18 @@ final pronunciationSpeakerProvider = Provider<PronunciationSpeaker>((ref) {
   return speaker;
 });
 
+/// Optional timeline thumbnail seam. When null the clipper asks the active
+/// [MediaKitEngineAdapter] to capture isolated frames; tests can override this
+/// to supply deterministic image bytes without native media engines.
+typedef ClipThumbnailFetcher = Future<Uint8List?> Function(
+  String uri,
+  Duration position,
+);
+
+final clipThumbnailFetcherProvider = Provider<ClipThumbnailFetcher?>((ref) {
+  return null;
+});
+
 /// Language profile & flashcard collector service derived from [playerDatabaseProvider].
 final languageProfileServiceProvider = Provider<LanguageProfileService?>((ref) {
   final db = ref.watch(playerDatabaseProvider);
@@ -185,6 +197,18 @@ final languageProfileServiceProvider = Provider<LanguageProfileService?>((ref) {
     db: db,
     eventBus: ref.watch(playerEventBusProvider),
   );
+});
+
+/// Whether a word already exists as an active `word` flashcard.
+final wordFlashcardSavedProvider = FutureProvider.autoDispose
+    .family<bool, ({String languageCode, String lemma})>((ref, key) async {
+  final service = ref.watch(languageProfileServiceProvider);
+  if (service == null) return false;
+  final result = await service.isWordInFlashcards(
+    languageCode: key.languageCode,
+    lemma: key.lemma,
+  );
+  return result.valueOrNull ?? false;
 });
 
 /// Content-addressed blob storage seam derived from [playerDatabaseProvider].
@@ -220,6 +244,21 @@ final vocabRecognitionPrefsProvider = StateProvider<VocabRecognitionPrefs>(
   (ref) => const VocabRecognitionPrefs.defaults(),
 );
 
+/// Playback loop mode for the active subtitle cue.
+enum PlayerCueLoopMode {
+  off,
+  once,
+  infinite,
+}
+
+extension PlayerCueLoopModeLabels on PlayerCueLoopMode {
+  String get label => switch (this) {
+        PlayerCueLoopMode.off => '不循环',
+        PlayerCueLoopMode.once => '循环1次',
+        PlayerCueLoopMode.infinite => '无限循环',
+      };
+}
+
 /// Presentation state for [IntensivePlayerView].
 final class PlayerUiState {
   const PlayerUiState({
@@ -229,11 +268,14 @@ final class PlayerUiState {
     this.displayMode = PlayerSubtitleDisplayMode.bilingual,
     this.isSubtitleHidden = false,
     this.isSingleLoopEnabled = false,
+    this.cueLoopMode = PlayerCueLoopMode.off,
     this.selectedWord,
     this.popoverWord,
     this.isCurrentCueBookmarked = false,
     this.iphoneTranscriptMode = false,
     this.isClipperExpanded = false,
+    this.clipStartMs,
+    this.clipEndMs,
     this.isShadowingExpanded = false,
     this.shadowingState = const ShadowingSessionState(),
     this.rateBeforeTempSlow,
@@ -245,6 +287,7 @@ final class PlayerUiState {
   final PlayerSubtitleDisplayMode displayMode;
   final bool isSubtitleHidden;
   final bool isSingleLoopEnabled;
+  final PlayerCueLoopMode cueLoopMode;
   final String? selectedWord;
 
   /// Word currently shown in the phone-only floating dictionary popover.
@@ -252,6 +295,8 @@ final class PlayerUiState {
   final bool isCurrentCueBookmarked;
   final bool iphoneTranscriptMode;
   final bool isClipperExpanded;
+  final int? clipStartMs;
+  final int? clipEndMs;
   final bool isShadowingExpanded;
   final ShadowingSessionState shadowingState;
   final double? rateBeforeTempSlow;
@@ -263,6 +308,27 @@ final class PlayerUiState {
     return cues[idx];
   }
 
+  /// Clip-relative duration shown while the clipper preview is active.
+  Duration? get clipDuration {
+    final start = clipStartMs;
+    final end = clipEndMs;
+    if (start == null || end == null || end <= start) return null;
+    return Duration(milliseconds: end - start);
+  }
+
+  /// Current playback position rebased to the clip start (0 = clip first frame).
+  Duration get clipPosition {
+    final start = clipStartMs;
+    final end = clipEndMs;
+    final pos = playback.position.inMilliseconds;
+    if (start == null) return playback.position;
+    var rel = pos - start;
+    if (rel < 0) rel = 0;
+    final max = (end != null && end > start) ? end - start : rel;
+    if (rel > max) rel = max;
+    return Duration(milliseconds: rel);
+  }
+
   PlayerUiState copyWith({
     PlayerLaunchRequest? launchRequest,
     MediaPlaybackState? playback,
@@ -270,6 +336,7 @@ final class PlayerUiState {
     PlayerSubtitleDisplayMode? displayMode,
     bool? isSubtitleHidden,
     bool? isSingleLoopEnabled,
+    PlayerCueLoopMode? cueLoopMode,
     String? selectedWord,
     bool clearSelectedWord = false,
     String? popoverWord,
@@ -277,6 +344,9 @@ final class PlayerUiState {
     bool? isCurrentCueBookmarked,
     bool? iphoneTranscriptMode,
     bool? isClipperExpanded,
+    int? clipStartMs,
+    int? clipEndMs,
+    bool clearClipRange = false,
     bool? isShadowingExpanded,
     ShadowingSessionState? shadowingState,
     double? rateBeforeTempSlow,
@@ -289,6 +359,7 @@ final class PlayerUiState {
       displayMode: displayMode ?? this.displayMode,
       isSubtitleHidden: isSubtitleHidden ?? this.isSubtitleHidden,
       isSingleLoopEnabled: isSingleLoopEnabled ?? this.isSingleLoopEnabled,
+      cueLoopMode: cueLoopMode ?? this.cueLoopMode,
       selectedWord:
           clearSelectedWord ? null : (selectedWord ?? this.selectedWord),
       popoverWord: clearPopoverWord ? null : (popoverWord ?? this.popoverWord),
@@ -296,6 +367,8 @@ final class PlayerUiState {
           isCurrentCueBookmarked ?? this.isCurrentCueBookmarked,
       iphoneTranscriptMode: iphoneTranscriptMode ?? this.iphoneTranscriptMode,
       isClipperExpanded: isClipperExpanded ?? this.isClipperExpanded,
+      clipStartMs: clearClipRange ? null : (clipStartMs ?? this.clipStartMs),
+      clipEndMs: clearClipRange ? null : (clipEndMs ?? this.clipEndMs),
       isShadowingExpanded: isShadowingExpanded ?? this.isShadowingExpanded,
       shadowingState: shadowingState ?? this.shadowingState,
       rateBeforeTempSlow: clearRateBeforeTempSlow
@@ -314,11 +387,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     PlayerExitBehavior exitBehavior = PlayerExitBehavior.pauseAndClose,
     PlayerExitBehavior Function()? readExitBehavior,
     Future<void> Function(Uint8List bytes, double speed)? playAudioBytes,
+    EchoDatabase? database,
     bool Function()? readShadowAutoCompare,
   })  : _shadowingEngine = shadowingEngine,
         _exitBehavior = exitBehavior,
         _readExitBehavior = readExitBehavior,
         _playAudioBytes = playAudioBytes,
+        _database = database,
         _readShadowAutoCompare = readShadowAutoCompare ?? (() => true),
         super(
           PlayerUiState(
@@ -350,9 +425,52 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   PlayerExitBehavior _exitBehavior;
   final PlayerExitBehavior Function()? _readExitBehavior;
   final Future<void> Function(Uint8List bytes, double speed)? _playAudioBytes;
+  final EchoDatabase? _database;
+  Timer? _progressPersistTimer;
+  int? _pendingPositionMs;
+  int _lastPersistedPositionMs = -1;
 
   void setExitBehavior(PlayerExitBehavior next) {
     _exitBehavior = next;
+  }
+
+  void _queuePlaybackPosition(MediaPlaybackState next,
+      {bool immediate = false}) {
+    final database = _database;
+    if (database == null) return;
+    final positionMs = math.max(0, next.position.inMilliseconds);
+    _pendingPositionMs = positionMs;
+    if (immediate) {
+      _progressPersistTimer?.cancel();
+      _progressPersistTimer = null;
+      unawaited(_flushPlaybackPosition());
+      return;
+    }
+    _progressPersistTimer ??= Timer(const Duration(milliseconds: 750), () {
+      _progressPersistTimer = null;
+      unawaited(_flushPlaybackPosition());
+    });
+  }
+
+  Future<void> _flushPlaybackPosition() async {
+    final database = _database;
+    final pending = _pendingPositionMs;
+    if (database == null || pending == null) return;
+    _pendingPositionMs = null;
+    if (_lastPersistedPositionMs == pending) return;
+    _lastPersistedPositionMs = pending;
+    try {
+      await (database.update(database.mediaItems)
+            ..where((item) => item.id.equals(state.launchRequest.mediaId)))
+          .write(
+        MediaItemsCompanion(
+          lastPositionMs: Value(pending),
+          updatedAt: Value(DateTime.now().toUtc().millisecondsSinceEpoch),
+        ),
+      );
+    } catch (_) {
+      // Progress persistence is best effort and must never interrupt playback.
+    }
   }
 
   PlayerExitBehavior _currentExitBehavior() =>
@@ -366,9 +484,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   int _shadowGeneration = 0;
   bool _shadowBusy = false;
   bool _disposed = false;
+  ({Duration position, bool isPlaying})? _clipperEntrySnapshot;
 
   void _onPlaybackState(MediaPlaybackState next) {
     final posMs = next.position.inMilliseconds;
+    if (state.isClipperExpanded) {
+      final end = state.clipEndMs;
+      if (end != null && next.isPlaying && posMs >= end - 25) {
+        unawaited(engine.pause());
+      }
+    }
     final cues = state.launchRequest.cues;
     final naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
     final prevIdx = state.activeCueIndex;
@@ -424,21 +549,68 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
     }
 
+    final completedSingleLoop = state.cueLoopMode == PlayerCueLoopMode.once &&
+        next.abLoop != null &&
+        posMs >= next.abLoop!.end.inMilliseconds - 25;
+    if (completedSingleLoop) {
+      unawaited(engine.clearAbLoop());
+    }
     state = state.copyWith(
       playback: next,
       activeCueIndex: resolvedIdx,
+      isSingleLoopEnabled: completedSingleLoop ? false : null,
+      cueLoopMode: completedSingleLoop ? PlayerCueLoopMode.off : null,
     );
+    _queuePlaybackPosition(next, immediate: !next.isPlaying);
   }
 
   static int _cueIndexAtPosition(List<PlayerCueItem> cues, int posMs) =>
       resolvePlayerCueIndexAtPosition(cues, posMs);
 
   Future<void> togglePlayPause() async {
+    if (state.isClipperExpanded) {
+      if (state.playback.isPlaying) {
+        await engine.pause();
+      } else {
+        await _playClipPreview();
+      }
+      return;
+    }
     if (state.playback.isPlaying) {
       await engine.pause();
     } else {
       await engine.play();
     }
+  }
+
+  /// Plays the clipper preview once: from the clip's first frame until the
+  /// out point, then pauses. Never leaks playback past the clip boundary.
+  Future<void> _playClipPreview() async {
+    final start = state.clipStartMs;
+    final end = state.clipEndMs;
+    final pos = state.playback.position.inMilliseconds;
+    if (start != null && (pos < start || (end != null && pos >= end - 25))) {
+      await engine.seek(Duration(milliseconds: start));
+    }
+    await engine.play();
+  }
+
+  /// Updates the clip selection range driving the player's clip-relative
+  /// duration/progress. Called by the clipper panel when handles move.
+  void updateClipSelection(int startMs, int endMs) {
+    if (!state.isClipperExpanded) return;
+    if (endMs <= startMs) return;
+    if (state.clipStartMs == startMs && state.clipEndMs == endMs) return;
+    state = state.copyWith(clipStartMs: startMs, clipEndMs: endMs);
+  }
+
+  /// Scrubs the preview to an absolute media time inside the clip (no play).
+  Future<void> previewClipSeek(int positionMs) async {
+    if (!state.isClipperExpanded) return;
+    if (state.playback.isPlaying) {
+      await engine.pause();
+    }
+    await engine.seek(Duration(milliseconds: positionMs));
   }
 
   Future<void> jumpToCue(int index) async {
@@ -448,7 +620,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final cue = cues[clamped];
     state = state.copyWith(activeCueIndex: clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
-    if (state.isSingleLoopEnabled) {
+    if (state.cueLoopMode != PlayerCueLoopMode.off) {
       await engine.setAbLoop(
         Duration(milliseconds: cue.startMs),
         Duration(milliseconds: cue.endMs),
@@ -469,17 +641,29 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   Future<void> toggleSingleCueLoop() async {
     final cue = state.activeCue;
     if (cue == null) return;
-    if (state.isSingleLoopEnabled) {
-      await engine.clearAbLoop();
-      state = state.copyWith(isSingleLoopEnabled: false);
-    } else {
-      final res = await engine.setAbLoop(
-        Duration(milliseconds: cue.startMs),
-        Duration(milliseconds: cue.endMs),
-      );
-      if (res.isOk) {
-        state = state.copyWith(isSingleLoopEnabled: true);
-      }
+    switch (state.cueLoopMode) {
+      case PlayerCueLoopMode.off:
+        final res = await engine.setAbLoop(
+          Duration(milliseconds: cue.startMs),
+          Duration(milliseconds: cue.endMs),
+        );
+        if (res.isOk) {
+          state = state.copyWith(
+            isSingleLoopEnabled: true,
+            cueLoopMode: PlayerCueLoopMode.once,
+          );
+        }
+      case PlayerCueLoopMode.once:
+        state = state.copyWith(
+          isSingleLoopEnabled: true,
+          cueLoopMode: PlayerCueLoopMode.infinite,
+        );
+      case PlayerCueLoopMode.infinite:
+        await engine.clearAbLoop();
+        state = state.copyWith(
+          isSingleLoopEnabled: false,
+          cueLoopMode: PlayerCueLoopMode.off,
+        );
     }
   }
 
@@ -521,12 +705,55 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void toggleClipperExpanded() {
-    if (state.isClipperExpanded) {
-      // A clipper audition must never leak its loop into the player after close.
-      unawaited(engine.clearAbLoop());
-      state = state.copyWith(isSingleLoopEnabled: false);
+    if (!state.isClipperExpanded) {
+      _clipperEntrySnapshot = (
+        position: engine.currentState.position,
+        isPlaying: engine.currentState.isPlaying,
+      );
+      // Clipper preview is a separate transport mode. Start it paused at the
+      // active cue's first frame; closing restores the exact entry position
+      // and playing state instead of leaking the preview seek into playback.
+      unawaited(engine.pause());
+      final cue = state.activeCue;
+      if (cue != null) {
+        unawaited(engine.seek(Duration(milliseconds: cue.startMs)));
+      }
+      state = state.copyWith(
+        isClipperExpanded: true,
+        clipStartMs: cue?.startMs,
+        clipEndMs: cue?.endMs,
+      );
+      return;
     }
-    state = state.copyWith(isClipperExpanded: !state.isClipperExpanded);
+
+    final snapshot = _clipperEntrySnapshot;
+    _clipperEntrySnapshot = null;
+    // A clipper audition must never leak its loop into the player after close.
+    unawaited(engine.clearAbLoop());
+    state = state.copyWith(
+      isSingleLoopEnabled: false,
+      cueLoopMode: PlayerCueLoopMode.off,
+      isClipperExpanded: false,
+      clearClipRange: true,
+    );
+    if (snapshot != null) {
+      unawaited(_restoreClipperEntry(snapshot));
+    }
+  }
+
+  Future<void> _restoreClipperEntry(
+    ({Duration position, bool isPlaying}) snapshot,
+  ) async {
+    // Let the panel's unmount cleanup finish clearing audition state first.
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    if (_disposed) return;
+    await engine.clearAbLoop();
+    await engine.seek(snapshot.position);
+    if (snapshot.isPlaying) {
+      await engine.play();
+    } else {
+      await engine.pause();
+    }
   }
 
   void toggleShadowingExpanded() {
@@ -669,6 +896,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Cleans up all player-owned transport state before the shell is closed.
   Future<void> handleExitPlayer() async {
     if (_disposed) return;
+    await _flushPlaybackPosition();
     final pauseOnClose =
         _currentExitBehavior() == PlayerExitBehavior.pauseAndClose;
     if (pauseOnClose) {
@@ -733,6 +961,9 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   @override
   void dispose() {
+    unawaited(_flushPlaybackPosition());
+    _progressPersistTimer?.cancel();
+    _progressPersistTimer = null;
     _disposed = true;
     ++_shadowGeneration;
     unawaited(_shadowCompareSub?.cancel());
@@ -762,6 +993,7 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
       engine: engine,
       request: request,
       shadowingEngine: shadowing,
+      database: ref.watch(playerDatabaseProvider),
       exitBehavior: ref.read(playerExitBehaviorProvider),
       playAudioBytes: ref.read(playerPlayAudioBytesProvider),
       readShadowAutoCompare: () => ref.read(playerShadowAutoCompareProvider),

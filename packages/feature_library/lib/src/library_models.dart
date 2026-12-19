@@ -46,6 +46,7 @@ final class LibraryEntry {
     this.episodeCount = 0,
     this.primaryLanguageCode,
     this.coverBlobHash,
+    this.sourceUri,
   });
 
   final String id;
@@ -61,6 +62,7 @@ final class LibraryEntry {
   final int episodeCount;
   final String? primaryLanguageCode;
   final String? coverBlobHash;
+  final String? sourceUri;
 
   double get progressFraction {
     if (durationMs <= 0) return 0.0;

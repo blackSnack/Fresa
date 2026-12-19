@@ -10,6 +10,7 @@
 
 namespace {
 constexpr UINT kWmEchoRunUiTask = WM_APP + 101;
+constexpr UINT kWmEchoShowWindow = WM_APP + 102;
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -51,9 +52,10 @@ bool FlutterWindow::OnCreate() {
     this->Show();
   });
 
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // Post the initial show to the Win32 message loop. Calling Show() inline
+  // while FlutterViewController is still completing its first surface setup
+  // can crash flutter_windows.dll on some Windows/Impeller combinations.
+  PostMessage(GetHandle(), kWmEchoShowWindow, 0, 0);
   flutter_controller_->ForceRedraw();
 
   return true;
@@ -74,6 +76,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kWmEchoShowWindow) {
+    Show();
+    return 0;
+  }
   if (message == kWmEchoRunUiTask && lparam != 0) {
     auto* task = reinterpret_cast<std::function<void()>*>(lparam);
     (*task)();

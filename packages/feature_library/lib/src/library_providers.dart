@@ -79,6 +79,14 @@ final librarySelectedGroupIdProvider = StateProvider<String?>((ref) => null);
 final librarySearchQueryProvider = StateProvider<String>((ref) => '');
 final libraryIsGridViewProvider = StateProvider<bool>((ref) => true);
 
+/// Optional hook that lazily probes duration/cover metadata for older local
+/// imports whose media row still has a zero duration or missing thumbnail.
+/// Wired at the app root where the native metadata probe is available.
+typedef LibraryMetadataBackfiller = Future<bool> Function(LibraryEntry entry);
+
+final libraryMetadataBackfillerProvider =
+    Provider<LibraryMetadataBackfiller?>((ref) => null);
+
 /// Incrementing counter to trigger reload after mutations or domain events.
 final libraryRefreshTickProvider = StateProvider<int>((ref) => 0);
 

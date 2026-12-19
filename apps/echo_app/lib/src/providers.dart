@@ -28,6 +28,45 @@ import 'platform_file_pickers.dart';
 import 'platform_pronunciation_speaker.dart';
 import 'platform_shadow_recorder.dart';
 
+/// Fills in missing duration/cover metadata for legacy library rows without
+/// blocking the list render.
+Future<bool> _backfillLibraryEntryMetadata({
+  required EchoDatabase db,
+  required MediaMetadataProbe probe,
+  required CasAssetStore casStore,
+  required LibraryEntry entry,
+}) async {
+  final uri = entry.sourceUri;
+  if (uri == null || uri.isEmpty) return false;
+  final result = await probe.probe(uri, mediaType: entry.mediaType);
+  final metadata = result.valueOrNull;
+  if (metadata == null) return false;
+
+  var companion = const MediaItemsCompanion();
+  var changed = false;
+  if (entry.durationMs <= 0 && metadata.durationMs > 0) {
+    companion = companion.copyWith(durationMs: Value(metadata.durationMs));
+    changed = true;
+  }
+  final frame = metadata.firstFrameJpeg;
+  if (entry.coverBlobHash == null && frame != null && frame.isNotEmpty) {
+    final stored = await casStore.putBytes(
+      bytes: frame,
+      mimeType: 'image/jpeg',
+      extension: 'jpg',
+    );
+    final blob = stored.valueOrNull;
+    if (blob != null) {
+      companion = companion.copyWith(coverBlobHash: Value(blob.sha256));
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  await (db.update(db.mediaItems)..where((t) => t.id.equals(entry.id)))
+      .write(companion);
+  return true;
+}
+
 /// Primary 5-Tab navigation destinations (frozen product invariant).
 enum EchoNavTab {
   library,
@@ -294,6 +333,16 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     libraryCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    libraryMetadataBackfillerProvider.overrideWith((ref) {
+      final db = ref.watch(echoDatabaseProvider);
+      final casStore = ref.watch(libraryCasAssetStoreProvider);
+      return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
+            db: db,
+            probe: effectiveMetadataProbe,
+            casStore: casStore,
+            entry: entry,
+          );
+    }),
     // Tab 4: Import
     importDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),

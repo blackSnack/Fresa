@@ -7,7 +7,9 @@ import 'package:test/test.dart';
 
 void main() {
   group('AudioExtractor & M4A 64kbps size budget', () {
-    test('StubM4aAudioExtractor emits ~80KB (<= 100KB) valid M4A for 10s clip and honors CancelToken', () async {
+    test(
+        'StubM4aAudioExtractor emits ~80KB (<= 100KB) valid M4A for 10s clip and honors CancelToken',
+        () async {
       final extractor = StubM4aAudioExtractor();
       final progressEvents = <TaskProgress>[];
 
@@ -38,11 +40,13 @@ void main() {
       expect(aborted.errorOrNull?.code, EchoErrorCode.cancelled);
     });
 
-    test('AudioContainerValidator validates ISO-BMFF ftyp M4A/MP4 headers and rejects invalid bytes', () {
+    test(
+        'AudioContainerValidator validates ISO-BMFF ftyp M4A/MP4 headers and rejects invalid bytes',
+        () {
       final validM4a = Uint8List.fromList(<int>[
         0x00, 0x00, 0x00, 0x18,
         0x66, 0x74, 0x79, 0x70, // ftyp
-        0x4D, 0x34, 0x41, 0x20, // M4A 
+        0x4D, 0x34, 0x41, 0x20, // M4A
         0x00, 0x00, 0x00, 0x00,
         0x4D, 0x34, 0x41, 0x20,
         0x6D, 0x70, 0x34, 0x32,
@@ -61,12 +65,14 @@ void main() {
       expect(AudioContainerValidator.readMajorBrand(validMp42), 'mp42');
 
       expect(
-        AudioContainerValidator.isValidMp4FtypHeader(Uint8List.fromList(<int>[1, 2, 3])),
+        AudioContainerValidator.isValidMp4FtypHeader(
+            Uint8List.fromList(<int>[1, 2, 3])),
         isFalse,
       );
       expect(
         AudioContainerValidator.isValidMp4FtypHeader(
-          Uint8List.fromList(<int>[0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+          Uint8List.fromList(
+              <int>[0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         ),
         isFalse,
       );
@@ -80,7 +86,9 @@ void main() {
       const CueTimeSpan(startMs: 4500, endMs: 8800, label: 'Cue 2'),
     ];
 
-    test('snaps In/Out handles within ±150ms, clamps [0, duration], pans & clamps zoom 1x–8x', () {
+    test(
+        'snaps In/Out handles within ±150ms, clamps [0, duration], pans & clamps zoom 1x–8x',
+        () {
       expect(
         MagneticSnapMath.snapPosition(1120, cues: cues, toleranceMs: 150),
         1000,
@@ -111,6 +119,102 @@ void main() {
       expect(MagneticSnapMath.clampZoom(12.0), 8.0);
       expect(MagneticSnapMath.clampZoom(3.5), 3.5);
     });
+
+    test(
+        'derives zoom range from video duration and shows a detail window at 100%',
+        () {
+      const hour = 3 * 60 * 60 * 1000;
+      expect(
+        MagneticSnapMath.deepestZoomSpanMs(
+          durationMs: hour,
+          maxClipDurationMs: 20000,
+        ),
+        MagneticSnapMath.detailZoomSpanMs,
+      );
+      expect(
+        MagneticSnapMath.deepestZoomSpanMs(
+          durationMs: 12000,
+          maxClipDurationMs: 20000,
+        ),
+        MagneticSnapMath.detailZoomSpanMs,
+      );
+      // A very short video shorter than the detail window has nowhere to zoom.
+      expect(
+        MagneticSnapMath.deepestZoomSpanMs(
+          durationMs: 2000,
+          maxClipDurationMs: 20000,
+        ),
+        2000,
+      );
+
+      expect(
+        MagneticSnapMath.spanForZoomProgress(
+          durationMs: hour,
+          maxClipDurationMs: 20000,
+          progress: 0,
+        ),
+        hour,
+      );
+      expect(
+        MagneticSnapMath.spanForZoomProgress(
+          durationMs: hour,
+          maxClipDurationMs: 20000,
+          progress: 1,
+        ),
+        MagneticSnapMath.detailZoomSpanMs,
+      );
+
+      final mid = MagneticSnapMath.spanForZoomProgress(
+        durationMs: 600000,
+        maxClipDurationMs: 20000,
+        progress: 0.5,
+      );
+      expect(mid, greaterThan(MagneticSnapMath.detailZoomSpanMs));
+      expect(mid, lessThan(600000));
+      expect(
+        MagneticSnapMath.zoomProgressForSpan(
+          durationMs: 600000,
+          maxClipDurationMs: 20000,
+          spanMs: mid,
+        ),
+        closeTo(0.5, 0.001),
+      );
+      expect(
+        MagneticSnapMath.spanForZoomProgress(
+          durationMs: 2000,
+          maxClipDurationMs: 20000,
+          progress: 0.8,
+        ),
+        2000,
+      );
+    });
+
+    test(
+        'handle adjustments stop at the max span instead of sliding the selection',
+        () {
+      const origin = ClipSelection(startMs: 5000, endMs: 15000);
+      // Dragging Out far right at a 20s cap: end stops at start+20s.
+      final cappedEnd = MagneticSnapMath.adjustEnd(
+        current: origin,
+        rawEndMs: 45000,
+        durationMs: 60000,
+        cues: cues,
+        maxSpanMs: 20000,
+      );
+      expect(cappedEnd.startMs, 5000);
+      expect(cappedEnd.endMs, 25000);
+
+      // Dragging In far left with the same cap stops at end-20s.
+      final cappedStart = MagneticSnapMath.adjustStart(
+        current: origin,
+        rawStartMs: 0,
+        durationMs: 60000,
+        cues: cues,
+        maxSpanMs: 20000,
+      );
+      expect(cappedStart.endMs, 15000);
+      expect(cappedStart.startMs, 0);
+    });
   });
 
   group('ClipRepository orchestration & CAS deduplication', () {
@@ -127,7 +231,9 @@ void main() {
       await db.close();
     });
 
-    test('persists clip, CAS blob ref_count, clip flashcard, dictation entry & emits ClipCreatedEvent', () async {
+    test(
+        'persists clip, CAS blob ref_count, clip flashcard, dictation entry & emits ClipCreatedEvent',
+        () async {
       final store = CasAssetStore(db: db);
       final repo = ClipRepository(
         db: db,

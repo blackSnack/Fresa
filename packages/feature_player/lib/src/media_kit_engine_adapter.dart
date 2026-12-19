@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
@@ -65,6 +66,99 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   MediaPlaybackState _state = const MediaPlaybackState();
   bool _isRewindingLoop = false;
 
+  // Dedicated muted, headless worker pool used only to grab timeline
+  // thumbnails at arbitrary timestamps without seeking or pausing the live
+  // player. Up to three isolated players drain the queue in parallel instead
+  // of serialising every seek/screenshot behind one mpv instance.
+  static const int _thumbnailWorkerCount = 3;
+  static const int _thumbnailCacheLimit = 480;
+  final List<_ThumbnailWorker> _thumbWorkers = <_ThumbnailWorker>[];
+  final List<_ThumbnailWorker> _idleThumbWorkers = <_ThumbnailWorker>[];
+  final List<Completer<_ThumbnailWorker>> _thumbWorkerWaiters =
+      <Completer<_ThumbnailWorker>>[];
+  final LinkedHashMap<String, Uint8List> _thumbCache =
+      LinkedHashMap<String, Uint8List>();
+  String? _thumbUri;
+  int _thumbWidth = 96;
+
+  void _disposeThumbWorkers() {
+    for (final worker in _thumbWorkers) {
+      unawaited(worker.dispose());
+    }
+    _thumbWorkers.clear();
+    _idleThumbWorkers.clear();
+    for (final waiter in _thumbWorkerWaiters) {
+      if (!waiter.isCompleted) {
+        waiter.completeError(StateError('thumbnail workers disposed'));
+      }
+    }
+    _thumbWorkerWaiters.clear();
+    _thumbUri = null;
+  }
+
+  Future<_ThumbnailWorker> _acquireThumbWorker(String uri, int maxWidth) async {
+    if (_thumbUri != uri || _thumbWidth != maxWidth) {
+      _disposeThumbWorkers();
+      _thumbUri = uri;
+      _thumbWidth = maxWidth;
+      _thumbCache.clear();
+    }
+    if (_idleThumbWorkers.isNotEmpty) {
+      return _idleThumbWorkers.removeLast();
+    }
+    if (_thumbWorkers.length < _thumbnailWorkerCount) {
+      final worker = _ThumbnailWorker(uri, maxWidth);
+      _thumbWorkers.add(worker);
+      return worker;
+    }
+    final waiter = Completer<_ThumbnailWorker>();
+    _thumbWorkerWaiters.add(waiter);
+    return waiter.future;
+  }
+
+  void _releaseThumbWorker(_ThumbnailWorker worker) {
+    if (!_thumbWorkers.contains(worker)) return;
+    if (_thumbWorkerWaiters.isNotEmpty) {
+      final waiter = _thumbWorkerWaiters.removeAt(0);
+      if (!waiter.isCompleted) waiter.complete(worker);
+      return;
+    }
+    _idleThumbWorkers.add(worker);
+  }
+
+  /// Captures a raw frame from the current source at [position] using an
+  /// isolated muted player pool. Returns `null` when extraction is unavailable.
+  Future<Uint8List?> captureFrameAt(
+    Duration position, {
+    int maxWidth = 96,
+  }) async {
+    final uri = _state.sourceUri;
+    if (uri == null || uri.isEmpty) return null;
+    final key = '$uri@${position.inMilliseconds}@$maxWidth';
+    final cached = _thumbCache.remove(key);
+    if (cached != null) {
+      _thumbCache[key] = cached;
+      return cached;
+    }
+    _ThumbnailWorker? worker;
+    try {
+      worker = await _acquireThumbWorker(uri, maxWidth);
+      final bytes = await worker.capture(position);
+      if (bytes == null || bytes.isEmpty) return null;
+      _thumbCache[key] = bytes;
+      while (_thumbCache.length > _thumbnailCacheLimit) {
+        _thumbCache.remove(_thumbCache.keys.first);
+      }
+      return bytes;
+    } catch (_) {
+      // Do not negative-cache transient failures; the panel retries with
+      // backoff and a later capture must be able to recover.
+      return null;
+    } finally {
+      if (worker != null) _releaseThumbWorker(worker);
+    }
+  }
+
   Future<void> _disableEmbeddedSubtitles() async {
     if (_player.state.track.subtitle.id == 'no') return;
     try {
@@ -108,6 +202,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         _state.copyWith(
           sourceUri: uri,
           position: initialPosition,
+          duration: _player.state.duration,
           isPlaying: false,
         ),
         emitPosition: true,
@@ -183,12 +278,16 @@ final class MediaKitEngineAdapter implements IMediaEngine {
       return const Err<void, EchoError>(
         EchoError(
           code: EchoErrorCode.invalidInput,
-          message: 'Rate must be in [0.6, 1.6]',
+          message: 'Rate must be in [0.5, 2.0]',
         ),
       );
     }
     try {
-      await _player.setPitch(1.0);
+      // Do NOT call setPitch(): media_kit's Player defaults to
+      // PlayerConfiguration.pitch = false, so setPitch throws an
+      // ArgumentError that used to silently abort setRate. With pitch
+      // shifting disabled mpv keeps audio-pitch-correction enabled by
+      // default, so setRate alone preserves pitch while changing speed.
       await _player.setRate(rate);
       _emitState(_state.copyWith(rate: rate));
       return const Ok<void, EchoError>(null);
@@ -319,5 +418,107 @@ final class MediaKitEngineAdapter implements IMediaEngine {
     await _stateController.close();
     await _positionController.close();
     await _player.dispose();
+    _disposeThumbWorkers();
+    _thumbCache.clear();
+  }
+}
+
+/// One isolated muted mpv instance dedicated to timeline thumbnails.
+final class _ThumbnailWorker {
+  _ThumbnailWorker(this.uri, this.width)
+      : player = Player(
+          configuration: const PlayerConfiguration(
+            title: 'Fresa Timeline Thumbnails',
+            muted: true,
+            libass: false,
+          ),
+        ) {
+    VideoController(
+      player,
+      configuration: VideoControllerConfiguration(
+        width: width,
+        height: (width * 9 / 16).round(),
+        enableHardwareAcceleration: false,
+      ),
+    );
+  }
+
+  final String uri;
+  final int width;
+  final Player player;
+  Future<void>? _opening;
+  bool _opened = false;
+
+  Future<void> _ensureOpened() {
+    if (_opened) return Future<void>.value();
+    final existing = _opening;
+    if (existing != null) return existing;
+    final future = () async {
+      // Subscribe BEFORE open() so a duration event emitted while open() is
+      // still running is never missed. Previously we awaited open() first and
+      // then waited for the next duration event, which always fell through to
+      // the 4 s timeout before the very first thumbnail could be captured.
+      final durationReady = Completer<void>();
+      final durationSub = player.stream.duration.listen((duration) {
+        if (duration > Duration.zero && !durationReady.isCompleted) {
+          durationReady.complete();
+        }
+      });
+      try {
+        // Open paused; capture() briefly plays so mpv renders frames into the
+        // video output (a paused vo makes `screenshot-raw` block ~1.2 s per
+        // frame waiting for a fresh frame).
+        await player.open(Media(uri), play: false);
+        // Timeline tiles do not need sample-accurate seeks. Ask native mpv to
+        // land on the nearest keyframe so worker captures do not repeatedly // decode from the previous keyframe to an exact millisecond.
+        try {
+          await (player.platform as dynamic).setProperty('hr-seek', 'no');
+        } catch (_) {
+          // The web/fake platform has no native property bridge; the regular
+          // seek path remains correct there.
+        }
+        if (player.state.duration <= Duration.zero &&
+            !durationReady.isCompleted) {
+          await durationReady.future.timeout(const Duration(seconds: 2));
+        }
+      } catch (_) {
+        // A container without duration metadata can still seek/capture.
+      } finally {
+        await durationSub.cancel();
+      }
+      _opened = true;
+    }();
+    _opening = future;
+    return future;
+  }
+
+  /// Opens the worker early (used to hide mpv's cold-start latency behind
+  /// normal playback so the clipper's very first frame appears instantly).
+  Future<void> warmUp() => _ensureOpened();
+
+  Future<Uint8List?> capture(Duration position) async {
+    await _ensureOpened();
+    final wasPlaying = player.state.playing;
+    if (!wasPlaying) await player.play();
+    await player.seek(position);
+    // Let the playing video output present at least one frame after seek.
+    await Future<void>.delayed(const Duration(milliseconds: 24));
+    Uint8List? bytes;
+    try {
+      // Ask media_kit to encode in its compute isolate. Keeping JPEG encoding
+      // off the Flutter UI isolate avoids raw BGRA walks and PNG conversion
+      // blocking timeline zoom and the main video surface.
+      bytes = await player.screenshot(format: 'image/jpeg');
+    } finally {
+      if (!wasPlaying) await player.pause();
+    }
+    if (bytes == null || bytes.isEmpty) return null;
+    return bytes;
+  }
+
+  Future<void> dispose() async {
+    try {
+      await player.dispose();
+    } catch (_) {}
   }
 }

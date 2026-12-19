@@ -56,8 +56,9 @@ final class FakeMediaEngine implements IMediaEngine {
         ),
       );
     }
-    _lastHttpHeaders =
-        httpHeaders == null ? null : Map<String, String>.unmodifiable(httpHeaders);
+    _lastHttpHeaders = httpHeaders == null
+        ? null
+        : Map<String, String>.unmodifiable(httpHeaders);
     _emitState(
       _state.copyWith(
         sourceUri: uri,
@@ -96,7 +97,7 @@ final class FakeMediaEngine implements IMediaEngine {
       return const Err<void, EchoError>(
         EchoError(
           code: EchoErrorCode.invalidInput,
-          message: 'Playback rate must be between 0.6 and 1.6',
+          message: 'Playback rate must be between 0.5 and 2.0',
         ),
       );
     }
@@ -120,7 +121,8 @@ final class FakeMediaEngine implements IMediaEngine {
   }
 
   @override
-  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) async {
+  Future<Result<void, EchoError>> setAbLoop(
+      Duration start, Duration end) async {
     final res = _loopController.setLoop(start, end);
     return res.fold(
       onOk: (range) {

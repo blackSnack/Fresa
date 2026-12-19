@@ -217,4 +217,222 @@ void main() {
           findsNothing);
     });
   });
+
+  group('Player control visibility state machine, cursor and short windows',
+      () {
+    double controlsOpacity(WidgetTester tester) {
+      final opacity = tester.widget<AnimatedOpacity>(
+        find
+            .ancestor(
+              of: find.byKey(
+                const ValueKey<String>('player_scrubber_play_btn'),
+              ),
+              matching: find.byType(AnimatedOpacity),
+            )
+            .first,
+      );
+      return opacity.opacity;
+    }
+
+    testWidgets(
+        'desktop hover/move reveals controls, hides after 3s idle, exit preserves state and click toggles playback',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final stage = find.byKey(const ValueKey<String>('player_video_stage'));
+      expect(controlsOpacity(tester), 0);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      final stageCenter = tester.getCenter(stage);
+      await mouse.moveTo(stageCenter);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 1);
+
+      // Continuous movement keeps them visible.
+      await tester.pump(const Duration(seconds: 1));
+      await mouse.moveTo(stageCenter + const Offset(12, 0));
+      await tester.pump(const Duration(seconds: 1));
+      await mouse.moveTo(stageCenter + const Offset(24, 0));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 1);
+
+      // 3 seconds after the last movement they hide.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 0);
+
+      // Reveal again, then leave the player: visibility is preserved.
+      await mouse.moveTo(stageCenter + const Offset(6, 0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 1);
+      await mouse.moveTo(const Offset(4, 4));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 1);
+
+      // Mouse left-click on the video toggles play/pause.
+      await mouse.moveTo(stageCenter);
+      await tester.pump();
+      final rect = tester.getRect(stage);
+      await mouse.down(Offset(rect.left + rect.width * 0.4, rect.top + 60));
+      await mouse.up();
+      await tester.pump();
+      expect(fakeEngine.currentState.isPlaying, isTrue);
+      await mouse.moveTo(stageCenter);
+      await mouse.down(Offset(rect.left + rect.width * 0.4, rect.top + 60));
+      await mouse.up();
+      await tester.pump();
+      expect(fakeEngine.currentState.isPlaying, isFalse);
+
+      // Progress cursor is a regular click pointer, not a resize arrow.
+      expect(
+        tester
+            .widget<MouseRegion>(
+              find.byKey(const ValueKey<String>('player_scrubber_progress')),
+            )
+            .cursor,
+        SystemMouseCursors.click,
+      );
+      await mouse.removePointer();
+    });
+
+    testWidgets(
+        'touch single tap only reveals controls, double tap toggles playback once',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final stage = find.byKey(const ValueKey<String>('player_video_stage'));
+      expect(controlsOpacity(tester), 0);
+
+      await tester.tapAt(tester.getCenter(stage));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 1);
+      expect(fakeEngine.currentState.isPlaying, isFalse);
+
+      // After 3s idle the touch controls hide again.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controlsOpacity(tester), 0);
+
+      // Double tap toggles playback exactly once.
+      final center = tester.getCenter(stage);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(fakeEngine.currentState.isPlaying, isTrue);
+      await tester.pumpAndSettle(const Duration(milliseconds: 250));
+    });
+
+    testWidgets(
+        'resizing across breakpoints and short heights never throws layout errors',
+        (tester) async {
+      final errors = <FlutterErrorDetails>[];
+      final previousOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = previousOnError);
+
+      await tester.pumpWidget(buildHarness());
+      for (final size in const <Size>[
+        Size(1280, 800),
+        Size(1024, 720),
+        Size(900, 700),
+        Size(768, 1024),
+        Size(600, 480),
+        Size(390, 844),
+        Size(390, 220),
+        Size(1280, 800),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.takeException(), isNull, reason: 'resize $size');
+      }
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      expect(errors, isEmpty);
+    });
+
+    testWidgets(
+        'tablet clipper layout stays scrollable at the real 980px window and never paints a yellow overflow strip',
+        (tester) async {
+      final errors = <FlutterErrorDetails>[];
+      final previousOnError = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = previousOnError);
+      await tester.binding.setSurfaceSize(const Size(980, 665));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+        findsOneWidget,
+      );
+      expect(
+        errors.where(
+          (error) => error
+              .exceptionAsString()
+              .toLowerCase()
+              .contains('bottom overflowed'),
+        ),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('transcript auto-follows the active cue on long lists',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 300));
+      final cues = List<PlayerCueItem>.generate(
+        80,
+        (i) => PlayerCueItem(
+          index: i,
+          startMs: 1000 + i * 3000,
+          endMs: 3000 + i * 3000,
+          text: 'Transcript cue number $i',
+        ),
+      );
+      request = PlayerLaunchRequest(
+        mediaId: 'many-cues',
+        title: 'Many cues',
+        sourceScheme: 'asset',
+        sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+        cues: cues,
+      );
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(IntensivePlayerView)),
+      );
+      await container
+          .read(intensivePlayerControllerProvider(request).notifier)
+          .jumpToCue(45);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.byKey(const ValueKey<String>('player_cue_row_45')),
+        findsOneWidget,
+      );
+    });
+  });
 }

@@ -127,6 +127,7 @@ final class LibraryRepository {
               sourceStatus: MediaSourceStatus.available,
               episodeCount: eps.length,
               coverBlobHash: c.coverBlobHash,
+              sourceUri: eps.isNotEmpty ? eps.first.sourceUri : null,
             ),
           );
         }
@@ -168,6 +169,7 @@ final class LibraryRepository {
             sourceStatus: status,
             primaryLanguageCode: langByMedia[item.id],
             coverBlobHash: item.coverBlobHash,
+            sourceUri: item.sourceUri,
           ),
         );
       }
@@ -588,7 +590,20 @@ final class LibraryRepository {
     final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
     final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
         .cast<Map<String, dynamic>>();
-    return list.map(ParsedSubtitleCue.fromJson).toList(growable: false);
+    // Re-clean persisted payloads as a defensive display guard. Older
+    // bindings may have been stored before speaker markers such as `>>` were
+    // stripped by SubtitleNormalizer. Preserve cue indices for saved patches.
+    return list
+        .map(ParsedSubtitleCue.fromJson)
+        .map(
+          (cue) => cue.copyWith(
+            text: SubtitleNormalizer.cleanText(cue.text),
+            translation: cue.translation.isEmpty
+                ? ''
+                : SubtitleNormalizer.cleanText(cue.translation),
+          ),
+        )
+        .toList(growable: false);
   }
 
   /// Loads virtual series overview, ordered episodes, and aggregated words/clips.

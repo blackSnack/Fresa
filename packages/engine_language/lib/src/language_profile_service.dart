@@ -140,6 +140,33 @@ final class LanguageProfileService {
     }
   }
 
+  /// Whether [lemma] already has an active `word` flashcard for [languageCode].
+  Future<Result<bool, EchoError>> isWordInFlashcards({
+    required String languageCode,
+    required String lemma,
+  }) async {
+    try {
+      final existing = await (db.select(db.flashcards)
+            ..where(
+              (t) =>
+                  t.languageCode.equals(languageCode) &
+                  t.cardType.equals('word') &
+                  t.frontText.equals(lemma) &
+                  t.status.equals('active'),
+            ))
+          .getSingleOrNull();
+      return Ok<bool, EchoError>(existing != null);
+    } catch (e) {
+      return Err<bool, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'Failed to read word flashcard state',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   /// Explicitly saves a tapped word as a `word` flashcard in [EchoDatabase].
   /// Returns card ID; reuses existing active `word` card if already collected.
   Future<Result<String, EchoError>> saveWordToFlashcard({
@@ -188,6 +215,34 @@ final class LanguageProfileService {
         EchoError(
           code: EchoErrorCode.storageError,
           message: 'Failed to save word flashcard',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Removes an active word flashcard by lemma so mobile/desktop word tools
+  /// can offer a symmetric add/remove action.
+  Future<Result<void, EchoError>> deleteWordFromFlashcard({
+    required String languageCode,
+    required String lemma,
+  }) async {
+    try {
+      await (db.delete(db.flashcards)
+            ..where(
+              (t) =>
+                  t.languageCode.equals(languageCode) &
+                  t.cardType.equals('word') &
+                  t.frontText.equals(lemma) &
+                  t.status.equals('active'),
+            ))
+          .go();
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '删除单词闪卡失败',
           cause: e,
         ),
       );

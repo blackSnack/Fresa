@@ -159,6 +159,37 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
     });
 
+    testWidgets('delete action sits at the card top-right, not in the footer',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await seedSampleCards();
+      await tester.pumpWidget(wrapView());
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey<String>('flashcard_stage_card'));
+      final delete =
+          find.byKey(const ValueKey<String>('flashcard_action_delete'));
+      final footer = find.byKey(const ValueKey<String>('flashcard_footer_bar'));
+      expect(card, findsOneWidget);
+      expect(delete, findsOneWidget);
+      expect(find.descendant(of: footer, matching: delete), findsNothing);
+
+      final cardRect = tester.getRect(card);
+      final deleteRect = tester.getRect(delete);
+      final dueRect = tester.getRect(find.textContaining('due ·'));
+      expect(deleteRect.top, lessThan(cardRect.top + 60));
+      expect(deleteRect.right, lessThanOrEqualTo(cardRect.right));
+      expect(dueRect.right, lessThan(deleteRect.left));
+
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_action_flip')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')),
+          findsOneWidget);
+      expect(delete, findsOneWidget);
+    });
+
     testWidgets(
         '3650-day postponed cards leave the review queue without a 1 / 1 scorable card',
         (tester) async {

@@ -80,9 +80,9 @@ class EchoStyleTokens extends ThemeExtension<EchoStyleTokens> {
 
   // Dimension 3: Typography
   static const List<String> defaultUiFontFamilyFallback = <String>[
-    'PingFang SC',
-    'Microsoft YaHei UI',
     'Segoe UI',
+    'Microsoft YaHei UI',
+    'PingFang SC',
     'sans-serif',
   ];
   static const List<String> defaultMonoFontFamilyFallback = <String>[

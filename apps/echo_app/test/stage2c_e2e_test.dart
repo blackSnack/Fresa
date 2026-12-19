@@ -7,11 +7,24 @@ import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+
+Future<void> _openTrackManagerFromStage(WidgetTester tester) async {
+  final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
+  expect(stage, findsOneWidget);
+  final spot = tester.getRect(stage).topLeft + const Offset(10, 10);
+  await tester.tapAt(
+    spot,
+    buttons: kSecondaryButton,
+    kind: PointerDeviceKind.mouse,
+  );
+  await tester.pumpAndSettle();
+}
 
 void main() {
   late Directory tempDir;
@@ -161,10 +174,7 @@ void main() {
           find.byKey(const ValueKey<String>('empty_sub_online_btn')),
           findsNothing,
         );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
-        );
-        await tester.pumpAndSettle();
+        await _openTrackManagerFromStage(tester);
         await tester.tap(
           find.byKey(const ValueKey<String>('sub_primary_slot_card')),
         );
@@ -194,16 +204,13 @@ void main() {
         expect(await db.searchSubtitleFts('Horizon'), hasLength(1));
 
         // 3. Generate Smart Translation secondary track
+        await _openTrackManagerFromStage(tester);
         await tester.tap(
-          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
-         );
-         await tester.pumpAndSettle();
-         await tester.tap(
-           find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
         );
         await tester.pumpAndSettle();
         expect(translateCalls, 1);
@@ -227,16 +234,13 @@ void main() {
         expect(find.text('地平线在晨光中闪烁。'), findsWidgets);
         expect(translateCalls, 1);
 
+        await _openTrackManagerFromStage(tester);
         await tester.tap(
-          find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')),
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
-         );
-         await tester.pumpAndSettle();
-         await tester.tap(
-           find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
         );
         await tester.pumpAndSettle();
         expect(translateCalls, 1);

@@ -26,6 +26,7 @@ class DictationTabView extends ConsumerStatefulWidget {
     this.onOpenLibrary,
     this.onOpenSettings,
     this.onPlayAudioBytes,
+    this.onStopAudio,
   });
 
   /// Gates the ambient breathing animation so off-screen tabs inside an
@@ -37,6 +38,7 @@ class DictationTabView extends ConsumerStatefulWidget {
   final VoidCallback? onOpenLibrary;
   final VoidCallback? onOpenSettings;
   final DictationAudioPlayerCallback? onPlayAudioBytes;
+  final Future<void> Function()? onStopAudio;
 
   @override
   ConsumerState<DictationTabView> createState() => _DictationTabViewState();
@@ -80,6 +82,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   bool _isSlowRate = false;
   bool _prefsOpen = false;
   bool _audioPlaying = false;
+  int _audioGeneration = 0;
   bool _isCompleting = false;
   bool? _poolEmpty;
   int? _errorSlotIndex;
@@ -93,6 +96,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   int _cleanFirstTryCount = 0;
   final Set<String> _missedWords = <String>{};
   List<WordDiffSegment>? _fullDiffSegments;
+  String? _hintTemplate;
+  int? _hintSlotIndex;
+  bool _wordInputRestartPending = false;
 
   @override
   void initState() {
@@ -221,6 +227,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _slotIndex = 0;
     _hintLevel = 0;
     _errorSlotIndex = null;
+    _clearHintState();
     _currentSentenceHadError = false;
     _fullDiffSegments = null;
     _sentenceStart = DateTime.now();
@@ -232,10 +239,48 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     });
   }
 
+  void _clearHintState() {
+    _hintTemplate = null;
+    _hintSlotIndex = null;
+  }
+
+  void _scheduleWordInputConnectionRestart(int index) {
+    if (_wordInputRestartPending ||
+        index != _slotIndex ||
+        index >= _wordFocusNodes.length) {
+      return;
+    }
+    _wordInputRestartPending = true;
+    _wordFocusNodes[index].unfocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _wordInputRestartPending = false;
+      if (mounted && index == _slotIndex) _focusActiveWord();
+    });
+  }
+
+  void _selectNextHintPlaceholder(TextEditingController controller) {
+    if (_hintTemplate == null) return;
+    final blank = controller.text.indexOf('_');
+    if (blank < 0) {
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+      return;
+    }
+    controller.selection = TextSelection(
+      baseOffset: blank,
+      extentOffset: blank + 1,
+    );
+  }
+
   void _focusActiveWord() {
     if (_slotIndex >= _wordFocusNodes.length) return;
     _wordFocusNodes[_slotIndex].requestFocus();
     final controller = _wordControllers[_slotIndex];
+    if (_hintSlotIndex == _slotIndex && _hintTemplate != null) {
+      _selectNextHintPlaceholder(controller);
+      return;
+    }
     controller.selection = TextSelection.collapsed(
       offset: controller.text.length,
     );
@@ -243,13 +288,16 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   Future<void> _playCurrentSentenceAudio() async {
     if (_itemIndex >= _batch.length) return;
+    final generation = ++_audioGeneration;
     final item = _batch[_itemIndex];
     final speed = _isSlowRate ? 0.75 : 1.0;
-    if (mounted) {
+    // Cancel any previous sentence before starting the new one. This keeps
+    // audio and the visible sentence index coupled even when the learner taps
+    // Next or exits while the previous backend call is still completing.
+    await widget.onStopAudio?.call();
+    await ref.read(dictationPronunciationProvider).stop();
+    if (mounted && generation == _audioGeneration) {
       setState(() => _audioPlaying = true);
-      // The waveform animates whenever audio is actually playing; on stop it
-      // settles back to its static baseline (see [_buildAudioPill]). This is
-      // intentionally independent of the ambient breathing gate.
       unawaited(_waveController.repeat(reverse: true));
     }
 
@@ -270,7 +318,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             accent: PronunciationAccent.uk,
           );
     } finally {
-      if (mounted) {
+      if (mounted && generation == _audioGeneration) {
         _waveController.stop();
         setState(() => _audioPlaying = false);
       }
@@ -287,6 +335,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final nextLevel = (_hintLevel + 1).clamp(1, 2).toInt();
     final hint = DictationGrader.buildHint(slot.word, level: nextLevel);
     final controller = _wordControllers[_slotIndex];
+    _hintTemplate = hint;
+    _hintSlotIndex = _slotIndex;
     setState(() {
       _hintLevel = nextLevel;
       _currentSentenceHadError = true;
@@ -304,16 +354,35 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _onWordInputChangedAt(int index, String raw) {
     if (index >= _wordStatuses.length) return;
     if (_wordStatuses[index] == _WordSlotStatus.error) {
+      // The field already owns the keyboard when the learner starts correcting
+      // the word. Re-requesting focus from inside onChanged races the platform
+      // text-input connection and was the reason the next character was lost.
+      // Keep the existing focus and only clear the visual error state.
       setState(() {
         _wordStatuses[index] = _WordSlotStatus.idle;
         if (_errorSlotIndex == index) {
           _errorSlotIndex = null;
         }
       });
+      // The first correction edit can arrive through the stale connection
+      // left by the Space submission. Rebind immediately so subsequent
+      // Backspace/character events continue to reach this field.
+      _scheduleWordInputConnectionRestart(index);
+    }
+    if (raw.isEmpty) {
+      // Emptying the field is a second connection boundary on Windows: after
+      // the last Backspace the next character could still be swallowed even
+      // though the field appeared focused. Rebind once, after this frame.
+      _clearHintState();
+      _scheduleWordInputConnectionRestart(index);
     }
     if (index != _slotIndex) return;
     if (raw.endsWith(' ')) {
       _evaluateWordInput(index, raw.trim(), submittedWithSpace: true);
+      return;
+    }
+    if (_hintSlotIndex == index && _hintTemplate != null) {
+      _selectNextHintPlaceholder(_wordControllers[index]);
     }
   }
 
@@ -345,6 +414,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
     final expectedSlot = _slots[_slotIndex];
     if (DictationGrader.isWordMatchLoose(candidate, expectedSlot.word)) {
+      _clearHintState();
       final controller = _wordControllers[_slotIndex];
       controller.value = TextEditingValue(
         text: candidate,
@@ -368,6 +438,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       return;
     }
 
+    _clearHintState();
     setState(() {
       _errorSlotIndex = index;
       _wordStatuses[index] = _WordSlotStatus.error;
@@ -382,6 +453,15 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       }
     });
     unawaited(_shakeController.forward(from: 0));
+    if (submittedWithSpace) {
+      // Recreate the platform TextInputConnection after rewriting the value
+      // during the Space transaction. This is the same connection reset that
+      // a click used to provide, but it happens automatically.
+      _wordFocusNodes[index].unfocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && index == _slotIndex) _focusActiveWord();
+      });
+    }
   }
 
   void _submitFullSentenceDiff() {
@@ -409,6 +489,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _isCompleting = true;
     try {
       final item = _batch[_itemIndex];
+      await _stopCurrentAudio();
       final elapsedMs =
           DateTime.now().difference(_sentenceStart).inMilliseconds;
       await ref.read(dictationSchedulerProvider).recordAttempt(
@@ -462,7 +543,16 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     }
   }
 
+  Future<void> _stopCurrentAudio() async {
+    ++_audioGeneration;
+    _waveController.stop();
+    await widget.onStopAudio?.call();
+    await ref.read(dictationPronunciationProvider).stop();
+    if (mounted) setState(() => _audioPlaying = false);
+  }
+
   void _exitZenMode() {
+    unawaited(_stopCurrentAudio());
     _waveController.stop();
     ref.read(dictationZenModeProvider.notifier).state = false;
     setState(() {
@@ -511,70 +601,81 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Widget _buildEntryView(EchoStyleTokens tokens, String languageLabel) {
-    return Container(
-      color: tokens.bgCanvas,
-      alignment: Alignment.center,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            languageLabel,
-            style: TextStyle(
-              color: tokens.textSecondary,
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 34),
-          AnimatedBuilder(
-            animation: _breathController,
-            builder: (context, child) {
-              if (!widget.animateBreathing) {
-                return SizedBox(
-                  width: 177,
-                  height: 177,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      _buildStaticHalo(tokens),
-                      child!,
-                    ],
+    // Scrollable + min-height-centred so the start button never overflows on
+    // short windows while staying vertically centred on normal screens.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minHeight =
+            constraints.hasBoundedHeight ? constraints.maxHeight : 0.0;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: math.max(0, minHeight - 24)),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    languageLabel,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                );
-              }
+                  const SizedBox(height: 34),
+                  AnimatedBuilder(
+                    animation: _breathController,
+                    builder: (context, child) {
+                      if (!widget.animateBreathing) {
+                        return SizedBox(
+                          width: 177,
+                          height: 177,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: <Widget>[
+                              _buildStaticHalo(tokens),
+                              child!,
+                            ],
+                          ),
+                        );
+                      }
 
-              final progress = _breathController.value;
-              final staggeredProgress = (progress + 0.5) % 1.0;
-              return SizedBox(
-                width: 177,
-                height: 177,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: <Widget>[
-                    _buildRadarRing(tokens, progress),
-                    _buildRadarRing(tokens, staggeredProgress),
-                    child!,
+                      final progress = _breathController.value;
+                      final staggeredProgress = (progress + 0.5) % 1.0;
+                      return SizedBox(
+                        width: 177,
+                        height: 177,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: <Widget>[
+                            _buildRadarRing(tokens, progress),
+                            _buildRadarRing(tokens, staggeredProgress),
+                            child!,
+                          ],
+                        ),
+                      );
+                    },
+                    child: _buildStartButton(tokens),
+                  ),
+                  if (_poolEmpty == true) ...<Widget>[
+                    const SizedBox(height: 24),
+                    Text(
+                      '暂无可用听写素材，去精听切片或配置题库',
+                      key: const ValueKey<String>('dictation_empty_hint'),
+                      style: TextStyle(
+                        color: tokens.textTertiary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
                   ],
-                ),
-              );
-            },
-            child: _buildStartButton(tokens),
-          ),
-          if (_poolEmpty == true) ...<Widget>[
-            const SizedBox(height: 24),
-            Text(
-              '暂无可用听写素材，去精听切片或配置题库',
-              key: const ValueKey<String>('dictation_empty_hint'),
-              style: TextStyle(
-                color: tokens.textTertiary,
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
+                ],
               ),
             ),
-          ],
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 

@@ -28,7 +28,43 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
+  final Set<String> _backfillAttempted = <String>{};
   bool _menuOpen = false;
+
+  void _maybeBackfillMetadata(List<LibraryEntry> entries) {
+    final backfiller = ref.read(libraryMetadataBackfillerProvider);
+    if (backfiller == null) return;
+    for (final entry in entries) {
+      if (entry.isContainer) continue;
+      if (entry.durationMs > 0 && entry.coverBlobHash != null) continue;
+      if ((entry.sourceUri ?? '').isEmpty) continue;
+      if (!_backfillAttempted.add(entry.id)) continue;
+      unawaited(() async {
+        try {
+          final changed = await backfiller(entry);
+          if (changed && mounted) {
+            ref.read(libraryRefreshTickProvider.notifier).state++;
+          }
+        } catch (_) {
+          // Backfill is best effort and must never break the library list.
+        }
+      }());
+    }
+  }
+
+  void _scheduleBackfillIfNeeded(List<LibraryEntry> entries) {
+    final needsBackfill = entries.any(
+      (entry) =>
+          !entry.isContainer &&
+          (entry.durationMs <= 0 || entry.coverBlobHash == null) &&
+          (entry.sourceUri ?? '').isNotEmpty &&
+          !_backfillAttempted.contains(entry.id),
+    );
+    if (!needsBackfill) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _maybeBackfillMetadata(entries);
+    });
+  }
 
   @override
   void dispose() {
@@ -208,6 +244,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                   ),
                 ),
                 data: (entries) {
+                  _scheduleBackfillIfNeeded(entries);
                   if (entries.isEmpty) {
                     return Center(
                       child: Column(

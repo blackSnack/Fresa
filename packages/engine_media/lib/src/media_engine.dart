@@ -5,8 +5,8 @@ import 'media_models.dart';
 /// Cross-package contract implemented by stock `media_kit` in Stage 1
 /// and by [FakeMediaEngine] in automated tests.
 abstract interface class IMediaEngine {
-  static const double minRate = 0.6;
-  static const double maxRate = 1.6;
+  static const double minRate = 0.5;
+  static const double maxRate = 2.0;
 
   MediaPlaybackState get currentState;
   Stream<MediaPlaybackState> get stateStream;

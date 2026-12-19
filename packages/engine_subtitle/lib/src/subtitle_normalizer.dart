@@ -11,6 +11,9 @@ final class SubtitleNormalizer {
 
   static final RegExp _assTagPattern = RegExp(r'\{[^}]*\}');
   static final RegExp _htmlTagPattern = RegExp(r'<[^>]+>');
+  // A common subtitle convention prefixes a speaker continuation with `>>`.
+  // It is metadata, not dialogue, so it should not leak into the learning UI.
+  static final RegExp _speakerMarkerPattern = RegExp(r'^(?:>>\s*)+');
   static final RegExp _cjkPattern =
       RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]');
   static final RegExp _latinWordPattern = RegExp(r'[A-Za-z]{2,}');
@@ -37,7 +40,13 @@ final class SubtitleNormalizer {
     out = out.replaceAll(r'\N', '\n').replaceAll(r'\n', '\n');
     final lines = out
         .split('\n')
-        .map((l) => l.trim().replaceAll(RegExp(r'\s+'), ' '))
+        .map(
+          (l) => l
+              .trim()
+              .replaceFirst(_speakerMarkerPattern, '')
+              .trim()
+              .replaceAll(RegExp(r'\s+'), ' '),
+        )
         .where((l) => l.isNotEmpty)
         .toList(growable: false);
     return lines.join('\n');

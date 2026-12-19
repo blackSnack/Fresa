@@ -86,6 +86,12 @@ void main() {
 
         final toggle =
             find.byKey(const ValueKey<String>('player_shadow_toggle_btn'));
+        final idleSize = tester.getSize(toggle);
+        expect(idleSize, const Size(48, 48));
+        expect(
+          find.byKey(const ValueKey<String>('player_recording_waveform')),
+          findsNothing,
+        );
         expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
             findsNothing);
 
@@ -93,7 +99,13 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
         await tester.pump(const Duration(milliseconds: 250));
         expect(fakeEngine.currentState.isPlaying, isFalse);
-        expect(fakeAudioBridge.currentState.mode, AudioRouteMode.shadowingAntiHfp);
+        expect(
+          find.byKey(const ValueKey<String>('player_recording_waveform')),
+          findsOneWidget,
+        );
+        expect(tester.getSize(toggle), idleSize);
+        expect(
+            fakeAudioBridge.currentState.mode, AudioRouteMode.shadowingAntiHfp);
         expect(fakeAudioBridge.currentState.isHfpProtected, isTrue);
         expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
             findsNothing);
@@ -106,6 +118,11 @@ void main() {
         // The second tap stops recording; it does not open a panel below controls.
         await tester.tap(toggle);
         await tester.pump(const Duration(milliseconds: 250));
+        expect(
+          find.byKey(const ValueKey<String>('player_recording_waveform')),
+          findsNothing,
+        );
+        expect(tester.getSize(toggle), idleSize);
         expect(fakeAudioBridge.currentState.mode, AudioRouteMode.playbackA2dp);
         expect(find.byKey(const ValueKey<String>('shadowing_studio_panel')),
             findsNothing);

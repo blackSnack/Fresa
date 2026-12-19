@@ -84,17 +84,20 @@ void main() {
       // At B1: Hello, (A1) & creature (B1) stay textPrimary; adorable (C1) & cartographers! (C2) highlight
       final helloStyle = tester.widget<Text>(stageText('Hello,')).style!;
       final adorableStyle = tester.widget<Text>(stageText('adorable')).style!;
-      final cartoStyle = tester.widget<Text>(stageText('cartographers!')).style!;
+      final cartoStyle =
+          tester.widget<Text>(stageText('cartographers!')).style!;
       expect(helloStyle.color, tokens.textPrimary);
       expect(adorableStyle.color, tokens.textPrimary);
       // V6 underline uses an accent-acoustic container border while the word itself stays textPrimary.
-       expect(adorableStyle.decoration, isNull);
+      expect(adorableStyle.decoration, isNull);
       expect(cartoStyle.color, tokens.textPrimary);
 
       // Cycle twice -> Blind Mode: known words masked, only C1/C2 unfamiliar words revealed
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
       await tester.pump();
 
       expect(stageText('Hello,'), findsNothing);
@@ -153,25 +156,31 @@ void main() {
       // Pauses playback, lemmatizes to cartographer, shows C2 + definition, zero flashcards auto-created
       expect(fakeEngine.currentState.isPlaying, isFalse);
       expect(find.text('cartographer'), findsWidgets);
-       expect(find.textContaining('n. 地图制图师'), findsOneWidget);
+      expect(find.textContaining('n. 地图制图师'), findsOneWidget);
       expect(
-         find.descendant(
-           of: find.byKey(const ValueKey<String>('player_dict_card')),
-           matching: find.text('C2'),
-         ),
-         findsOneWidget,
-       );
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('player_dict_card')),
+          matching: find.text('C2'),
+        ),
+        findsOneWidget,
+      );
       expect(await db.select(db.flashcards).get(), isEmpty);
 
-      // Distinct UK & US PronunciationSpeaker calls
+      // Tapping the word itself already auto-pronounces it (UK default).
+      expect(fakeSpeaker.spoken, hasLength(1));
+      expect(fakeSpeaker.spoken[0].text, 'cartographer');
+      expect(fakeSpeaker.spoken[0].accent, PronunciationAccent.uk);
+
+      // Distinct UK & US PronunciationSpeaker calls from the dictionary card
       await tester.tap(find.byKey(const ValueKey<String>('pronounce_uk_btn')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey<String>('pronounce_us_btn')));
       await tester.pump();
-      expect(fakeSpeaker.spoken, hasLength(2));
-      expect(fakeSpeaker.spoken[0].text, 'cartographer');
-      expect(fakeSpeaker.spoken[0].accent, PronunciationAccent.uk);
-      expect(fakeSpeaker.spoken[1].accent, PronunciationAccent.us);
+      expect(fakeSpeaker.spoken, hasLength(3));
+      expect(fakeSpeaker.spoken[1].text, 'cartographer');
+      expect(fakeSpeaker.spoken[1].accent, PronunciationAccent.uk);
+      expect(fakeSpeaker.spoken[2].text, 'cartographer');
+      expect(fakeSpeaker.spoken[2].accent, PronunciationAccent.us);
 
       // Explicit "+ 收入闪卡" inserts 1 'word' card
       await tester.tap(
