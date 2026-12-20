@@ -21,6 +21,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'cas_audio_player.dart';
+import 'cover_scraper_service.dart';
 import 'platform_audio_extractor.dart';
 import 'platform_audio_session.dart';
 import 'platform_bookmarks.dart';
@@ -28,28 +29,48 @@ import 'platform_file_pickers.dart';
 import 'platform_pronunciation_speaker.dart';
 import 'platform_shadow_recorder.dart';
 
-/// Fills in missing duration/cover metadata for legacy library rows without
-/// blocking the list render.
+/// Fills in missing duration/cover metadata for legacy library rows and
+/// deferred series imports without blocking the list render or import dialog.
 Future<bool> _backfillLibraryEntryMetadata({
   required EchoDatabase db,
   required MediaMetadataProbe probe,
   required CasAssetStore casStore,
   required LibraryEntry entry,
+  CoverScraperService? scraper,
+  CoverScraperSettings? scraperSettings,
 }) async {
+  if (entry.isContainer && entry.mediaType == 'series') {
+    return _backfillSeriesContainerMetadata(
+      db: db,
+      probe: probe,
+      casStore: casStore,
+      entry: entry,
+      scraper: scraper,
+      scraperSettings: scraperSettings,
+    );
+  }
   final uri = entry.sourceUri;
   if (uri == null || uri.isEmpty) return false;
+  final existingCoverHash = entry.coverBlobHash;
+  final hasCoverBytes = existingCoverHash != null &&
+      existingCoverHash.isNotEmpty &&
+      (await casStore.readBytes(existingCoverHash)) != null;
+  final needsDuration = entry.durationMs <= 0;
+  final needsCover = entry.mediaType == 'video' && !hasCoverBytes;
+  if (!needsDuration && !needsCover) return false;
+
   final result = await probe.probe(uri, mediaType: entry.mediaType);
   final metadata = result.valueOrNull;
   if (metadata == null) return false;
 
   var companion = const MediaItemsCompanion();
   var changed = false;
-  if (entry.durationMs <= 0 && metadata.durationMs > 0) {
+  if (needsDuration && metadata.durationMs > 0) {
     companion = companion.copyWith(durationMs: Value(metadata.durationMs));
     changed = true;
   }
   final frame = metadata.firstFrameJpeg;
-  if (entry.coverBlobHash == null && frame != null && frame.isNotEmpty) {
+  if (needsCover && frame != null && frame.isNotEmpty) {
     final stored = await casStore.putBytes(
       bytes: frame,
       mimeType: 'image/jpeg',
@@ -65,6 +86,122 @@ Future<bool> _backfillLibraryEntryMetadata({
   await (db.update(db.mediaItems)..where((t) => t.id.equals(entry.id)))
       .write(companion);
   return true;
+}
+
+Future<bool> _backfillSeriesContainerMetadata({
+  required EchoDatabase db,
+  required MediaMetadataProbe probe,
+  required CasAssetStore casStore,
+  required LibraryEntry entry,
+  CoverScraperService? scraper,
+  CoverScraperSettings? scraperSettings,
+}) async {
+  final container = await (db.select(db.mediaContainers)
+        ..where((t) => t.id.equals(entry.id)))
+      .getSingleOrNull();
+  if (container == null) return false;
+
+  final episodes = (await (db.select(db.mediaItems)
+        ..where((t) => t.containerId.equals(entry.id)))
+      .get())
+    .where((e) => !e.isDeleted)
+    .toList()
+    ..sort((a, b) {
+      final orderCmp = a.episodeOrder.compareTo(b.episodeOrder);
+      return orderCmp != 0 ? orderCmp : a.title.compareTo(b.title);
+    });
+  if (episodes.isEmpty) return false;
+
+  var changed = false;
+  var containerCoverHash = container.coverBlobHash;
+  var hasContainerCover = containerCoverHash != null &&
+      containerCoverHash.isNotEmpty &&
+      (await casStore.readBytes(containerCoverHash)) != null;
+
+  if (!hasContainerCover &&
+      scraper != null &&
+      scraperSettings != null &&
+      scraperSettings.enabled &&
+      scraperSettings.autoScrapeOnImport) {
+    final searchRes = await scraper.searchCandidates(
+      seriesTitle: container.title,
+      sampleEpisodeTitle: episodes.first.title,
+      settings: scraperSettings,
+    );
+    final candidates = searchRes.valueOrNull ?? const <ScrapedCoverCandidate>[];
+    if (candidates.isNotEmpty) {
+      final imgRes = await scraper.downloadImage(candidates.first.imageUrl);
+      final bytes = imgRes.valueOrNull;
+      if (bytes != null && bytes.isNotEmpty) {
+        final isPng = bytes.length >= 4 &&
+            bytes[0] == 0x89 &&
+            bytes[1] == 0x50 &&
+            bytes[2] == 0x4E &&
+            bytes[3] == 0x47;
+        final stored = await casStore.putBytes(
+          bytes: bytes,
+          mimeType: isPng ? 'image/png' : 'image/jpeg',
+          extension: isPng ? 'png' : 'jpg',
+        );
+        final blob = stored.valueOrNull;
+        if (blob != null) {
+          containerCoverHash = blob.sha256;
+          hasContainerCover = true;
+          await (db.update(db.mediaContainers)
+                ..where((t) => t.id.equals(container.id)))
+              .write(
+            MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+          );
+          changed = true;
+        }
+      }
+    }
+  }
+
+  for (final ep in episodes) {
+    if (ep.sourceScheme != 'local' || ep.sourceUri.isEmpty) continue;
+    final needsDuration = ep.durationMs <= 0;
+    final needsCover = !hasContainerCover && ep.mediaType == 'video';
+    if (!needsDuration && !needsCover) continue;
+
+    final result = await probe.probe(ep.sourceUri, mediaType: ep.mediaType);
+    final metadata = result.valueOrNull;
+    if (metadata == null) continue;
+
+    var companion = const MediaItemsCompanion();
+    var epChanged = false;
+    if (needsDuration && metadata.durationMs > 0) {
+      companion = companion.copyWith(durationMs: Value(metadata.durationMs));
+      epChanged = true;
+    }
+    final frame = metadata.firstFrameJpeg;
+    if (needsCover && frame != null && frame.isNotEmpty) {
+      final stored = await casStore.putBytes(
+        bytes: frame,
+        mimeType: 'image/jpeg',
+        extension: 'jpg',
+      );
+      final blob = stored.valueOrNull;
+      if (blob != null) {
+        companion = companion.copyWith(coverBlobHash: Value(blob.sha256));
+        epChanged = true;
+        containerCoverHash = blob.sha256;
+        hasContainerCover = true;
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(container.id)))
+            .write(
+          MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+        );
+      }
+    }
+    if (epChanged) {
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(ep.id)))
+          .write(companion);
+      changed = true;
+    }
+  }
+
+  return changed;
 }
 
 /// Primary 5-Tab navigation destinations (frozen product invariant).
@@ -164,6 +301,25 @@ final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
   return player;
 });
 
+/// Persisted series cover scraper settings shared across Settings & Library.
+final coverScraperSettingsProvider =
+    StateProvider<CoverScraperSettings>((ref) => const CoverScraperSettings());
+
+/// HTTP poster scraper service reusing the root HTTP client seam.
+final coverScraperServiceProvider = Provider<CoverScraperService>((ref) {
+  return CoverScraperService(httpClient: ref.watch(vfsHttpClientProvider));
+});
+
+/// Shared loopback HTTP Range proxy so `media_kit` (`libmpv`) can play and
+/// seek authenticated SMB streams identically on Windows and iOS/iPadOS.
+final localVfsStreamProxyProvider = Provider<LocalVfsStreamProxy>((ref) {
+  final proxy = LocalVfsStreamProxy();
+  ref.onDispose(() {
+    unawaited(proxy.dispose());
+  });
+  return proxy;
+});
+
 /// Playback callback wired into [DictationTabView] and [FlashcardsView].
 final casAudioPlayBytesProvider =
     Provider<Future<void> Function(Uint8List m4aBytes, double speed)>((ref) {
@@ -201,7 +357,10 @@ List<Override> buildRootProviderOverrides({
   CefrLevel? initialCefrLevel,
   VocabRecognitionPrefs? initialVocabPrefs,
   String? initialSubtitleGatewayBaseUrl,
+  CoverScraperSettings? initialCoverScraperSettings,
+  StudyPlaybackSettings? initialStudyPlayback,
   bool onboardingCompleted = true,
+  bool seedBundledDemo = true,
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
@@ -210,7 +369,7 @@ List<Override> buildRootProviderOverrides({
   final effectiveMetadataProbe = mediaMetadataProbe ??
       (mediaEngine == null
           ? EngineMediaMetadataProbe(
-              engineFactory: () => MediaKitEngineAdapter(),
+              engineFactory: () => MediaKitEngineAdapter.forMetadataProbe(),
             )
           : const UnavailableMediaMetadataProbe());
 
@@ -254,10 +413,29 @@ List<Override> buildRootProviderOverrides({
         (_) => initialSubtitleGatewayBaseUrl,
       ),
     ],
+    if (initialCoverScraperSettings != null) ...<Override>[
+      coverScraperSettingsProvider.overrideWith(
+        (_) => initialCoverScraperSettings,
+      ),
+      settingsCoverScraperProvider.overrideWith(
+        (_) => initialCoverScraperSettings,
+      ),
+    ],
+    if (initialStudyPlayback != null) ...<Override>[
+      playerAutoPauseOnWordTapProvider.overrideWith(
+        (_) => initialStudyPlayback.autoPauseOnWordTap,
+      ),
+      playerBackgroundPlaybackProvider.overrideWith(
+        (_) => initialStudyPlayback.backgroundPlayback,
+      ),
+    ],
     if (onPlayCasAudioBytes != null)
       casAudioPlayBytesProvider.overrideWithValue(onPlayCasAudioBytes),
     playerPlayAudioBytesProvider.overrideWith(
       (ref) => ref.watch(casAudioPlayBytesProvider),
+    ),
+    playerStopAudioBytesProvider.overrideWith(
+      (ref) => ref.watch(casAudioBytesPlayerProvider).stop,
     ),
     dictationAnimateBreathingProvider.overrideWithValue(
       animateDictationBreathing,
@@ -333,6 +511,7 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     libraryCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    seedBundledDemoProvider.overrideWithValue(seedBundledDemo),
     libraryMetadataBackfillerProvider.overrideWith((ref) {
       final db = ref.watch(echoDatabaseProvider);
       final casStore = ref.watch(libraryCasAssetStoreProvider);
@@ -341,6 +520,8 @@ List<Override> buildRootProviderOverrides({
             probe: effectiveMetadataProbe,
             casStore: casStore,
             entry: entry,
+            scraper: ref.read(coverScraperServiceProvider),
+            scraperSettings: ref.read(coverScraperSettingsProvider),
           );
     }),
     // Tab 4: Import
@@ -405,10 +586,36 @@ List<Override> buildRootProviderOverrides({
       (ref) =>
           () => ref.read(onboardingCompletedProvider.notifier).state = false,
     ),
+    settingsShadowAudioRecorderProvider.overrideWith(
+      (ref) => ref.watch(shadowAudioRecorderProvider),
+    ),
+    settingsPlayTestAudioProvider.overrideWith(
+      (ref) => (bytes) => ref.read(casAudioPlayBytesProvider)(bytes, 1.0),
+    ),
+    settingsStopTestAudioProvider.overrideWith(
+      (ref) => ref.read(casAudioBytesPlayerProvider).stop,
+    ),
+    settingsOnStudyPlaybackChangedProvider.overrideWith(
+      (ref) => (prefs) {
+        ref.read(playerAutoPauseOnWordTapProvider.notifier).state =
+            prefs.autoPauseOnWordTap;
+        ref.read(playerBackgroundPlaybackProvider.notifier).state =
+            prefs.backgroundPlayback;
+      },
+    ),
     settingsOnAudioDevicesChangedProvider.overrideWith(
       (ref) => (inputId, outputId) {
         ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
         ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+        final engine = ref.read(playerMediaEngineProvider);
+        if (engine is MediaKitEngineAdapter) {
+          unawaited(engine.setPreferredOutputDevice(outputId));
+        }
+        unawaited(
+          ref
+              .read(casAudioBytesPlayerProvider)
+              .setPreferredOutputDevice(outputId),
+        );
       },
     ),
     settingsOnExitBehaviorChangedProvider.overrideWith(
@@ -437,6 +644,10 @@ List<Override> buildRootProviderOverrides({
     settingsOnSubtitleGatewayUrlChangedProvider.overrideWith(
       (ref) => (url) =>
           ref.read(subtitleGatewayBaseUrlProvider.notifier).state = url,
+    ),
+    settingsOnCoverScraperChangedProvider.overrideWith(
+      (ref) => (config) =>
+          ref.read(coverScraperSettingsProvider.notifier).state = config,
     ),
   ];
 }

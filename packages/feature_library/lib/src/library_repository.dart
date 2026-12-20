@@ -496,6 +496,15 @@ final class LibraryRepository {
             ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
           .get();
 
+      var effectiveCoverHash = item.coverBlobHash;
+      if ((effectiveCoverHash == null || effectiveCoverHash.isEmpty) &&
+          item.containerId != null) {
+        final parent = await (db.select(db.mediaContainers)
+              ..where((t) => t.id.equals(item.containerId!)))
+            .getSingleOrNull();
+        effectiveCoverHash = parent?.coverBlobHash;
+      }
+
       return Ok<MediaDetailSnapshot, EchoError>(
         MediaDetailSnapshot(
           id: item.id,
@@ -509,6 +518,7 @@ final class LibraryRepository {
           sourceStatus: status,
           primaryLanguageCode: primaryBinding?.languageCode,
           sourceConnId: item.sourceConnId,
+          coverBlobHash: effectiveCoverHash,
           cues: cues,
           words: wordRows
               .map(
@@ -695,6 +705,7 @@ final class LibraryRepository {
           title: container.title,
           kind: container.kind,
           rssConnId: container.rssConnId,
+          coverBlobHash: container.coverBlobHash,
           episodes: episodes,
           resumeEpisodeIndex: resumeIdx,
           words: wordRows

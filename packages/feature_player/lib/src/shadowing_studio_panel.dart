@@ -17,6 +17,7 @@ class ShadowingStudioPanel extends ConsumerStatefulWidget {
     required this.cueText,
     this.onToggleRecording,
     this.onPlayOriginal,
+    this.onPlaySelfRecording,
     this.onResumeEcho,
     this.onClose,
   });
@@ -25,6 +26,7 @@ class ShadowingStudioPanel extends ConsumerStatefulWidget {
   final String cueText;
   final Future<void> Function()? onToggleRecording;
   final Future<void> Function()? onPlayOriginal;
+  final Future<void> Function()? onPlaySelfRecording;
   final Future<void> Function()? onResumeEcho;
   final VoidCallback? onClose;
 
@@ -299,7 +301,13 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
                   key: const ValueKey<String>('shadow_play_recording_btn'),
                   onPressed: take == null
                       ? null
-                      : () => engine.playSelfRecording(widget.cueIndex),
+                      : () {
+                          if (widget.onPlaySelfRecording != null) {
+                            unawaited(widget.onPlaySelfRecording!());
+                          } else {
+                            engine.playSelfRecording(widget.cueIndex);
+                          }
+                        },
                   style: OutlinedButton.styleFrom(
                     backgroundColor: _shadowState.comparisonTarget ==
                             ShadowComparisonTarget.selfRecording

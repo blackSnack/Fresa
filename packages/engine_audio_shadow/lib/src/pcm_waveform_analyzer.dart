@@ -77,6 +77,143 @@ final class PcmWaveformMeter {
   }
 }
 
+/// Output summary from [PcmLoudnessNormalizer.normalizeForPlayback].
+final class PcmNormalizationResult {
+  const PcmNormalizationResult({
+    required this.samples,
+    required this.wasNormalized,
+    required this.appliedGainLinear,
+    required this.inputPeakDbfs,
+    required this.outputPeakDbfs,
+  });
+
+  final Int16List samples;
+  final bool wasNormalized;
+  final double appliedGainLinear;
+  final double inputPeakDbfs;
+  final double outputPeakDbfs;
+}
+
+/// Pure-Dart loudness normalizer for captured microphone speech.
+final class PcmLoudnessNormalizer {
+  const PcmLoudnessNormalizer._();
+
+  static const double _int16Scale = 32768.0;
+  static const double _limiterThreshold = 0.85;
+  static const double _limiterHeadroom = 0.13;
+
+  static double _tanh(double x) {
+    final clamped = x.clamp(-10.0, 10.0).toDouble();
+    final e2x = math.exp(2.0 * clamped);
+    return (e2x - 1.0) / (e2x + 1.0);
+  }
+
+  /// Removes DC offset and safely boosts quiet speech recordings toward
+  /// broadcast-audible loudness while soft-limiting peaks and gating silence.
+  static PcmNormalizationResult normalizeForPlayback(
+    Int16List samples, {
+    int sampleRateHz = 16000,
+    double targetRmsDbfs = -16.0,
+    double targetPeakDbfs = -1.5,
+    double maxGainDb = 20.0,
+    double noiseFloorPeak = 0.003,
+  }) {
+    if (samples.isEmpty) {
+      return PcmNormalizationResult(
+        samples: Int16List(0),
+        wasNormalized: false,
+        appliedGainLinear: 1.0,
+        inputPeakDbfs: -90.0,
+        outputPeakDbfs: -90.0,
+      );
+    }
+
+    var sum = 0.0;
+    for (var i = 0; i < samples.length; i++) {
+      sum += samples[i] / _int16Scale;
+    }
+    final mean = sum / samples.length;
+
+    final centered = Float64List(samples.length);
+    var peak = 0.0;
+    var allSumSq = 0.0;
+    for (var i = 0; i < samples.length; i++) {
+      final value = (samples[i] / _int16Scale) - mean;
+      centered[i] = value;
+      final absValue = value.abs();
+      if (absValue > peak) peak = absValue;
+      allSumSq += value * value;
+    }
+
+    final inputPeakDbfs = PcmWaveformMeter.toDbfs(peak);
+    if (peak < noiseFloorPeak) {
+      return PcmNormalizationResult(
+        samples: samples,
+        wasNormalized: false,
+        appliedGainLinear: 1.0,
+        inputPeakDbfs: inputPeakDbfs,
+        outputPeakDbfs: inputPeakDbfs,
+      );
+    }
+
+    final activeThreshold = peak * 0.1;
+    var activeSumSq = 0.0;
+    var activeCount = 0;
+    for (var i = 0; i < centered.length; i++) {
+      final value = centered[i];
+      if (value.abs() >= activeThreshold) {
+        activeSumSq += value * value;
+        activeCount++;
+      }
+    }
+    final rms = activeCount > 0
+        ? math.sqrt(activeSumSq / activeCount)
+        : math.sqrt(allSumSq / centered.length);
+
+    final targetRms = math.pow(10.0, targetRmsDbfs / 20.0).toDouble();
+    final targetPeak = math.pow(10.0, targetPeakDbfs / 20.0).toDouble();
+    final maxGain = math.pow(10.0, maxGainDb / 20.0).toDouble();
+
+    final rmsGain = rms > 1e-5 ? (targetRms / rms) : 1.0;
+    final peakCapGain = (targetPeak / peak) * 1.35;
+    final minGain = peak > 0.98 ? (targetPeak / peak) : 1.0;
+    final gain = math.min(rmsGain, peakCapGain).clamp(minGain, maxGain).toDouble();
+
+    final safeRate = sampleRateHz <= 0 ? 16000 : sampleRateHz;
+    final fadeSamples =
+        math.min(samples.length ~/ 4, (safeRate * 5) ~/ 1000);
+
+    final out = Int16List(samples.length);
+    for (var i = 0; i < centered.length; i++) {
+      var y = centered[i] * gain;
+      final absY = y.abs();
+      if (absY > _limiterThreshold) {
+        final compressed = _limiterThreshold +
+            _limiterHeadroom * _tanh((absY - _limiterThreshold) / _limiterHeadroom);
+        y = y < 0 ? -compressed : compressed;
+      }
+      if (fadeSamples > 0) {
+        if (i < fadeSamples) {
+          y *= i / fadeSamples;
+        } else if (i >= centered.length - fadeSamples) {
+          y *= (centered.length - 1 - i) / fadeSamples;
+        }
+      }
+      out[i] = (y * 32767.0).round().clamp(-32767, 32767);
+    }
+
+    final outputPeakDbfs =
+        PcmWaveformMeter.toDbfs(PcmWaveformMeter.computePeak(out));
+    return PcmNormalizationResult(
+      samples: out,
+      wasNormalized: true,
+      appliedGainLinear: gain,
+      inputPeakDbfs: inputPeakDbfs,
+      outputPeakDbfs: outputPeakDbfs,
+    );
+  }
+}
+
 /// Fixed-capacity sliding bar ring used for smooth real-time waveform scopes.
 final class LiveWaveformBuffer {
   LiveWaveformBuffer({this.capacity = 48}) {

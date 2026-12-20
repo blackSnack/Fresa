@@ -79,6 +79,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
       title: _titleController.text,
       episodes: _episodes,
       lastBrowseDir: widget.browseDirectory,
+      deferMetadataProbe: true,
     );
     if (!mounted) return;
     res.fold(
@@ -234,6 +235,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                               ),
                             )
                           : ReorderableListView.builder(
+                              buildDefaultDragHandles: false,
                               itemCount: _episodes.length,
                               onReorderItem: (oldIndex, newIndex) {
                                 setState(() {
@@ -248,9 +250,11 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                                 return Container(
                                   key: ValueKey<String>('series_ep_${ep.filePath}'),
                                   margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    10,
+                                    8,
+                                    10,
                                   ),
                                   decoration: BoxDecoration(
                                     color: tokens.bgSurface,
@@ -304,8 +308,18 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                                           ],
                                         ),
                                       ),
+                                      const SizedBox(width: 8),
                                       IconButton(
+                                        key: ValueKey<String>(
+                                          'series_ep_remove_$idx',
+                                        ),
                                         tooltip: '移除此集',
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 32,
+                                          height: 32,
+                                        ),
+                                        splashRadius: 16,
                                         onPressed: () {
                                           setState(() => _episodes.removeAt(idx));
                                         },
@@ -313,6 +327,53 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                                           EchoV6IconKind.close,
                                           size: 16,
                                           color: tokens.textTertiary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      ReorderableDragStartListener(
+                                        key: ValueKey<String>(
+                                          'series_ep_drag_$idx',
+                                        ),
+                                        index: idx,
+                                        child: Tooltip(
+                                          message: '拖拽排序',
+                                          child: MouseRegion(
+                                            cursor: SystemMouseCursors.grab,
+                                            child: SizedBox(
+                                              width: 28,
+                                              height: 32,
+                                              child: Center(
+                                                child: Column(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: <Widget>[
+                                                    Container(
+                                                      width: 14,
+                                                      height: 1.8,
+                                                      decoration: BoxDecoration(
+                                                        color: tokens.textTertiary,
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                          tokens.pillRadius,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 4),
+                                                    Container(
+                                                      width: 14,
+                                                      height: 1.8,
+                                                      decoration: BoxDecoration(
+                                                        color: tokens.textTertiary,
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                          tokens.pillRadius,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],

@@ -418,10 +418,15 @@ final class ImportRepository {
   }
 
   /// Creates a virtual series container + naturally ordered child episodes (local or remote).
+  ///
+  /// When [deferMetadataProbe] is true, duration and video-frame extraction are
+  /// skipped during import so large series appear immediately in the Library
+  /// while background backfill resolves metadata sequentially.
   Future<Result<String, EchoError>> createVirtualSeries({
     required String title,
     required List<SeriesEpisodeDraft> episodes,
     String? lastBrowseDir,
+    bool deferMetadataProbe = false,
   }) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) {
@@ -477,7 +482,7 @@ final class ImportRepository {
             .getSingleOrNull();
         if (dup != null) continue;
 
-        final metadata = ep.sourceScheme == 'local'
+        final metadata = (!deferMetadataProbe && ep.sourceScheme == 'local')
             ? await _resolveLocalMetadata(
                 filePath: ep.filePath,
                 mediaType: ep.mediaType,
@@ -553,6 +558,7 @@ final class ImportRepository {
     required String containerId,
     required List<SeriesEpisodeDraft> candidates,
     String? lastBrowseDir,
+    bool deferMetadataProbe = false,
   }) async {
     try {
       final existingItems = await (db.select(db.mediaItems)
@@ -601,7 +607,7 @@ final class ImportRepository {
         }
 
         nextOrder++;
-        final metadata = ep.sourceScheme == 'local'
+        final metadata = (!deferMetadataProbe && ep.sourceScheme == 'local')
             ? await _resolveLocalMetadata(
                 filePath: ep.filePath,
                 mediaType: ep.mediaType,

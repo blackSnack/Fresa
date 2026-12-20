@@ -576,5 +576,71 @@ void main() {
         'https://gw.echospeak.example',
       );
     });
+
+    testWidgets(
+        'SettingsView moves cover scraper to dedicated 刮削器 subpage and removes it from AI 字幕模型管理',
+        timeout: const Timeout(Duration(seconds: 30)),
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            settingsDatabaseProvider.overrideWithValue(db),
+            settingsEventBusProvider.overrideWithValue(eventBus),
+            settingsLoggerProvider.overrideWithValue(logger),
+            settingsStorageRootProvider.overrideWithValue(tempDir),
+          ],
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[
+                EchoStyleRegistry.cobaltLight,
+              ],
+            ),
+            home: const Scaffold(
+              body: ProfileTabView(initialShowSettings: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scraperNav =
+          find.byKey(const ValueKey<String>('settings_nav_scraper_btn'));
+      expect(scraperNav, findsOneWidget);
+      await tester.ensureVisible(scraperNav);
+      await tester.tap(scraperNav);
+      await tester.pumpAndSettle();
+
+      expect(find.text('刮削器'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('settings_cover_scraper_card')),
+        findsOneWidget,
+      );
+
+      final tvmazeChip =
+          find.byKey(const ValueKey<String>('settings_cover_source_tvmaze'));
+      await tester.ensureVisible(tvmazeChip);
+      await tester.tap(tvmazeChip);
+      await tester.pumpAndSettle();
+
+      final saved =
+          await SettingsRepository(db: db).loadCoverScraperSettings();
+      expect(saved.provider, CoverScraperSource.tvmaze);
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('TVmaze ›'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('settings_cover_scraper_card')),
+        findsNothing,
+      );
+    });
   });
 }

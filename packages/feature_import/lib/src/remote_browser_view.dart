@@ -136,15 +136,20 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
   }
 
   VfsEntry? _findMatchingRemoteSubtitle(VfsEntry mediaEntry) {
-    final mediaStem = _stemOf(mediaEntry.name).toLowerCase();
+    VfsEntry? best;
+    var bestScore = 0;
     for (final candidate in _entries) {
       if (candidate.isDirectory) continue;
-      if (!LocalMediaScanner.isSubtitleFile(candidate.name)) continue;
-      if (_stemOf(candidate.name).toLowerCase() == mediaStem) {
-        return candidate;
+      final score = LocalMediaScanner.subtitleMatchPriority(
+        mediaEntry.name,
+        candidate.name,
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
       }
     }
-    return null;
+    return best;
   }
 
   Future<({Uint8List? bytes, String? fileName})> _fetchSidecarBytes(

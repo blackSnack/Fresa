@@ -16,11 +16,19 @@ class SentenceStudySheet extends ConsumerWidget {
     required this.cue,
     required this.mediaId,
     required this.languageCode,
+    this.onToggleShadowRecording,
+    this.onPlayOriginal,
+    this.onPlaySelfRecording,
+    this.onResumeEcho,
   });
 
   final PlayerCueItem cue;
   final String mediaId;
   final String languageCode;
+  final Future<void> Function()? onToggleShadowRecording;
+  final Future<void> Function()? onPlayOriginal;
+  final Future<void> Function()? onPlaySelfRecording;
+  final Future<void> Function()? onResumeEcho;
 
   void _showMessage(BuildContext context, String message) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -398,6 +406,10 @@ class SentenceStudySheet extends ConsumerWidget {
                           child: ShadowingStudioPanel(
                             cueIndex: cue.index,
                             cueText: cue.text,
+                            onToggleRecording: onToggleShadowRecording,
+                            onPlayOriginal: onPlayOriginal,
+                            onPlaySelfRecording: onPlaySelfRecording,
+                            onResumeEcho: onResumeEcho,
                           ),
                         ),
                         SingleChildScrollView(

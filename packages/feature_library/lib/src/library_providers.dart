@@ -71,6 +71,11 @@ final demoSeederProvider = Provider<DemoSeeder>((ref) {
   );
 });
 
+/// Controls whether the legacy bundled demo video is automatically seeded on
+/// an empty library. Defaults to `true` for isolated tests; production app
+/// overrides this to `false` so only real user media is shown.
+final seedBundledDemoProvider = Provider<bool>((ref) => true);
+
 final libraryFilterProvider =
     StateProvider<MediaFilter>((ref) => MediaFilter.all);
 final librarySortProvider =
@@ -100,8 +105,10 @@ final libraryCustomGroupsProvider =
 
 final libraryEntriesProvider = FutureProvider<List<LibraryEntry>>((ref) async {
   ref.watch(libraryRefreshTickProvider);
-  final seeder = ref.watch(demoSeederProvider);
-  await seeder.seedIfNeeded();
+  if (ref.watch(seedBundledDemoProvider)) {
+    final seeder = ref.watch(demoSeederProvider);
+    await seeder.seedIfNeeded();
+  }
 
   final repo = ref.watch(libraryRepositoryProvider);
   final res = await repo.loadLibraryEntries(

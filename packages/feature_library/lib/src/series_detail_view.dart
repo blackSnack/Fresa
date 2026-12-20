@@ -16,6 +16,7 @@ class SeriesDetailView extends ConsumerWidget {
     required this.onBack,
     required this.onOpenEpisode,
     this.onAddEpisodes,
+    this.onScrapeCover,
     this.onRefreshPodcast,
     this.onSmartDelete,
   });
@@ -24,6 +25,7 @@ class SeriesDetailView extends ConsumerWidget {
   final VoidCallback onBack;
   final ValueChanged<String> onOpenEpisode;
   final VoidCallback? onAddEpisodes;
+  final VoidCallback? onScrapeCover;
   final Future<Result<int, EchoError>> Function(String containerId)?
       onRefreshPodcast;
   final ValueChanged<String>? onSmartDelete;
@@ -60,6 +62,7 @@ class SeriesDetailView extends ConsumerWidget {
           onBack: onBack,
           onOpenEpisode: onOpenEpisode,
           onAddEpisodes: onAddEpisodes,
+          onScrapeCover: onScrapeCover,
           onRefreshPodcast: onRefreshPodcast,
           onSmartDelete: onSmartDelete,
         ),
@@ -74,6 +77,7 @@ class _SeriesDetailBody extends StatefulWidget {
     required this.onBack,
     required this.onOpenEpisode,
     this.onAddEpisodes,
+    this.onScrapeCover,
     this.onRefreshPodcast,
     this.onSmartDelete,
   });
@@ -82,6 +86,7 @@ class _SeriesDetailBody extends StatefulWidget {
   final VoidCallback onBack;
   final ValueChanged<String> onOpenEpisode;
   final VoidCallback? onAddEpisodes;
+  final VoidCallback? onScrapeCover;
   final Future<Result<int, EchoError>> Function(String containerId)?
       onRefreshPodcast;
   final ValueChanged<String>? onSmartDelete;
@@ -274,15 +279,46 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Container(
-                            width: 80,
-                            height: 96,
-                            decoration: BoxDecoration(
-                              gradient: EchoV6Palettes.coverGradient(0),
-                              borderRadius: BorderRadius.circular(
+                          Consumer(
+                            builder: (context, ref, _) {
+                              final coverHash = series.coverBlobHash;
+                              final coverBytes = coverHash == null ||
+                                      coverHash.isEmpty
+                                  ? null
+                                  : ref
+                                      .watch(
+                                        libraryCoverBytesProvider(coverHash),
+                                      )
+                                      .valueOrNull;
+                              final radius = BorderRadius.circular(
                                 tokens.controlRadius,
-                              ),
-                            ),
+                              );
+                              return ClipRRect(
+                                key: const ValueKey<String>(
+                                  'series_detail_cover_art',
+                                ),
+                                borderRadius: radius,
+                                child: SizedBox(
+                                  width: 80,
+                                  height: 96,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: EchoV6Palettes.coverGradient(0),
+                                    ),
+                                    child: coverBytes == null
+                                        ? null
+                                        : Image.memory(
+                                            coverBytes,
+                                            key: const ValueKey<String>(
+                                              'series_detail_cover_image',
+                                            ),
+                                            fit: BoxFit.cover,
+                                            gaplessPlayback: true,
+                                          ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                           const SizedBox(width: 14),
                           Expanded(
@@ -330,8 +366,9 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                                 ),
                                 const SizedBox(height: 9),
                                 Wrap(
-                                  spacing: 6,
+                                  spacing: 8,
                                   runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: <Widget>[
                                     if (_canRefreshPodcast)
                                       _SeriesActionChip(
@@ -352,6 +389,16 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                                         label: '+ 添加分集',
                                         icon: EchoV6IconKind.folderStack,
                                         onTap: widget.onAddEpisodes,
+                                      ),
+                                    if (widget.onScrapeCover != null &&
+                                        series.kind == 'series')
+                                      _SeriesActionChip(
+                                        key: const ValueKey<String>(
+                                          'series_scrape_cover_btn',
+                                        ),
+                                        label: '刮削封面',
+                                        icon: EchoV6IconKind.refresh,
+                                        onTap: widget.onScrapeCover,
                                       ),
                                     if (resumeEp != null)
                                       Text(

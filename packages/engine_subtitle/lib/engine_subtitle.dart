@@ -6,3 +6,4 @@ export 'src/subtitle_gateway_client.dart';
 export 'src/subtitle_models.dart';
 export 'src/subtitle_normalizer.dart';
 export 'src/subtitle_repository.dart';
+export 'src/subtitle_segmenter.dart';

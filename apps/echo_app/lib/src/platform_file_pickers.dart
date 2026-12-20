@@ -1,12 +1,82 @@
+import 'dart:io';
+
 import 'package:feature_import/feature_import.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
-/// Platform native subtitle picker using `file_selector` (no external binary).
+String _basename(String path) {
+  final normalized = path.replaceAll('\\', '/');
+  final idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.substring(idx + 1) : normalized;
+}
+
+/// Dedicated STA-thread Windows Explorer dialog channel avoiding main-thread
+/// Win32/ANGLE deadlocks seen with `file_selector_windows`.
+const MethodChannel nativeFileDialogChannel =
+    MethodChannel('app.echospeak/native_file_dialog');
+
+/// Picks file paths via [nativeFileDialogChannel] on Windows (returning `null`
+/// on `MissingPluginException` so callers can fall back to `file_selector`).
+@visibleForTesting
+Future<List<String>?> invokeWindowsPickFiles({
+  required String label,
+  required List<String> extensions,
+  required bool allowMultiple,
+  MethodChannel? channel,
+}) async {
+  try {
+    final raw = await (channel ?? nativeFileDialogChannel)
+        .invokeListMethod<String>(
+      'pickFiles',
+      <String, Object?>{
+        'label': label,
+        'extensions': extensions,
+        'allowMultiple': allowMultiple,
+      },
+    );
+    return raw ?? const <String>[];
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+/// Picks a directory path via [nativeFileDialogChannel] on Windows.
+@visibleForTesting
+Future<({bool handled, String? path})> invokeWindowsPickDirectory({
+  MethodChannel? channel,
+}) async {
+  try {
+    final raw = await (channel ?? nativeFileDialogChannel)
+        .invokeMethod<String>('pickDirectory');
+    return (handled: true, path: (raw == null || raw.isEmpty) ? null : raw);
+  } on MissingPluginException {
+    return (handled: false, path: null);
+  }
+}
+
+/// Platform native subtitle picker using STA native dialog on Windows and
+/// `file_selector` on other platforms.
 Future<LocalSubtitlePick?> platformSubtitlePicker() async {
+  const label = 'Subtitles';
+  const extensions = <String>['srt', 'vtt', 'ass', 'ssa', 'lrc', 'smi'];
+  if (Platform.isWindows) {
+    final paths = await invokeWindowsPickFiles(
+      label: label,
+      extensions: extensions,
+      allowMultiple: false,
+    );
+    if (paths != null) {
+      if (paths.isEmpty) return null;
+      final path = paths.first;
+      final bytes = await File(path).readAsBytes();
+      return LocalSubtitlePick(fileName: _basename(path), bytes: bytes);
+    }
+  }
   const group = XTypeGroup(
-    label: 'Subtitles',
-    extensions: <String>['srt', 'vtt', 'ass', 'ssa', 'lrc', 'smi'],
+    label: label,
+    extensions: extensions,
   );
   final file = await openFile(acceptedTypeGroups: const <XTypeGroup>[group]);
   if (file == null) return null;
@@ -43,8 +113,23 @@ Future<PickedLocalFiles?> platformMediaPicker({
           'ssa',
           'lrc',
         ];
+  final label =
+      mediaType == 'audio' ? 'Audio & Subtitles' : 'Video & Subtitles';
+
+  if (Platform.isWindows) {
+    final paths = await invokeWindowsPickFiles(
+      label: label,
+      extensions: extensions,
+      allowMultiple: allowMultiple,
+    );
+    if (paths != null) {
+      if (paths.isEmpty) return null;
+      return PickedLocalFiles(filePaths: paths);
+    }
+  }
+
   final group = XTypeGroup(
-    label: mediaType == 'audio' ? 'Audio & Subtitles' : 'Video & Subtitles',
+    label: label,
     extensions: extensions,
   );
   if (allowMultiple) {
@@ -60,4 +145,10 @@ Future<PickedLocalFiles?> platformMediaPicker({
 }
 
 /// Platform native directory picker for non-recursive series folder scan.
-Future<String?> platformFolderPicker() => getDirectoryPath();
+Future<String?> platformFolderPicker() async {
+  if (Platform.isWindows) {
+    final res = await invokeWindowsPickDirectory();
+    if (res.handled) return res.path;
+  }
+  return getDirectoryPath();
+}

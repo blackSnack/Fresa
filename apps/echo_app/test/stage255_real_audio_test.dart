@@ -52,6 +52,15 @@ final class _FakeCasPlaybackBackend implements CasAudioPlaybackBackend {
   }
 
   @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setPreferredOutputDevice(
+    String? deviceId, {
+    String? deviceName,
+  }) async {}
+
+  @override
   Future<void> openAndPlay(String filePath) async {
     plays.add((path: filePath, rate: _rate, pitch: _pitch));
   }

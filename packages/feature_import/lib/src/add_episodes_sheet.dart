@@ -79,6 +79,7 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
         containerId: widget.containerId,
         candidates: drafts,
         lastBrowseDir: browseDir,
+        deferMetadataProbe: true,
       );
       if (!mounted) return;
       res.fold(
@@ -146,6 +147,7 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
       final res = await ref.read(importRepositoryProvider).appendEpisodesToSeries(
             containerId: widget.containerId,
             candidates: drafts,
+            deferMetadataProbe: true,
           );
       if (!mounted) return;
       res.fold(
@@ -375,7 +377,7 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                 key: const ValueKey<String>('add_episodes_local_btn'),
                 style: field.primaryStyle,
                 onPressed: _busy ? null : _pickAndAppendLocalFiles,
-                child: const Text('本地文件（自动去重与自然排序）'),
+                child: const Text('本地文件'),
               ),
               const SizedBox(height: 8),
               OutlinedButton(
@@ -384,7 +386,7 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                 onPressed: _busy
                     ? null
                     : () => _openRemoteSelector(VfsProtocol.webdav),
-                child: const Text('WebDAV（从已挂载源选择）'),
+                child: const Text('WebDAV'),
               ),
               const SizedBox(height: 8),
               OutlinedButton(
@@ -393,7 +395,7 @@ class _AddEpisodesSheetState extends ConsumerState<AddEpisodesSheet> {
                 onPressed: _busy
                     ? null
                     : () => _openRemoteSelector(VfsProtocol.smb),
-                child: const Text('SMB（从已挂载源选择）'),
+                child: const Text('SMB'),
               ),
             ],
           ),

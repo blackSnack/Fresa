@@ -5,6 +5,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
@@ -17,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import 'providers.dart';
+import 'series_cover_scraper_dialog.dart';
 
 /// Responsive primary navigation shell enforcing Frozen Invariants:
 /// - `width <= 1024` (iPhone & iPad Portrait): bottom 5-Tab bar
@@ -32,7 +34,8 @@ class EchoShell extends ConsumerStatefulWidget {
   ConsumerState<EchoShell> createState() => _EchoShellState();
 }
 
-class _EchoShellState extends ConsumerState<EchoShell> {
+class _EchoShellState extends ConsumerState<EchoShell>
+    with WidgetsBindingObserver {
   final GlobalKey<_LibraryTabHostState> _libraryHostKey =
       GlobalKey<_LibraryTabHostState>();
   StreamSubscription<LanguageChangedEvent>? _langSub;
@@ -47,6 +50,7 @@ class _EchoShellState extends ConsumerState<EchoShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final mediaEngine = ref.read(playerMediaEngineProvider);
     _miniPlaybackState = mediaEngine.currentState;
     _mediaStateSub = mediaEngine.stateStream.listen((next) {
@@ -90,7 +94,18 @@ class _EchoShellState extends ConsumerState<EchoShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.hidden) &&
+        !ref.read(playerBackgroundPlaybackProvider)) {
+      unawaited(ref.read(playerMediaEngineProvider).pause());
+      unawaited(ref.read(casAudioBytesPlayerProvider).stop());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_langSub?.cancel());
     unawaited(_clipSub?.cancel());
     unawaited(_detachSub?.cancel());
@@ -852,9 +867,48 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
               ),
         );
       }
-    } else if (detail.sourceScheme == 'smb' && Platform.isWindows) {
+    } else if (detail.sourceScheme == 'smb') {
       final smbRes = validateSmbUrl(detail.sourceUri);
-      if (smbRes.isOk) {
+      final injectedTransport = ref.read(smbTransportProvider);
+      if (smbRes.isOk &&
+          detail.sourceConnId != null &&
+          injectedTransport == null) {
+        final ep = smbRes.valueOrNull!;
+        final connRepo = ref.read(remoteConnectionRepositoryProvider);
+        final connsRes = await connRepo.listConnections(protocol: VfsProtocol.smb);
+        final credsRes = await connRepo.loadCredentials(detail.sourceConnId!);
+        if (!mounted) return;
+        VfsConnectionConfig? conn;
+        for (final c in connsRes.valueOrNull ?? const <VfsConnectionConfig>[]) {
+          if (c.id == detail.sourceConnId) {
+            conn = c;
+            break;
+          }
+        }
+        if (conn != null) {
+          final adapter = ref.read(vfsAdapterFactoryProvider)(
+            conn,
+            credsRes.valueOrNull,
+          );
+          final connEpRes = validateSmbUrl(conn.endpointUrl);
+          var relPath = ep.basePath;
+          if (connEpRes.isOk) {
+            final basePrefix = normalizeRemotePath(connEpRes.valueOrNull!.basePath);
+            if (basePrefix != '/' && relPath.startsWith(basePrefix)) {
+              relPath = relPath.substring(basePrefix.length);
+            }
+          }
+          final normRel = normalizeRemotePath(relPath);
+          final proxyUri = await ref.read(localVfsStreamProxyProvider).register(
+                adapter,
+                normRel,
+                fileName: detail.title,
+              );
+          effectiveUri = proxyUri.toString();
+        } else if (Platform.isWindows) {
+          effectiveUri = ep.toUncPath('/');
+        }
+      } else if (smbRes.isOk && Platform.isWindows) {
         effectiveUri = smbRes.valueOrNull!.toUncPath('/');
       }
     }
@@ -874,6 +928,22 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       }
     }
 
+    final cefrLabel = ref.read(activeCefrLevelProvider).label;
+    final segmentedCues = SubtitleSegmenter.segment(
+      detail.cues
+          .map(
+            (c) => ParsedSubtitleCue(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+              text: c.text,
+              translation: c.translation,
+            ),
+          )
+          .toList(growable: false),
+      cefrLevel: cefrLabel,
+    );
+
     widget.onMiniPlayerChanged?.call(null);
     setState(() {
       _selectedMediaId = mediaId;
@@ -888,7 +958,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
             ? '主字幕 · ${detail.primaryLanguageCode}'
             : '未绑定主字幕',
         httpHeaders: playbackHeaders,
-        cues: detail.cues
+        cues: segmentedCues
             .map(
               (c) => PlayerCueItem(
                 index: c.index,
@@ -966,6 +1036,13 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         onBack: () => setState(() => _selectedContainerId = null),
         onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
         onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+        onScrapeCover: () => unawaited(
+          showSeriesCoverScraperDialog(
+            context: context,
+            ref: ref,
+            containerId: _selectedContainerId!,
+          ),
+        ),
         onRefreshPodcast: (containerId) async {
           final res = await ref
               .read(rssPodcastServiceProvider)

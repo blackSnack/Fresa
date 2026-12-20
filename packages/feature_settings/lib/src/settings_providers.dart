@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -48,7 +49,22 @@ final settingsAudioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
 final settingsOnAudioDevicesChangedProvider =
     Provider<void Function(String? inputId, String? outputId)?>((ref) => null);
 
+/// Optional microphone recorder seam used by Settings desktop mic self-test.
+final settingsShadowAudioRecorderProvider = Provider<ShadowAudioRecorder?>(
+  (ref) => null,
+);
+
+/// Optional WAV playback seam used by Settings desktop mic/speaker self-test.
+final settingsPlayTestAudioProvider =
+    Provider<Future<void> Function(Uint8List wavBytes)?>((ref) => null);
+
+/// Optional stop hook paired with [settingsPlayTestAudioProvider].
+final settingsStopTestAudioProvider =
+    Provider<Future<void> Function()?>((ref) => null);
+
 /// App-root synchronization seams for persisted audio/study preferences.
+final settingsOnStudyPlaybackChangedProvider =
+    Provider<ValueChanged<StudyPlaybackSettings>?>((ref) => null);
 final settingsOnExitBehaviorChangedProvider =
     Provider<ValueChanged<SettingsExitBehavior>?>((ref) => null);
 final settingsOnShadowAutoCompareChangedProvider =
@@ -218,6 +234,13 @@ final settingsClipMaxDurationSecProvider = StateProvider<int>((ref) => 20);
 /// Shared Echo Shadowing Studio configuration persisted by [SettingsRepository].
 final settingsShadowingConfigProvider =
     StateProvider<ShadowingConfig>((ref) => const ShadowingConfig());
+
+/// Persisted TV series cover scraper configuration.
+final settingsCoverScraperProvider =
+    StateProvider<CoverScraperSettings>((ref) => const CoverScraperSettings());
+
+final settingsOnCoverScraperChangedProvider =
+    Provider<ValueChanged<CoverScraperSettings>?>((ref) => null);
 
 /// Settings tests and the presentation layer can override this to exercise both
 /// desktop device routing and mobile system-managed routing.

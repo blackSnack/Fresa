@@ -119,6 +119,16 @@ void main() {
       );
       expect(confirmBtn.onPressed, isNull);
 
+      // Delete button and explicit drag handle must sit cleanly side by side without overlapping.
+      final removeRect = tester.getRect(
+        find.byKey(const ValueKey<String>('series_ep_remove_0')),
+      );
+      final dragRect = tester.getRect(
+        find.byKey(const ValueKey<String>('series_ep_drag_0')),
+      );
+      expect(removeRect.overlaps(dragRect), isFalse);
+      expect(removeRect.right, lessThanOrEqualTo(dragRect.left));
+
       // Rename to unique series title -> enables confirm and creates container + episodes
       await tester.enterText(
         find.byKey(const ValueKey<String>('series_title_input')),

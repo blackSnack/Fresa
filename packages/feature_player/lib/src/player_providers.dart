@@ -32,8 +32,20 @@ final playerPlayAudioBytesProvider =
   (_) => null,
 );
 
+/// Optional stop hook matching [playerPlayAudioBytesProvider] so cancelling a
+/// shadowing comparison stops self-recording WAV playback immediately.
+final playerStopAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
 /// Automatically compare the original cue and a newly recorded take.
 final playerShadowAutoCompareProvider = StateProvider<bool>((_) => true);
+
+/// Whether tapping a subtitle word pauses playback automatically.
+final playerAutoPauseOnWordTapProvider = StateProvider<bool>((_) => true);
+
+/// Whether media/audio continues playing when the app enters background.
+final playerBackgroundPlaybackProvider = StateProvider<bool>((_) => true);
 
 /// Maximum duration of a saved clip, in seconds.
 final playerClipMaxDurationSecProvider = StateProvider<int>((_) => 20);
@@ -387,14 +399,18 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     PlayerExitBehavior exitBehavior = PlayerExitBehavior.pauseAndClose,
     PlayerExitBehavior Function()? readExitBehavior,
     Future<void> Function(Uint8List bytes, double speed)? playAudioBytes,
+    Future<void> Function()? stopAudioBytes,
     EchoDatabase? database,
     bool Function()? readShadowAutoCompare,
+    bool Function()? readAutoPauseOnWordTap,
   })  : _shadowingEngine = shadowingEngine,
         _exitBehavior = exitBehavior,
         _readExitBehavior = readExitBehavior,
         _playAudioBytes = playAudioBytes,
+        _stopAudioBytes = stopAudioBytes,
         _database = database,
         _readShadowAutoCompare = readShadowAutoCompare ?? (() => true),
+        _readAutoPauseOnWordTap = readAutoPauseOnWordTap ?? (() => true),
         super(
           PlayerUiState(
             launchRequest: request,
@@ -425,6 +441,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   PlayerExitBehavior _exitBehavior;
   final PlayerExitBehavior Function()? _readExitBehavior;
   final Future<void> Function(Uint8List bytes, double speed)? _playAudioBytes;
+  final Future<void> Function()? _stopAudioBytes;
   final EchoDatabase? _database;
   Timer? _progressPersistTimer;
   int? _pendingPositionMs;
@@ -476,15 +493,23 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   PlayerExitBehavior _currentExitBehavior() =>
       _readExitBehavior != null ? _readExitBehavior() : _exitBehavior;
   final bool Function() _readShadowAutoCompare;
+  final bool Function() _readAutoPauseOnWordTap;
   StreamSubscription<MediaPlaybackState>? _stateSub;
   StreamSubscription<ShadowingSessionState>? _shadowSub;
   StreamSubscription<MediaPlaybackState>? _shadowCompareSub;
   Timer? _shadowCompareTimer;
   Completer<void>? _shadowCompareDone;
+  Timer? _selfCompareTimer;
+  Completer<void>? _selfCompareDone;
+  int _shadowRecordOriginMs = 0;
+  int? _shadowLockedCueIndex;
   int _shadowGeneration = 0;
   bool _shadowBusy = false;
   bool _disposed = false;
   ({Duration position, bool isPlaying})? _clipperEntrySnapshot;
+
+  static const int _shadowWavLeadingSilenceMs = 180;
+  static const int _shadowWavTrailingSilenceMs = 120;
 
   void _onPlaybackState(MediaPlaybackState next) {
     final posMs = next.position.inMilliseconds;
@@ -506,11 +531,19 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final evalIdx = holdingFinishedCue ? prevIdx : naturalIdx;
 
     final shadow = _shadowingEngine;
-    var resolvedIdx =
-        (holdingFinishedCue && (shadow?.state.isWaitingForEcho ?? false))
+    final isShadowActive = shadow != null &&
+        (shadow.state.isRecording ||
+            shadow.state.comparisonTarget != ShadowComparisonTarget.none);
+    final lockedIdx = isShadowActive &&
+            _shadowLockedCueIndex != null &&
+            cues.isNotEmpty
+        ? _shadowLockedCueIndex!.clamp(0, cues.length - 1)
+        : null;
+    var resolvedIdx = lockedIdx ??
+        ((holdingFinishedCue && (shadow?.state.isWaitingForEcho ?? false))
             ? prevIdx
-            : naturalIdx;
-    if (shadow != null && cues.isNotEmpty) {
+            : naturalIdx);
+    if (lockedIdx == null && shadow != null && cues.isNotEmpty) {
       final spans = cues
           .map(
             (c) => ShadowingCueSpan(
@@ -772,57 +805,121 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     await playBytes(bytes, speed);
   }
 
+  static bool _hasAudiblePcmSignal(RecordedTake take) {
+    for (final sample in take.pcm16Samples) {
+      if (sample != 0) return true;
+    }
+    return false;
+  }
+
   Future<void> _autoCompareTake({
-    required PlayerCueItem cue,
+    required int startMs,
+    required int endMs,
     required RecordedTake take,
     required int generation,
+    int? lockedCueIndex,
   }) async {
     if (!_isShadowGenerationCurrent(generation)) return;
+    if (lockedCueIndex != null) {
+      _shadowLockedCueIndex = lockedCueIndex;
+    }
 
-    final done = Completer<void>();
-    _shadowCompareDone = done;
-    final endMs = cue.endMs;
-    final compareSub = engine.stateStream.listen((next) {
-      if (next.position.inMilliseconds >= endMs && !done.isCompleted) {
-        done.complete();
-      }
-    });
-    _shadowCompareSub = compareSub;
-    final safeDuration = math.max(0, cue.endMs - cue.startMs);
-    final timer = Timer(
-      Duration(milliseconds: safeDuration + 150),
-      () {
-        if (!done.isCompleted) done.complete();
-      },
-    );
-    _shadowCompareTimer = timer;
+    final safeDuration = math.max(0, endMs - startMs);
+    Completer<void>? done;
+    StreamSubscription<MediaPlaybackState>? compareSub;
+    Timer? timer;
 
     try {
-      _shadowingEngine?.playOriginal(state.activeCueIndex);
-      await engine.clearAbLoop();
-      if (!_isShadowGenerationCurrent(generation)) return;
-      await engine.seek(Duration(milliseconds: cue.startMs));
-      if (!_isShadowGenerationCurrent(generation)) return;
-      await engine.play();
-      if (engine.currentState.position.inMilliseconds >= endMs &&
-          !done.isCompleted) {
-        done.complete();
+      if (safeDuration > 0) {
+        _shadowingEngine?.playOriginal(lockedCueIndex ?? state.activeCueIndex);
+        await engine.clearAbLoop();
+        if (!_isShadowGenerationCurrent(generation)) return;
+        // Seek BEFORE attaching the listener so stale pre-seek positions
+        // (>= endMs) do not finish original playback in 0ms.
+        await engine.seek(Duration(milliseconds: startMs));
+        if (!_isShadowGenerationCurrent(generation)) return;
+
+        done = Completer<void>();
+        _shadowCompareDone = done;
+        final activeDone = done;
+        final startedAt = DateTime.now();
+        var sawInsideCue = engine.currentState.position.inMilliseconds < endMs;
+        final minElapsedMs = math.max(200, safeDuration ~/ 2);
+
+        compareSub = engine.stateStream.listen((next) {
+          final posMs = next.position.inMilliseconds;
+          if (posMs < endMs) {
+            sawInsideCue = true;
+            return;
+          }
+          final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+          if ((sawInsideCue || elapsedMs >= minElapsedMs) &&
+              !activeDone.isCompleted) {
+            activeDone.complete();
+          }
+        });
+        _shadowCompareSub = compareSub;
+        timer = Timer(
+          Duration(milliseconds: safeDuration + 400),
+          () {
+            if (!activeDone.isCompleted) activeDone.complete();
+          },
+        );
+        _shadowCompareTimer = timer;
+
+        await engine.play();
+        await activeDone.future;
+        if (!_isShadowGenerationCurrent(generation)) return;
+        await engine.pause();
+        await engine.seek(Duration(milliseconds: startMs));
+        if (!_isShadowGenerationCurrent(generation)) return;
       }
-      await done.future;
-      if (!_isShadowGenerationCurrent(generation)) return;
-      await engine.pause();
 
       final playBytes = _playAudioBytes;
       if (playBytes == null && take.pcm16Samples.isEmpty) return;
-      _shadowingEngine?.playSelfRecording(state.activeCueIndex);
-      final wav = PcmWavEncoder.encodePcm16MonoWav(
+      _shadowingEngine
+          ?.playSelfRecording(lockedCueIndex ?? state.activeCueIndex);
+      final normalized = PcmLoudnessNormalizer.normalizeForPlayback(
         take.pcm16Samples,
         sampleRateHz: take.sampleRateHz,
       );
+      final wav = PcmWavEncoder.encodePcm16MonoWav(
+        normalized.samples,
+        sampleRateHz: take.sampleRateHz,
+        leadingSilenceMs: _shadowWavLeadingSilenceMs,
+        trailingSilenceMs: _shadowWavTrailingSilenceMs,
+      );
       await playWavBytes(wav, speed: 1.0);
+      if (!_isShadowGenerationCurrent(generation)) return;
+
+      final baseMs =
+          take.durationMs > 0 ? take.durationMs.clamp(250, 30000) : 400;
+      final selfWaitMs = baseMs +
+          _shadowWavLeadingSilenceMs +
+          _shadowWavTrailingSilenceMs +
+          250;
+      final selfDone = Completer<void>();
+      _selfCompareDone = selfDone;
+      final selfTimer = Timer(Duration(milliseconds: selfWaitMs), () {
+        if (!selfDone.isCompleted) selfDone.complete();
+      });
+      _selfCompareTimer = selfTimer;
+      await selfDone.future;
+      if (_isShadowGenerationCurrent(generation)) {
+        _shadowingEngine?.stopComparison();
+        if (lockedCueIndex != null && state.launchRequest.cues.isNotEmpty) {
+          state = state.copyWith(
+            activeCueIndex:
+                lockedCueIndex.clamp(0, state.launchRequest.cues.length - 1),
+          );
+        }
+        _shadowLockedCueIndex = null;
+      }
     } finally {
-      timer.cancel();
-      unawaited(compareSub.cancel());
+      timer?.cancel();
+      if (compareSub != null) {
+        unawaited(compareSub.cancel());
+      }
       if (identical(_shadowCompareSub, compareSub)) {
         _shadowCompareSub = null;
       }
@@ -832,54 +929,130 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       if (identical(_shadowCompareDone, done)) {
         _shadowCompareDone = null;
       }
+      _selfCompareTimer?.cancel();
+      _selfCompareTimer = null;
+      _selfCompareDone = null;
+      if (_isShadowGenerationCurrent(generation) &&
+          _shadowingEngine?.state.comparisonTarget ==
+              ShadowComparisonTarget.none) {
+        _shadowLockedCueIndex = null;
+      }
     }
   }
 
   Future<void> toggleShadowRecording() async {
     final shadow = _shadowingEngine;
     if (shadow == null || _disposed || _shadowBusy) return;
+
+    // Tapping during auto-compare playback stops comparison immediately
+    // instead of starting a new recording.
+    if (shadow.state.comparisonTarget != ShadowComparisonTarget.none) {
+      await _cancelShadowComparison(pause: true);
+      return;
+    }
+
     _shadowBusy = true;
+    int? compareStartMs;
+    int? compareEndMs;
+    RecordedTake? compareTake;
+    int? compareGeneration;
+    int? compareLockedCueIndex;
+
     try {
       if (shadow.state.isRecording) {
-        final cue = state.activeCue;
+        final cues = state.launchRequest.cues;
+        final lockedIdx = cues.isEmpty
+            ? null
+            : (_shadowLockedCueIndex ?? state.activeCueIndex)
+                .clamp(0, cues.length - 1);
+        final cue = lockedIdx != null ? cues[lockedIdx] : state.activeCue;
         final generation = ++_shadowGeneration;
         final stopResult = await shadow.stopRecording();
-        if (!_isShadowGenerationCurrent(generation)) return;
-        final take = stopResult.valueOrNull;
-        if (take != null && _readShadowAutoCompare() && cue != null) {
-          await _autoCompareTake(
-            cue: cue,
-            take: take,
-            generation: generation,
-          );
+        if (_isShadowGenerationCurrent(generation) && stopResult.isErr) {
+          _shadowLockedCueIndex = null;
+          state = state.copyWith(shadowingState: shadow.state);
+        } else if (_isShadowGenerationCurrent(generation)) {
+          final take = stopResult.valueOrNull;
+          if (take != null && !_hasAudiblePcmSignal(take)) {
+            _shadowLockedCueIndex = null;
+            shadow.reportError('未检测到有效录音，请检查麦克风或输入设备设置');
+            state = state.copyWith(shadowingState: shadow.state);
+          } else if (take != null && _readShadowAutoCompare()) {
+            if (cue != null) {
+              compareStartMs = cue.startMs;
+              compareEndMs = cue.endMs;
+            } else {
+              // Unsubtitled media fallback: replay a recent window ending at
+              // the position where recording started, so auto-compare still runs.
+              final windowMs = take.durationMs.clamp(2500, 12000).toInt();
+              final totalMs = state.playback.duration.inMilliseconds;
+              final endMs = _shadowRecordOriginMs > 1500
+                  ? _shadowRecordOriginMs
+                  : (totalMs > 0 ? math.min(totalMs, windowMs) : 0);
+              compareStartMs = math.max(0, endMs - windowMs);
+              compareEndMs = endMs;
+            }
+            compareTake = take;
+            compareGeneration = generation;
+            compareLockedCueIndex = lockedIdx;
+          } else {
+            _shadowLockedCueIndex = null;
+          }
         }
-        return;
-      }
-
-      // A new tap starts a clean take for the currently active cue.
-      await _cancelShadowComparison(pause: false);
-      final generation = ++_shadowGeneration;
-      if (state.playback.isPlaying) {
-        await engine.pause();
-      }
-      shadow.selectCue(state.activeCueIndex);
-      final startResult = await shadow.startRecording(
-        cueIndex: state.activeCueIndex,
-      );
-      if (!_isShadowGenerationCurrent(generation) && startResult.isOk) {
-        unawaited(shadow.stopRecording());
+      } else {
+        // A new tap starts a clean take at the current position.
+        await _cancelShadowComparison(pause: false);
+        final generation = ++_shadowGeneration;
+        _shadowRecordOriginMs = engine.currentState.position.inMilliseconds;
+        _shadowLockedCueIndex =
+            state.launchRequest.cues.isEmpty ? null : state.activeCueIndex;
+        if (state.playback.isPlaying) {
+          await engine.pause();
+        }
+        shadow.selectCue(state.activeCueIndex);
+        final startResult = await shadow.startRecording(
+          cueIndex: state.activeCueIndex,
+        );
+        if (startResult.isErr) {
+          _shadowLockedCueIndex = null;
+          if (!_disposed) {
+            state = state.copyWith(shadowingState: shadow.state);
+          }
+        } else if (!_isShadowGenerationCurrent(generation) &&
+            startResult.isOk) {
+          unawaited(shadow.stopRecording());
+        }
       }
     } finally {
       _shadowBusy = false;
+    }
+
+    // Run auto-compare AFTER releasing `_shadowBusy` so tapping the button
+    // mid-comparison stops playback immediately instead of being ignored.
+    if (compareTake != null &&
+        compareStartMs != null &&
+        compareEndMs != null &&
+        compareGeneration != null) {
+      unawaited(
+        _autoCompareTake(
+          startMs: compareStartMs,
+          endMs: compareEndMs,
+          take: compareTake,
+          generation: compareGeneration,
+          lockedCueIndex: compareLockedCueIndex,
+        ),
+      );
     }
   }
 
   Future<void> _cancelShadowComparison({required bool pause}) async {
     ++_shadowGeneration;
+    final lockedIdx = _shadowLockedCueIndex;
     if (pause) {
       unawaited(engine.pause());
       unawaited(engine.clearAbLoop());
     }
+    unawaited(_stopAudioBytes?.call());
     final compareSub = _shadowCompareSub;
     _shadowCompareSub = null;
     final compareTimer = _shadowCompareTimer;
@@ -888,9 +1061,27 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final done = _shadowCompareDone;
     _shadowCompareDone = null;
     if (done != null && !done.isCompleted) done.complete();
+    final selfTimer = _selfCompareTimer;
+    _selfCompareTimer = null;
+    selfTimer?.cancel();
+    final selfDone = _selfCompareDone;
+    _selfCompareDone = null;
+    if (selfDone != null && !selfDone.isCompleted) selfDone.complete();
     unawaited(compareSub?.cancel());
     unawaited(engine.clearAbLoop());
-    if (pause) await engine.pause();
+    _shadowingEngine?.stopComparison();
+    if (pause) {
+      await engine.pause();
+      final cues = state.launchRequest.cues;
+      if (lockedIdx != null && cues.isNotEmpty) {
+        final clamped = lockedIdx.clamp(0, cues.length - 1);
+        await engine.seek(Duration(milliseconds: cues[clamped].startMs));
+        if (!_disposed) {
+          state = state.copyWith(activeCueIndex: clamped);
+        }
+      }
+    }
+    _shadowLockedCueIndex = null;
   }
 
   /// Cleans up all player-owned transport state before the shell is closed.
@@ -926,13 +1117,83 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     await engine.play();
   }
 
+  Future<void> playSelfRecordingForShadowComparison() async {
+    final shadow = _shadowingEngine;
+    if (shadow == null || _disposed) return;
+    final cueIdx = state.activeCueIndex;
+    final take = shadow.state.takeForCue(cueIdx);
+    if (take == null) return;
+    final cues = state.launchRequest.cues;
+    final lockedIdx = cues.isEmpty ? null : cueIdx.clamp(0, cues.length - 1);
+
+    await _cancelShadowComparison(pause: false);
+    final generation = ++_shadowGeneration;
+    _shadowLockedCueIndex = lockedIdx;
+    if (state.playback.isPlaying) {
+      await engine.pause();
+    }
+    if (!_isShadowGenerationCurrent(generation)) return;
+
+    shadow.playSelfRecording(lockedIdx ?? cueIdx);
+    final normalized = PcmLoudnessNormalizer.normalizeForPlayback(
+      take.pcm16Samples,
+      sampleRateHz: take.sampleRateHz,
+    );
+    final wav = PcmWavEncoder.encodePcm16MonoWav(
+      normalized.samples,
+      sampleRateHz: take.sampleRateHz,
+      leadingSilenceMs: _shadowWavLeadingSilenceMs,
+      trailingSilenceMs: _shadowWavTrailingSilenceMs,
+    );
+    await playWavBytes(wav, speed: 1.0);
+    if (!_isShadowGenerationCurrent(generation)) return;
+
+    final baseMs =
+        take.durationMs > 0 ? take.durationMs.clamp(250, 30000) : 400;
+    final selfWaitMs =
+        baseMs + _shadowWavLeadingSilenceMs + _shadowWavTrailingSilenceMs + 250;
+    final selfDone = Completer<void>();
+    _selfCompareDone = selfDone;
+    final selfTimer = Timer(Duration(milliseconds: selfWaitMs), () {
+      if (!selfDone.isCompleted) selfDone.complete();
+    });
+    _selfCompareTimer = selfTimer;
+    try {
+      await selfDone.future;
+      if (_isShadowGenerationCurrent(generation)) {
+        shadow.stopComparison();
+        if (lockedIdx != null && state.launchRequest.cues.isNotEmpty) {
+          state = state.copyWith(
+            activeCueIndex:
+                lockedIdx.clamp(0, state.launchRequest.cues.length - 1),
+          );
+        }
+        _shadowLockedCueIndex = null;
+      }
+    } finally {
+      if (identical(_selfCompareTimer, selfTimer)) {
+        selfTimer.cancel();
+        _selfCompareTimer = null;
+      }
+      if (identical(_selfCompareDone, selfDone)) {
+        _selfCompareDone = null;
+      }
+      if (_isShadowGenerationCurrent(generation) &&
+          shadow.state.comparisonTarget == ShadowComparisonTarget.none) {
+        _shadowLockedCueIndex = null;
+      }
+    }
+  }
+
   Future<void> resumeAfterEchoPause() async {
     _shadowingEngine?.resumeAfterEcho();
     await engine.play();
   }
 
   Future<void> selectWord(String word) async {
-    await engine.pause();
+    if (_readAutoPauseOnWordTap()) {
+      await engine.pause();
+    }
     state = state.copyWith(
       selectedWord: word,
       popoverWord: word,
@@ -996,7 +1257,9 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
       database: ref.watch(playerDatabaseProvider),
       exitBehavior: ref.read(playerExitBehaviorProvider),
       playAudioBytes: ref.read(playerPlayAudioBytesProvider),
+      stopAudioBytes: ref.read(playerStopAudioBytesProvider),
       readShadowAutoCompare: () => ref.read(playerShadowAutoCompareProvider),
+      readAutoPauseOnWordTap: () => ref.read(playerAutoPauseOnWordTapProvider),
     );
     ref.listen<PlayerExitBehavior>(playerExitBehaviorProvider, (_, next) {
       controller.setExitBehavior(next);

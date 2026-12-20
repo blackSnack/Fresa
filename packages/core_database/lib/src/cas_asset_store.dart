@@ -39,6 +39,15 @@ final class CasAssetStore {
           .getSingleOrNull();
 
       if (existing != null) {
+        if (persistFiles && rootDir != null) {
+          final file = File('${rootDir!.path}/${existing.localRelPath}');
+          if (!file.existsSync()) {
+            file.parent.createSync(recursive: true);
+            file.writeAsBytesSync(bytes, flush: true);
+          }
+        } else {
+          _memoryBlobs[hash] = bytes;
+        }
         final nextRef = existing.refCount + 1;
         await (db.update(db.assetBlobs)..where((t) => t.sha256.equals(hash)))
             .write(AssetBlobsCompanion(refCount: Value(nextRef)));

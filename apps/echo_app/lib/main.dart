@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
     '${supportDir.path}${Platform.pathSeparator}echo_speak.sqlite',
   );
   final db = EchoDatabase.openFile(dbFile);
+  await _cleanupLegacyDemoIfUnused(db);
   final initial = await _hydrateStartupPrefs(db);
 
   runApp(
@@ -38,11 +40,42 @@ Future<void> main() async {
         initialCefrLevel: initial.cefrLevel,
         initialVocabPrefs: initial.vocabPrefs,
         initialSubtitleGatewayBaseUrl: initial.subtitleGatewayBaseUrl,
+        initialCoverScraperSettings: initial.coverScraperSettings,
+        initialStudyPlayback: initial.studyPlayback,
         onboardingCompleted: initial.onboardingCompleted,
+        seedBundledDemo: false,
       ),
       child: const EchoApp(),
     ),
   );
+}
+
+/// Removes the legacy bundled `Sprite Fright` demo row on startup when it has
+/// zero dependent clips or flashcards so only real user media is displayed.
+Future<void> _cleanupLegacyDemoIfUnused(EchoDatabase db) async {
+  try {
+    const demoId = DemoSeeder.demoMediaId;
+    final existing = await (db.select(db.mediaItems)
+          ..where((t) => t.id.equals(demoId)))
+        .getSingleOrNull();
+    if (existing == null) return;
+
+    final clipCount = await (db.select(db.clips)
+          ..where((t) => t.mediaId.equals(demoId)))
+        .get();
+    final cardCount = await (db.select(db.flashcards)
+          ..where((t) => t.mediaId.equals(demoId)))
+        .get();
+    if (clipCount.isNotEmpty || cardCount.isNotEmpty) return;
+
+    await db.transaction(() async {
+      await db.deleteSubtitleFtsForMedia(demoId);
+      await (db.delete(db.mediaItems)..where((t) => t.id.equals(demoId))).go();
+    });
+    await db.setSetting(DemoSeeder.demoSeededSettingKey, 'true');
+  } catch (_) {
+    // Cleanup is best-effort and must never block app startup.
+  }
 }
 
 Future<
@@ -53,6 +86,8 @@ Future<
       CefrLevel cefrLevel,
       VocabRecognitionPrefs vocabPrefs,
       String subtitleGatewayBaseUrl,
+      CoverScraperSettings coverScraperSettings,
+      StudyPlaybackSettings studyPlayback,
       bool onboardingCompleted,
     })> _hydrateStartupPrefs(EchoDatabase db) async {
   var themeMode = ThemeMode.light;
@@ -61,6 +96,8 @@ Future<
   var cefrLevel = CefrLevel.b1;
   var vocabPrefs = const VocabRecognitionPrefs.defaults();
   var subtitleGatewayBaseUrl = '';
+  var coverScraperSettings = const CoverScraperSettings();
+  var studyPlayback = const StudyPlaybackSettings();
   var onboardingCompleted = false;
 
   try {
@@ -90,6 +127,8 @@ Future<
 
     onboardingCompleted = await settingsRepo.loadOnboardingCompleted();
     subtitleGatewayBaseUrl = await settingsRepo.loadSubtitleGatewayBaseUrl();
+    coverScraperSettings = await settingsRepo.loadCoverScraperSettings();
+    studyPlayback = await settingsRepo.loadStudyPlaybackSettings();
 
     final profileSvc = LanguageProfileService(db: db);
     final profileRes = await profileSvc.loadProfile('en');
@@ -113,6 +152,8 @@ Future<
     cefrLevel: cefrLevel,
     vocabPrefs: vocabPrefs,
     subtitleGatewayBaseUrl: subtitleGatewayBaseUrl,
+    coverScraperSettings: coverScraperSettings,
+    studyPlayback: studyPlayback,
     onboardingCompleted: onboardingCompleted,
   );
 }

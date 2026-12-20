@@ -114,5 +114,25 @@ void main() {
 
       await engine.dispose();
     });
+
+    test('EngineMediaMetadataProbe seeks to non-zero offset before capture',
+        () async {
+      late FakeMediaEngine probeEngine;
+      final probe = EngineMediaMetadataProbe(
+        engineFactory: () {
+          probeEngine = FakeMediaEngine(
+            duration: const Duration(seconds: 20),
+          );
+          return probeEngine;
+        },
+      );
+      final res = await probe.probe('file:///sample.mp4', mediaType: 'video');
+      expect(res.isOk, isTrue);
+      expect(res.valueOrNull!.durationMs, 20000);
+      expect(probeEngine.currentState.position,
+          const Duration(milliseconds: 3000));
+      expect(res.valueOrNull!.firstFrameJpeg, isNotNull);
+      expect(res.valueOrNull!.firstFrameJpeg, isNotEmpty);
+    });
   });
 }

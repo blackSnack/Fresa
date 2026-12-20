@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 
+import 'smb_connect_transport.dart';
 import 'vfs_models.dart';
 
 /// Pluggable low-level SMB transport contract separating protocol I/O from [SmbVfsAdapter].
@@ -204,6 +205,56 @@ final class TcpAndUncSmbTransport implements SmbTransport {
 
   final Duration connectTimeout;
 
+  /// Establishes an authenticated Windows UNC session when credentials are provided
+  /// without ever surfacing passwords in error messages or logs.
+  Future<Result<void, EchoError>> _ensureWindowsUncAuth(
+    SmbEndpoint endpoint,
+    VfsCredentials? credentials,
+  ) async {
+    if (!Platform.isWindows || endpoint.share.isEmpty || endpoint.port != 445) {
+      return const Ok<void, EchoError>(null);
+    }
+    if (credentials == null ||
+        (credentials.username.trim().isEmpty && credentials.password.isEmpty)) {
+      return const Ok<void, EchoError>(null);
+    }
+    final uncShareRoot = '\\\\${endpoint.host}\\${endpoint.share}';
+    try {
+      final result = await Process.run(
+        'net',
+        <String>[
+          'use',
+          uncShareRoot,
+          credentials.password,
+          '/user:${credentials.username.trim()}',
+          '/persistent:no',
+        ],
+      );
+      if (result.exitCode == 0) {
+        return const Ok<void, EchoError>(null);
+      }
+      final errText = '${result.stderr} ${result.stdout}'.toLowerCase();
+      // Error 1219 / already connected means an active session already exists.
+      if (errText.contains('1219') || errText.contains('already')) {
+        return const Ok<void, EchoError>(null);
+      }
+      if (errText.contains('86') ||
+          errText.contains('1326') ||
+          errText.contains('access is denied') ||
+          errText.contains('password')) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.authFailed,
+            message: 'SMB 认证失败，请检查账号密码或共享权限',
+          ),
+        );
+      }
+      return const Ok<void, EchoError>(null);
+    } catch (_) {
+      return const Ok<void, EchoError>(null);
+    }
+  }
+
   @override
   Future<Result<void, EchoError>> probe(
     SmbEndpoint endpoint, {
@@ -227,6 +278,8 @@ final class TcpAndUncSmbTransport implements SmbTransport {
           EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
         );
       }
+      final authRes = await _ensureWindowsUncAuth(endpoint, credentials);
+      if (authRes.isErr) return authRes;
       if (Platform.isWindows && endpoint.share.isNotEmpty) {
         final uncRoot = endpoint.toUncPath('/');
         final dir = Directory(uncRoot);
@@ -271,6 +324,10 @@ final class TcpAndUncSmbTransport implements SmbTransport {
       );
     }
     try {
+      final authRes = await _ensureWindowsUncAuth(endpoint, credentials);
+      if (authRes.isErr) {
+        return Err<List<VfsEntry>, EchoError>(authRes.errorOrNull!);
+      }
       final dir = Directory(endpoint.toUncPath(dirPath));
       if (!dir.existsSync()) {
         return const Err<List<VfsEntry>, EchoError>(
@@ -341,6 +398,10 @@ final class TcpAndUncSmbTransport implements SmbTransport {
       );
     }
     try {
+      final authRes = await _ensureWindowsUncAuth(endpoint, credentials);
+      if (authRes.isErr) {
+        return Err<VfsByteSlice, EchoError>(authRes.errorOrNull!);
+      }
       final file = File(endpoint.toUncPath(remotePath));
       if (!file.existsSync()) {
         return const Err<VfsByteSlice, EchoError>(
@@ -390,6 +451,10 @@ final class TcpAndUncSmbTransport implements SmbTransport {
       );
     }
     try {
+      final authRes = await _ensureWindowsUncAuth(endpoint, credentials);
+      if (authRes.isErr) {
+        return Err<Uint8List, EchoError>(authRes.errorOrNull!);
+      }
       final file = File(endpoint.toUncPath(remotePath));
       if (!file.existsSync()) {
         return const Err<Uint8List, EchoError>(
@@ -439,7 +504,7 @@ final class SmbVfsAdapter implements VfsAdapter {
     required this.config,
     this.credentials,
     SmbTransport? transport,
-  }) : _transport = transport ?? const TcpAndUncSmbTransport();
+  }) : _transport = transport ?? const CompositeSmbTransport();
 
   final VfsConnectionConfig config;
   final VfsCredentials? credentials;

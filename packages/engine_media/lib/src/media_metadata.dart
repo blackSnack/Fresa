@@ -121,6 +121,13 @@ final class EngineMediaMetadataProbe implements MediaMetadataProbe {
         // A frame failure is deliberately non-fatal. Duration is still valid
         // and the library can render its normal V6 gradient fallback.
         try {
+          final durationMs = state.duration.inMilliseconds;
+          final seekOffsetMs = durationMs >= 6000
+              ? 3000
+              : (durationMs >= 1000 ? durationMs ~/ 3 : 0);
+          if (seekOffsetMs > 0) {
+            await engine.seek(Duration(milliseconds: seekOffsetMs));
+          }
           final frameResult = await engine.captureCurrentFrame(
             maxWidth: maxThumbnailWidth,
           );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -113,6 +114,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     final cue = uiState.activeCue;
     if (cue == null) return;
     final tokens = EchoStyleTokens.of(context);
+    final controller = ref.read(
+      intensivePlayerControllerProvider(widget.request).notifier,
+    );
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -127,6 +131,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
         languageCode: uiState.launchRequest.primaryLanguageCode ?? 'en',
+        onToggleShadowRecording: controller.toggleShadowRecording,
+        onPlayOriginal: controller.playOriginalForShadowComparison,
+        onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
+        onResumeEcho: controller.resumeAfterEchoPause,
       ),
     );
   }
@@ -136,6 +144,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     PlayerLaunchRequest currentRequest,
     AlignedSubtitleTrack aligned,
   ) {
+    final segmented = SubtitleSegmenter.segment(
+      aligned.cues,
+      cefrLevel: ref.read(activeCefrLevelProvider).label,
+    );
     controller.updateCues(
       PlayerLaunchRequest(
         mediaId: currentRequest.mediaId,
@@ -152,7 +164,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             : '未绑定副字幕',
         secondaryOffsetMs: aligned.secondaryOffsetMs,
         httpHeaders: currentRequest.httpHeaders,
-        cues: aligned.cues
+        cues: segmented
             .map(
               (c) => PlayerCueItem(
                 index: c.index,
@@ -238,6 +250,16 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         ref.watch(intensivePlayerControllerProvider(widget.request));
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+
+    ref.listen<String?>(
+      intensivePlayerControllerProvider(widget.request)
+          .select((s) => s.shadowingState.lastErrorMessage),
+      (prev, next) {
+        if (next != null && next.isNotEmpty && next != prev) {
+          _showSnack(next);
+        }
+      },
+    );
 
     final effectiveTrackManager = widget.onOpenTrackManager ??
         (subtitleRepo == null
@@ -2373,17 +2395,33 @@ class _PlayerBottomArea extends StatelessWidget {
         color: tokens.textPrimary,
       ),
     );
+    final shadow = uiState.shadowingState;
+    final isComparingOriginal =
+        shadow.comparisonTarget == ShadowComparisonTarget.originalCue;
+    final isComparingSelf =
+        shadow.comparisonTarget == ShadowComparisonTarget.selfRecording;
+    final isComparing = isComparingOriginal || isComparingSelf;
+    final showWaveform = shadow.isRecording || isComparing;
+    final activeTake = shadow.takeForCue(uiState.activeCueIndex);
+    final waveBars = isComparingSelf
+        ? (activeTake?.waveformBars ?? const <double>[])
+        : (shadow.isRecording ? shadow.liveBars : const <double>[]);
+    final micBackground = shadow.isRecording
+        ? tokens.danger
+        : (isComparingOriginal
+            ? tokens.accentPrimary
+            : (isComparingSelf ? tokens.danger : tokens.accentPrimary));
     final micButton = _RoundActionButton(
       key: const ValueKey<String>('player_shadow_toggle_btn'),
       size: 48,
-      background: uiState.shadowingState.isRecording
-          ? tokens.danger
-          : tokens.accentPrimary,
+      background: micBackground,
       onPressed: () => unawaited(controller.toggleShadowRecording()),
-      child: uiState.shadowingState.isRecording
+      child: showWaveform
           ? _LiveWaveBars(
               key: const ValueKey<String>('player_recording_waveform'),
               color: tokens.onAccentPrimary,
+              bars: waveBars,
+              isPlaybackPulse: isComparing,
             )
           : EchoV6Icon(
               EchoV6IconKind.mic,
@@ -2608,51 +2646,142 @@ class _RoundActionButton extends StatelessWidget {
   }
 }
 
+/// Three centered rounded vertical bars matching the reference voice button:
+/// rests as compact capsules (`[6, 8, 6]`) when quiet and bounces smoothly
+/// (`[15, 22, 15]`+) with live PCM amplitude while recording or comparing.
 class _LiveWaveBars extends StatefulWidget {
-  const _LiveWaveBars({super.key, required this.color});
+  const _LiveWaveBars({
+    super.key,
+    required this.color,
+    required this.bars,
+    this.isPlaybackPulse = false,
+  });
 
   final Color color;
+  final List<double> bars;
+  final bool isPlaybackPulse;
 
   @override
   State<_LiveWaveBars> createState() => _LiveWaveBarsState();
 }
 
-class _LiveWaveBarsState extends State<_LiveWaveBars>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 720),
-  )..repeat();
+class _LiveWaveBarsState extends State<_LiveWaveBars> {
+  Timer? _pulseTimer;
+  int _phase = 0;
 
-  static const List<double> _heights = <double>[10, 18, 24, 14, 22, 16];
+  @override
+  void initState() {
+    super.initState();
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveWaveBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isPlaybackPulse != widget.isPlaybackPulse) {
+      _syncTimer();
+    }
+  }
+
+  void _syncTimer() {
+    _pulseTimer?.cancel();
+    _pulseTimer = null;
+    if (widget.isPlaybackPulse) {
+      _pulseTimer = Timer.periodic(const Duration(milliseconds: 95), (_) {
+        if (!mounted) return;
+        setState(() => _phase++);
+      });
+    }
+  }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _pulseTimer?.cancel();
     super.dispose();
+  }
+
+  static const double _speechNoiseGate = 0.035;
+
+  double _boost(double raw) {
+    final clamped = raw.clamp(0.0, 1.0).toDouble();
+    if (clamped <= _speechNoiseGate) return 0.0;
+    final gated = ((clamped - _speechNoiseGate) / (1.0 - _speechNoiseGate))
+        .clamp(0.0, 1.0);
+    return math.pow(gated, 0.65).toDouble();
+  }
+
+  List<double> _computeHeights() {
+    if (widget.isPlaybackPulse) {
+      // Self-recording playback supplies the real recorded envelope bars:
+      // follow the actual voice amplitude and stay calm during silent pauses.
+      if (widget.bars.isNotEmpty) {
+        final len = widget.bars.length;
+        final i0 = _phase % len;
+        final i1 = (_phase + 1) % len;
+        final i2 = (_phase + 2) % len;
+        final b0 = _boost(widget.bars[i0]);
+        final b1 = _boost(widget.bars[i1]);
+        final b2 = _boost(widget.bars[i2]);
+        final peak = math.max(b0, math.max(b1, b2));
+        if (peak <= 0.0) {
+          return const <double>[6.0, 8.0, 6.0];
+        }
+        return <double>[
+          (6.0 + (0.65 * b0 + 0.35 * peak) * 10.0).clamp(6.0, 18.0),
+          (8.0 + peak * 14.0).clamp(8.0, 23.0),
+          (6.0 + (0.65 * b2 + 0.35 * peak) * 10.0).clamp(6.0, 18.0),
+        ];
+      }
+      // Original video playback has no live PCM amplitude stream from libmpv;
+      // show a gentle playback activity rhythm only while original audio plays.
+      final env = 0.32 + 0.45 * (0.5 + 0.5 * math.sin(_phase * 0.72));
+      final leftWave = 0.78 + 0.22 * math.sin(_phase * 1.15);
+      final rightWave = 0.78 + 0.22 * math.cos(_phase * 1.05 + 0.8);
+      return <double>[
+        (6.0 + env * 9.0 * leftWave).clamp(6.0, 17.0),
+        (8.0 + env * 12.0).clamp(8.0, 21.0),
+        (6.0 + env * 9.0 * rightWave).clamp(6.0, 17.0),
+      ];
+    }
+
+    if (widget.bars.isEmpty) {
+      return const <double>[6.0, 8.0, 6.0];
+    }
+    final n = widget.bars.length;
+    final b0 = _boost(n >= 3 ? widget.bars[n - 3] : widget.bars[n - 1]);
+    final b1 = _boost(n >= 2 ? widget.bars[n - 2] : widget.bars[n - 1]);
+    final b2 = _boost(widget.bars[n - 1]);
+    final peak = math.max(b0, math.max(b1, b2));
+    if (peak <= 0.0) {
+      return const <double>[6.0, 8.0, 6.0];
+    }
+    return <double>[
+      6.0 + (0.65 * b0 + 0.35 * peak) * 10.0,
+      8.0 + peak * 14.0,
+      6.0 + (0.65 * b2 + 0.35 * peak) * 10.0,
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (_, __) => Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: List<Widget>.generate(_heights.length, (index) {
-          final wave = 0.78 +
-              0.22 * (((_controller.value + index / _heights.length) * 2) % 1);
-          return Container(
-            width: 3,
-            height: _heights[index] * wave,
-            margin: const EdgeInsets.only(right: 3),
-            decoration: BoxDecoration(
-              color: widget.color,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          );
-        }),
-      ),
+    final heights = _computeHeights();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: List<Widget>.generate(3, (index) {
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 85),
+          curve: Curves.easeOutCubic,
+          width: 3.5,
+          height: heights[index],
+          margin: EdgeInsets.only(right: index == 2 ? 0 : 4.0),
+          decoration: BoxDecoration(
+            color: widget.color,
+            borderRadius: BorderRadius.circular(999),
+          ),
+        );
+      }),
     );
   }
 }

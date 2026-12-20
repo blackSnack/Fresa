@@ -216,5 +216,54 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsOneWidget);
     });
+
+    testWidgets(
+      'backgroundPlayback lifecycle pauses engine only when disabled (#14)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final engine = FakeMediaEngine();
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: buildRootProviderOverrides(
+              database: db,
+              assetStringLoader: (assetPath) async =>
+                  File(assetPath).readAsStringSync(),
+              mediaEngine: engine,
+              initialStudyPlayback: const StudyPlaybackSettings(
+                autoPauseOnWordTap: true,
+                backgroundPlayback: false,
+              ),
+            ),
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await engine.play();
+        expect(engine.currentState.isPlaying, isTrue);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(engine.currentState.isPlaying, isFalse);
+
+        // When enabled, entering paused leaves playback running.
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(EchoShell)),
+        );
+        container
+            .read(settingsOnStudyPlaybackChangedProvider)
+            ?.call(const StudyPlaybackSettings(
+              autoPauseOnWordTap: true,
+              backgroundPlayback: true,
+            ));
+        await engine.play();
+        expect(engine.currentState.isPlaying, isTrue);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(engine.currentState.isPlaying, isTrue);
+      },
+    );
   });
 }

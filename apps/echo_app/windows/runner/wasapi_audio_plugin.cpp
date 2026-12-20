@@ -249,7 +249,26 @@ bool OpenCaptureEndpoint(IMMDeviceEnumerator* enumerator,
       return true;
     }
   }
+
+  // Prefer Windows' actual default capture device unless it is a Bluetooth
+  // Hands-Free (HFP) endpoint that would degrade playback quality.
   const auto devices = EnumerateWasapiEndpoints();
+  const WasapiEndpointRecord* default_in = nullptr;
+  for (const auto& d : devices) {
+    if (d.is_input && d.is_default) {
+      default_in = &d;
+      break;
+    }
+  }
+  if (default_in != nullptr && !default_in->is_hands_free) {
+    const std::wstring wid = Utf8ToWide(default_in->id);
+    if (!wid.empty() &&
+        SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
+        *out_device != nullptr) {
+      return true;
+    }
+  }
+
   const auto* safe = ResolveEndpoint(devices, true, "", true);
   if (safe != nullptr) {
     const std::wstring wid = Utf8ToWide(safe->id);
@@ -301,6 +320,31 @@ void AppendResampledTo16kMono(const BYTE* data,
       float sum = 0.0f;
       for (UINT32 c = 0; c < ch; ++c) {
         sum += static_cast<float>(samples[f * ch + c]) / 32768.0f;
+      }
+      mono[f] = sum / static_cast<float>(ch);
+    }
+  } else if (!is_float && fmt->wBitsPerSample == 24) {
+    for (UINT32 f = 0; f < num_frames; ++f) {
+      float sum = 0.0f;
+      for (UINT32 c = 0; c < ch; ++c) {
+        const size_t offset = (static_cast<size_t>(f) * ch + c) * 3;
+        int32_t sample = (static_cast<int32_t>(data[offset])) |
+                         (static_cast<int32_t>(data[offset + 1]) << 8) |
+                         (static_cast<int32_t>(data[offset + 2]) << 16);
+        if ((sample & 0x800000) != 0) {
+          sample |= ~0xFFFFFF;
+        }
+        sum += static_cast<float>(sample) / 8388608.0f;
+      }
+      mono[f] = sum / static_cast<float>(ch);
+    }
+  } else if (!is_float && fmt->wBitsPerSample == 32) {
+    const auto* samples = reinterpret_cast<const int32_t*>(data);
+    for (UINT32 f = 0; f < num_frames; ++f) {
+      float sum = 0.0f;
+      for (UINT32 c = 0; c < ch; ++c) {
+        sum += static_cast<float>(
+            static_cast<double>(samples[f * ch + c]) / 2147483648.0);
       }
       mono[f] = sum / static_cast<float>(ch);
     }
@@ -576,29 +620,31 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
       return;
     }
 
-    notify_init(true, "");
-
     std::vector<int16_t> local_chunk;
-    while (capturing_.load()) {
-      Sleep(15);
+    auto drain_available_packets = [&](bool skip_silent_preroll) {
       UINT32 packet_len = 0;
-      if (FAILED(capture_client->GetNextPacketSize(&packet_len))) break;
-      while (packet_len > 0 && capturing_.load()) {
+      if (FAILED(capture_client->GetNextPacketSize(&packet_len))) return false;
+      while (packet_len > 0) {
         BYTE* data = nullptr;
         UINT32 num_frames = 0;
         DWORD flags = 0;
         if (FAILED(capture_client->GetBuffer(&data, &num_frames, &flags,
                                              nullptr, nullptr))) {
-          break;
+          return false;
         }
+        const bool is_silent =
+            (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr;
         local_chunk.clear();
-        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr) {
-          const UINT32 rate =
-              active_fmt->nSamplesPerSec == 0 ? 16000 : active_fmt->nSamplesPerSec;
-          const size_t silent_16k = static_cast<size_t>(
-              std::max<double>(1.0, (static_cast<double>(num_frames) * 16000.0) /
-                                        static_cast<double>(rate)));
-          local_chunk.assign(silent_16k, 0);
+        if (is_silent) {
+          if (!skip_silent_preroll) {
+            const UINT32 rate = active_fmt->nSamplesPerSec == 0
+                                    ? 16000
+                                    : active_fmt->nSamplesPerSec;
+            const size_t silent_16k = static_cast<size_t>(
+                std::max<double>(1.0, (static_cast<double>(num_frames) * 16000.0) /
+                                          static_cast<double>(rate)));
+            local_chunk.assign(silent_16k, 0);
+          }
         } else {
           AppendResampledTo16kMono(data, num_frames, active_fmt,
                                    active_is_float, &local_chunk);
@@ -610,10 +656,33 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
           pcm_samples_.insert(pcm_samples_.end(), local_chunk.begin(),
                               local_chunk.end());
         }
-        if (FAILED(capture_client->GetNextPacketSize(&packet_len))) break;
+        if (FAILED(capture_client->GetNextPacketSize(&packet_len))) return false;
       }
+      return true;
+    };
+
+    // Wait up to 180ms for the first WASAPI capture packet so the stream is
+    // warmed up before Flutter flips the UI button to active recording.
+    const ULONGLONG warmup_deadline = GetTickCount64() + 180;
+    while (capturing_.load() && GetTickCount64() < warmup_deadline) {
+      UINT32 first_packet_len = 0;
+      if (FAILED(capture_client->GetNextPacketSize(&first_packet_len))) break;
+      if (first_packet_len > 0) {
+        drain_available_packets(true);
+        break;
+      }
+      Sleep(5);
     }
 
+    notify_init(true, "");
+
+    while (capturing_.load()) {
+      Sleep(8);
+      if (!drain_available_packets(false)) break;
+    }
+
+    // Flush any final quantum captured right before StopCapture() fired.
+    drain_available_packets(false);
     audio_client->Stop();
     if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
     if (should_uninit) CoUninitialize();

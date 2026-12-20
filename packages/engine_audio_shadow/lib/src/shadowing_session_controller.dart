@@ -361,6 +361,12 @@ final class ShadowingEngine {
     _emit(_state.copyWith(comparisonTarget: ShadowComparisonTarget.none));
   }
 
+  /// Emits a user-visible error message through the session state stream so
+  /// downstream listeners stay synchronized with earlier `stopRecording` emits.
+  void reportError(String message) {
+    _emit(_state.copyWith(lastErrorMessage: message));
+  }
+
   void resumeAfterEcho() {
     _cueBoundaryHandled = true;
     _emit(

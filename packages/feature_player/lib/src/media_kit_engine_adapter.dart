@@ -11,10 +11,11 @@ import 'package:media_kit_video/media_kit_video.dart';
 final class MediaKitEngineAdapter implements IMediaEngine {
   MediaKitEngineAdapter({
     Player? player,
+    VideoController? videoController,
     Duration throttleInterval = const Duration(milliseconds: 30),
   })  : _player = player ?? Player(),
         _throttler = PositionThrottler(interval: throttleInterval) {
-    _videoController = VideoController(_player);
+    _videoController = videoController ?? VideoController(_player);
     _subs.addAll(<StreamSubscription<dynamic>>[
       _player.stream.playing.listen((playing) {
         _emitState(_state.copyWith(isPlaying: playing));
@@ -302,6 +303,44 @@ final class MediaKitEngineAdapter implements IMediaEngine {
     }
   }
 
+  /// Switches `libmpv` audio output device on desktop safely.
+  Future<void> setPreferredOutputDevice(
+    String? deviceId, {
+    String? deviceName,
+  }) async {
+    try {
+      if (deviceId == null || deviceId.isEmpty) {
+        await _player.setAudioDevice(AudioDevice.auto());
+        return;
+      }
+      final devices = _player.state.audioDevices;
+      AudioDevice? match;
+      for (final d in devices) {
+        if (d.name == deviceId || d.name.contains(deviceId)) {
+          match = d;
+          break;
+        }
+      }
+      if (match == null && deviceName != null && deviceName.isNotEmpty) {
+        final lowerTarget = deviceName.toLowerCase();
+        for (final d in devices) {
+          if (d.description.toLowerCase() == lowerTarget ||
+              d.description.toLowerCase().contains(lowerTarget) ||
+              lowerTarget.contains(d.description.toLowerCase())) {
+            match = d;
+            break;
+          }
+        }
+      }
+      if (match != null) {
+        await _player.setAudioDevice(match);
+      }
+    } catch (_) {
+      // Device switching is best-effort when running headless or if endpoint
+      // identifiers differ across audio drivers.
+    }
+  }
+
   @override
   Future<Result<void, EchoError>> selectAudioTrack(String trackId) async {
     try {
@@ -351,13 +390,55 @@ final class MediaKitEngineAdapter implements IMediaEngine {
     return const Ok<void, EchoError>(null);
   }
 
+  /// Creates an isolated muted software-VO mpv instance tailored for headless
+  /// metadata and cover thumbnail probing without stealing audio or GPU state.
+  factory MediaKitEngineAdapter.forMetadataProbe({
+    int maxThumbnailWidth = 720,
+    Duration throttleInterval = const Duration(milliseconds: 30),
+  }) {
+    final safeWidth = maxThumbnailWidth.clamp(160, 1280).toInt();
+    final safeHeight = (safeWidth * 9 / 16).round();
+    final player = Player(
+      configuration: const PlayerConfiguration(
+        title: 'Fresa Metadata Probe',
+        muted: true,
+        libass: false,
+      ),
+    );
+    final controller = VideoController(
+      player,
+      configuration: VideoControllerConfiguration(
+        width: safeWidth,
+        height: safeHeight,
+        enableHardwareAcceleration: false,
+      ),
+    );
+    return MediaKitEngineAdapter(
+      player: player,
+      videoController: controller,
+      throttleInterval: throttleInterval,
+    );
+  }
+
   @override
   Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
     int maxWidth = 720,
   }) async {
+    final wasPlaying = _player.state.playing;
     try {
-      final bytes = await _player.screenshot(format: 'image/jpeg');
-      if (bytes == null || bytes.isEmpty) {
+      Uint8List? bytes = await _player.screenshot(format: 'image/jpeg');
+      if (!_isValidJpeg(bytes) && !wasPlaying) {
+        // Headless paused mpv surfaces often have no rendered frame yet.
+        // Briefly resume playback so the software VO presents a real frame.
+        await _player.play();
+        const delaysMs = <int>[120, 160, 200, 240, 260];
+        for (final delayMs in delaysMs) {
+          await Future<void>.delayed(Duration(milliseconds: delayMs));
+          bytes = await _player.screenshot(format: 'image/jpeg');
+          if (_isValidJpeg(bytes)) break;
+        }
+      }
+      if (!_isValidJpeg(bytes)) {
         return const Err<CapturedFrame, EchoError>(
           EchoError(
             code: EchoErrorCode.unknown,
@@ -365,13 +446,14 @@ final class MediaKitEngineAdapter implements IMediaEngine {
           ),
         );
       }
+      final validBytes = bytes!;
       final w = _player.state.width ?? maxWidth;
       final h = _player.state.height ?? (w * 9 / 16).round();
       return Ok<CapturedFrame, EchoError>(
         CapturedFrame(
           width: w,
           height: h,
-          jpegBytes: Uint8List.fromList(bytes),
+          jpegBytes: Uint8List.fromList(validBytes),
         ),
       );
     } catch (e) {
@@ -382,7 +464,20 @@ final class MediaKitEngineAdapter implements IMediaEngine {
           cause: e,
         ),
       );
+    } finally {
+      if (!wasPlaying && _player.state.playing) {
+        try {
+          await _player.pause();
+        } catch (_) {}
+      }
     }
+  }
+
+  static bool _isValidJpeg(Uint8List? bytes) {
+    return bytes != null &&
+        bytes.length >= 4 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8;
   }
 
   void _onRawPosition(Duration pos) {

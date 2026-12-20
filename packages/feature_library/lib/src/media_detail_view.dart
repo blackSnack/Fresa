@@ -157,15 +157,47 @@ class _DetailBody extends StatelessWidget {
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Container(
-                                width: 80,
-                                height: 96,
-                                decoration: BoxDecoration(
-                                  gradient: EchoV6Palettes.coverGradient(0),
-                                  borderRadius: BorderRadius.circular(
+                              Consumer(
+                                builder: (context, ref, _) {
+                                  final coverHash = detail.coverBlobHash;
+                                  final coverBytes = coverHash == null ||
+                                          coverHash.isEmpty
+                                      ? null
+                                      : ref
+                                          .watch(
+                                            libraryCoverBytesProvider(coverHash),
+                                          )
+                                          .valueOrNull;
+                                  final radius = BorderRadius.circular(
                                     tokens.controlRadius,
-                                  ),
-                                ),
+                                  );
+                                  return ClipRRect(
+                                    key: const ValueKey<String>(
+                                      'detail_cover_art',
+                                    ),
+                                    borderRadius: radius,
+                                    child: SizedBox(
+                                      width: 80,
+                                      height: 96,
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          gradient:
+                                              EchoV6Palettes.coverGradient(0),
+                                        ),
+                                        child: coverBytes == null
+                                            ? null
+                                            : Image.memory(
+                                                coverBytes,
+                                                key: const ValueKey<String>(
+                                                  'detail_cover_image',
+                                                ),
+                                                fit: BoxFit.cover,
+                                                gaplessPlayback: true,
+                                              ),
+                                      ),
+                                    ),
+                                  );
+                                },
                               ),
                               const SizedBox(width: 14),
                               Expanded(

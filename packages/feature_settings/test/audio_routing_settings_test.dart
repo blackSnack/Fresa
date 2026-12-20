@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -138,6 +140,103 @@ void main() {
         );
         expect(
           find.textContaining('手机端由系统音频路由自动托管'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'removes redundant anti-HFP toggle, places study switches in 播放与退出, and runs speaker/mic self-tests',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final recorder = SimulatedShadowAudioRecorder(emitInitialBurst: true);
+        addTearDown(recorder.dispose);
+        final playedWavs = <Uint8List>[];
+        StudyPlaybackSettings? syncedStudy;
+
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsDatabaseProvider.overrideWithValue(db),
+              settingsEventBusProvider.overrideWithValue(bus),
+              settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+              settingsShadowAudioRecorderProvider.overrideWithValue(recorder),
+              settingsPlayTestAudioProvider.overrideWithValue((bytes) async {
+                playedWavs.add(bytes);
+              }),
+              settingsOnStudyPlaybackChangedProvider.overrideWithValue(
+                (prefs) => syncedStudy = prefs,
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: const Scaffold(body: SettingsView()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        // #13: redundant anti-HFP toggle is removed (protection defaults on).
+        expect(
+          find.byKey(const ValueKey<String>('settings_shadow_anti_hfp_switch')),
+          findsNothing,
+        );
+        // #14: study switches live inside 播放与退出 (outside audio_routing_card).
+        final routingCard = find.byKey(const ValueKey<String>('audio_routing_card'));
+        expect(
+          find.descendant(
+            of: routingCard,
+            matching: find.byKey(const ValueKey<String>('audio_routing_auto_pause_switch')),
+          ),
+          findsNothing,
+        );
+        final autoPause =
+            find.byKey(const ValueKey<String>('audio_routing_auto_pause_switch'));
+        await tester.ensureVisible(autoPause);
+        await tester.tap(autoPause);
+        await tester.pumpAndSettle();
+        expect(syncedStudy?.autoPauseOnWordTap, isFalse);
+
+        // #12: Speaker chime test emits valid RIFF/WAVE bytes.
+        final spkBtn =
+            find.byKey(const ValueKey<String>('settings_test_speaker_btn'));
+        await tester.ensureVisible(spkBtn);
+        await tester.tap(spkBtn);
+        await tester.pumpAndSettle();
+        expect(playedWavs, hasLength(1));
+        expect(String.fromCharCodes(playedWavs.first.sublist(0, 4)), 'RIFF');
+        expect(
+          find.byKey(const ValueKey<String>('settings_speaker_test_status')),
+          findsOneWidget,
+        );
+
+        // #12: Mic test captures PCM burst, shows status, and plays back normalized WAV.
+        final micBtn = find.byKey(const ValueKey<String>('settings_test_mic_btn'));
+        await tester.ensureVisible(micBtn);
+        await tester.tap(micBtn);
+        await tester.pump();
+        expect(find.text('停止并回放'), findsOneWidget);
+        recorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(640, 12000)),
+        );
+        await tester.pump();
+        final stopBtn = find.text('停止并回放');
+        await tester.ensureVisible(stopBtn);
+        await tester.tap(stopBtn);
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pumpAndSettle();
+        expect(playedWavs, hasLength(2));
+        expect(String.fromCharCodes(playedWavs.last.sublist(0, 4)), 'RIFF');
+        expect(
+          find.textContaining('麦克风正常'),
           findsOneWidget,
         );
       },

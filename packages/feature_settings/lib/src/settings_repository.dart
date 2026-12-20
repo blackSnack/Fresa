@@ -125,6 +125,43 @@ final class AudioDevicePrefs {
   }
 }
 
+/// Metadata source used to fetch poster covers for TV series containers.
+enum CoverScraperSource {
+  auto,
+  tvmaze,
+  itunes,
+  tmdb,
+}
+
+/// Persisted configuration for optional TV series cover scraping.
+final class CoverScraperSettings {
+  const CoverScraperSettings({
+    this.enabled = true,
+    this.autoScrapeOnImport = true,
+    this.provider = CoverScraperSource.auto,
+    this.tmdbApiKey = '',
+  });
+
+  final bool enabled;
+  final bool autoScrapeOnImport;
+  final CoverScraperSource provider;
+  final String tmdbApiKey;
+
+  CoverScraperSettings copyWith({
+    bool? enabled,
+    bool? autoScrapeOnImport,
+    CoverScraperSource? provider,
+    String? tmdbApiKey,
+  }) {
+    return CoverScraperSettings(
+      enabled: enabled ?? this.enabled,
+      autoScrapeOnImport: autoScrapeOnImport ?? this.autoScrapeOnImport,
+      provider: provider ?? this.provider,
+      tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
+    );
+  }
+}
+
 /// Repository persisting Stage 1 Profile identity, CEFR profiles, vocab
 /// recognition toggles, study settings, theme/locale, and dictation deck rules.
 final class SettingsRepository {
@@ -155,6 +192,10 @@ final class SettingsRepository {
   static const String audioMinSilenceGapMsKey = 'audio.minSilenceGapMs';
   static const String subtitleGatewayBaseUrlKey =
       'cloud.subtitleGatewayBaseUrl';
+  static const String coverScraperEnabledKey = 'cover.scraperEnabled';
+  static const String coverAutoScrapeKey = 'cover.autoScrapeOnImport';
+  static const String coverScraperProviderKey = 'cover.scraperProvider';
+  static const String coverTmdbApiKey = 'cover.tmdbApiKey';
 
   final EchoDatabase db;
   final DomainEventBus? eventBus;
@@ -410,6 +451,43 @@ final class SettingsRepository {
         ),
       );
     }
+  }
+
+  /// Loads persisted series cover scraper configuration.
+  Future<CoverScraperSettings> loadCoverScraperSettings() async {
+    final enabled = _decodeBool(await db.getSetting(coverScraperEnabledKey));
+    final autoScrape = _decodeBool(await db.getSetting(coverAutoScrapeKey));
+    final rawProvider = _decodeString(await db.getSetting(coverScraperProviderKey));
+    final rawKey = _decodeString(await db.getSetting(coverTmdbApiKey));
+    final provider = switch (rawProvider) {
+      'tvmaze' => CoverScraperSource.tvmaze,
+      'itunes' => CoverScraperSource.itunes,
+      'tmdb' => CoverScraperSource.tmdb,
+      _ => CoverScraperSource.auto,
+    };
+    return CoverScraperSettings(
+      enabled: enabled ?? true,
+      autoScrapeOnImport: autoScrape ?? true,
+      provider: provider,
+      tmdbApiKey: (rawKey ?? '').trim(),
+    );
+  }
+
+  /// Persists series cover scraper preferences.
+  Future<void> saveCoverScraperSettings(CoverScraperSettings settings) async {
+    await db.setSetting(coverScraperEnabledKey, jsonEncode(settings.enabled));
+    await db.setSetting(
+      coverAutoScrapeKey,
+      jsonEncode(settings.autoScrapeOnImport),
+    );
+    await db.setSetting(
+      coverScraperProviderKey,
+      jsonEncode(settings.provider.name),
+    );
+    await db.setSetting(
+      coverTmdbApiKey,
+      jsonEncode(settings.tmdbApiKey.trim()),
+    );
   }
 
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(

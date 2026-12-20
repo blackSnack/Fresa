@@ -29,36 +29,58 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _backfillAttempted = <String>{};
+  Future<void> _backfillChain = Future<void>.value();
   bool _menuOpen = false;
+
+  String _backfillKey(LibraryEntry entry) =>
+      entry.isContainer ? '${entry.id}:${entry.episodeCount}' : entry.id;
+
+  bool _eligibleForBackfill(LibraryEntry entry) {
+    if ((entry.sourceUri ?? '').isEmpty) return false;
+    if (entry.isContainer) return entry.mediaType == 'series';
+    return true;
+  }
 
   void _maybeBackfillMetadata(List<LibraryEntry> entries) {
     final backfiller = ref.read(libraryMetadataBackfillerProvider);
     if (backfiller == null) return;
+    final casStore = ref.read(libraryCasAssetStoreProvider);
     for (final entry in entries) {
-      if (entry.isContainer) continue;
-      if (entry.durationMs > 0 && entry.coverBlobHash != null) continue;
-      if ((entry.sourceUri ?? '').isEmpty) continue;
-      if (!_backfillAttempted.add(entry.id)) continue;
-      unawaited(() async {
+      if (!_eligibleForBackfill(entry)) continue;
+      if (!_backfillAttempted.add(_backfillKey(entry))) continue;
+      // Run metadata/cover probes sequentially so startup never spawns
+      // multiple concurrent headless mpv/ANGLE instances.
+      _backfillChain = _backfillChain.then((_) async {
+        if (!mounted) return;
         try {
+          final coverHash = entry.coverBlobHash;
+          final coverPresent = coverHash != null &&
+              coverHash.isNotEmpty &&
+              (await casStore.readBytes(coverHash)) != null;
+          if (!entry.isContainer &&
+              entry.durationMs > 0 &&
+              (entry.mediaType != 'video' || coverPresent)) {
+            return;
+          }
           final changed = await backfiller(entry);
           if (changed && mounted) {
+            if (coverHash != null && coverHash.isNotEmpty) {
+              ref.invalidate(libraryCoverBytesProvider(coverHash));
+            }
             ref.read(libraryRefreshTickProvider.notifier).state++;
           }
         } catch (_) {
           // Backfill is best effort and must never break the library list.
         }
-      }());
+      });
     }
   }
 
   void _scheduleBackfillIfNeeded(List<LibraryEntry> entries) {
     final needsBackfill = entries.any(
       (entry) =>
-          !entry.isContainer &&
-          (entry.durationMs <= 0 || entry.coverBlobHash == null) &&
-          (entry.sourceUri ?? '').isNotEmpty &&
-          !_backfillAttempted.contains(entry.id),
+          _eligibleForBackfill(entry) &&
+          !_backfillAttempted.contains(_backfillKey(entry)),
     );
     if (!needsBackfill) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {

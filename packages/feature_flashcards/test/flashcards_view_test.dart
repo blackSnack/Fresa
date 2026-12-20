@@ -177,10 +177,16 @@ void main() {
 
       final cardRect = tester.getRect(card);
       final deleteRect = tester.getRect(delete);
-      final dueRect = tester.getRect(find.textContaining('due ·'));
+      final dueBadge = find.byKey(const ValueKey<String>('flashcard_due_badge'));
+      expect(find.text('待复习 · 新卡'), findsOneWidget);
+      final dueRect = tester.getRect(dueBadge);
       expect(deleteRect.top, lessThan(cardRect.top + 60));
       expect(deleteRect.right, lessThanOrEqualTo(cardRect.right));
       expect(dueRect.right, lessThan(deleteRect.left));
+      expect(
+        (dueRect.center.dy - deleteRect.center.dy).abs(),
+        lessThanOrEqualTo(2.0),
+      );
 
       await tester
           .tap(find.byKey(const ValueKey<String>('flashcard_action_flip')));
@@ -188,6 +194,8 @@ void main() {
       expect(find.byKey(const ValueKey<String>('flashcard_back_meaning')),
           findsOneWidget);
       expect(delete, findsOneWidget);
+      final flippedDeleteRect = tester.getRect(delete);
+      expect(flippedDeleteRect.top, lessThan(cardRect.top + 60));
     });
 
     testWidgets(

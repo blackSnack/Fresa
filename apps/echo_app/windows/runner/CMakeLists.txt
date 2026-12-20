@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
   "media_extractor_plugin.cpp"
+  "native_file_dialog_plugin.cpp"
   "native_tts_plugin.cpp"
   "utils.cpp"
   "wasapi_audio_plugin.cpp"
@@ -41,6 +42,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfreadwrite.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfuuid.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "ole32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "uuid.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

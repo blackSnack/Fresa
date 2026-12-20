@@ -178,12 +178,14 @@ final class SeriesDetailSnapshot {
     required this.clips,
     this.kind = 'series',
     this.rssConnId,
+    this.coverBlobHash,
   });
 
   final String id;
   final String title;
   final String kind;
   final String? rssConnId;
+  final String? coverBlobHash;
   final List<SeriesEpisodeSummary> episodes;
   final int resumeEpisodeIndex;
   final List<MediaVocabItem> words;
@@ -207,6 +209,7 @@ final class MediaDetailSnapshot {
     required this.clips,
     this.primaryLanguageCode,
     this.sourceConnId,
+    this.coverBlobHash,
   });
 
   final String id;
@@ -223,6 +226,7 @@ final class MediaDetailSnapshot {
   final List<MediaClipSummary> clips;
   final String? primaryLanguageCode;
   final String? sourceConnId;
+  final String? coverBlobHash;
 
   bool get canPlay => sourceStatus == MediaSourceStatus.available;
   bool get hasProgress => lastPositionMs > 0;

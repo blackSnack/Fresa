@@ -221,6 +221,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                                 width: 300,
                                 child: _QueueListPanel(
                                   items: items,
+                                  statusFilter: statusFilter,
                                   selectedIndex: _selectedListIndex,
                                   onSelect: (index) {
                                     setState(() {
@@ -248,6 +249,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                                 )
                               : _QueueListPanel(
                                   items: items,
+                                  statusFilter: statusFilter,
                                   selectedIndex: _selectedListIndex,
                                   onSelect: (index) {
                                     setState(() {
@@ -289,54 +291,61 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
             _buildFilterButton(tokens, statusFilter),
             const SizedBox(width: 12),
             Expanded(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  _buildCategoryTab(
-                    tokens: tokens,
-                    key: const ValueKey<String>('fc_cat_word'),
-                    label: '单词',
-                    selected: category == FlashcardCategory.word,
-                    onTap: () => _selectCategory(FlashcardCategory.word),
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: tokens.bgElevated,
+                    borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    border: Border.fromBorderSide(tokens.subtleBorderSide),
                   ),
-                  const SizedBox(width: 18),
-                  _buildCategoryTab(
-                    tokens: tokens,
-                    key: const ValueKey<String>('fc_cat_subtitle'),
-                    label: '字幕',
-                    selected: category == FlashcardCategory.subtitle,
-                    onTap: () => _selectCategory(FlashcardCategory.subtitle),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _buildCategoryTab(
+                        tokens: tokens,
+                        key: const ValueKey<String>('fc_cat_word'),
+                        label: '单词',
+                        selected: category == FlashcardCategory.word,
+                        onTap: () => _selectCategory(FlashcardCategory.word),
+                      ),
+                      _buildCategoryTab(
+                        tokens: tokens,
+                        key: const ValueKey<String>('fc_cat_subtitle'),
+                        label: '字幕',
+                        selected: category == FlashcardCategory.subtitle,
+                        onTap: () => _selectCategory(FlashcardCategory.subtitle),
+                      ),
+                      _buildCategoryTab(
+                        tokens: tokens,
+                        key: const ValueKey<String>('fc_cat_clip'),
+                        label: '片段',
+                        selected: category == FlashcardCategory.clip,
+                        onTap: () => _selectCategory(FlashcardCategory.clip),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 18),
-                  _buildCategoryTab(
-                    tokens: tokens,
-                    key: const ValueKey<String>('fc_cat_clip'),
-                    label: '片段',
-                    selected: category == FlashcardCategory.clip,
-                    onTap: () => _selectCategory(FlashcardCategory.clip),
-                  ),
-                ],
+                ),
               ),
             ),
             const SizedBox(width: 12),
-            InkWell(
-              key: const ValueKey<String>('flashcard_settings_btn'),
-              customBorder: const CircleBorder(),
-              onTap: () => showFlashcardSettingsSheet(context, ref),
-              child: Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: tokens.bgSurface,
-                  shape: BoxShape.circle,
-                  border: Border.fromBorderSide(tokens.subtleBorderSide),
-                ),
-                alignment: Alignment.center,
-                child: EchoV6Icon(
-                  EchoV6IconKind.more,
-                  size: 16,
-                  color: tokens.textPrimary,
+            Material(
+              color: tokens.bgSurface,
+              shape: CircleBorder(side: tokens.subtleBorderSide),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey<String>('flashcard_settings_btn'),
+                customBorder: const CircleBorder(),
+                onTap: () => showFlashcardSettingsSheet(context, ref),
+                child: SizedBox.square(
+                  dimension: 32,
+                  child: Center(
+                    child: EchoV6Icon(
+                      EchoV6IconKind.more,
+                      size: 16,
+                      color: tokens.textPrimary,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -351,43 +360,49 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     FlashcardStatusFilter statusFilter,
   ) {
     final isDue = statusFilter == FlashcardStatusFilter.dueToday;
-    return InkWell(
-      key: const ValueKey<String>('fc_filter_menu'),
-      borderRadius: BorderRadius.circular(tokens.controlRadius),
-      onTap: () {
-        setState(() {
-          _selectedListIndex = 0;
-          _isFlipped = false;
-          _flipController.value = 0;
-        });
-        ref.read(flashcardStatusFilterProvider.notifier).state =
-            isDue ? FlashcardStatusFilter.all : FlashcardStatusFilter.dueToday;
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-        decoration: BoxDecoration(
-          color: tokens.bgSurface,
-          borderRadius: BorderRadius.circular(tokens.controlRadius),
-          border: Border.fromBorderSide(tokens.subtleBorderSide),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            EchoV6Icon(
-              EchoV6IconKind.filter,
-              size: 15,
-              color: tokens.textSecondary,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              isDue ? '今日' : '全部',
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+    final radius = BorderRadius.circular(tokens.controlRadius);
+    return Material(
+      color: tokens.bgSurface,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey<String>('fc_filter_menu'),
+        borderRadius: radius,
+        onTap: () {
+          setState(() {
+            _selectedListIndex = 0;
+            _isFlipped = false;
+            _flipController.value = 0;
+          });
+          ref.read(flashcardStatusFilterProvider.notifier).state = isDue
+              ? FlashcardStatusFilter.all
+              : FlashcardStatusFilter.dueToday;
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              EchoV6Icon(
+                EchoV6IconKind.filter,
+                size: 15,
+                color: tokens.textSecondary,
               ),
-            ),
-          ],
+              const SizedBox(width: 5),
+              Text(
+                isDue ? '今日' : '全部',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -409,21 +424,28 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     required bool selected,
     required VoidCallback onTap,
   }) {
+    final radius = BorderRadius.circular(tokens.pillRadius);
     return Semantics(
       button: true,
       selected: selected,
       label: label,
-      child: InkWell(
-        key: key,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? tokens.accentPrimary : tokens.textSecondary,
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+      child: Material(
+        color: selected ? tokens.bgSurface : Colors.transparent,
+        borderRadius: radius,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: key,
+          borderRadius: radius,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? tokens.textPrimary : tokens.textSecondary,
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
             ),
           ),
         ),
@@ -444,25 +466,15 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     required String positionLabel,
   }) {
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 440),
+      constraints: const BoxConstraints(maxWidth: 500),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              _buildFlipCard(
-                tokens: tokens,
-                item: item,
-                settings: settings,
-                positionLabel: positionLabel,
-              ),
-              Positioned(
-                top: 8,
-                right: 8,
-                child: _buildDeleteButton(tokens, item),
-              ),
-            ],
+          _buildFlipCard(
+            tokens: tokens,
+            item: item,
+            settings: settings,
+            positionLabel: positionLabel,
           ),
           const SizedBox(height: 16),
           _FlashcardActionBar(
@@ -475,16 +487,69 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     );
   }
 
+  Widget _buildCardHeaderRow({
+    required EchoStyleTokens tokens,
+    required FlashcardViewItem item,
+    required String positionLabel,
+  }) {
+    final pillRadius = BorderRadius.circular(tokens.pillRadius);
+    return SizedBox(
+      height: 32,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: tokens.bgElevated,
+              borderRadius: pillRadius,
+            ),
+            child: Text(
+              positionLabel,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontFamily: tokens.monoFontFamily,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const Spacer(),
+          Container(
+            key: const ValueKey<String>('flashcard_due_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: tokens.bgElevated,
+              borderRadius: pillRadius,
+            ),
+            child: Text(
+              '待复习 · ${_formatFsrsInterval(item)}',
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _buildDeleteButton(tokens, item),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDeleteButton(
     EchoStyleTokens tokens,
     FlashcardViewItem item,
   ) {
     return Material(
-      color: tokens.bgSurface,
+      color: Colors.transparent,
       shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
       child: IconButton(
         key: const ValueKey<String>('flashcard_action_delete'),
         tooltip: '删除闪卡',
+        hoverColor: tokens.dangerSoft,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints.tightFor(width: 32, height: 32),
         onPressed: () => _deleteCard(item),
@@ -512,7 +577,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
             ? Transform(
                 alignment: Alignment.center,
                 transform: Matrix4.identity()..rotateY(math.pi),
-                child: _buildBackFace(tokens, item, settings),
+                child: _buildBackFace(tokens, item, settings, positionLabel),
               )
             : _buildFrontFace(tokens, item, settings, positionLabel);
         final transform = Matrix4.identity()
@@ -525,16 +590,15 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
             alignment: Alignment.center,
             transform: transform,
             child: Container(
-              height: 272,
+              height: 304,
               decoration: BoxDecoration(
                 color: tokens.bgSurface,
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.fromBorderSide(tokens.subtleBorderSide),
-                boxShadow: tokens.cardShadows,
               ),
               clipBehavior: Clip.antiAlias,
               child: Padding(
-                padding: const EdgeInsets.all(24),
+                padding: const EdgeInsets.fromLTRB(22, 16, 22, 20),
                 child: face,
               ),
             ),
@@ -554,40 +618,22 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Text(
-              positionLabel,
-              style: TextStyle(
-                color: tokens.textTertiary,
-                fontFamily: tokens.monoFontFamily,
-                fontSize: 11,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 36),
-              child: Text(
-                'due · ${_formatFsrsInterval(item)}',
-                style: TextStyle(
-                  color: tokens.textTertiary,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
-                ),
-              ),
-            ),
-          ],
+        _buildCardHeaderRow(
+          tokens: tokens,
+          item: item,
+          positionLabel: positionLabel,
         ),
-        const Spacer(),
-        if (card.cardType == 'word')
-          _buildWordFront(tokens, item, settings)
-        else
-          _buildMediaFront(tokens, item, settings),
-        const Spacer(),
+        Expanded(
+          child: Center(
+            child: card.cardType == 'word'
+                ? _buildWordFront(tokens, item, settings)
+                : _buildMediaFront(tokens, item, settings),
+          ),
+        ),
         Text(
-          '点击卡片或下方翻转键核对',
+          '点击卡片或按空格翻转',
           textAlign: TextAlign.center,
-          style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+          style: TextStyle(color: tokens.textTertiary, fontSize: 11.5),
         ),
       ],
     );
@@ -598,6 +644,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     FlashcardViewItem item,
     FlashcardSettings settings,
   ) {
+    final cefr = item.card.cefrLevel?.trim();
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -606,11 +653,30 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
           textAlign: TextAlign.center,
           style: TextStyle(
             color: tokens.textPrimary,
-            fontSize: 24,
-            fontWeight: FontWeight.w600,
+            fontSize: 30,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.6,
           ),
         ),
-        const SizedBox(height: 16),
+        if (cefr != null && cefr.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+            decoration: BoxDecoration(
+              color: tokens.accentPrimarySoft,
+              borderRadius: BorderRadius.circular(tokens.pillRadius),
+            ),
+            child: Text(
+              cefr,
+              style: TextStyle(
+                color: tokens.accentPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -622,7 +688,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                 settings.copyWith(englishAccentTag: 'en-GB'),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             _buildPronunciationChip(
               tokens: tokens,
               label: 'US',
@@ -642,34 +708,40 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     required String label,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(tokens.controlRadius),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: tokens.bgElevated,
-          borderRadius: BorderRadius.circular(tokens.controlRadius),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              label,
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontFamily: tokens.monoFontFamily,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
+    final radius = BorderRadius.circular(tokens.controlRadius);
+    return Material(
+      color: tokens.bgElevated,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: radius,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                label,
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-            const SizedBox(width: 5),
-            EchoV6Icon(
-              EchoV6IconKind.vol,
-              size: 13,
-              color: tokens.textSecondary,
-            ),
-          ],
+              const SizedBox(width: 5),
+              EchoV6Icon(
+                EchoV6IconKind.vol,
+                size: 13,
+                color: tokens.textSecondary,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -697,11 +769,11 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
               isPlaying: isPlaying,
             ),
           ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         Text(
           caption,
           textAlign: TextAlign.center,
-          style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+          style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
         ),
       ],
     );
@@ -711,50 +783,85 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     EchoStyleTokens tokens,
     FlashcardViewItem item,
     FlashcardSettings settings,
+    String positionLabel,
   ) {
     final meaning = item.card.backMeaning?.trim();
     final contextSentence = item.card.contextSentence?.trim();
-    return Container(
+    return Column(
       key: const ValueKey<String>('flashcard_back_meaning'),
-      alignment: Alignment.center,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Text(
-              item.card.frontText,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              meaning?.isNotEmpty == true ? meaning! : '（暂无释义）',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: tokens.textSecondary,
-                fontSize: 14,
-              ),
-            ),
-            if (settings.showContextSentence &&
-                contextSentence != null &&
-                contextSentence.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 12),
-              Text(
-                contextSentence,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: tokens.textTertiary,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ],
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _buildCardHeaderRow(
+          tokens: tokens,
+          item: item,
+          positionLabel: positionLabel,
         ),
-      ),
+        Expanded(
+          child: Center(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    item.card.frontText,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 28,
+                    height: 2,
+                    decoration: BoxDecoration(
+                      color: tokens.accentPrimarySoft,
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    meaning?.isNotEmpty == true ? meaning! : '（暂无释义）',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      height: 1.55,
+                    ),
+                  ),
+                  if (settings.showContextSentence &&
+                      contextSentence != null &&
+                      contextSentence.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.bgElevated,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        contextSentence,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12.5,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -764,24 +871,25 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     FlashcardSettings settings, {
     required bool isPlaying,
   }) {
-    return InkWell(
-      key: const ValueKey<String>('flashcard_play_audio_btn'),
-      customBorder: const CircleBorder(),
-      onTap: isPlaying && widget.onStopAudio != null
-          ? widget.onStopAudio
-          : () => _playCardAudio(item, settings),
-      child: Container(
-        width: 56,
-        height: 56,
-        decoration: BoxDecoration(
-          color: isPlaying ? tokens.danger : tokens.accentPrimary,
-          shape: BoxShape.circle,
-        ),
-        alignment: Alignment.center,
-        child: EchoV6Icon(
-          isPlaying ? EchoV6IconKind.pause : EchoV6IconKind.play,
-          size: 18,
-          color: tokens.onAccentPrimary,
+    return Material(
+      color: isPlaying ? tokens.danger : tokens.accentPrimary,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const ValueKey<String>('flashcard_play_audio_btn'),
+        customBorder: const CircleBorder(),
+        onTap: isPlaying && widget.onStopAudio != null
+            ? widget.onStopAudio
+            : () => _playCardAudio(item, settings),
+        child: SizedBox.square(
+          dimension: 60,
+          child: Center(
+            child: EchoV6Icon(
+              isPlaying ? EchoV6IconKind.pause : EchoV6IconKind.play,
+              size: 19,
+              color: tokens.onAccentPrimary,
+            ),
+          ),
         ),
       ),
     );
@@ -816,28 +924,28 @@ class _FlashcardActionBar extends StatelessWidget {
             onTap: onEasy,
           ),
         ),
-        const SizedBox(width: 8),
-        InkWell(
-          key: const ValueKey<String>('flashcard_action_flip'),
-          customBorder: const CircleBorder(),
-          onTap: onFlip,
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: tokens.bgSurface,
-              shape: BoxShape.circle,
-              border: Border.fromBorderSide(tokens.subtleBorderSide),
-            ),
-            alignment: Alignment.center,
-            child: EchoV6Icon(
-              EchoV6IconKind.flip,
-              size: 16,
-              color: tokens.textPrimary,
+        const SizedBox(width: 12),
+        Material(
+          color: tokens.bgSurface,
+          shape: CircleBorder(side: tokens.subtleBorderSide),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey<String>('flashcard_action_flip'),
+            customBorder: const CircleBorder(),
+            onTap: onFlip,
+            child: SizedBox.square(
+              dimension: 48,
+              child: Center(
+                child: EchoV6Icon(
+                  EchoV6IconKind.flip,
+                  size: 17,
+                  color: tokens.textPrimary,
+                ),
+              ),
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 12),
         Expanded(
           child: _barButton(
             key: const ValueKey<String>('flashcard_action_forgot'),
@@ -860,23 +968,26 @@ class _FlashcardActionBar extends StatelessWidget {
     required Color background,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      key: key,
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Container(
-        height: 40,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: foreground,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+    final radius = BorderRadius.circular(12);
+    return Material(
+      color: background,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        borderRadius: radius,
+        onTap: onTap,
+        child: SizedBox(
+          height: 44,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: foreground,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ),
       ),
@@ -887,11 +998,13 @@ class _FlashcardActionBar extends StatelessWidget {
 class _QueueListPanel extends StatelessWidget {
   const _QueueListPanel({
     required this.items,
+    required this.statusFilter,
     required this.selectedIndex,
     required this.onSelect,
   });
 
   final List<FlashcardViewItem> items;
+  final FlashcardStatusFilter statusFilter;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
 
@@ -909,23 +1022,25 @@ class _QueueListPanel extends StatelessWidget {
   }
 
   Widget _buildPanel(EchoStyleTokens tokens) {
+    final queueTitle = statusFilter == FlashcardStatusFilter.dueToday
+        ? '今日复习队列'
+        : '全部闪卡队列';
     return Container(
       decoration: BoxDecoration(
         color: tokens.bgSurface,
         borderRadius: BorderRadius.circular(tokens.cardRadius),
         border: Border.fromBorderSide(tokens.subtleBorderSide),
-        boxShadow: tokens.cardShadows,
       ),
       child: Column(
         children: <Widget>[
           SizedBox(
             height: 48,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Row(
                 children: <Widget>[
                   Text(
-                    '今日复习队列',
+                    queueTitle,
                     style: TextStyle(
                       color: tokens.textPrimary,
                       fontSize: 13,
@@ -933,12 +1048,23 @@ class _QueueListPanel extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Text(
-                    '${items.length} 张',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontFamily: tokens.monoFontFamily,
-                      fontSize: 11,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.bgElevated,
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                    child: Text(
+                      '${items.length} 张',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -952,80 +1078,87 @@ class _QueueListPanel extends StatelessWidget {
           ),
           Expanded(
             child: ListView.separated(
-              padding: EdgeInsets.zero,
+              padding: const EdgeInsets.all(8),
               itemCount: items.length,
-              separatorBuilder: (_, __) => Divider(
-                height: tokens.borderWidth,
-                thickness: tokens.borderWidth,
-                color: tokens.borderSubtle,
-              ),
+              separatorBuilder: (_, __) => const SizedBox(height: 4),
               itemBuilder: (context, index) {
                 final entry = items[index];
                 final selected = index == selectedIndex;
-                return InkWell(
-                  key: ValueKey<String>('fc_queue_item_${entry.card.id}'),
-                  onTap: () => onSelect(index),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
-                    ),
-                    color: selected ? tokens.accentPrimarySoft : null,
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                entry.card.frontText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: tokens.textPrimary,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                final itemRadius = BorderRadius.circular(10);
+                return Material(
+                  color: selected
+                      ? tokens.accentPrimarySoft
+                      : Colors.transparent,
+                  borderRadius: itemRadius,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: ValueKey<String>('fc_queue_item_${entry.card.id}'),
+                    borderRadius: itemRadius,
+                    onTap: () => onSelect(index),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  entry.card.frontText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                entry.card.backMeaning?.trim().isNotEmpty ==
-                                        true
-                                    ? entry.card.backMeaning!
-                                    : '（暂无释义）',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: tokens.textSecondary,
-                                  fontSize: 11,
+                                const SizedBox(height: 3),
+                                Text(
+                                  entry.card.backMeaning?.trim().isNotEmpty ==
+                                          true
+                                      ? entry.card.backMeaning!
+                                      : '（暂无释义）',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.textSecondary,
+                                    fontSize: 11,
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.bgElevated,
-                            borderRadius:
-                                BorderRadius.circular(tokens.controlRadius),
-                          ),
-                          child: Text(
-                            entry.card.reps == 0
-                                ? '新卡'
-                                : '${entry.card.fsrsStability.round()}天',
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontFamily: tokens.monoFontFamily,
-                              fontSize: 10,
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? tokens.bgSurface
+                                  : tokens.bgElevated,
+                              borderRadius: BorderRadius.circular(
+                                tokens.pillRadius,
+                              ),
+                            ),
+                            child: Text(
+                              entry.card.reps == 0
+                                  ? '新卡'
+                                  : '${entry.card.fsrsStability.round()}天',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontFamily: tokens.monoFontFamily,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );

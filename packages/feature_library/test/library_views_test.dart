@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -430,6 +432,118 @@ To take on board our new dark matter cartographer.
 
       expect(refreshedContainerId, 'pod_ui_1');
       expect(find.text('已更新新增 2 集'), findsOneWidget);
+    });
+
+    testWidgets(
+        'MediaDetailView and SeriesDetailView render CAS cover images and inherit series poster',
+        (tester) async {
+      final png1x1 = Uint8List.fromList(<int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+        0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      ]);
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      const coverHash = 'test_series_cover_hash';
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: 'series_cover_1',
+              kind: 'series',
+              title: 'Shameless',
+              coverBlobHash: const Value(coverHash),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'ep_no_own_cover',
+              mediaType: 'video',
+              title: 'Shameless S01E01',
+              containerId: const Value('series_cover_1'),
+              episodeOrder: const Value(1),
+              sourceScheme: 'local',
+              sourceUri: '/tmp/ep1.mp4',
+              updatedAt: now,
+            ),
+          );
+
+      // Repository inherits parent series cover for episodes lacking their own cover.
+      final repo = LibraryRepository(
+        db: db,
+        sourceExistsCheck: (_, __) async => true,
+      );
+      final epDetail = await repo.loadMediaDetail('ep_no_own_cover');
+      expect(epDetail.valueOrNull?.coverBlobHash, equals(coverHash));
+
+      Widget buildWithCover(Widget child) {
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+        return ProviderScope(
+          overrides: [
+            libraryDatabaseProvider.overrideWithValue(db),
+            libraryEventBusProvider.overrideWithValue(bus),
+            subtitlePayloadStoreProvider.overrideWithValue(payloadStore),
+            sourceExistsCheckProvider.overrideWithValue((_, __) async => true),
+            libraryCoverBytesProvider(coverHash).overrideWith(
+              (_) async => png1x1,
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildEchoTheme(tokens, Brightness.light),
+            home: Scaffold(body: child),
+          ),
+        );
+      }
+
+      var scrapeClicked = false;
+      await tester.pumpWidget(
+        buildWithCover(
+          SeriesDetailView(
+            containerId: 'series_cover_1',
+            onBack: () {},
+            onOpenEpisode: (_) {},
+            onAddEpisodes: () {},
+            onScrapeCover: () => scrapeClicked = true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final addRect = tester.getRect(
+        find.byKey(const ValueKey<String>('series_add_episodes_btn')),
+      );
+      final resumeRect = tester.getRect(find.text('第 1 集待续'));
+      expect(
+        (addRect.center.dy - resumeRect.center.dy).abs(),
+        lessThanOrEqualTo(2.0),
+      );
+
+      expect(
+        find.byKey(const ValueKey<String>('series_detail_cover_image')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('series_scrape_cover_btn')),
+      );
+      expect(scrapeClicked, isTrue);
+
+      await tester.pumpWidget(
+        buildWithCover(
+          MediaDetailView(
+            mediaId: 'ep_no_own_cover',
+            onBack: () {},
+            onOpenPlayer: (_, {initialPositionMs = 0}) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('detail_cover_image')),
+        findsOneWidget,
+      );
     });
   });
 }
