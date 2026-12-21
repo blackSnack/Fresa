@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
@@ -11,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'settings_providers.dart';
 import 'settings_repository.dart';
 import 'storage_maintenance_service.dart';
+import 'subtitle_providers_settings_page.dart';
 
 /// The layered V6 settings routes. The root intentionally contains only the
 /// three compact groups from the V6 profile prototype.
@@ -20,6 +22,9 @@ enum _SettingsSubView {
   cefrPicker,
   appearance,
   dictation,
+  subtitles,
+  subtitleProviders,
+  translationProviders,
   models,
   audio,
   scraper,
@@ -105,8 +110,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _hydrated = false;
   bool _englishModelDownloaded = false;
   bool _multilingualModelDownloaded = false;
-  String? _gatewayStatusMessage;
-  bool _gatewayStatusIsError = false;
   StreamSubscription<Int16List>? _micTestPcmSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
@@ -616,41 +619,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  Future<void> _editGatewayUrl(String currentUrl) async {
-    final savedUrl = await showDialog<String>(
-      context: context,
-      builder: (_) => _GatewayConfigDialog(initialUrl: currentUrl),
-    );
-    if (savedUrl == null || !mounted) return;
-    if (savedUrl.isEmpty) {
-      await ref.read(settingsRepositoryProvider).saveSubtitleGatewayBaseUrl('');
-      if (!mounted) return;
-    }
-    ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedUrl;
-    ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedUrl);
-    setState(() {
-      _gatewayStatusMessage = savedUrl.isEmpty
-          ? '已清空网关地址，在线字幕与翻译将提示未配置'
-          : '已保存网关地址：$savedUrl';
-      _gatewayStatusIsError = false;
-    });
-  }
-
-  Future<void> _testCurrentGateway(String gatewayUrl) async {
-    final result = await ref.read(settingsGatewayHealthCheckProvider)(gatewayUrl);
-    if (!mounted) return;
-    result.fold(
-      onOk: (_) => setState(() {
-        _gatewayStatusMessage = '网关连通正常（$gatewayUrl）';
-        _gatewayStatusIsError = false;
-      }),
-      onErr: (error) => setState(() {
-        _gatewayStatusMessage = error.message;
-        _gatewayStatusIsError = true;
-      }),
-    );
-  }
-
   void _toggleModel(bool english) {
     setState(() {
       if (english) {
@@ -678,6 +646,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         '${_languageNames[_cefrPickerLanguageCode] ?? '英语'} · 选择等级',
       _SettingsSubView.appearance => '外观与皮肤',
       _SettingsSubView.dictation => '听写配置与题库',
+      _SettingsSubView.subtitles => '字幕',
+      _SettingsSubView.subtitleProviders => '字幕供应商',
+      _SettingsSubView.translationProviders => '翻译供应商',
       _SettingsSubView.models => 'AI 字幕模型管理',
       _SettingsSubView.audio => '跟读与音频',
       _SettingsSubView.scraper => '刮削器',
@@ -691,7 +662,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       return;
     }
     setState(() {
-      _subView = _SettingsSubView.root;
+      if (_subView == _SettingsSubView.subtitleProviders ||
+          _subView == _SettingsSubView.translationProviders ||
+          _subView == _SettingsSubView.models) {
+        _subView = _SettingsSubView.subtitles;
+      } else {
+        _subView = _SettingsSubView.root;
+      }
       _cefrPickerLanguageCode = null;
       _cefrTempLevel = null;
     });
@@ -797,6 +774,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   tokens,
                   dictationConfig,
                   mediaOptions,
+                ),
+              _SettingsSubView.subtitles => _buildSubtitlesHub(tokens),
+              _SettingsSubView.subtitleProviders =>
+                const SubtitleProvidersSettingsView(
+                  domain: ServiceDomains.subtitleSearch,
+                ),
+              _SettingsSubView.translationProviders =>
+                const SubtitleProvidersSettingsView(
+                  domain: ServiceDomains.subtitleTranslation,
                 ),
               _SettingsSubView.models => _buildModels(
                   tokens,
@@ -948,10 +934,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               ),
               _SettingsDivider(tokens: tokens),
               _SettingsRow(
-                key: const ValueKey<String>('settings_nav_models_btn'),
+                key: const ValueKey<String>('settings_nav_subtitles_btn'),
                 tokens: tokens,
-                label: 'AI 字幕模型管理',
-                onTap: () => setState(() => _subView = _SettingsSubView.models),
+                label: '字幕',
+                trailing: Text(
+                  '供应商、翻译与模型 ›',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                onTap: () =>
+                    setState(() => _subView = _SettingsSubView.subtitles),
               ),
               _SettingsDivider(tokens: tokens),
               _SettingsRow(
@@ -1245,6 +1236,54 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
+  Widget _buildSubtitlesHub(EchoStyleTokens tokens) {
+    return _V6Card(
+      tokens: tokens,
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: <Widget>[
+          _SettingsRow(
+            key: const ValueKey<String>('settings_nav_subtitle_providers_btn'),
+            tokens: tokens,
+            label: '字幕供应商',
+            trailing: Text(
+              '免 Key / 官方 / 自定义 ›',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            onTap: () =>
+                setState(() => _subView = _SettingsSubView.subtitleProviders),
+          ),
+          _SettingsDivider(tokens: tokens),
+          _SettingsRow(
+            key: const ValueKey<String>(
+              'settings_nav_translation_providers_btn',
+            ),
+            tokens: tokens,
+            label: '翻译供应商',
+            trailing: Text(
+              'Echo 网关 / AI 翻译 ›',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            onTap: () => setState(
+              () => _subView = _SettingsSubView.translationProviders,
+            ),
+          ),
+          _SettingsDivider(tokens: tokens),
+          _SettingsRow(
+            key: const ValueKey<String>('settings_nav_models_btn'),
+            tokens: tokens,
+            label: 'AI 字幕模型管理',
+            trailing: Text(
+              '离线模型 ›',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            onTap: () => setState(() => _subView = _SettingsSubView.models),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildModels(
     EchoStyleTokens tokens,
     String gatewayUrl,
@@ -1270,9 +1309,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           onTap: () => _toggleModel(false),
         ),
         const SizedBox(height: 24),
-        _SettingsCaption(tokens: tokens, text: '高级服务'),
-        _buildGatewayCard(tokens, gatewayUrl),
-        const SizedBox(height: 12),
         _V6Card(
           tokens: tokens,
           padding: EdgeInsets.zero,
@@ -1296,94 +1332,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       children: <Widget>[
         _buildCoverScraperCard(tokens, coverScraper),
       ],
-    );
-  }
-
-  Widget _buildGatewayCard(EchoStyleTokens tokens, String gatewayUrl) {
-    return _V6Card(
-      key: const ValueKey<String>('settings_gateway_card'),
-      tokens: tokens,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: GestureDetector(
-                  key: const ValueKey<String>('settings_gateway_url_tile'),
-                  onTap: () => _editGatewayUrl(gatewayUrl),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '在线字幕与翻译网关',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        gatewayUrl.isEmpty ? '未配置' : gatewayUrl,
-                        style: TextStyle(
-                          color: gatewayUrl.isEmpty
-                              ? tokens.textSecondary
-                              : tokens.textPrimary,
-                          fontFamily:
-                              gatewayUrl.isEmpty ? null : 'monospace',
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Wrap(
-                spacing: 6,
-                children: <Widget>[
-                  if (gatewayUrl.isNotEmpty)
-                    _SmallActionButton(
-                      key: const ValueKey<String>('settings_gateway_probe_btn'),
-                      tokens: tokens,
-                      label: '检测',
-                      onTap: () => _testCurrentGateway(gatewayUrl),
-                    ),
-                  _SmallActionButton(
-                    key: const ValueKey<String>('settings_gateway_config_btn'),
-                    tokens: tokens,
-                    label: '配置',
-                    primary: true,
-                    onTap: () => _editGatewayUrl(gatewayUrl),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          if (_gatewayStatusMessage != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Text(
-              _gatewayStatusMessage!,
-              key: const ValueKey<String>('settings_gateway_status_text'),
-              style: TextStyle(
-                color: _gatewayStatusIsError
-                    ? tokens.danger
-                    : tokens.accentAcoustic,
-                fontSize: 12,
-              ),
-            ),
-          ] else if (gatewayUrl.isEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            Text(
-              '在线检索字幕与智能翻译需要配置自建服务地址；离线学习不受影响。',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 11),
-            ),
-          ],
-        ],
-      ),
     );
   }
 
@@ -2862,134 +2810,6 @@ class _SmallActionButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _GatewayConfigDialog extends ConsumerStatefulWidget {
-  const _GatewayConfigDialog({required this.initialUrl});
-
-  final String initialUrl;
-
-  @override
-  ConsumerState<_GatewayConfigDialog> createState() =>
-      _GatewayConfigDialogState();
-}
-
-class _GatewayConfigDialogState extends ConsumerState<_GatewayConfigDialog> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialUrl);
-  String? _error;
-  String? _info;
-  bool _testing = false;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _testConnectivity() async {
-    setState(() {
-      _testing = true;
-      _error = null;
-      _info = null;
-    });
-    final result = await ref.read(settingsGatewayHealthCheckProvider)(
-      _controller.text,
-    );
-    if (!mounted) return;
-    result.fold(
-      onOk: (_) => setState(() {
-        _testing = false;
-        _info = '网关连通正常 (/health 200 OK)';
-      }),
-      onErr: (error) => setState(() {
-        _testing = false;
-        _error = error.message;
-      }),
-    );
-  }
-
-  Future<void> _save() async {
-    final result = await ref
-        .read(settingsRepositoryProvider)
-        .saveSubtitleGatewayBaseUrl(_controller.text);
-    if (!mounted) return;
-    result.fold(
-      onOk: (normalized) => Navigator.of(context).pop(normalized),
-      onErr: (error) => setState(() {
-        _error = error.message;
-        _info = null;
-      }),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return AlertDialog(
-      title: const Text('配置字幕与智能翻译网关'),
-      content: SizedBox(
-        width: 390,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                '用于在线字幕与智能翻译。未配置或离线时不影响本地导入、精听、听写与闪卡。',
-                style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey<String>('settings_gateway_url_input'),
-                controller: _controller,
-                decoration: const InputDecoration(
-                  labelText: '网关基础地址 (Base URL)',
-                  hintText: 'https://your-echo-gateway.workers.dev',
-                ),
-              ),
-              if (_error != null || _info != null) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(
-                  _error ?? _info!,
-                  key: const ValueKey<String>(
-                    'settings_gateway_dialog_status',
-                  ),
-                  style: TextStyle(
-                    color: _error != null
-                        ? tokens.danger
-                        : tokens.accentAcoustic,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          key: const ValueKey<String>('settings_gateway_test_btn'),
-          onPressed: _testing ? null : _testConnectivity,
-          child: Text(_testing ? '检测中...' : '测试连通性'),
-        ),
-        TextButton(
-          key: const ValueKey<String>('settings_gateway_clear_btn'),
-          onPressed: () => Navigator.of(context).pop(''),
-          child: const Text('清空'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey<String>('settings_gateway_save_btn'),
-          onPressed: _save,
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }

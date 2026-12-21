@@ -90,6 +90,24 @@ final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
 );
 final settingsSubtitleGatewayUrlProvider = StateProvider<String>((ref) => '');
 
+/// Revision counter bumped whenever service provider instances change so
+/// other modules (e.g., player subtitle search) can refresh reactively.
+final settingsServiceProvidersRevisionProvider = StateProvider<int>((ref) => 0);
+
+/// Persistent row-isolated store for modular service providers and encrypted secrets.
+final settingsServiceProviderStoreProvider = Provider<ServiceProviderStore>(
+  (ref) => ServiceProviderStore(db: ref.watch(settingsDatabaseProvider)),
+);
+
+/// Optional health-probe callback injected at app bootstrap so `feature_settings`
+/// stays decoupled from `engine_subtitle`.
+typedef ProviderHealthChecker = Future<Result<bool, EchoError>> Function(
+  ServiceProviderInstance instance,
+);
+
+final settingsProviderHealthCheckerProvider =
+    Provider<ProviderHealthChecker?>((ref) => null);
+
 /// Connectivity probe signature used by Settings to verify the configured gateway.
 typedef GatewayConnectivityChecker = Future<Result<bool, EchoError>> Function(
   String baseUrl,

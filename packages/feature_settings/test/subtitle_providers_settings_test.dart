@@ -1,0 +1,217 @@
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:feature_settings/feature_settings.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  group('Settings > Subtitles & Modular Providers (#44)', () {
+    late EchoDatabase db;
+    late ServiceProviderStore store;
+
+    setUp(() async {
+      db = EchoDatabase.inMemory();
+      store = ServiceProviderStore(db: db);
+      await store.ensureSeededAndMigrated();
+    });
+
+    tearDown(() async {
+      await db.close();
+    });
+
+    Widget buildApp({ProviderHealthChecker? healthChecker}) {
+      return ProviderScope(
+        overrides: <Override>[
+          settingsDatabaseProvider.overrideWithValue(db),
+          settingsServiceProviderStoreProvider.overrideWithValue(store),
+          if (healthChecker != null)
+            settingsProviderHealthCheckerProvider.overrideWithValue(healthChecker),
+        ],
+        child: MaterialApp(
+          theme: ThemeData.light().copyWith(
+            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+          ),
+          home: const Scaffold(body: SettingsView()),
+        ),
+      );
+    }
+
+    testWidgets(
+      'navigates Settings -> Subtitles -> Subtitle Providers, adds keyless & keyed custom Echo providers, probes health, and deletes',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1000, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final probedIds = <String>[];
+        await tester.pumpWidget(
+          buildApp(
+            healthChecker: (inst) async {
+              probedIds.add(inst.instanceId);
+              return const Ok<bool, EchoError>(true);
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter 设置 → 字幕 → 字幕供应商
+        await tester.tap(find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('字幕供应商'), findsOneWidget);
+        expect(find.text('翻译供应商'), findsOneWidget);
+        expect(find.text('AI 字幕模型管理'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        // Built-in keyless switches are rendered
+        expect(find.text('Wyzie Subs'), findsOneWidget);
+        expect(find.text('OpenSubtitles 公共索引'), findsOneWidget);
+
+        // Toggle Wyzie Subs ON
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_provider_switch_builtin_sub_wyzie')),
+        );
+        await tester.pumpAndSettle();
+        expect((await store.getById('builtin_sub_wyzie')).valueOrNull!.enabled, isTrue);
+
+        // Add custom provider WITHOUT API key (unauthenticated)
+        final addBtn =
+            find.byKey(const ValueKey<String>('settings_add_custom_sub_provider_btn'));
+        await tester.ensureVisible(addBtn);
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_name')),
+          '我的开放网关',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_url')),
+          'https://open-sub.example.com',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_custom_provider_save')),
+        );
+        await tester.pumpAndSettle();
+
+        final list1 =
+            (await store.listByDomain(ServiceDomains.subtitleSearch)).valueOrNull!;
+        final openInst = list1.firstWhere((e) => e.displayName == '我的开放网关');
+        expect(openInst.hasCredential, isFalse);
+        expect(openInst.baseUrl, 'https://open-sub.example.com');
+        expect(find.textContaining('无鉴权'), findsOneWidget);
+
+        // Probe connectivity
+        final probeBtn = find.byKey(
+          ValueKey<String>('settings_provider_test_${openInst.instanceId}'),
+        );
+        await tester.ensureVisible(probeBtn);
+        await tester.tap(probeBtn);
+        await tester.pumpAndSettle();
+        expect(probedIds, contains(openInst.instanceId));
+        expect(find.text('连通正常'), findsOneWidget);
+
+        // Add custom provider WITH API key -> encrypted in SecretStore
+        await tester.ensureVisible(addBtn);
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_name')),
+          '私有加密网关',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_url')),
+          'https://priv-sub.example.com',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_key')),
+          'super-secret-bearer',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_custom_provider_save')),
+        );
+        await tester.pumpAndSettle();
+
+        final list2 =
+            (await store.listByDomain(ServiceDomains.subtitleSearch)).valueOrNull!;
+        final privInst = list2.firstWhere((e) => e.displayName == '私有加密网关');
+        expect(privInst.hasCredential, isTrue);
+        expect(
+          (await store.readSecretForInstance(privInst)).valueOrNull,
+          'super-secret-bearer',
+        );
+        expect(privInst.configJson, isNot(contains('super-secret-bearer')));
+
+        // Delete open custom provider
+        final delBtn = find.byKey(
+          ValueKey<String>('settings_provider_delete_${openInst.instanceId}'),
+        );
+        await tester.ensureVisible(delBtn);
+        await tester.tap(delBtn);
+        await tester.pumpAndSettle();
+        expect((await store.getById(openInst.instanceId)).valueOrNull, isNull);
+      },
+    );
+
+    testWidgets(
+      'adds OpenAI-compatible translation provider and retires legacy gateway card from AI models page',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1000, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(buildApp());
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')));
+        await tester.pumpAndSettle();
+
+        // Check AI models page no longer renders legacy gateway card
+        await tester.tap(find.byKey(const ValueKey<String>('settings_nav_models_btn')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings_gateway_card')),
+          findsNothing,
+        );
+
+        // Back to 字幕 -> 翻译供应商
+        await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_translation_providers_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_add_openai_translate_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_name')),
+          '本地 Ollama',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_url')),
+          'http://127.0.0.1:11434/v1',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_custom_provider_model')),
+          'qwen2.5',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_custom_provider_save')),
+        );
+        await tester.pumpAndSettle();
+
+        final trans = (await store.listByDomain(ServiceDomains.subtitleTranslation))
+            .valueOrNull!;
+        expect(trans.length, 1);
+        expect(trans.first.model, 'qwen2.5');
+        expect(trans.first.hasCredential, isFalse);
+      },
+    );
+  });
+}
