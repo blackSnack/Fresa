@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:drift/drift.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'library_models.dart';

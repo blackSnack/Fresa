@@ -216,7 +216,9 @@ class _DetailBody extends StatelessWidget {
                                         ),
                                       ),
                                       child: Text(
-                                        '${_typeLabel(detail.mediaType)} · ${detail.sourceLabel}',
+                                        detail.isHostedOnRemotePeer
+                                            ? '${_typeLabel(detail.mediaType)} · 位于电脑端'
+                                            : '${_typeLabel(detail.mediaType)} · ${detail.sourceLabel}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(

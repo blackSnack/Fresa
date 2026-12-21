@@ -1,5 +1,7 @@
+export 'src/builtin_import_providers.dart';
 export 'src/credential_cipher.dart';
 export 'src/local_vfs_stream_proxy.dart';
+export 'src/media_import_provider.dart';
 export 'src/ring_pre_read_buffer.dart';
 export 'src/rss_feed_parser.dart';
 export 'src/rss_podcast_service.dart';

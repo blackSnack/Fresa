@@ -862,6 +862,12 @@ class $MediaItemsTable extends MediaItems
       requiredDuringInsert: false,
       defaultConstraints: GeneratedColumn.constraintIsAlways(
           'REFERENCES remote_connections (id) ON DELETE SET NULL'));
+  static const VerificationMeta _hostDeviceIdMeta =
+      const VerificationMeta('hostDeviceId');
+  @override
+  late final GeneratedColumn<String> hostDeviceId = GeneratedColumn<String>(
+      'host_device_id', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _contentFingerprintMeta =
       const VerificationMeta('contentFingerprint');
   @override
@@ -916,6 +922,7 @@ class $MediaItemsTable extends MediaItems
         sourceScheme,
         sourceUri,
         sourceConnId,
+        hostDeviceId,
         contentFingerprint,
         durationMs,
         lastPositionMs,
@@ -982,6 +989,12 @@ class $MediaItemsTable extends MediaItems
           sourceConnId.isAcceptableOrUnknown(
               data['source_conn_id']!, _sourceConnIdMeta));
     }
+    if (data.containsKey('host_device_id')) {
+      context.handle(
+          _hostDeviceIdMeta,
+          hostDeviceId.isAcceptableOrUnknown(
+              data['host_device_id']!, _hostDeviceIdMeta));
+    }
     if (data.containsKey('content_fingerprint')) {
       context.handle(
           _contentFingerprintMeta,
@@ -1041,6 +1054,8 @@ class $MediaItemsTable extends MediaItems
           .read(DriftSqlType.string, data['${effectivePrefix}source_uri'])!,
       sourceConnId: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}source_conn_id']),
+      hostDeviceId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}host_device_id']),
       contentFingerprint: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}content_fingerprint']),
       durationMs: attachedDatabase.typeMapping
@@ -1071,6 +1086,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
   final String sourceScheme;
   final String sourceUri;
   final String? sourceConnId;
+  final String? hostDeviceId;
   final String? contentFingerprint;
   final int durationMs;
   final int lastPositionMs;
@@ -1086,6 +1102,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       required this.sourceScheme,
       required this.sourceUri,
       this.sourceConnId,
+      this.hostDeviceId,
       this.contentFingerprint,
       required this.durationMs,
       required this.lastPositionMs,
@@ -1106,6 +1123,9 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
     map['source_uri'] = Variable<String>(sourceUri);
     if (!nullToAbsent || sourceConnId != null) {
       map['source_conn_id'] = Variable<String>(sourceConnId);
+    }
+    if (!nullToAbsent || hostDeviceId != null) {
+      map['host_device_id'] = Variable<String>(hostDeviceId);
     }
     if (!nullToAbsent || contentFingerprint != null) {
       map['content_fingerprint'] = Variable<String>(contentFingerprint);
@@ -1134,6 +1154,9 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       sourceConnId: sourceConnId == null && nullToAbsent
           ? const Value.absent()
           : Value(sourceConnId),
+      hostDeviceId: hostDeviceId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(hostDeviceId),
       contentFingerprint: contentFingerprint == null && nullToAbsent
           ? const Value.absent()
           : Value(contentFingerprint),
@@ -1159,6 +1182,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       sourceScheme: serializer.fromJson<String>(json['sourceScheme']),
       sourceUri: serializer.fromJson<String>(json['sourceUri']),
       sourceConnId: serializer.fromJson<String?>(json['sourceConnId']),
+      hostDeviceId: serializer.fromJson<String?>(json['hostDeviceId']),
       contentFingerprint:
           serializer.fromJson<String?>(json['contentFingerprint']),
       durationMs: serializer.fromJson<int>(json['durationMs']),
@@ -1180,6 +1204,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       'sourceScheme': serializer.toJson<String>(sourceScheme),
       'sourceUri': serializer.toJson<String>(sourceUri),
       'sourceConnId': serializer.toJson<String?>(sourceConnId),
+      'hostDeviceId': serializer.toJson<String?>(hostDeviceId),
       'contentFingerprint': serializer.toJson<String?>(contentFingerprint),
       'durationMs': serializer.toJson<int>(durationMs),
       'lastPositionMs': serializer.toJson<int>(lastPositionMs),
@@ -1198,6 +1223,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
           String? sourceScheme,
           String? sourceUri,
           Value<String?> sourceConnId = const Value.absent(),
+          Value<String?> hostDeviceId = const Value.absent(),
           Value<String?> contentFingerprint = const Value.absent(),
           int? durationMs,
           int? lastPositionMs,
@@ -1214,6 +1240,8 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
         sourceUri: sourceUri ?? this.sourceUri,
         sourceConnId:
             sourceConnId.present ? sourceConnId.value : this.sourceConnId,
+        hostDeviceId:
+            hostDeviceId.present ? hostDeviceId.value : this.hostDeviceId,
         contentFingerprint: contentFingerprint.present
             ? contentFingerprint.value
             : this.contentFingerprint,
@@ -1241,6 +1269,9 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       sourceConnId: data.sourceConnId.present
           ? data.sourceConnId.value
           : this.sourceConnId,
+      hostDeviceId: data.hostDeviceId.present
+          ? data.hostDeviceId.value
+          : this.hostDeviceId,
       contentFingerprint: data.contentFingerprint.present
           ? data.contentFingerprint.value
           : this.contentFingerprint,
@@ -1268,6 +1299,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
           ..write('sourceScheme: $sourceScheme, ')
           ..write('sourceUri: $sourceUri, ')
           ..write('sourceConnId: $sourceConnId, ')
+          ..write('hostDeviceId: $hostDeviceId, ')
           ..write('contentFingerprint: $contentFingerprint, ')
           ..write('durationMs: $durationMs, ')
           ..write('lastPositionMs: $lastPositionMs, ')
@@ -1288,6 +1320,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
       sourceScheme,
       sourceUri,
       sourceConnId,
+      hostDeviceId,
       contentFingerprint,
       durationMs,
       lastPositionMs,
@@ -1306,6 +1339,7 @@ class MediaItem extends DataClass implements Insertable<MediaItem> {
           other.sourceScheme == this.sourceScheme &&
           other.sourceUri == this.sourceUri &&
           other.sourceConnId == this.sourceConnId &&
+          other.hostDeviceId == this.hostDeviceId &&
           other.contentFingerprint == this.contentFingerprint &&
           other.durationMs == this.durationMs &&
           other.lastPositionMs == this.lastPositionMs &&
@@ -1323,6 +1357,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
   final Value<String> sourceScheme;
   final Value<String> sourceUri;
   final Value<String?> sourceConnId;
+  final Value<String?> hostDeviceId;
   final Value<String?> contentFingerprint;
   final Value<int> durationMs;
   final Value<int> lastPositionMs;
@@ -1339,6 +1374,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
     this.sourceScheme = const Value.absent(),
     this.sourceUri = const Value.absent(),
     this.sourceConnId = const Value.absent(),
+    this.hostDeviceId = const Value.absent(),
     this.contentFingerprint = const Value.absent(),
     this.durationMs = const Value.absent(),
     this.lastPositionMs = const Value.absent(),
@@ -1356,6 +1392,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
     required String sourceScheme,
     required String sourceUri,
     this.sourceConnId = const Value.absent(),
+    this.hostDeviceId = const Value.absent(),
     this.contentFingerprint = const Value.absent(),
     this.durationMs = const Value.absent(),
     this.lastPositionMs = const Value.absent(),
@@ -1378,6 +1415,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
     Expression<String>? sourceScheme,
     Expression<String>? sourceUri,
     Expression<String>? sourceConnId,
+    Expression<String>? hostDeviceId,
     Expression<String>? contentFingerprint,
     Expression<int>? durationMs,
     Expression<int>? lastPositionMs,
@@ -1395,6 +1433,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
       if (sourceScheme != null) 'source_scheme': sourceScheme,
       if (sourceUri != null) 'source_uri': sourceUri,
       if (sourceConnId != null) 'source_conn_id': sourceConnId,
+      if (hostDeviceId != null) 'host_device_id': hostDeviceId,
       if (contentFingerprint != null) 'content_fingerprint': contentFingerprint,
       if (durationMs != null) 'duration_ms': durationMs,
       if (lastPositionMs != null) 'last_position_ms': lastPositionMs,
@@ -1414,6 +1453,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
       Value<String>? sourceScheme,
       Value<String>? sourceUri,
       Value<String?>? sourceConnId,
+      Value<String?>? hostDeviceId,
       Value<String?>? contentFingerprint,
       Value<int>? durationMs,
       Value<int>? lastPositionMs,
@@ -1430,6 +1470,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
       sourceScheme: sourceScheme ?? this.sourceScheme,
       sourceUri: sourceUri ?? this.sourceUri,
       sourceConnId: sourceConnId ?? this.sourceConnId,
+      hostDeviceId: hostDeviceId ?? this.hostDeviceId,
       contentFingerprint: contentFingerprint ?? this.contentFingerprint,
       durationMs: durationMs ?? this.durationMs,
       lastPositionMs: lastPositionMs ?? this.lastPositionMs,
@@ -1467,6 +1508,9 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
     if (sourceConnId.present) {
       map['source_conn_id'] = Variable<String>(sourceConnId.value);
     }
+    if (hostDeviceId.present) {
+      map['host_device_id'] = Variable<String>(hostDeviceId.value);
+    }
     if (contentFingerprint.present) {
       map['content_fingerprint'] = Variable<String>(contentFingerprint.value);
     }
@@ -1502,6 +1546,7 @@ class MediaItemsCompanion extends UpdateCompanion<MediaItem> {
           ..write('sourceScheme: $sourceScheme, ')
           ..write('sourceUri: $sourceUri, ')
           ..write('sourceConnId: $sourceConnId, ')
+          ..write('hostDeviceId: $hostDeviceId, ')
           ..write('contentFingerprint: $contentFingerprint, ')
           ..write('durationMs: $durationMs, ')
           ..write('lastPositionMs: $lastPositionMs, ')
@@ -7808,6 +7853,541 @@ class ServiceSecretsCompanion extends UpdateCompanion<ServiceSecret> {
   }
 }
 
+class $RemoteJobsTable extends RemoteJobs
+    with TableInfo<$RemoteJobsTable, RemoteJob> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $RemoteJobsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _jobIdMeta = const VerificationMeta('jobId');
+  @override
+  late final GeneratedColumn<String> jobId = GeneratedColumn<String>(
+      'job_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _requesterDeviceIdMeta =
+      const VerificationMeta('requesterDeviceId');
+  @override
+  late final GeneratedColumn<String> requesterDeviceId =
+      GeneratedColumn<String>('requester_device_id', aliasedName, false,
+          type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _serviceTypeIdMeta =
+      const VerificationMeta('serviceTypeId');
+  @override
+  late final GeneratedColumn<String> serviceTypeId = GeneratedColumn<String>(
+      'service_type_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _manifestIdMeta =
+      const VerificationMeta('manifestId');
+  @override
+  late final GeneratedColumn<String> manifestId = GeneratedColumn<String>(
+      'manifest_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+      'status', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _progressFractionMeta =
+      const VerificationMeta('progressFraction');
+  @override
+  late final GeneratedColumn<double> progressFraction = GeneratedColumn<double>(
+      'progress_fraction', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _resultMediaIdMeta =
+      const VerificationMeta('resultMediaId');
+  @override
+  late final GeneratedColumn<String> resultMediaId = GeneratedColumn<String>(
+      'result_media_id', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _errorCodeMeta =
+      const VerificationMeta('errorCode');
+  @override
+  late final GeneratedColumn<String> errorCode = GeneratedColumn<String>(
+      'error_code', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _createdAtMeta =
+      const VerificationMeta('createdAt');
+  @override
+  late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
+      'created_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _expiresAtMeta =
+      const VerificationMeta('expiresAt');
+  @override
+  late final GeneratedColumn<int> expiresAt = GeneratedColumn<int>(
+      'expires_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [
+        jobId,
+        requesterDeviceId,
+        serviceTypeId,
+        manifestId,
+        status,
+        progressFraction,
+        resultMediaId,
+        errorCode,
+        createdAt,
+        expiresAt
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'remote_jobs';
+  @override
+  VerificationContext validateIntegrity(Insertable<RemoteJob> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('job_id')) {
+      context.handle(
+          _jobIdMeta, jobId.isAcceptableOrUnknown(data['job_id']!, _jobIdMeta));
+    } else if (isInserting) {
+      context.missing(_jobIdMeta);
+    }
+    if (data.containsKey('requester_device_id')) {
+      context.handle(
+          _requesterDeviceIdMeta,
+          requesterDeviceId.isAcceptableOrUnknown(
+              data['requester_device_id']!, _requesterDeviceIdMeta));
+    } else if (isInserting) {
+      context.missing(_requesterDeviceIdMeta);
+    }
+    if (data.containsKey('service_type_id')) {
+      context.handle(
+          _serviceTypeIdMeta,
+          serviceTypeId.isAcceptableOrUnknown(
+              data['service_type_id']!, _serviceTypeIdMeta));
+    } else if (isInserting) {
+      context.missing(_serviceTypeIdMeta);
+    }
+    if (data.containsKey('manifest_id')) {
+      context.handle(
+          _manifestIdMeta,
+          manifestId.isAcceptableOrUnknown(
+              data['manifest_id']!, _manifestIdMeta));
+    } else if (isInserting) {
+      context.missing(_manifestIdMeta);
+    }
+    if (data.containsKey('status')) {
+      context.handle(_statusMeta,
+          status.isAcceptableOrUnknown(data['status']!, _statusMeta));
+    } else if (isInserting) {
+      context.missing(_statusMeta);
+    }
+    if (data.containsKey('progress_fraction')) {
+      context.handle(
+          _progressFractionMeta,
+          progressFraction.isAcceptableOrUnknown(
+              data['progress_fraction']!, _progressFractionMeta));
+    }
+    if (data.containsKey('result_media_id')) {
+      context.handle(
+          _resultMediaIdMeta,
+          resultMediaId.isAcceptableOrUnknown(
+              data['result_media_id']!, _resultMediaIdMeta));
+    }
+    if (data.containsKey('error_code')) {
+      context.handle(_errorCodeMeta,
+          errorCode.isAcceptableOrUnknown(data['error_code']!, _errorCodeMeta));
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(_createdAtMeta,
+          createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('expires_at')) {
+      context.handle(_expiresAtMeta,
+          expiresAt.isAcceptableOrUnknown(data['expires_at']!, _expiresAtMeta));
+    } else if (isInserting) {
+      context.missing(_expiresAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {jobId};
+  @override
+  RemoteJob map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return RemoteJob(
+      jobId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}job_id'])!,
+      requesterDeviceId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}requester_device_id'])!,
+      serviceTypeId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}service_type_id'])!,
+      manifestId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}manifest_id'])!,
+      status: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}status'])!,
+      progressFraction: attachedDatabase.typeMapping.read(
+          DriftSqlType.double, data['${effectivePrefix}progress_fraction'])!,
+      resultMediaId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}result_media_id']),
+      errorCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}error_code']),
+      createdAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}created_at'])!,
+      expiresAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}expires_at'])!,
+    );
+  }
+
+  @override
+  $RemoteJobsTable createAlias(String alias) {
+    return $RemoteJobsTable(attachedDatabase, alias);
+  }
+}
+
+class RemoteJob extends DataClass implements Insertable<RemoteJob> {
+  final String jobId;
+  final String requesterDeviceId;
+  final String serviceTypeId;
+  final String manifestId;
+  final String status;
+  final double progressFraction;
+  final String? resultMediaId;
+  final String? errorCode;
+  final int createdAt;
+  final int expiresAt;
+  const RemoteJob(
+      {required this.jobId,
+      required this.requesterDeviceId,
+      required this.serviceTypeId,
+      required this.manifestId,
+      required this.status,
+      required this.progressFraction,
+      this.resultMediaId,
+      this.errorCode,
+      required this.createdAt,
+      required this.expiresAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['job_id'] = Variable<String>(jobId);
+    map['requester_device_id'] = Variable<String>(requesterDeviceId);
+    map['service_type_id'] = Variable<String>(serviceTypeId);
+    map['manifest_id'] = Variable<String>(manifestId);
+    map['status'] = Variable<String>(status);
+    map['progress_fraction'] = Variable<double>(progressFraction);
+    if (!nullToAbsent || resultMediaId != null) {
+      map['result_media_id'] = Variable<String>(resultMediaId);
+    }
+    if (!nullToAbsent || errorCode != null) {
+      map['error_code'] = Variable<String>(errorCode);
+    }
+    map['created_at'] = Variable<int>(createdAt);
+    map['expires_at'] = Variable<int>(expiresAt);
+    return map;
+  }
+
+  RemoteJobsCompanion toCompanion(bool nullToAbsent) {
+    return RemoteJobsCompanion(
+      jobId: Value(jobId),
+      requesterDeviceId: Value(requesterDeviceId),
+      serviceTypeId: Value(serviceTypeId),
+      manifestId: Value(manifestId),
+      status: Value(status),
+      progressFraction: Value(progressFraction),
+      resultMediaId: resultMediaId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(resultMediaId),
+      errorCode: errorCode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(errorCode),
+      createdAt: Value(createdAt),
+      expiresAt: Value(expiresAt),
+    );
+  }
+
+  factory RemoteJob.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return RemoteJob(
+      jobId: serializer.fromJson<String>(json['jobId']),
+      requesterDeviceId: serializer.fromJson<String>(json['requesterDeviceId']),
+      serviceTypeId: serializer.fromJson<String>(json['serviceTypeId']),
+      manifestId: serializer.fromJson<String>(json['manifestId']),
+      status: serializer.fromJson<String>(json['status']),
+      progressFraction: serializer.fromJson<double>(json['progressFraction']),
+      resultMediaId: serializer.fromJson<String?>(json['resultMediaId']),
+      errorCode: serializer.fromJson<String?>(json['errorCode']),
+      createdAt: serializer.fromJson<int>(json['createdAt']),
+      expiresAt: serializer.fromJson<int>(json['expiresAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'jobId': serializer.toJson<String>(jobId),
+      'requesterDeviceId': serializer.toJson<String>(requesterDeviceId),
+      'serviceTypeId': serializer.toJson<String>(serviceTypeId),
+      'manifestId': serializer.toJson<String>(manifestId),
+      'status': serializer.toJson<String>(status),
+      'progressFraction': serializer.toJson<double>(progressFraction),
+      'resultMediaId': serializer.toJson<String?>(resultMediaId),
+      'errorCode': serializer.toJson<String?>(errorCode),
+      'createdAt': serializer.toJson<int>(createdAt),
+      'expiresAt': serializer.toJson<int>(expiresAt),
+    };
+  }
+
+  RemoteJob copyWith(
+          {String? jobId,
+          String? requesterDeviceId,
+          String? serviceTypeId,
+          String? manifestId,
+          String? status,
+          double? progressFraction,
+          Value<String?> resultMediaId = const Value.absent(),
+          Value<String?> errorCode = const Value.absent(),
+          int? createdAt,
+          int? expiresAt}) =>
+      RemoteJob(
+        jobId: jobId ?? this.jobId,
+        requesterDeviceId: requesterDeviceId ?? this.requesterDeviceId,
+        serviceTypeId: serviceTypeId ?? this.serviceTypeId,
+        manifestId: manifestId ?? this.manifestId,
+        status: status ?? this.status,
+        progressFraction: progressFraction ?? this.progressFraction,
+        resultMediaId:
+            resultMediaId.present ? resultMediaId.value : this.resultMediaId,
+        errorCode: errorCode.present ? errorCode.value : this.errorCode,
+        createdAt: createdAt ?? this.createdAt,
+        expiresAt: expiresAt ?? this.expiresAt,
+      );
+  RemoteJob copyWithCompanion(RemoteJobsCompanion data) {
+    return RemoteJob(
+      jobId: data.jobId.present ? data.jobId.value : this.jobId,
+      requesterDeviceId: data.requesterDeviceId.present
+          ? data.requesterDeviceId.value
+          : this.requesterDeviceId,
+      serviceTypeId: data.serviceTypeId.present
+          ? data.serviceTypeId.value
+          : this.serviceTypeId,
+      manifestId:
+          data.manifestId.present ? data.manifestId.value : this.manifestId,
+      status: data.status.present ? data.status.value : this.status,
+      progressFraction: data.progressFraction.present
+          ? data.progressFraction.value
+          : this.progressFraction,
+      resultMediaId: data.resultMediaId.present
+          ? data.resultMediaId.value
+          : this.resultMediaId,
+      errorCode: data.errorCode.present ? data.errorCode.value : this.errorCode,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      expiresAt: data.expiresAt.present ? data.expiresAt.value : this.expiresAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RemoteJob(')
+          ..write('jobId: $jobId, ')
+          ..write('requesterDeviceId: $requesterDeviceId, ')
+          ..write('serviceTypeId: $serviceTypeId, ')
+          ..write('manifestId: $manifestId, ')
+          ..write('status: $status, ')
+          ..write('progressFraction: $progressFraction, ')
+          ..write('resultMediaId: $resultMediaId, ')
+          ..write('errorCode: $errorCode, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('expiresAt: $expiresAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+      jobId,
+      requesterDeviceId,
+      serviceTypeId,
+      manifestId,
+      status,
+      progressFraction,
+      resultMediaId,
+      errorCode,
+      createdAt,
+      expiresAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RemoteJob &&
+          other.jobId == this.jobId &&
+          other.requesterDeviceId == this.requesterDeviceId &&
+          other.serviceTypeId == this.serviceTypeId &&
+          other.manifestId == this.manifestId &&
+          other.status == this.status &&
+          other.progressFraction == this.progressFraction &&
+          other.resultMediaId == this.resultMediaId &&
+          other.errorCode == this.errorCode &&
+          other.createdAt == this.createdAt &&
+          other.expiresAt == this.expiresAt);
+}
+
+class RemoteJobsCompanion extends UpdateCompanion<RemoteJob> {
+  final Value<String> jobId;
+  final Value<String> requesterDeviceId;
+  final Value<String> serviceTypeId;
+  final Value<String> manifestId;
+  final Value<String> status;
+  final Value<double> progressFraction;
+  final Value<String?> resultMediaId;
+  final Value<String?> errorCode;
+  final Value<int> createdAt;
+  final Value<int> expiresAt;
+  final Value<int> rowid;
+  const RemoteJobsCompanion({
+    this.jobId = const Value.absent(),
+    this.requesterDeviceId = const Value.absent(),
+    this.serviceTypeId = const Value.absent(),
+    this.manifestId = const Value.absent(),
+    this.status = const Value.absent(),
+    this.progressFraction = const Value.absent(),
+    this.resultMediaId = const Value.absent(),
+    this.errorCode = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.expiresAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  RemoteJobsCompanion.insert({
+    required String jobId,
+    required String requesterDeviceId,
+    required String serviceTypeId,
+    required String manifestId,
+    required String status,
+    this.progressFraction = const Value.absent(),
+    this.resultMediaId = const Value.absent(),
+    this.errorCode = const Value.absent(),
+    required int createdAt,
+    required int expiresAt,
+    this.rowid = const Value.absent(),
+  })  : jobId = Value(jobId),
+        requesterDeviceId = Value(requesterDeviceId),
+        serviceTypeId = Value(serviceTypeId),
+        manifestId = Value(manifestId),
+        status = Value(status),
+        createdAt = Value(createdAt),
+        expiresAt = Value(expiresAt);
+  static Insertable<RemoteJob> custom({
+    Expression<String>? jobId,
+    Expression<String>? requesterDeviceId,
+    Expression<String>? serviceTypeId,
+    Expression<String>? manifestId,
+    Expression<String>? status,
+    Expression<double>? progressFraction,
+    Expression<String>? resultMediaId,
+    Expression<String>? errorCode,
+    Expression<int>? createdAt,
+    Expression<int>? expiresAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (jobId != null) 'job_id': jobId,
+      if (requesterDeviceId != null) 'requester_device_id': requesterDeviceId,
+      if (serviceTypeId != null) 'service_type_id': serviceTypeId,
+      if (manifestId != null) 'manifest_id': manifestId,
+      if (status != null) 'status': status,
+      if (progressFraction != null) 'progress_fraction': progressFraction,
+      if (resultMediaId != null) 'result_media_id': resultMediaId,
+      if (errorCode != null) 'error_code': errorCode,
+      if (createdAt != null) 'created_at': createdAt,
+      if (expiresAt != null) 'expires_at': expiresAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  RemoteJobsCompanion copyWith(
+      {Value<String>? jobId,
+      Value<String>? requesterDeviceId,
+      Value<String>? serviceTypeId,
+      Value<String>? manifestId,
+      Value<String>? status,
+      Value<double>? progressFraction,
+      Value<String?>? resultMediaId,
+      Value<String?>? errorCode,
+      Value<int>? createdAt,
+      Value<int>? expiresAt,
+      Value<int>? rowid}) {
+    return RemoteJobsCompanion(
+      jobId: jobId ?? this.jobId,
+      requesterDeviceId: requesterDeviceId ?? this.requesterDeviceId,
+      serviceTypeId: serviceTypeId ?? this.serviceTypeId,
+      manifestId: manifestId ?? this.manifestId,
+      status: status ?? this.status,
+      progressFraction: progressFraction ?? this.progressFraction,
+      resultMediaId: resultMediaId ?? this.resultMediaId,
+      errorCode: errorCode ?? this.errorCode,
+      createdAt: createdAt ?? this.createdAt,
+      expiresAt: expiresAt ?? this.expiresAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (jobId.present) {
+      map['job_id'] = Variable<String>(jobId.value);
+    }
+    if (requesterDeviceId.present) {
+      map['requester_device_id'] = Variable<String>(requesterDeviceId.value);
+    }
+    if (serviceTypeId.present) {
+      map['service_type_id'] = Variable<String>(serviceTypeId.value);
+    }
+    if (manifestId.present) {
+      map['manifest_id'] = Variable<String>(manifestId.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (progressFraction.present) {
+      map['progress_fraction'] = Variable<double>(progressFraction.value);
+    }
+    if (resultMediaId.present) {
+      map['result_media_id'] = Variable<String>(resultMediaId.value);
+    }
+    if (errorCode.present) {
+      map['error_code'] = Variable<String>(errorCode.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (expiresAt.present) {
+      map['expires_at'] = Variable<int>(expiresAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RemoteJobsCompanion(')
+          ..write('jobId: $jobId, ')
+          ..write('requesterDeviceId: $requesterDeviceId, ')
+          ..write('serviceTypeId: $serviceTypeId, ')
+          ..write('manifestId: $manifestId, ')
+          ..write('status: $status, ')
+          ..write('progressFraction: $progressFraction, ')
+          ..write('resultMediaId: $resultMediaId, ')
+          ..write('errorCode: $errorCode, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('expiresAt: $expiresAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$EchoDatabase extends GeneratedDatabase {
   _$EchoDatabase(QueryExecutor e) : super(e);
   $EchoDatabaseManager get managers => $EchoDatabaseManager(this);
@@ -7835,6 +8415,7 @@ abstract class _$EchoDatabase extends GeneratedDatabase {
   late final $ServiceProviderInstancesTable serviceProviderInstances =
       $ServiceProviderInstancesTable(this);
   late final $ServiceSecretsTable serviceSecrets = $ServiceSecretsTable(this);
+  late final $RemoteJobsTable remoteJobs = $RemoteJobsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -7856,7 +8437,8 @@ abstract class _$EchoDatabase extends GeneratedDatabase {
         dictationItems,
         appSettings,
         serviceProviderInstances,
-        serviceSecrets
+        serviceSecrets,
+        remoteJobs
       ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
@@ -8494,6 +9076,7 @@ typedef $$MediaItemsTableCreateCompanionBuilder = MediaItemsCompanion Function({
   required String sourceScheme,
   required String sourceUri,
   Value<String?> sourceConnId,
+  Value<String?> hostDeviceId,
   Value<String?> contentFingerprint,
   Value<int> durationMs,
   Value<int> lastPositionMs,
@@ -8511,6 +9094,7 @@ typedef $$MediaItemsTableUpdateCompanionBuilder = MediaItemsCompanion Function({
   Value<String> sourceScheme,
   Value<String> sourceUri,
   Value<String?> sourceConnId,
+  Value<String?> hostDeviceId,
   Value<String?> contentFingerprint,
   Value<int> durationMs,
   Value<int> lastPositionMs,
@@ -8599,6 +9183,9 @@ class $$MediaItemsTableFilterComposer
 
   ColumnFilters<String> get sourceUri => $composableBuilder(
       column: $table.sourceUri, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get hostDeviceId => $composableBuilder(
+      column: $table.hostDeviceId, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<String> get contentFingerprint => $composableBuilder(
       column: $table.contentFingerprint,
@@ -8711,6 +9298,10 @@ class $$MediaItemsTableOrderingComposer
   ColumnOrderings<String> get sourceUri => $composableBuilder(
       column: $table.sourceUri, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get hostDeviceId => $composableBuilder(
+      column: $table.hostDeviceId,
+      builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<String> get contentFingerprint => $composableBuilder(
       column: $table.contentFingerprint,
       builder: (column) => ColumnOrderings(column));
@@ -8799,6 +9390,9 @@ class $$MediaItemsTableAnnotationComposer
 
   GeneratedColumn<String> get sourceUri =>
       $composableBuilder(column: $table.sourceUri, builder: (column) => column);
+
+  GeneratedColumn<String> get hostDeviceId => $composableBuilder(
+      column: $table.hostDeviceId, builder: (column) => column);
 
   GeneratedColumn<String> get contentFingerprint => $composableBuilder(
       column: $table.contentFingerprint, builder: (column) => column);
@@ -8913,6 +9507,7 @@ class $$MediaItemsTableTableManager extends RootTableManager<
             Value<String> sourceScheme = const Value.absent(),
             Value<String> sourceUri = const Value.absent(),
             Value<String?> sourceConnId = const Value.absent(),
+            Value<String?> hostDeviceId = const Value.absent(),
             Value<String?> contentFingerprint = const Value.absent(),
             Value<int> durationMs = const Value.absent(),
             Value<int> lastPositionMs = const Value.absent(),
@@ -8930,6 +9525,7 @@ class $$MediaItemsTableTableManager extends RootTableManager<
             sourceScheme: sourceScheme,
             sourceUri: sourceUri,
             sourceConnId: sourceConnId,
+            hostDeviceId: hostDeviceId,
             contentFingerprint: contentFingerprint,
             durationMs: durationMs,
             lastPositionMs: lastPositionMs,
@@ -8947,6 +9543,7 @@ class $$MediaItemsTableTableManager extends RootTableManager<
             required String sourceScheme,
             required String sourceUri,
             Value<String?> sourceConnId = const Value.absent(),
+            Value<String?> hostDeviceId = const Value.absent(),
             Value<String?> contentFingerprint = const Value.absent(),
             Value<int> durationMs = const Value.absent(),
             Value<int> lastPositionMs = const Value.absent(),
@@ -8964,6 +9561,7 @@ class $$MediaItemsTableTableManager extends RootTableManager<
             sourceScheme: sourceScheme,
             sourceUri: sourceUri,
             sourceConnId: sourceConnId,
+            hostDeviceId: hostDeviceId,
             contentFingerprint: contentFingerprint,
             durationMs: durationMs,
             lastPositionMs: lastPositionMs,
@@ -13027,6 +13625,256 @@ typedef $$ServiceSecretsTableProcessedTableManager = ProcessedTableManager<
     ),
     ServiceSecret,
     PrefetchHooks Function()>;
+typedef $$RemoteJobsTableCreateCompanionBuilder = RemoteJobsCompanion Function({
+  required String jobId,
+  required String requesterDeviceId,
+  required String serviceTypeId,
+  required String manifestId,
+  required String status,
+  Value<double> progressFraction,
+  Value<String?> resultMediaId,
+  Value<String?> errorCode,
+  required int createdAt,
+  required int expiresAt,
+  Value<int> rowid,
+});
+typedef $$RemoteJobsTableUpdateCompanionBuilder = RemoteJobsCompanion Function({
+  Value<String> jobId,
+  Value<String> requesterDeviceId,
+  Value<String> serviceTypeId,
+  Value<String> manifestId,
+  Value<String> status,
+  Value<double> progressFraction,
+  Value<String?> resultMediaId,
+  Value<String?> errorCode,
+  Value<int> createdAt,
+  Value<int> expiresAt,
+  Value<int> rowid,
+});
+
+class $$RemoteJobsTableFilterComposer
+    extends Composer<_$EchoDatabase, $RemoteJobsTable> {
+  $$RemoteJobsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get jobId => $composableBuilder(
+      column: $table.jobId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get requesterDeviceId => $composableBuilder(
+      column: $table.requesterDeviceId,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get serviceTypeId => $composableBuilder(
+      column: $table.serviceTypeId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get manifestId => $composableBuilder(
+      column: $table.manifestId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get progressFraction => $composableBuilder(
+      column: $table.progressFraction,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get resultMediaId => $composableBuilder(
+      column: $table.resultMediaId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get errorCode => $composableBuilder(
+      column: $table.errorCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get createdAt => $composableBuilder(
+      column: $table.createdAt, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get expiresAt => $composableBuilder(
+      column: $table.expiresAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$RemoteJobsTableOrderingComposer
+    extends Composer<_$EchoDatabase, $RemoteJobsTable> {
+  $$RemoteJobsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get jobId => $composableBuilder(
+      column: $table.jobId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get requesterDeviceId => $composableBuilder(
+      column: $table.requesterDeviceId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get serviceTypeId => $composableBuilder(
+      column: $table.serviceTypeId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get manifestId => $composableBuilder(
+      column: $table.manifestId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get progressFraction => $composableBuilder(
+      column: $table.progressFraction,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get resultMediaId => $composableBuilder(
+      column: $table.resultMediaId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get errorCode => $composableBuilder(
+      column: $table.errorCode, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get createdAt => $composableBuilder(
+      column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get expiresAt => $composableBuilder(
+      column: $table.expiresAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$RemoteJobsTableAnnotationComposer
+    extends Composer<_$EchoDatabase, $RemoteJobsTable> {
+  $$RemoteJobsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get jobId =>
+      $composableBuilder(column: $table.jobId, builder: (column) => column);
+
+  GeneratedColumn<String> get requesterDeviceId => $composableBuilder(
+      column: $table.requesterDeviceId, builder: (column) => column);
+
+  GeneratedColumn<String> get serviceTypeId => $composableBuilder(
+      column: $table.serviceTypeId, builder: (column) => column);
+
+  GeneratedColumn<String> get manifestId => $composableBuilder(
+      column: $table.manifestId, builder: (column) => column);
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<double> get progressFraction => $composableBuilder(
+      column: $table.progressFraction, builder: (column) => column);
+
+  GeneratedColumn<String> get resultMediaId => $composableBuilder(
+      column: $table.resultMediaId, builder: (column) => column);
+
+  GeneratedColumn<String> get errorCode =>
+      $composableBuilder(column: $table.errorCode, builder: (column) => column);
+
+  GeneratedColumn<int> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get expiresAt =>
+      $composableBuilder(column: $table.expiresAt, builder: (column) => column);
+}
+
+class $$RemoteJobsTableTableManager extends RootTableManager<
+    _$EchoDatabase,
+    $RemoteJobsTable,
+    RemoteJob,
+    $$RemoteJobsTableFilterComposer,
+    $$RemoteJobsTableOrderingComposer,
+    $$RemoteJobsTableAnnotationComposer,
+    $$RemoteJobsTableCreateCompanionBuilder,
+    $$RemoteJobsTableUpdateCompanionBuilder,
+    (RemoteJob, BaseReferences<_$EchoDatabase, $RemoteJobsTable, RemoteJob>),
+    RemoteJob,
+    PrefetchHooks Function()> {
+  $$RemoteJobsTableTableManager(_$EchoDatabase db, $RemoteJobsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$RemoteJobsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$RemoteJobsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$RemoteJobsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> jobId = const Value.absent(),
+            Value<String> requesterDeviceId = const Value.absent(),
+            Value<String> serviceTypeId = const Value.absent(),
+            Value<String> manifestId = const Value.absent(),
+            Value<String> status = const Value.absent(),
+            Value<double> progressFraction = const Value.absent(),
+            Value<String?> resultMediaId = const Value.absent(),
+            Value<String?> errorCode = const Value.absent(),
+            Value<int> createdAt = const Value.absent(),
+            Value<int> expiresAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              RemoteJobsCompanion(
+            jobId: jobId,
+            requesterDeviceId: requesterDeviceId,
+            serviceTypeId: serviceTypeId,
+            manifestId: manifestId,
+            status: status,
+            progressFraction: progressFraction,
+            resultMediaId: resultMediaId,
+            errorCode: errorCode,
+            createdAt: createdAt,
+            expiresAt: expiresAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String jobId,
+            required String requesterDeviceId,
+            required String serviceTypeId,
+            required String manifestId,
+            required String status,
+            Value<double> progressFraction = const Value.absent(),
+            Value<String?> resultMediaId = const Value.absent(),
+            Value<String?> errorCode = const Value.absent(),
+            required int createdAt,
+            required int expiresAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              RemoteJobsCompanion.insert(
+            jobId: jobId,
+            requesterDeviceId: requesterDeviceId,
+            serviceTypeId: serviceTypeId,
+            manifestId: manifestId,
+            status: status,
+            progressFraction: progressFraction,
+            resultMediaId: resultMediaId,
+            errorCode: errorCode,
+            createdAt: createdAt,
+            expiresAt: expiresAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$RemoteJobsTable, RemoteJob>(table),
+                    BaseReferences<_$EchoDatabase, $RemoteJobsTable, RemoteJob>(
+                        db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$RemoteJobsTableProcessedTableManager = ProcessedTableManager<
+    _$EchoDatabase,
+    $RemoteJobsTable,
+    RemoteJob,
+    $$RemoteJobsTableFilterComposer,
+    $$RemoteJobsTableOrderingComposer,
+    $$RemoteJobsTableAnnotationComposer,
+    $$RemoteJobsTableCreateCompanionBuilder,
+    $$RemoteJobsTableUpdateCompanionBuilder,
+    (RemoteJob, BaseReferences<_$EchoDatabase, $RemoteJobsTable, RemoteJob>),
+    RemoteJob,
+    PrefetchHooks Function()>;
 
 class $EchoDatabaseManager {
   final _$EchoDatabase _db;
@@ -13066,4 +13914,6 @@ class $EchoDatabaseManager {
           _db, _db.serviceProviderInstances);
   $$ServiceSecretsTableTableManager get serviceSecrets =>
       $$ServiceSecretsTableTableManager(_db, _db.serviceSecrets);
+  $$RemoteJobsTableTableManager get remoteJobs =>
+      $$RemoteJobsTableTableManager(_db, _db.remoteJobs);
 }

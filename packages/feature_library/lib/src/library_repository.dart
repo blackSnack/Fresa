@@ -170,6 +170,7 @@ final class LibraryRepository {
             primaryLanguageCode: langByMedia[item.id],
             coverBlobHash: item.coverBlobHash,
             sourceUri: item.sourceUri,
+            hostDeviceId: item.hostDeviceId,
           ),
         );
       }
@@ -519,6 +520,7 @@ final class LibraryRepository {
           primaryLanguageCode: primaryBinding?.languageCode,
           sourceConnId: item.sourceConnId,
           coverBlobHash: effectiveCoverHash,
+          hostDeviceId: item.hostDeviceId,
           cues: cues,
           words: wordRows
               .map(

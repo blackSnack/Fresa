@@ -47,6 +47,7 @@ final class LibraryEntry {
     this.primaryLanguageCode,
     this.coverBlobHash,
     this.sourceUri,
+    this.hostDeviceId,
   });
 
   final String id;
@@ -63,6 +64,10 @@ final class LibraryEntry {
   final String? primaryLanguageCode;
   final String? coverBlobHash;
   final String? sourceUri;
+  final String? hostDeviceId;
+
+  bool get isHostedOnRemotePeer =>
+      hostDeviceId != null && hostDeviceId!.trim().isNotEmpty;
 
   double get progressFraction {
     if (durationMs <= 0) return 0.0;
@@ -210,6 +215,7 @@ final class MediaDetailSnapshot {
     this.primaryLanguageCode,
     this.sourceConnId,
     this.coverBlobHash,
+    this.hostDeviceId,
   });
 
   final String id;
@@ -227,6 +233,10 @@ final class MediaDetailSnapshot {
   final String? primaryLanguageCode;
   final String? sourceConnId;
   final String? coverBlobHash;
+  final String? hostDeviceId;
+
+  bool get isHostedOnRemotePeer =>
+      hostDeviceId != null && hostDeviceId!.trim().isNotEmpty;
 
   bool get canPlay => sourceStatus == MediaSourceStatus.available;
   bool get hasProgress => lastPositionMs > 0;

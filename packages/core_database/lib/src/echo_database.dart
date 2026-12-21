@@ -45,6 +45,7 @@ class MediaItems extends Table {
   TextColumn get sourceConnId => text()
       .nullable()
       .references(RemoteConnections, #id, onDelete: KeyAction.setNull)();
+  TextColumn get hostDeviceId => text().nullable()();
   TextColumn get contentFingerprint => text().nullable()();
   IntColumn get durationMs => integer().withDefault(const Constant(0))();
   IntColumn get lastPositionMs => integer().withDefault(const Constant(0))();
@@ -283,6 +284,23 @@ class ServiceSecrets extends Table {
   Set<Column<Object>> get primaryKey => {secretRef};
 }
 
+/// Tracks PC-executed remote peer RPC jobs for reconnect status recovery.
+class RemoteJobs extends Table {
+  TextColumn get jobId => text()();
+  TextColumn get requesterDeviceId => text()();
+  TextColumn get serviceTypeId => text()();
+  TextColumn get manifestId => text()();
+  TextColumn get status => text()(); // 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  RealColumn get progressFraction => real().withDefault(const Constant(0.0))();
+  TextColumn get resultMediaId => text().nullable()();
+  TextColumn get errorCode => text().nullable()();
+  IntColumn get createdAt => integer()();
+  IntColumn get expiresAt => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {jobId};
+}
+
 /// FTS5 match returned by [EchoDatabase.searchSubtitleFts].
 final class SubtitleFtsMatch {
   const SubtitleFtsMatch({
@@ -336,6 +354,7 @@ final class SubtitleFtsEntry {
     AppSettings,
     ServiceProviderInstances,
     ServiceSecrets,
+    RemoteJobs,
   ],
 )
 class EchoDatabase extends _$EchoDatabase {
@@ -348,7 +367,7 @@ class EchoDatabase extends _$EchoDatabase {
   factory EchoDatabase.openFile(File file) => EchoDatabase(NativeDatabase(file));
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -395,6 +414,12 @@ class EchoDatabase extends _$EchoDatabase {
               'CREATE INDEX IF NOT EXISTS idx_service_providers_domain '
               'ON service_provider_instances(domain, priority);',
             );
+          }
+          if (from < 3) {
+            await m.addColumn(mediaItems, mediaItems.hostDeviceId);
+          }
+          if (from < 4) {
+            await m.createTable(remoteJobs);
           }
         },
       );

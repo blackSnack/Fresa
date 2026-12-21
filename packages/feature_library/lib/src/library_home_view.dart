@@ -997,7 +997,9 @@ class _LibraryGridCard extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      if (status == null)
+                      if (entry.isHostedOnRemotePeer)
+                        const _StatusPill(text: '位于电脑端')
+                      else if (status == null)
                         Text(
                           '${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
                           maxLines: 1,
