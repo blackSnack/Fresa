@@ -1,6 +1,6 @@
 # ADR-0004: Modular Service Provider Layer & E2EE Peer-Delegated Execution
 
-- **Status**: Proposed (2026-12-21 — Revised after Adversarial Review & `/grill-me`)
+- **Status**: Accepted (2026-12-21 — Stage 2.7–2.9 Implemented & Verified)
 - **Detailed Design**: [service-provider-architecture.md](../design/service-provider-architecture.md)
 - **Scope**: `core_foundation`, `core_database`, `engine_subtitle`, `engine_media`, `engine_vfs`, `engine_sync`, `feature_settings`, `feature_player`, `feature_import`, `apps/echo_app`, `apps/echo_backend`
 - **Related**: [ADR-0001](0001-product-decisions-dec-01-to-14.md), [ADR-0002](0002-architecture-decisions-adr-01-to-08.md), [ADR-0003](0003-stage-1-engineering-decisions.md)
