@@ -32,6 +32,7 @@ dependencies:
   media_kit_video: ^2.0.1
 
 dev_dependencies:
+  archive: ^4.0.0
   flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter

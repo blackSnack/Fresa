@@ -327,7 +327,7 @@ class _SubtitleTrackManagerSheetState
         repository: widget.repository,
         initialQuery: _onlineQueryController.text,
         initialSlot: slot,
-        gatewayClient: _gateway(),
+        gatewayClient: widget.gatewayClient,
         onBound: (updated) {
           if (!mounted) return;
           setState(() {

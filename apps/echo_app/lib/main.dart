@@ -26,6 +26,7 @@ Future<void> main() async {
     '${supportDir.path}${Platform.pathSeparator}echo_speak.sqlite',
   );
   final db = EchoDatabase.openFile(dbFile);
+  await ServiceProviderStore(db: db).ensureSeededAndMigrated();
   await _cleanupLegacyDemoIfUnused(db);
   final initial = await _hydrateStartupPrefs(db);
 

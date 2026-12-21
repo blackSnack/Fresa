@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
-import 'package:drift/drift.dart' show Value;
 import 'package:echo_app/src/cas_audio_player.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/platform_audio_extractor.dart';

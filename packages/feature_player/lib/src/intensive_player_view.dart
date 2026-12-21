@@ -189,14 +189,16 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       _showSnack('当前环境未挂载字幕仓库');
       return;
     }
-    final gateway = ref.read(subtitleGatewayClientProvider);
     await showDialog<AlignedSubtitleTrack>(
       context: context,
       builder: (_) => OnlineSubtitleSearchDialog(
         mediaId: currentRequest.mediaId,
         repository: repo,
         initialQuery: currentRequest.title,
-        gatewayClient: gateway,
+        sourceScheme: currentRequest.sourceScheme,
+        sourceUri: currentRequest.sourceUri,
+        onRequestAiSubtitles: () =>
+            _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始'),
         onBound: (aligned) => _applyAlignedTrack(
           controller,
           currentRequest,

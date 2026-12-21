@@ -137,11 +137,15 @@ void main() {
         expect(braunTokens.vocabHighlightStyle, VocabHighlightStyle.bracket);
 
         await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
-         await tester.pumpAndSettle();
-         await tester.tap(
-           find.byKey(const ValueKey<String>('settings_nav_models_btn')),
-         );
-         await tester.pumpAndSettle();
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_models_btn')),
+        );
+        await tester.pumpAndSettle();
 
          // Replay onboarding CTA brings back OnboardingFlowView cleanly
         await tester.ensureVisible(

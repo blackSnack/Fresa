@@ -144,7 +144,7 @@ final subtitleGatewayHttpClientProvider = Provider<http.Client>((ref) {
   return client;
 });
 
-/// Online subtitle search & translation gateway client.
+/// Online subtitle search & translation gateway client (legacy fallback).
 final subtitleGatewayClientProvider = Provider<SubtitleGatewayClient>((ref) {
   return HttpSubtitleGatewayClient(
     baseUrl: ref.watch(subtitleGatewayBaseUrlProvider),
@@ -152,14 +152,122 @@ final subtitleGatewayClientProvider = Provider<SubtitleGatewayClient>((ref) {
   );
 });
 
-/// Cached secondary Smart Translation service derived from repository & gateway.
+/// Modular service provider store derived from [playerDatabaseProvider].
+final playerServiceProviderStoreProvider = Provider<ServiceProviderStore?>((ref) {
+  final db = ref.watch(playerDatabaseProvider);
+  if (db == null) return null;
+  return ServiceProviderStore(db: db);
+});
+
+/// Registry of subtitle search & translation provider factories.
+final playerServiceProviderRegistryProvider =
+    Provider<ServiceProviderRegistry>((ref) {
+  final registry = ServiceProviderRegistry();
+  final db = ref.watch(playerDatabaseProvider);
+  if (db != null) {
+    registerBuiltInSubtitleProviders(
+      registry,
+      secretStore: DriftSecretStore(db: db),
+      httpClient: ref.watch(subtitleGatewayHttpClientProvider),
+    );
+  }
+  return registry;
+});
+
+/// Concurrent subtitle search aggregator with TTL-cached IMDb resolution.
+final playerSubtitleSearchAggregatorProvider =
+    Provider<SubtitleSearchAggregator>((ref) {
+  return SubtitleSearchAggregator(
+    imdbResolver: ImdbIdResolver(
+      httpClient: ref.watch(subtitleGatewayHttpClientProvider),
+    ),
+  );
+});
+
+/// Optional callback computing OSDB 64-bit hash for a media item.
+typedef OsdbHashComputer = Future<({String? hash, int? fileSize})> Function(
+  String mediaId,
+  String sourceScheme,
+  String sourceUri,
+);
+
+final playerComputeOsdbHashProvider = Provider<OsdbHashComputer?>((ref) => null);
+
+final class _DynamicRegistryTranslationProvider
+    implements SubtitleTranslationProvider {
+  _DynamicRegistryTranslationProvider({
+    required this.store,
+    required this.registry,
+    required this.fallbackGateway,
+  });
+
+  final ServiceProviderStore? store;
+  final ServiceProviderRegistry registry;
+  final SubtitleGatewayClient fallbackGateway;
+
+  @override
+  ServiceProviderDescriptor get descriptor =>
+      SubtitleProviderDescriptors.echoHttpTranslate;
+
+  @override
+  ServiceProviderInstance get instance => const ServiceProviderInstance(
+        instanceId: 'dynamic_registry_translation',
+        domain: ServiceDomains.subtitleTranslation,
+        typeId: ProviderTypeIds.echoHttpTranslate,
+        displayName: '动态翻译供应商',
+        enabled: true,
+      );
+
+  @override
+  Future<Result<GatewayTranslationResponse, EchoError>> translateBatch({
+    required String sourceLang,
+    required String targetLang,
+    required List<GatewayTranslationCue> items,
+    CancelToken? cancelToken,
+  }) async {
+    final s = store;
+    if (s != null) {
+      await s.ensureSeededAndMigrated();
+      final listRes = await s.listByDomain(ServiceDomains.subtitleTranslation);
+      final instances = listRes.valueOrNull ?? const <ServiceProviderInstance>[];
+      final providers = registry.buildForDomain<SubtitleTranslationProvider>(
+        ServiceDomains.subtitleTranslation,
+        instances,
+        enabledOnly: true,
+      );
+      if (providers.isNotEmpty) {
+        return providers.first.translateBatch(
+          sourceLang: sourceLang,
+          targetLang: targetLang,
+          items: items,
+          cancelToken: cancelToken,
+        );
+      }
+    }
+    return fallbackGateway.translateBatch(
+      sourceLang: sourceLang,
+      targetLang: targetLang,
+      items: items,
+      cancelToken: cancelToken,
+    );
+  }
+}
+
+/// Cached secondary Smart Translation service derived from repository,
+/// modular translation provider registry, and legacy gateway fallback.
 final smartTranslationServiceProvider =
     Provider<SmartTranslationService?>((ref) {
   final repo = ref.watch(subtitleRepositoryProvider);
   if (repo == null) return null;
+  final fallback = ref.watch(subtitleGatewayClientProvider);
   return SmartTranslationService(
     repository: repo,
-    gateway: ref.watch(subtitleGatewayClientProvider),
+    gateway: fallback,
+    translationProvider: _DynamicRegistryTranslationProvider(
+      store: ref.watch(playerServiceProviderStoreProvider),
+      registry: ref.watch(playerServiceProviderRegistryProvider),
+      fallbackGateway: fallback,
+    ),
   );
 });
 

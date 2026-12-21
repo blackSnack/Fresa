@@ -307,7 +307,13 @@ final coverScraperSettingsProvider =
 
 /// HTTP poster scraper service reusing the root HTTP client seam.
 final coverScraperServiceProvider = Provider<CoverScraperService>((ref) {
-  return CoverScraperService(httpClient: ref.watch(vfsHttpClientProvider));
+  final db = ref.watch(echoDatabaseProvider);
+  final store = ServiceProviderStore(db: db);
+  return CoverScraperService(
+    httpClient: ref.watch(vfsHttpClientProvider),
+    providerStore: store,
+    secretStore: store.secretStore,
+  );
 });
 
 /// Shared loopback HTTP Range proxy so `media_kit` (`libmpv`) can play and
@@ -648,6 +654,37 @@ List<Override> buildRootProviderOverrides({
     settingsOnCoverScraperChangedProvider.overrideWith(
       (ref) => (config) =>
           ref.read(coverScraperSettingsProvider.notifier).state = config,
+    ),
+    settingsProviderHealthCheckerProvider.overrideWith(
+      (ref) => (instance) async {
+        final db = ref.read(echoDatabaseProvider);
+        final registry = ServiceProviderRegistry();
+        registerBuiltInSubtitleProviders(
+          registry,
+          secretStore: DriftSecretStore(db: db),
+          httpClient: ref.read(subtitleGatewayHttpClientProvider),
+        );
+        final built = registry.build(instance);
+        if (built is HealthCheckable) {
+          return (built as HealthCheckable).checkHealth();
+        }
+        return const Ok<bool, EchoError>(true);
+      },
+    ),
+    playerComputeOsdbHashProvider.overrideWith(
+      (ref) => (mediaId, sourceScheme, sourceUri) async {
+        if (sourceScheme.toLowerCase() == 'local' && sourceUri.isNotEmpty) {
+          final file = File(sourceUri);
+          if (await file.exists()) {
+            final size = await file.length();
+            final res = await OsdbFileHasher.hashFile(file);
+            if (res.isOk) {
+              return (hash: res.valueOrNull, fileSize: size);
+            }
+          }
+        }
+        return (hash: null, fileSize: null);
+      },
     ),
   ];
 }
