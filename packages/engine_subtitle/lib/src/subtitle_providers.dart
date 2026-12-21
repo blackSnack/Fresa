@@ -150,15 +150,6 @@ String _normalizeLanguage(String? raw, {String fallback = 'en'}) {
   return v.length > 2 ? v.substring(0, 2) : v;
 }
 
-String _toIso6392(String? lang) {
-  return switch (_normalizeLanguage(lang, fallback: '')) {
-    'en' => 'eng',
-    'zh' => 'zho',
-    'ja' => 'jpn',
-    'ko' => 'kor',
-    _ => '',
-  };
-}
 
 /// Descriptors for all built-in and custom subtitle search & translation types.
 abstract final class SubtitleProviderDescriptors {
@@ -175,8 +166,8 @@ abstract final class SubtitleProviderDescriptors {
       ServiceProviderDescriptor(
     typeId: ProviderTypeIds.openSubtitlesPublic,
     domain: ServiceDomains.subtitleSearch,
-    defaultDisplayName: 'OpenSubtitles 公共索引',
-    subtitle: '免 Key 公共影视字幕（支持 IMDb 与 OSDB 文件指纹）',
+    defaultDisplayName: 'OpenSubtitles',
+    subtitle: '免费影视字幕源',
     builtIn: true,
     defaultSyncScope: ProviderSyncScope.synced,
   );
@@ -566,36 +557,51 @@ final class OpenSubtitlesPublicProvider implements SubtitleSearchProvider {
       final subs = decoded is Map<String, dynamic> && decoded['subtitles'] is List
           ? decoded['subtitles'] as List
           : const <dynamic>[];
-      final targetIso = _toIso6392(query.language);
+      final targetNorm = _normalizeLanguage(query.language, fallback: '');
       final items = <OnlineSubtitleCandidate>[];
       for (final raw in subs) {
         if (raw is! Map<String, dynamic>) continue;
         final url = (raw['url'] as String? ?? '').trim();
         if (url.isEmpty) continue;
         final rawLang = (raw['lang'] as String? ?? '').trim().toLowerCase();
-        if (targetIso.isNotEmpty &&
-            rawLang.isNotEmpty &&
-            !rawLang.startsWith(targetIso.substring(0, 2)) &&
-            _normalizeLanguage(rawLang, fallback: '') != _normalizeLanguage(query.language, fallback: '')) {
+        final lang = _normalizeLanguage(rawLang, fallback: query.language ?? 'en');
+        if (targetNorm.isNotEmpty && lang != targetNorm) {
           continue;
         }
-        final lang = _normalizeLanguage(rawLang, fallback: query.language ?? 'en');
         final id = (raw['id']?.toString() ?? url);
-        final title = '${query.effectiveQuery} ($lang) #$id';
+        final subFileName = (raw['subtitleFileName'] as String? ?? '').trim();
+        final releaseName = (raw['movieReleaseName'] as String? ?? '').trim();
+        final releaseFormat = (raw['releaseFormat'] as String? ?? '').trim();
+        final matchType = (raw['m'] as String? ?? '').trim().toLowerCase();
+
+        final rawTitle = subFileName.isNotEmpty
+            ? subFileName
+            : (releaseName.isNotEmpty ? releaseName : query.effectiveQuery);
+        final cleanTitle = rawTitle.replaceFirst(
+          RegExp(r'\.(srt|ass|ssa|vtt|lrc|smi)$', caseSensitive: false),
+          '',
+        );
+        final inferredFormat = subFileName.isNotEmpty
+            ? _inferSubtitleFormat(subFileName)
+            : 'srt';
+        final matchHint = matchType == 'h'
+            ? '精准匹配'
+            : (releaseFormat.isNotEmpty ? releaseFormat : null);
+
         items.add(
           OnlineSubtitleCandidate(
             id: 'osv3_$id',
             provider: 'opensubtitles_public',
             instanceId: instance.instanceId,
             providerLabel: instance.displayName,
-            title: title,
+            title: cleanTitle.isNotEmpty ? cleanTitle : query.effectiveQuery,
             language: lang,
-            format: 'srt',
+            format: inferredFormat,
             downloadCount: 0,
-            releaseName: id,
+            releaseName: cleanTitle.isNotEmpty ? cleanTitle : id,
             downloadToken: url,
             downloadUrl: url,
-            matchHint: query.osdbHash != null ? '支持 OSDB 指纹' : null,
+            matchHint: matchHint,
           ),
         );
         if (items.length >= query.limit) break;
@@ -1878,13 +1884,6 @@ void registerBuiltInSubtitleProviders(
   required SecretStore secretStore,
   http.Client? httpClient,
 }) {
-  registry.register(
-    descriptor: SubtitleProviderDescriptors.wyzie,
-    factory: (inst) => WyzieSubtitleProvider(
-      instance: inst,
-      httpClient: httpClient,
-    ),
-  );
   registry.register(
     descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
     factory: (inst) => OpenSubtitlesPublicProvider(

@@ -23,8 +23,6 @@ class _SubtitleProvidersSettingsViewState
     extends ConsumerState<SubtitleProvidersSettingsView> {
   List<ServiceProviderInstance> _instances = const <ServiceProviderInstance>[];
   bool _loading = true;
-  String? _statusMessage;
-  bool _statusIsError = false;
   final Map<String, String> _probeMessages = <String, String>{};
   final Map<String, bool> _probeErrors = <String, bool>{};
   final Set<String> _probingIds = <String>{};
@@ -43,7 +41,6 @@ class _SubtitleProvidersSettingsViewState
     if (oldWidget.domain != widget.domain) {
       _probeMessages.clear();
       _probeErrors.clear();
-      _statusMessage = null;
       _load();
     }
   }
@@ -59,11 +56,10 @@ class _SubtitleProvidersSettingsViewState
         _instances = items;
         _loading = false;
       }),
-      onErr: (err) => setState(() {
-        _loading = false;
-        _statusMessage = err.message;
-        _statusIsError = true;
-      }),
+      onErr: (err) {
+        setState(() => _loading = false);
+        showEchoToast(context, err.message, isError: true);
+      },
     );
   }
 
@@ -80,10 +76,7 @@ class _SubtitleProvidersSettingsViewState
         _notifyChanged();
         _load();
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
-        _statusIsError = true;
-      }),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -91,7 +84,7 @@ class _SubtitleProvidersSettingsViewState
     final checker = ref.read(settingsProviderHealthCheckerProvider);
     if (checker == null) {
       setState(() {
-        _probeMessages[item.instanceId] = '当前环境未挂载连通检测器';
+        _probeMessages[item.instanceId] = '暂不支持连通检测';
         _probeErrors[item.instanceId] = true;
       });
       return;
@@ -123,15 +116,11 @@ class _SubtitleProvidersSettingsViewState
     if (!mounted) return;
     res.fold(
       onOk: (_) {
-        _statusMessage = '已删除「${item.displayName}」';
-        _statusIsError = false;
+        showEchoToast(context, '已删除「${item.displayName}」');
         _notifyChanged();
         _load();
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
-        _statusIsError = true;
-      }),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -155,15 +144,11 @@ class _SubtitleProvidersSettingsViewState
     if (!mounted) return;
     res.fold(
       onOk: (_) {
-        _statusMessage = '已保存「${item.displayName}」配置（密钥已加密存储）';
-        _statusIsError = false;
+        showEchoToast(context, '已保存「${item.displayName}」');
         _notifyChanged();
         _load();
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
-        _statusIsError = true;
-      }),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -212,17 +197,16 @@ class _SubtitleProvidersSettingsViewState
     if (!mounted) return;
     res.fold(
       onOk: (_) {
-        _statusMessage = existing != null
-            ? '已更新「${result.displayName}」'
-            : '已添加「${result.displayName}」';
-        _statusIsError = false;
+        showEchoToast(
+          context,
+          existing != null
+              ? '已更新「${result.displayName}」'
+              : '已添加「${result.displayName}」',
+        );
         _notifyChanged();
         _load();
       },
-      onErr: (err) => setState(() {
-        _statusMessage = err.message;
-        _statusIsError = true;
-      }),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -238,44 +222,15 @@ class _SubtitleProvidersSettingsViewState
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (_statusMessage != null) ...<Widget>[
-          Container(
-            key: const ValueKey<String>('settings_provider_status_banner'),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: tokens.bgSurface,
-              borderRadius: BorderRadius.circular(tokens.cardRadius * 0.75),
-              border: Border.all(
-                color: _statusIsError ? tokens.danger : tokens.accentAcoustic,
-                width: tokens.borderWidth,
-              ),
-            ),
-            child: Text(
-              _statusMessage!,
-              style: TextStyle(
-                color: _statusIsError ? tokens.danger : tokens.accentAcoustic,
-                fontSize: 12,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (_isSearchDomain)
-          ..._buildSubtitleSearchSections(tokens)
-        else
-          ..._buildTranslationSections(tokens),
-      ],
+      children: _isSearchDomain
+          ? _buildSubtitleSearchSections(tokens)
+          : _buildTranslationSections(tokens),
     );
   }
 
   List<Widget> _buildSubtitleSearchSections(EchoStyleTokens tokens) {
     final keyless = _instances
-        .where(
-          (e) =>
-              e.typeId == ProviderTypeIds.wyzieSubs ||
-              e.typeId == ProviderTypeIds.openSubtitlesPublic,
-        )
+        .where((e) => e.typeId == ProviderTypeIds.openSubtitlesPublic)
         .toList(growable: false);
     final official = _instances
         .where(
@@ -290,31 +245,28 @@ class _SubtitleProvidersSettingsViewState
         .toList(growable: false);
 
     return <Widget>[
-      _sectionHeader(tokens, '免 Key 公共源'),
-      _card(
-        tokens,
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-              child: Text(
-                '开启后检索时会将清洗后的片名或 OSDB 文件指纹发送给所选第三方公共源；非影视/播客视频建议使用「AI 生成字幕」。',
-                style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-              ),
-            ),
-            for (final item in keyless) ...<Widget>[
-              Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
-              _buildProviderTile(tokens, item, subtitle: _typeHint(item.typeId)),
+      if (keyless.isNotEmpty) ...<Widget>[
+        const EchoSectionHeader(title: '免费公共源'),
+        EchoSectionCard(
+          child: Column(
+            children: <Widget>[
+              for (var i = 0; i < keyless.length; i++) ...<Widget>[
+                if (i > 0)
+                  Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
+                _buildProviderTile(
+                  tokens,
+                  keyless[i],
+                  subtitle: '无需密钥',
+                ),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
-      const SizedBox(height: 16),
-      _sectionHeader(tokens, '官方免费 API 预设'),
-      _card(
-        tokens,
-        Column(
+        const SizedBox(height: 18),
+      ],
+      const EchoSectionHeader(title: '官方接口'),
+      EchoSectionCard(
+        child: Column(
           children: <Widget>[
             for (var i = 0; i < official.length; i++) ...<Widget>[
               if (i > 0)
@@ -322,14 +274,19 @@ class _SubtitleProvidersSettingsViewState
               _buildProviderTile(
                 tokens,
                 official[i],
-                subtitle: official[i].hasCredential
-                    ? '已加密保存 Key · ${_syncScopeLabel(official[i].syncScope)}'
-                    : '未配置 Key（${_typeHint(official[i].typeId)}）',
+                subtitle: official[i].hasCredential ? '已配置' : '未配置',
                 trailingAction: OutlinedButton(
                   key: ValueKey<String>(
                     'settings_provider_config_${official[i].instanceId}',
                   ),
                   onPressed: () => _openOfficialKeyDialog(official[i]),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                  ),
                   child: Text(official[i].hasCredential ? '修改 Key' : '配置 Key'),
                 ),
               ),
@@ -337,36 +294,33 @@ class _SubtitleProvidersSettingsViewState
           ],
         ),
       ),
-      const SizedBox(height: 16),
-      Row(
-        children: <Widget>[
-          Expanded(child: _sectionHeader(tokens, '自定义供应商（Echo 协议）')),
-          FilledButton.icon(
-            key: const ValueKey<String>('settings_add_custom_sub_provider_btn'),
-            onPressed: () => _openCustomProviderDialog(
-              typeId: ProviderTypeIds.echoHttpSubtitle,
-            ),
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('添加自定义供应商'),
+      const SizedBox(height: 18),
+      EchoSectionHeader(
+        title: '自定义供应商',
+        trailing: FilledButton.icon(
+          key: const ValueKey<String>('settings_add_custom_sub_provider_btn'),
+          onPressed: () => _openCustomProviderDialog(
+            typeId: ProviderTypeIds.echoHttpSubtitle,
           ),
-        ],
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          ),
+          icon: const Icon(Icons.add, size: 15),
+          label: const Text('添加'),
+        ),
       ),
-      const SizedBox(height: 8),
       if (custom.isEmpty)
-        _card(
-          tokens,
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Text(
-              '尚未添加自定义供应商。支持填入自部署 Echo 网关地址，不填写 Key 则无鉴权访问。',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
+        EchoSectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          child: Text(
+            '暂无自定义供应商',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
           ),
         )
       else
-        _card(
-          tokens,
-          Column(
+        EchoSectionCard(
+          child: Column(
             children: <Widget>[
               for (var i = 0; i < custom.length; i++) ...<Widget>[
                 if (i > 0)
@@ -390,35 +344,39 @@ class _SubtitleProvidersSettingsViewState
             onPressed: () => _openCustomProviderDialog(
               typeId: ProviderTypeIds.echoHttpTranslate,
             ),
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('添加 Echo 翻译网关'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+            icon: const Icon(Icons.add, size: 15),
+            label: const Text('添加翻译网关'),
           ),
           OutlinedButton.icon(
             key: const ValueKey<String>('settings_add_openai_translate_btn'),
             onPressed: () => _openCustomProviderDialog(
               typeId: ProviderTypeIds.openAiCompatibleTranslate,
             ),
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('添加 AI 翻译（OpenAI 兼容）'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+            icon: const Icon(Icons.add, size: 15),
+            label: const Text('添加 AI 翻译'),
           ),
         ],
       ),
-      const SizedBox(height: 12),
+      const SizedBox(height: 14),
       if (_instances.isEmpty)
-        _card(
-          tokens,
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Text(
-              '尚未配置翻译供应商。支持自部署 Echo 网关或 OpenAI / DeepSeek / Ollama 兼容接口，本地接口可留空 Key。',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
+        EchoSectionCard(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          child: Text(
+            '暂无翻译供应商',
+            style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
           ),
         )
       else
-        _card(
-          tokens,
-          Column(
+        EchoSectionCard(
+          child: Column(
             children: <Widget>[
               for (var i = 0; i < _instances.length; i++) ...<Widget>[
                 if (i > 0)
@@ -440,7 +398,7 @@ class _SubtitleProvidersSettingsViewState
     final probeMsg = _probeMessages[item.instanceId];
     final probeErr = _probeErrors[item.instanceId] == true;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -462,7 +420,9 @@ class _SubtitleProvidersSettingsViewState
                     Text(
                       subtitle,
                       style: TextStyle(
-                        color: tokens.textSecondary,
+                        color: item.hasCredential
+                            ? tokens.accentAcoustic
+                            : tokens.textSecondary,
                         fontSize: 11.5,
                       ),
                     ),
@@ -504,11 +464,14 @@ class _SubtitleProvidersSettingsViewState
     final probing = _probingIds.contains(item.instanceId);
     final probeMsg = _probeMessages[item.instanceId];
     final probeErr = _probeErrors[item.instanceId] == true;
-    final authText = item.hasCredential ? 'Bearer 鉴权' : '无鉴权';
-    final modelText = item.model.isNotEmpty ? ' · ${item.model}' : '';
+    final metaParts = <String>[
+      item.baseUrl,
+      if (item.model.isNotEmpty) item.model,
+      item.hasCredential ? '已填密钥' : '无鉴权',
+    ];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -528,12 +491,12 @@ class _SubtitleProvidersSettingsViewState
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${item.baseUrl}$modelText · $authText · ${_syncScopeLabel(item.syncScope)}',
+                      metaParts.join(' · '),
                       style: TextStyle(
                         color: tokens.textSecondary,
                         fontSize: 11.5,
                       ),
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -548,7 +511,7 @@ class _SubtitleProvidersSettingsViewState
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -558,6 +521,9 @@ class _SubtitleProvidersSettingsViewState
                   'settings_provider_test_${item.instanceId}',
                 ),
                 onPressed: probing ? null : () => _probeProvider(item),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
                 child: Text(probing ? '检测中...' : '测试连通'),
               ),
               OutlinedButton(
@@ -568,6 +534,9 @@ class _SubtitleProvidersSettingsViewState
                   typeId: item.typeId,
                   existing: item,
                 ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
                 child: const Text('编辑'),
               ),
               TextButton(
@@ -575,10 +544,11 @@ class _SubtitleProvidersSettingsViewState
                   'settings_provider_delete_${item.instanceId}',
                 ),
                 onPressed: () => _deleteInstance(item),
-                child: Text(
-                  '删除',
-                  style: TextStyle(color: tokens.danger),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: tokens.danger,
                 ),
+                child: const Text('删除'),
               ),
             ],
           ),
@@ -595,53 +565,6 @@ class _SubtitleProvidersSettingsViewState
         ],
       ),
     );
-  }
-
-  Widget _sectionHeader(EchoStyleTokens tokens, String text) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 2, bottom: 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: tokens.textSecondary,
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    );
-  }
-
-  Widget _card(EchoStyleTokens tokens, Widget child) {
-    return Container(
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        border: Border.all(
-          color: tokens.borderSubtle,
-          width: tokens.borderWidth,
-        ),
-      ),
-      child: child,
-    );
-  }
-
-  String _typeHint(String typeId) {
-    return switch (typeId) {
-      ProviderTypeIds.wyzieSubs => 'IMDb 自动匹配影视字幕',
-      ProviderTypeIds.openSubtitlesPublic => '支持 IMDb 与 OSDB 文件指纹',
-      ProviderTypeIds.assrtOfficial => '中文/双语字幕全，需免费 Token',
-      ProviderTypeIds.subdlOfficial => '支持 ZIP 自动解压，需免费 Key',
-      ProviderTypeIds.openSubtitlesOfficial => '官方 REST API，需 Key',
-      _ => typeId,
-    };
-  }
-
-  String _syncScopeLabel(ProviderSyncScope scope) {
-    return switch (scope) {
-      ProviderSyncScope.synced => '随 E2EE 同步',
-      ProviderSyncScope.syncedWithoutSecret => '仅本机保留密钥',
-      ProviderSyncScope.deviceLocal => '仅本机',
-    };
   }
 }
 
@@ -683,72 +606,99 @@ class _OfficialSecretDialogState extends State<_OfficialSecretDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return AlertDialog(
+    return Dialog(
       backgroundColor: tokens.bgSurface,
-      title: Text('配置 ${widget.item.displayName}'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          TextField(
-            key: const ValueKey<String>('settings_official_key_input'),
-            controller: _controller,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: 'API Key / Token',
-              hintText: widget.item.hasCredential ? '已加密保存，留空保持不变' : '粘贴免费申请的 Key',
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<ProviderSyncScope>(
-            initialValue: _syncScope,
-            decoration: const InputDecoration(labelText: '跨端同步范围'),
-            items: const <DropdownMenuItem<ProviderSyncScope>>[
-              DropdownMenuItem(
-                value: ProviderSyncScope.synced,
-                child: Text('随 E2EE 同步（含密钥）'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              EchoModalHeader(
+                title: '配置 ${widget.item.displayName}',
+                centered: false,
+                onClose: () => Navigator.of(context).pop(),
               ),
-              DropdownMenuItem(
-                value: ProviderSyncScope.syncedWithoutSecret,
-                child: Text('仅同步配置，密钥留本机'),
+              const SizedBox(height: 14),
+              TextField(
+                key: const ValueKey<String>('settings_official_key_input'),
+                controller: _controller,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: 'API Key / Token',
+                  hintText: widget.item.hasCredential ? '已保存，留空保持不变' : '粘贴密钥',
+                ),
               ),
-              DropdownMenuItem(
-                value: ProviderSyncScope.deviceLocal,
-                child: Text('仅本机使用'),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<ProviderSyncScope>(
+                initialValue: _syncScope,
+                decoration: const InputDecoration(labelText: '多端同步'),
+                items: const <DropdownMenuItem<ProviderSyncScope>>[
+                  DropdownMenuItem(
+                    value: ProviderSyncScope.synced,
+                    child: Text('随账号同步'),
+                  ),
+                  DropdownMenuItem(
+                    value: ProviderSyncScope.syncedWithoutSecret,
+                    child: Text('仅同步配置'),
+                  ),
+                  DropdownMenuItem(
+                    value: ProviderSyncScope.deviceLocal,
+                    child: Text('仅本机'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _syncScope = v);
+                },
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  if (widget.item.hasCredential)
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(
+                        _SecretEditResult(
+                          secretPlaintext: '',
+                          syncScope: _syncScope,
+                        ),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: tokens.danger,
+                      ),
+                      child: const Text('清除'),
+                    ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    key: const ValueKey<String>('settings_official_key_save_btn'),
+                    onPressed: () {
+                      final typed = _controller.text.trim();
+                      Navigator.of(context).pop(
+                        _SecretEditResult(
+                          secretPlaintext: typed.isEmpty ? null : typed,
+                          syncScope: _syncScope,
+                        ),
+                      );
+                    },
+                    child: const Text('保存'),
+                  ),
+                ],
               ),
             ],
-            onChanged: (v) {
-              if (v != null) setState(() => _syncScope = v);
-            },
           ),
-        ],
+        ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        if (widget.item.hasCredential)
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(
-              _SecretEditResult(secretPlaintext: '', syncScope: _syncScope),
-            ),
-            child: const Text('清除 Key'),
-          ),
-        FilledButton(
-          key: const ValueKey<String>('settings_official_key_save_btn'),
-          onPressed: () {
-            final typed = _controller.text.trim();
-            Navigator.of(context).pop(
-              _SecretEditResult(
-                secretPlaintext: typed.isEmpty ? null : typed,
-                syncScope: _syncScope,
-              ),
-            );
-          },
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }
@@ -804,7 +754,7 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
     super.initState();
     final e = widget.existing;
     _nameController = TextEditingController(
-      text: e?.displayName ?? (_isOpenAi ? 'AI 翻译' : '自建字幕网关'),
+      text: e?.displayName ?? (_isOpenAi ? 'AI 翻译' : '自定义字幕源'),
     );
     _urlController = TextEditingController(text: e?.baseUrl ?? '');
     _modelController = TextEditingController(
@@ -829,7 +779,7 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
     final model = _modelController.text.trim();
     final uri = Uri.tryParse(url);
     if (name.isEmpty) {
-      setState(() => _error = '请输入显示名称');
+      setState(() => _error = '请输入名称');
       return;
     }
     if (uri == null ||
@@ -840,7 +790,7 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
       return;
     }
     if (_isOpenAi && model.isEmpty) {
-      setState(() => _error = '请填写模型名称（如 gpt-4o-mini / deepseek-chat）');
+      setState(() => _error = '请填写模型名称');
       return;
     }
 
@@ -871,34 +821,42 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return AlertDialog(
+    return Dialog(
       backgroundColor: tokens.bgSurface,
-      title: Text(
-        widget.existing != null
-            ? '编辑供应商'
-            : (_isOpenAi ? '添加 AI 翻译供应商' : '添加自定义供应商'),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
       ),
-      content: SingleChildScrollView(
-        child: SizedBox(
-          width: 400,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              EchoModalHeader(
+                title: widget.existing != null
+                    ? '编辑供应商'
+                    : (_isOpenAi ? '添加 AI 翻译' : '添加自定义供应商'),
+                centered: false,
+                onClose: () => Navigator.of(context).pop(),
+              ),
+              const SizedBox(height: 14),
               TextField(
                 key: const ValueKey<String>('settings_custom_provider_name'),
                 controller: _nameController,
-                decoration: const InputDecoration(labelText: '显示名称'),
+                decoration: const InputDecoration(labelText: '名称'),
               ),
               const SizedBox(height: 10),
               TextField(
                 key: const ValueKey<String>('settings_custom_provider_url'),
                 controller: _urlController,
                 decoration: InputDecoration(
-                  labelText: '服务地址 (Base URL)',
+                  labelText: '服务地址',
                   hintText: _isOpenAi
                       ? 'https://api.openai.com/v1'
-                      : 'https://your-gateway.workers.dev',
+                      : 'https://your-service.example.com',
                 ),
               ),
               if (_isOpenAi) ...<Widget>[
@@ -907,8 +865,8 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
                   key: const ValueKey<String>('settings_custom_provider_model'),
                   controller: _modelController,
                   decoration: const InputDecoration(
-                    labelText: '模型名称 (Model)',
-                    hintText: 'gpt-4o-mini / deepseek-chat / qwen2.5',
+                    labelText: '模型',
+                    hintText: 'gpt-4o-mini / deepseek-chat',
                   ),
                 ),
               ],
@@ -918,16 +876,16 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
                 controller: _keyController,
                 obscureText: true,
                 decoration: InputDecoration(
-                  labelText: 'API Key（可选，留空则无鉴权）',
+                  labelText: 'API Key（可选）',
                   hintText: widget.existing?.hasCredential == true
-                      ? '已加密保存，留空保持不变'
-                      : '留空时不发送 Authorization 头',
+                      ? '已保存，留空保持不变'
+                      : '留空则无鉴权',
                 ),
               ),
               if (widget.existing?.hasCredential == true)
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('清除已保存的 API Key（改为无鉴权）'),
+                  title: const Text('清除已保存的 Key'),
                   value: _clearExistingKey,
                   onChanged: (v) =>
                       setState(() => _clearExistingKey = v ?? false),
@@ -935,30 +893,26 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
               const SizedBox(height: 6),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('允许局域网 / 本机私网地址'),
-                subtitle: Text(
-                  '仅对自建内网服务或本地 Ollama 开启',
-                  style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-                ),
+                title: const Text('允许局域网地址'),
                 value: _allowPrivate,
                 onChanged: (v) => setState(() => _allowPrivate = v),
               ),
               const SizedBox(height: 6),
               DropdownButtonFormField<ProviderSyncScope>(
                 initialValue: _syncScope,
-                decoration: const InputDecoration(labelText: '跨端同步范围'),
+                decoration: const InputDecoration(labelText: '多端同步'),
                 items: const <DropdownMenuItem<ProviderSyncScope>>[
                   DropdownMenuItem(
                     value: ProviderSyncScope.synced,
-                    child: Text('随 E2EE 同步（含密钥）'),
+                    child: Text('随账号同步'),
                   ),
                   DropdownMenuItem(
                     value: ProviderSyncScope.syncedWithoutSecret,
-                    child: Text('仅同步配置，密钥留本机'),
+                    child: Text('仅同步配置'),
                   ),
                   DropdownMenuItem(
                     value: ProviderSyncScope.deviceLocal,
-                    child: Text('仅本机使用'),
+                    child: Text('仅本机'),
                   ),
                 ],
                 onChanged: (v) {
@@ -972,21 +926,26 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
                   style: TextStyle(color: tokens.danger, fontSize: 12),
                 ),
               ],
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    key: const ValueKey<String>('settings_custom_provider_save'),
+                    onPressed: _submit,
+                    child: const Text('保存'),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey<String>('settings_custom_provider_save'),
-          onPressed: _submit,
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }

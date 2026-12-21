@@ -131,13 +131,8 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
                       ),
                     ),
                   ),
-                  IconButton(
+                  EchoNavButton.close(
                     onPressed: () => Navigator.of(context).pop(),
-                    icon: EchoV6Icon(
-                      EchoV6IconKind.close,
-                      size: 16,
-                      color: tokens.textSecondary,
-                    ),
                   ),
                 ],
               ),
@@ -184,10 +179,16 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
                     border: Border.fromBorderSide(tokens.subtleBorderSide),
                   ),
                   child: Text(
-                    probe.isHls
-                        ? '校验通过 · HLS 流媒体 (${probe.mediaType})'
-                        : '校验通过 · 直链 ${probe.mediaType}'
-                            '${probe.contentLength != null ? " (${(probe.contentLength! / (1024 * 1024)).toStringAsFixed(1)} MB)" : ""}',
+                    () {
+                      final typeText =
+                          probe.mediaType == 'audio' ? '音频' : '视频';
+                      final sizeText = probe.contentLength != null
+                          ? ' (${(probe.contentLength! / (1024 * 1024)).toStringAsFixed(1)} MB)'
+                          : '';
+                      return probe.isHls
+                          ? '校验通过 · 在线流媒体 ($typeText)'
+                          : '校验通过 · 直链$typeText$sizeText';
+                    }(),
                     style: TextStyle(
                       color: tokens.accentAcoustic,
                       fontSize: 12.5,

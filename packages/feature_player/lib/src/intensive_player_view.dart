@@ -235,6 +235,8 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         repository: repo,
         pickLocalSubtitle: picker,
         initialSearchQuery: currentRequest.title,
+        sourceScheme: currentRequest.sourceScheme,
+        sourceUri: currentRequest.sourceUri,
         onTrackUpdated: (aligned) => _applyAlignedTrack(
           controller,
           currentRequest,
@@ -447,43 +449,13 @@ class _PlayerHeader extends StatelessWidget {
             Positioned(
               left: 16,
               top: 8,
-              child: _HeaderCircleButton(
+              child: EchoNavButton.back(
                 key: const ValueKey<String>('player_back_btn'),
                 onPressed: onBack,
-                child: EchoV6Icon(
-                  EchoV6IconKind.back,
-                  size: 16,
-                  color: tokens.textPrimary,
-                ),
               ),
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _HeaderCircleButton extends StatelessWidget {
-  const _HeaderCircleButton({
-    super.key,
-    required this.onPressed,
-    required this.child,
-  });
-
-  final VoidCallback onPressed;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onPressed,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(dimension: 32, child: Center(child: child)),
       ),
     );
   }

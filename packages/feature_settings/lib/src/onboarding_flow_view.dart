@@ -171,7 +171,7 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          '语言基准初始化',
+          '选择学习语言与水平',
           style: TextStyle(
             color: tokens.textPrimary,
             fontSize: 21,

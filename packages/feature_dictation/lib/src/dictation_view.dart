@@ -1336,7 +1336,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Text(
-                      '提示 (Ctrl+H)',
+                      showCenter ? '提示 (Ctrl+H)' : '提示',
                       style: TextStyle(
                         color: tokens.textSecondary,
                         fontSize: 12,

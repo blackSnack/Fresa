@@ -230,9 +230,9 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: <Widget>[
-                  _SeriesCircleButton(
+                  EchoNavButton.back(
                     key: const ValueKey<String>('series_detail_back_btn'),
-                    onTap: widget.onBack,
+                    onPressed: widget.onBack,
                   ),
                   Expanded(
                     child: Center(
@@ -662,7 +662,7 @@ class _SeriesClipsTab extends StatelessWidget {
                 ),
               ),
               _SeriesBadge(
-                text: '80KB 独立音频',
+                text: '独立音频',
                 bgColor: tokens.accentAcousticSoft,
                 fgColor: tokens.accentAcoustic,
               ),
@@ -749,38 +749,6 @@ class _SeriesActionChip extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SeriesCircleButton extends StatelessWidget {
-  const _SeriesCircleButton({
-    super.key,
-    required this.onTap,
-  });
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: 32,
-          child: Center(
-            child: EchoV6Icon(
-              EchoV6IconKind.back,
-              size: 16,
-              color: tokens.textPrimary,
-            ),
           ),
         ),
       ),

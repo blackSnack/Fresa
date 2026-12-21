@@ -94,6 +94,82 @@ final class BilingualSplitResult {
   final List<ParsedSubtitleCue> secondaryCues;
 }
 
+/// Stored subtitle candidate attached to a specific media slot so users can
+/// switch between imported/downloaded/AI subtitles with mutually exclusive toggles.
+final class SubtitleTrackCandidate {
+  const SubtitleTrackCandidate({
+    required this.id,
+    required this.slot,
+    required this.originType,
+    required this.label,
+    required this.languageCode,
+    required this.fileBlobHash,
+    required this.addedAtMs,
+    this.isActive = false,
+  });
+
+  final String id;
+  final SubtitleSlot slot;
+  final SubtitleOriginType originType;
+  final String label;
+  final String languageCode;
+  final String fileBlobHash;
+  final int addedAtMs;
+  final bool isActive;
+
+  SubtitleTrackCandidate copyWith({
+    String? label,
+    String? languageCode,
+    bool? isActive,
+  }) {
+    return SubtitleTrackCandidate(
+      id: id,
+      slot: slot,
+      originType: originType,
+      label: label ?? this.label,
+      languageCode: languageCode ?? this.languageCode,
+      fileBlobHash: fileBlobHash,
+      addedAtMs: addedAtMs,
+      isActive: isActive ?? this.isActive,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'slot': slot.dbValue,
+        'originType': originType.dbValue,
+        'label': label,
+        'languageCode': languageCode,
+        'fileBlobHash': fileBlobHash,
+        'addedAtMs': addedAtMs,
+      };
+
+  factory SubtitleTrackCandidate.fromJson(
+    Map<String, dynamic> json, {
+    bool isActive = false,
+  }) {
+    final slotDb = json['slot'] as String? ?? SubtitleSlot.primaryTarget.dbValue;
+    final originDb =
+        json['originType'] as String? ?? SubtitleOriginType.localFile.dbValue;
+    return SubtitleTrackCandidate(
+      id: json['id'] as String? ?? '',
+      slot: SubtitleSlot.values.firstWhere(
+        (s) => s.dbValue == slotDb,
+        orElse: () => SubtitleSlot.primaryTarget,
+      ),
+      originType: SubtitleOriginType.values.firstWhere(
+        (o) => o.dbValue == originDb,
+        orElse: () => SubtitleOriginType.localFile,
+      ),
+      label: json['label'] as String? ?? '已导入字幕',
+      languageCode: json['languageCode'] as String? ?? 'en',
+      fileBlobHash: json['fileBlobHash'] as String? ?? '',
+      addedAtMs: (json['addedAtMs'] as num?)?.toInt() ?? 0,
+      isActive: isActive,
+    );
+  }
+}
+
 /// Persisted subtitle track snapshot after alignment and non-destructive patches.
 final class AlignedSubtitleTrack {
   const AlignedSubtitleTrack({
@@ -102,6 +178,7 @@ final class AlignedSubtitleTrack {
     this.primaryBindingId,
     this.primaryLanguageCode,
     this.primaryOriginType,
+    this.primaryOffsetMs = 0,
     this.secondaryBindingId,
     this.secondaryLanguageCode,
     this.secondaryOriginType,
@@ -113,6 +190,7 @@ final class AlignedSubtitleTrack {
   final String? primaryBindingId;
   final String? primaryLanguageCode;
   final String? primaryOriginType;
+  final int primaryOffsetMs;
   final String? secondaryBindingId;
   final String? secondaryLanguageCode;
   final String? secondaryOriginType;

@@ -55,8 +55,10 @@ void main() {
           playerDatabaseProvider.overrideWithValue(overrideDb),
         if (picker != null)
           localSubtitlePickerProvider.overrideWithValue(picker),
-        if (gatewayClient != null)
+        if (gatewayClient != null) ...[
           subtitleGatewayClientProvider.overrideWithValue(gatewayClient),
+          playerServiceProviderStoreProvider.overrideWithValue(null),
+        ],
       ],
       child: MaterialApp(
         theme: buildEchoTheme(tokens, Brightness.light),
@@ -290,6 +292,12 @@ void main() {
 
       await _openTrackManagerFromSubtitleStage(tester);
 
+      // Primary & secondary track delays are independent inside each slot.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
       expect(
         tester
             .widget<Text>(
@@ -308,7 +316,7 @@ void main() {
             .widget<Text>(
                 find.byKey(const ValueKey<String>('sub_offset_value')))
             .data,
-        '0.1s',
+        '+0.1s',
       );
 
       var bindings = (await db.select(db.subtitleBindings).get())
@@ -336,6 +344,31 @@ void main() {
           .where((b) => b.mediaId == 'm-offset' && b.slot == 'secondary_native')
           .toList();
       expect(bindings.single.offsetMs, -100);
+
+      // Navigate back to root and verify primary slot delay is still 0.0s and independent.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(
+                find.byKey(const ValueKey<String>('sub_offset_value')))
+            .data,
+        '0.0s',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+      );
+      await tester.pumpAndSettle();
+      final primaryBinding = (await db.select(db.subtitleBindings).get())
+          .where((b) => b.mediaId == 'm-offset' && b.slot == 'primary_target')
+          .single;
+      expect(primaryBinding.offsetMs, 100);
     });
 
     testWidgets(
@@ -402,7 +435,7 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
 
       // Mixed bilingual confirmation prompt
-      expect(find.text('检测到双语混排字幕'), findsOneWidget);
+      expect(find.text('检测到双语字幕'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey<String>('bilingual_split_confirm_btn')),
       );
@@ -422,7 +455,11 @@ Welcome aboard our explorer.
       expect(fts, hasLength(1));
       expect(fts.single.mediaId, 'm-bilingual');
 
-      // Close sheet -> player stage immediately displays imported bilingual cue
+      // Back to root sheet, then close -> player stage immediately displays imported bilingual cue
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
       );
@@ -552,13 +589,19 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
       expectMinimalEmptyGuide(tester);
 
-      // 1. Open Track Manager from the minimalist empty guide, choose the primary slot, then search & bind
+      // 1. Open Track Manager, choose primary slot, open Online Subtitle Search Dialog, search & bind
       await _openTrackManagerFromSubtitleStage(tester);
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_primary_slot_card')),
       );
       await tester.pumpAndSettle();
       assertNoWhisperCopy(tester);
+
+      final onlineBtn =
+          find.byKey(const ValueKey<String>('sub_online_fallback_btn'));
+      await tester.ensureVisible(onlineBtn);
+      await tester.tap(onlineBtn);
+      await tester.pumpAndSettle();
 
       await tester.enterText(
         find.byKey(const ValueKey<String>('online_sub_query_input')),
@@ -605,7 +648,7 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
 
       expect(translateRequests, 1);
-      expect(find.text('智能翻译已完成并永久缓存本地'), findsOneWidget);
+      expect(find.text('智能翻译已完成'), findsOneWidget);
 
       // Re-tapping hits local permanent cache with 0 extra network requests!
       await tester.tap(
@@ -613,7 +656,7 @@ Welcome aboard our explorer.
       );
       await tester.pumpAndSettle();
       expect(translateRequests, 1);
-      expect(find.text('已命中本地智能翻译缓存（零网络请求）'), findsOneWidget);
+      expect(find.text('已应用本地翻译缓存'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_mgr_close_btn')),

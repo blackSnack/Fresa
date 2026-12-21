@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,9 +32,7 @@ class SentenceStudySheet extends ConsumerWidget {
   final Future<void> Function()? onResumeEcho;
 
   void _showMessage(BuildContext context, String message) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    showEchoToast(context, message);
   }
 
   @override
@@ -91,14 +90,9 @@ class SentenceStudySheet extends ConsumerWidget {
                         ),
                         Align(
                           alignment: Alignment.centerLeft,
-                          child: _SheetCircleButton(
+                          child: EchoNavButton.close(
                             key: const ValueKey<String>('sentence_study_close_btn'),
                             onPressed: () => Navigator.of(context).pop(),
-                            child: EchoV6Icon(
-                              EchoV6IconKind.close,
-                              size: 15,
-                              color: tokens.textPrimary,
-                            ),
                           ),
                         ),
                         Align(
@@ -109,9 +103,25 @@ class SentenceStudySheet extends ConsumerWidget {
                             onSelected: (value) {
                               switch (value) {
                                 case 'copy':
-                                  _showMessage(context, '已拷贝字幕');
+                                  final copyText = cue.translation.trim().isEmpty
+                                      ? cue.text
+                                      : '${cue.text}\n${cue.translation}';
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: copyText),
+                                    ),
+                                  );
+                                  _showMessage(context, '已复制字幕到剪贴板');
                                 case 'share':
-                                  _showMessage(context, '已分享字幕');
+                                  final shareText = cue.translation.trim().isEmpty
+                                      ? cue.text
+                                      : '${cue.text}\n${cue.translation}';
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: shareText),
+                                    ),
+                                  );
+                                  _showMessage(context, '已复制分享内容');
                                 case 'flashcard':
                                   _showMessage(context, '已添加到闪卡');
                               }

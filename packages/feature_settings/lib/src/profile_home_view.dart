@@ -745,7 +745,7 @@ class _RelayPairingDialogState extends State<_RelayPairingDialog> {
                     keyboardType: TextInputType.number,
                     style: TextStyle(
                       color: tokens.textPrimary,
-                      fontFamily: 'monospace',
+                      fontFamily: tokens.monoFontFamily,
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
                     ),
@@ -764,7 +764,7 @@ class _RelayPairingDialogState extends State<_RelayPairingDialog> {
                             BorderRadius.circular(tokens.controlRadius),
                         borderSide: BorderSide(
                           color: tokens.accentPrimary,
-                          width: 1.5,
+                          width: tokens.borderWidth,
                         ),
                       ),
                     ),
@@ -772,6 +772,7 @@ class _RelayPairingDialogState extends State<_RelayPairingDialog> {
                       if (value.isNotEmpty && index < 5) {
                         _digitFocusNodes[index + 1].requestFocus();
                       }
+                      setState(() {});
                     },
                   ),
                 ),
@@ -782,7 +783,10 @@ class _RelayPairingDialogState extends State<_RelayPairingDialog> {
             key: const ValueKey<String>('relay_join_btn'),
             tokens: tokens,
             label: _joinConnecting ? '正在建立安全连接…' : '连接',
-            onTap: _connect,
+            onTap: _digitControllers.every((c) => c.text.trim().isNotEmpty) &&
+                    !_joinConnecting
+                ? _connect
+                : () {},
           ),
         ],
       ),

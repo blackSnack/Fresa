@@ -67,16 +67,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Built-in keyless switches are rendered
-        expect(find.text('Wyzie Subs'), findsOneWidget);
-        expect(find.text('OpenSubtitles 公共索引'), findsOneWidget);
+        // Built-in keyless OpenSubtitles switch is rendered; defunct Wyzie is excluded.
+        expect(find.text('Wyzie Subs'), findsNothing);
+        expect(find.text('OpenSubtitles'), findsOneWidget);
 
-        // Toggle Wyzie Subs ON
+        // Toggle OpenSubtitles ON
         await tester.tap(
-          find.byKey(const ValueKey<String>('settings_provider_switch_builtin_sub_wyzie')),
+          find.byKey(const ValueKey<String>('settings_provider_switch_builtin_sub_osv3')),
         );
         await tester.pumpAndSettle();
-        expect((await store.getById('builtin_sub_wyzie')).valueOrNull!.enabled, isTrue);
+        expect((await store.getById('builtin_sub_osv3')).valueOrNull!.enabled, isTrue);
 
         // Add custom provider WITHOUT API key (unauthenticated)
         final addBtn =

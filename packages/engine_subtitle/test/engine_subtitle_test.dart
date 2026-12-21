@@ -313,5 +313,103 @@ Dark matter cartographer.
       final ftsOld = await db.searchSubtitleFts('cartographer');
       expect(ftsOld, isEmpty);
     });
+
+    test(
+        'supports independent primary & secondary delays and mutually exclusive slot candidates',
+        () async {
+      const enA = '''
+1
+00:00:01,000 --> 00:00:04,000
+Track A hello
+''';
+      const enB = '''
+1
+00:00:02,000 --> 00:00:05,000
+Track B world
+''';
+      const zhA = '''
+1
+00:00:01,000 --> 00:00:04,000
+中文一
+''';
+
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enA)),
+        fileName: 'Shameless.S01E01.BluRay.srt',
+      );
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enB)),
+        fileName: 'Shameless.S01E01.WEB-DL.srt',
+        originType: SubtitleOriginType.onlineDl,
+      );
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'zh',
+        bytes: Uint8List.fromList(utf8.encode(zhA)),
+        fileName: 'zh.srt',
+      );
+
+      // Independent primary & secondary delays.
+      final pOff = await repo.updateTrackOffset(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        offsetMs: 500,
+      );
+      expect(pOff.isOk, isTrue);
+      expect(pOff.valueOrNull!.primaryOffsetMs, 500);
+      expect(pOff.valueOrNull!.secondaryOffsetMs, 0);
+      expect(pOff.valueOrNull!.cues.first.startMs, 2500);
+
+      final sOff = await repo.updateTrackOffset(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        offsetMs: -200,
+      );
+      expect(sOff.isOk, isTrue);
+      expect(sOff.valueOrNull!.primaryOffsetMs, 500);
+      expect(sOff.valueOrNull!.secondaryOffsetMs, -200);
+
+      // Mutually exclusive slot candidates list & toggle.
+      final candidates = (await repo.listSlotCandidates(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+      ))
+          .valueOrNull!;
+      expect(candidates, hasLength(2));
+      expect(candidates.where((c) => c.isActive), hasLength(1));
+      expect(candidates.first.isActive, isTrue);
+      expect(candidates.first.label, 'Shameless.S01E01.WEB-DL');
+
+      // Switch back to Track A.
+      final switched = await repo.activateSlotCandidate(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        candidateId: candidates.last.id,
+      );
+      expect(switched.isOk, isTrue);
+      expect(switched.valueOrNull!.cues.first.text, 'Track A hello');
+
+      // Deactivate primary slot preserves candidates in list.
+      final deactivated = await repo.deactivateSlot(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+      );
+      expect(deactivated.isOk, isTrue);
+      expect(deactivated.valueOrNull!.primaryBindingId, isNull);
+      final afterOff = (await repo.listSlotCandidates(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+      ))
+          .valueOrNull!;
+      expect(afterOff, hasLength(2));
+      expect(afterOff.where((c) => c.isActive), isEmpty);
+    });
   });
 }

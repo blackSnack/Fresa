@@ -90,24 +90,9 @@ class _FlashcardSettingsSheetState
                         ),
                       ),
                       const Spacer(),
-                      InkWell(
+                      EchoNavButton.close(
                         key: const ValueKey<String>('fc_settings_close_btn'),
-                        customBorder: const CircleBorder(),
-                        onTap: () => Navigator.of(context).pop(),
-                        child: Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                            color: tokens.bgElevated,
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: EchoV6Icon(
-                            EchoV6IconKind.close,
-                            size: 15,
-                            color: tokens.textPrimary,
-                          ),
-                        ),
+                        onPressed: () => Navigator.of(context).pop(),
                       ),
                     ],
                   ),

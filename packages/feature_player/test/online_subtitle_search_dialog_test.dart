@@ -151,16 +151,15 @@ void main() {
 
     testWidgets('shows one-time keyless consent prompt when no providers enabled', (tester) async {
       final registry = ServiceProviderRegistry();
-      const wyzieDesc = SubtitleProviderDescriptors.wyzie;
       const osv3Desc = SubtitleProviderDescriptors.openSubtitlesPublic;
       registry.register(
-        descriptor: wyzieDesc,
+        descriptor: osv3Desc,
         factory: (inst) => _FakeSubProvider(
           instance: inst,
           items: <OnlineSubtitleCandidate>[
             OnlineSubtitleCandidate(
-              id: 'w1',
-              provider: 'wyzie',
+              id: 'os1',
+              provider: 'opensubtitles_public',
               instanceId: inst.instanceId,
               providerLabel: inst.displayName,
               title: 'Friends.S01E02.en',
@@ -168,14 +167,10 @@ void main() {
               format: 'srt',
               downloadCount: 5,
               releaseName: 'Friends.S01E02',
-              downloadToken: 'tok-w1',
+              downloadToken: 'tok-os1',
             ),
           ],
         ),
-      );
-      registry.register(
-        descriptor: osv3Desc,
-        factory: (inst) => _FakeSubProvider(instance: inst),
       );
 
       await tester.pumpWidget(wrapDialog(size: const Size(900, 700), registry: registry));
@@ -192,24 +187,35 @@ void main() {
 
     testWidgets('wide layout supports concurrent partial error + single-provider retry; narrow switches to top tabs', (tester) async {
       await store.grantKeylessSubtitleConsent();
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'custom_sub_ok',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: ProviderTypeIds.echoHttpSubtitle,
+          displayName: '自建源',
+          enabled: true,
+          priority: 5,
+          config: <String, Object?>{'baseUrl': 'https://sub.example.com'},
+        ),
+      );
       final registry = ServiceProviderRegistry();
       final fakeOsv3 = <String, _FakeSubProvider>{};
 
       registry.register(
-        descriptor: SubtitleProviderDescriptors.wyzie,
+        descriptor: SubtitleProviderDescriptors.echoHttpSubtitle,
         factory: (inst) => _FakeSubProvider(
           instance: inst,
           items: <OnlineSubtitleCandidate>[
             OnlineSubtitleCandidate(
-              id: 'w-ok',
-              provider: 'wyzie',
+              id: 'c-ok',
+              provider: 'echo_http',
               instanceId: inst.instanceId,
               providerLabel: inst.displayName,
-              title: 'Wyzie Hit',
+              title: 'Custom Hit',
               language: 'en',
               format: 'srt',
               downloadCount: 1,
-              releaseName: 'Wyzie',
+              releaseName: 'Custom',
               downloadToken: 't1',
             ),
           ],
@@ -240,14 +246,12 @@ void main() {
         ),
       );
 
-      // Wide desktop layout
+      // Wide desktop layout auto-searches immediately on open
       await tester.pumpWidget(wrapDialog(size: const Size(960, 720), registry: registry));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('online_sub_search_btn')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey<String>('online_sub_wide_layout')), findsOneWidget);
-      expect(find.text('Wyzie Hit'), findsOneWidget);
+      expect(find.text('Custom Hit'), findsOneWidget);
 
       // Switch to failed provider tab and retry
       await tester.tap(find.byKey(const ValueKey<String>('online_sub_tab_builtin_sub_osv3')));
@@ -264,25 +268,23 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpWidget(wrapDialog(size: const Size(390, 760), registry: registry));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('online_sub_search_btn')));
-      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('online_sub_narrow_layout')), findsOneWidget);
     });
 
     testWidgets('opens sorted multi-file ZIP picker and binds chosen subtitle', (tester) async {
       await store.grantKeylessSubtitleConsent(
-        enableInstanceIds: const <String>['builtin_sub_wyzie'],
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
       );
       AlignedSubtitleTrack? boundTrack;
       final registry = ServiceProviderRegistry();
       registry.register(
-        descriptor: SubtitleProviderDescriptors.wyzie,
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
         factory: (inst) => _FakeSubProvider(
           instance: inst,
           items: <OnlineSubtitleCandidate>[
             OnlineSubtitleCandidate(
               id: 'zip1',
-              provider: 'wyzie',
+              provider: 'opensubtitles_public',
               instanceId: inst.instanceId,
               providerLabel: inst.displayName,
               title: 'Friends.pack.zip',
@@ -310,18 +312,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('online_sub_search_btn')));
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_zip1')));
       // Allow Isolate.run ZIP decompression to finish under FakeAsync.
       for (var i = 0; i < 30; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
         await tester.pump();
-        if (find.text('选择 ZIP 包内的字幕文件').evaluate().isNotEmpty) break;
+        if (find.text('选择压缩包内的字幕').evaluate().isNotEmpty) break;
       }
       await tester.pumpAndSettle();
 
-      expect(find.text('选择 ZIP 包内的字幕文件'), findsOneWidget);
+      expect(find.text('选择压缩包内的字幕'), findsOneWidget);
       expect(find.text('Friends.S01E02.en.srt'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('zip_entry_0')));
       await tester.pumpAndSettle();
@@ -332,12 +332,12 @@ void main() {
 
     testWidgets('shows AI subtitle CTA when all providers return zero matches', (tester) async {
       await store.grantKeylessSubtitleConsent(
-        enableInstanceIds: const <String>['builtin_sub_wyzie'],
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
       );
       var aiTriggered = false;
       final registry = ServiceProviderRegistry();
       registry.register(
-        descriptor: SubtitleProviderDescriptors.wyzie,
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
         factory: (inst) => _FakeSubProvider(instance: inst),
       );
 
@@ -349,8 +349,6 @@ void main() {
           onRequestAi: () => aiTriggered = true,
         ),
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('online_sub_search_btn')));
       await tester.pumpAndSettle();
 
       final cta = find.byKey(const ValueKey<String>('online_sub_empty_ai_cta'));

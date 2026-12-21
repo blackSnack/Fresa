@@ -37,7 +37,6 @@ class _SmartDeleteDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final kindLabel = isSeries ? '剧集' : '媒体';
     final keepAction = FilledButton(
       key: ValueKey<String>(
         impact.hasLearningRecords
@@ -57,7 +56,9 @@ class _SmartDeleteDialog extends StatelessWidget {
             ? SmartDeleteMode.keepLearningRecords
             : SmartDeleteMode.deleteWithRecords,
       ),
-      child: const Text('仅移除原资源，保留学习记录'),
+      child: Text(
+        impact.hasLearningRecords ? '仅移除原资源，保留学习记录' : '从资料库移除',
+      ),
     );
 
     return Dialog(
@@ -89,62 +90,55 @@ class _SmartDeleteDialog extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: tokens.textSecondary,
-                  fontSize: 12,
+                  fontSize: 12.5,
                 ),
               ),
-              const SizedBox(height: 14),
               if (impact.hasLearningRecords) ...<Widget>[
+                const SizedBox(height: 12),
                 Text(
-                  '「$title」有 ${impact.clipCount} 条精听切片、${impact.flashcardCount} 张闪卡、${impact.dictationCount} 条听写句子。',
+                  '「$title」含 ${impact.clipCount} 条切片、${impact.flashcardCount} 张闪卡、${impact.dictationCount} 条听写记录。',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: tokens.textPrimary,
                     fontSize: 12.5,
                   ),
                 ),
-                const SizedBox(height: 8),
               ],
-              Text(
-                '原始视频/音频文件绝不会被从磁盘删除。',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               KeyedSubtree(
                 key: impact.hasLearningRecords
                     ? null
                     : const ValueKey<String>('smart_delete_keep_btn'),
                 child: keepAction,
               ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  key: const ValueKey<String>('smart_delete_purge_btn'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: tokens.danger,
-                    side: BorderSide(color: tokens.danger),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(tokens.controlRadius),
+              if (impact.hasLearningRecords) ...<Widget>[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    key: const ValueKey<String>('smart_delete_purge_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: tokens.danger,
+                      side: BorderSide(color: tokens.danger),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
                     ),
+                    onPressed: () => Navigator.of(context).pop(
+                      SmartDeleteMode.deleteWithRecords,
+                    ),
+                    child: const Text('同时删除关联学习记录'),
                   ),
-                  onPressed: () => Navigator.of(context).pop(
-                    SmartDeleteMode.deleteWithRecords,
-                  ),
-                  child: const Text('同时删除关联学习记录'),
                 ),
-              ),
+              ],
               const SizedBox(height: 4),
               TextButton(
                 key: const ValueKey<String>('smart_delete_cancel_btn'),
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(
-                  '取消$kindLabel移除',
+                  '取消',
                   style: TextStyle(color: tokens.textSecondary),
                 ),
               ),

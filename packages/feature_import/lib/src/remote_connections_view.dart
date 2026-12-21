@@ -272,11 +272,6 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
                                                 ],
                                               ),
                                             ),
-                                            EchoV6Icon(
-                                              EchoV6IconKind.chev,
-                                              size: 14,
-                                              color: tokens.textTertiary,
-                                            ),
                                           ],
                                         ),
                                         if (testMsg != null) ...<Widget>[

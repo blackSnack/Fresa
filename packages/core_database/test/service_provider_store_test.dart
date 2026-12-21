@@ -67,9 +67,12 @@ void main() {
         ),
         isTrue,
       );
-      // Keyless sources stay disabled until explicit first-use consent.
-      final wyzie = subProviders.firstWhere((p) => p.typeId == ProviderTypeIds.wyzieSubs);
-      expect(wyzie.enabled, isFalse);
+      // Keyless sources stay disabled until explicit first-use consent, and defunct Wyzie is excluded.
+      expect(subProviders.any((p) => p.typeId == ProviderTypeIds.wyzieSubs), isFalse);
+      final osv3 = subProviders.firstWhere(
+        (p) => p.typeId == ProviderTypeIds.openSubtitlesPublic,
+      );
+      expect(osv3.enabled, isFalse);
 
       final transProviders =
           (await store.listByDomain(ServiceDomains.subtitleTranslation)).valueOrNull!;
@@ -136,12 +139,12 @@ void main() {
         'bearer-xyz',
       );
 
-      // Grant keyless consent enables Wyzie & OSv3.
+      // Grant keyless consent enables OpenSubtitles public source.
       expect(await store.hasKeylessSubtitleConsent(), isFalse);
       await store.grantKeylessSubtitleConsent();
       expect(await store.hasKeylessSubtitleConsent(), isTrue);
-      final wyzie = (await store.getById('builtin_sub_wyzie')).valueOrNull!;
-      expect(wyzie.enabled, isTrue);
+      final osv3 = (await store.getById('builtin_sub_osv3')).valueOrNull!;
+      expect(osv3.enabled, isTrue);
 
       // Deleting custom instance removes its secret too.
       final oldRef = customWithKey.valueOrNull!.credentialRef!;

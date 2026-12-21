@@ -147,14 +147,17 @@ void main() {
 
         await tester.pumpWidget(
           ProviderScope(
-            overrides: buildRootProviderOverrides(
-              database: db,
-              storageRoot: tempDir,
-              assetStringLoader: (path) async => File(path).readAsStringSync(),
-              mediaEngine: FakeMediaEngine(),
-              subtitleGatewayClient: gateway,
-              animateDictationBreathing: false,
-            ),
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                database: db,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async => File(path).readAsStringSync(),
+                mediaEngine: FakeMediaEngine(),
+                subtitleGatewayClient: gateway,
+                animateDictationBreathing: false,
+              ),
+              playerServiceProviderStoreProvider.overrideWithValue(null),
+            ],
             child: const EchoApp(),
           ),
         );
@@ -178,6 +181,11 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('sub_primary_slot_card')),
         );
+        await tester.pumpAndSettle();
+        final onlineBtn =
+            find.byKey(const ValueKey<String>('sub_online_fallback_btn'));
+        await tester.ensureVisible(onlineBtn);
+        await tester.tap(onlineBtn);
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey<String>('online_sub_query_input')),
@@ -227,6 +235,7 @@ void main() {
 
         // 4. Exit back to detail and reopen player -> zero network calls & cache hit
         await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await tester.pump(const Duration(seconds: 3));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
         await tester.pumpAndSettle();
@@ -244,7 +253,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(translateCalls, 1);
-        expect(find.text('已命中本地智能翻译缓存（零网络请求）'), findsOneWidget);
+        expect(find.text('已应用本地翻译缓存'), findsOneWidget);
       },
     );
   });

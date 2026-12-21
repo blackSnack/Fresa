@@ -199,25 +199,32 @@ final class ServiceProviderStore {
 
   Future<void> _ensureBuiltInRowsExist({int? nowMs}) async {
     final now = nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
+    // Remove defunct Wyzie Subs built-in row (now requires API key / returns 401).
+    await (db.delete(db.serviceProviderInstances)
+          ..where((t) => t.instanceId.equals('builtin_sub_wyzie')))
+        .go();
+    // Normalize verbose legacy display name for OpenSubtitles public source.
+    await (db.update(db.serviceProviderInstances)
+          ..where(
+            (t) =>
+                t.instanceId.equals('builtin_sub_osv3') &
+                t.displayName.equals('OpenSubtitles 公共索引'),
+          ))
+        .write(
+      ServiceProviderInstancesCompanion(
+        displayName: const Value('OpenSubtitles'),
+        updatedAt: Value(now),
+      ),
+    );
     final defaults = <ServiceProviderInstance>[
       // Built-in keyless subtitle search (opt-in via first-use consent dialog)
-      ServiceProviderInstance(
-        instanceId: 'builtin_sub_wyzie',
-        domain: ServiceDomains.subtitleSearch,
-        typeId: ProviderTypeIds.wyzieSubs,
-        displayName: 'Wyzie Subs',
-        enabled: false,
-        priority: 10,
-        syncScope: ProviderSyncScope.synced,
-        updatedAt: now,
-      ),
       ServiceProviderInstance(
         instanceId: 'builtin_sub_osv3',
         domain: ServiceDomains.subtitleSearch,
         typeId: ProviderTypeIds.openSubtitlesPublic,
-        displayName: 'OpenSubtitles 公共索引',
+        displayName: 'OpenSubtitles',
         enabled: false,
-        priority: 20,
+        priority: 10,
         syncScope: ProviderSyncScope.synced,
         updatedAt: now,
       ),
@@ -315,7 +322,6 @@ final class ServiceProviderStore {
 
   Future<Result<void, EchoError>> grantKeylessSubtitleConsent({
     List<String> enableInstanceIds = const <String>[
-      'builtin_sub_wyzie',
       'builtin_sub_osv3',
     ],
   }) async {

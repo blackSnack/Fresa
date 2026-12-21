@@ -329,6 +329,9 @@ void main() {
                 <String, Object?>{
                   'id': 'os1',
                   'lang': 'eng',
+                  'm': 'h',
+                  'subtitleFileName': 'Friends.S01E02.1080p.BluRay.srt',
+                  'releaseFormat': 'BluRay',
                   'url': 'https://subs5.strem.io/os1.srt',
                 },
               ],
@@ -395,7 +398,9 @@ void main() {
       final retriedItems =
           (retryEvent as ProviderSearchSucceeded).result.items;
       expect(retriedItems.length, 1);
-      expect(retriedItems.first.matchHint, '支持 OSDB 指纹');
+      expect(retriedItems.first.title, 'Friends.S01E02.1080p.BluRay');
+      expect(retriedItems.first.title, isNot(contains('#os1')));
+      expect(retriedItems.first.matchHint, '精准匹配');
     });
   });
 

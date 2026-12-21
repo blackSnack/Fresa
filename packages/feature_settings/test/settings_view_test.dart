@@ -407,7 +407,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Step 1: pick B2 via the six-color CEFR accordion and advance.
-      expect(find.text('语言基准初始化'), findsOneWidget);
+      expect(find.text('选择学习语言与水平'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('onboarding_progress_0')),
         findsOneWidget,
@@ -533,8 +533,8 @@ void main() {
         find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Wyzie Subs'), findsOneWidget);
-      expect(find.text('OpenSubtitles 公共索引'), findsOneWidget);
+      expect(find.text('Wyzie Subs'), findsNothing);
+      expect(find.text('OpenSubtitles'), findsOneWidget);
     });
 
     testWidgets(

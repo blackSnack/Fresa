@@ -63,10 +63,32 @@ final class SubtitleRepository {
             fileBlobHash: pHash,
             now: now,
           );
+          await _recordSlotCandidate(
+            mediaId: mediaId,
+            slot: SubtitleSlot.primaryTarget,
+            originType: originType,
+            label: _cleanCandidateLabel(fileName, originType, languageCode),
+            languageCode: languageCode,
+            fileBlobHash: pHash,
+            now: now,
+          );
           await _upsertBinding(
             mediaId: mediaId,
             slot: SubtitleSlot.secondaryNative,
             originType: originType,
+            languageCode: secondaryLanguageCode,
+            fileBlobHash: sHash,
+            now: now,
+          );
+          await _recordSlotCandidate(
+            mediaId: mediaId,
+            slot: SubtitleSlot.secondaryNative,
+            originType: originType,
+            label: _cleanCandidateLabel(
+              fileName,
+              originType,
+              secondaryLanguageCode,
+            ),
             languageCode: secondaryLanguageCode,
             fileBlobHash: sHash,
             now: now,
@@ -95,6 +117,15 @@ final class SubtitleRepository {
         fileBlobHash: blobHash,
         now: now,
       );
+      await _recordSlotCandidate(
+        mediaId: mediaId,
+        slot: slot,
+        originType: originType,
+        label: _cleanCandidateLabel(fileName, originType, languageCode),
+        languageCode: languageCode,
+        fileBlobHash: blobHash,
+        now: now,
+      );
 
       if (slot == SubtitleSlot.primaryTarget) {
         final fp = SubtitleNormalizer.computeContentFingerprint(normalized);
@@ -118,31 +149,33 @@ final class SubtitleRepository {
     }
   }
 
-  /// Updates secondary track delay (`offset_ms`, e.g. ±100ms steps) and refreshes FTS5.
-  Future<Result<AlignedSubtitleTrack, EchoError>> updateSecondaryOffset({
+  /// Updates independent delay (`offset_ms`, e.g. ±100ms steps) for either
+  /// primary or secondary subtitle track and refreshes FTS5.
+  Future<Result<AlignedSubtitleTrack, EchoError>> updateTrackOffset({
     required String mediaId,
+    required SubtitleSlot slot,
     required int offsetMs,
   }) async {
     try {
-      final secondary = await (db.select(db.subtitleBindings)
+      final binding = await (db.select(db.subtitleBindings)
             ..where(
-              (t) =>
-                  t.mediaId.equals(mediaId) &
-                  t.slot.equals(SubtitleSlot.secondaryNative.dbValue),
+              (t) => t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
             ))
           .getSingleOrNull();
-      if (secondary == null) {
-        return const Err<AlignedSubtitleTrack, EchoError>(
+      if (binding == null) {
+        return Err<AlignedSubtitleTrack, EchoError>(
           EchoError(
             code: EchoErrorCode.invalidInput,
-            message: '当前尚未绑定副字幕轨道',
+            message: slot == SubtitleSlot.primaryTarget
+                ? '当前尚未绑定主字幕轨道'
+                : '当前尚未绑定副字幕轨道',
           ),
         );
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await (db.update(db.subtitleBindings)
-            ..where((t) => t.id.equals(secondary.id)))
+            ..where((t) => t.id.equals(binding.id)))
           .write(
         SubtitleBindingsCompanion(
           offsetMs: Value(offsetMs),
@@ -155,7 +188,207 @@ final class SubtitleRepository {
       return Err<AlignedSubtitleTrack, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
-          message: 'Failed to update secondary subtitle offset',
+          message: '更新字幕延迟失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Updates secondary track delay (`offset_ms`, e.g. ±100ms steps) and refreshes FTS5.
+  Future<Result<AlignedSubtitleTrack, EchoError>> updateSecondaryOffset({
+    required String mediaId,
+    required int offsetMs,
+  }) {
+    return updateTrackOffset(
+      mediaId: mediaId,
+      slot: SubtitleSlot.secondaryNative,
+      offsetMs: offsetMs,
+    );
+  }
+
+  /// Lists all stored subtitle candidates for [mediaId] + [slot], marking the
+  /// currently bound candidate (if any) with `isActive = true`.
+  Future<Result<List<SubtitleTrackCandidate>, EchoError>> listSlotCandidates({
+    required String mediaId,
+    required SubtitleSlot slot,
+  }) async {
+    try {
+      final activeBinding = await (db.select(db.subtitleBindings)
+            ..where(
+              (t) => t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
+            ))
+          .getSingleOrNull();
+      final stored = await _readSlotCandidates(mediaId, slot);
+      final candidates = List<SubtitleTrackCandidate>.of(stored);
+
+      // Auto-bootstrap legacy bound tracks that predate candidate history.
+      final activeHash = activeBinding?.fileBlobHash;
+      if (activeBinding != null &&
+          activeHash != null &&
+          activeHash.isNotEmpty &&
+          !candidates.any((c) => c.fileBlobHash == activeHash)) {
+        final origin = SubtitleOriginType.values.firstWhere(
+          (o) => o.dbValue == activeBinding.originType,
+          orElse: () => SubtitleOriginType.localFile,
+        );
+        final synthetic = SubtitleTrackCandidate(
+          id: activeBinding.id,
+          slot: slot,
+          originType: origin,
+          label: _cleanCandidateLabel(null, origin, activeBinding.languageCode),
+          languageCode: activeBinding.languageCode,
+          fileBlobHash: activeHash,
+          addedAtMs: activeBinding.updatedAt,
+        );
+        candidates.insert(0, synthetic);
+        await _writeSlotCandidates(mediaId, slot, candidates, activeBinding.updatedAt);
+      }
+
+      return Ok<List<SubtitleTrackCandidate>, EchoError>(
+        candidates
+            .map(
+              (c) => c.copyWith(
+                isActive: activeHash != null && c.fileBlobHash == activeHash,
+              ),
+            )
+            .toList(growable: false),
+      );
+    } catch (e) {
+      return Err<List<SubtitleTrackCandidate>, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '读取字幕候选列表失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Activates [candidateId] for [slot] (mutually exclusive with other candidates
+  /// in the same slot) and refreshes the aligned track + FTS5 index.
+  Future<Result<AlignedSubtitleTrack, EchoError>> activateSlotCandidate({
+    required String mediaId,
+    required SubtitleSlot slot,
+    required String candidateId,
+  }) async {
+    try {
+      final stored = await _readSlotCandidates(mediaId, slot);
+      SubtitleTrackCandidate? target;
+      for (final c in stored) {
+        if (c.id == candidateId) {
+          target = c;
+          break;
+        }
+      }
+      if (target == null) {
+        return const Err<AlignedSubtitleTrack, EchoError>(
+          EchoError(code: EchoErrorCode.notFound, message: '找不到对应的字幕候选'),
+        );
+      }
+      final cues = await _readCuePayload(target.fileBlobHash);
+      if (cues.isEmpty) {
+        return const Err<AlignedSubtitleTrack, EchoError>(
+          EchoError(code: EchoErrorCode.storageError, message: '该字幕内容已失效'),
+        );
+      }
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await _upsertBinding(
+        mediaId: mediaId,
+        slot: slot,
+        originType: target.originType,
+        languageCode: target.languageCode,
+        fileBlobHash: target.fileBlobHash,
+        now: now,
+      );
+      if (slot == SubtitleSlot.primaryTarget) {
+        final fp = SubtitleNormalizer.computeContentFingerprint(cues);
+        await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+            .write(MediaItemsCompanion(
+          contentFingerprint: Value(fp),
+          updatedAt: Value(now),
+        ));
+      }
+      await _rebuildTrackAndFts(mediaId);
+      return await loadAlignedTrack(mediaId);
+    } catch (e) {
+      return Err<AlignedSubtitleTrack, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '切换字幕轨道失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Deactivates the active binding for [slot] without deleting saved candidates.
+  Future<Result<AlignedSubtitleTrack, EchoError>> deactivateSlot({
+    required String mediaId,
+    required SubtitleSlot slot,
+  }) async {
+    try {
+      final existing = await (db.select(db.subtitleBindings)
+            ..where(
+              (t) => t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
+            ))
+          .getSingleOrNull();
+      if (existing != null) {
+        await (db.delete(db.subtitleBindings)
+              ..where((t) => t.id.equals(existing.id)))
+            .go();
+      }
+      await _rebuildTrackAndFts(mediaId);
+      return await loadAlignedTrack(mediaId);
+    } catch (e) {
+      return Err<AlignedSubtitleTrack, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '关闭字幕轨道失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Removes a saved candidate from [slot]. If it was active, deactivates the slot.
+  Future<Result<AlignedSubtitleTrack, EchoError>> removeSlotCandidate({
+    required String mediaId,
+    required SubtitleSlot slot,
+    required String candidateId,
+  }) async {
+    try {
+      final stored = await _readSlotCandidates(mediaId, slot);
+      SubtitleTrackCandidate? removed;
+      final remaining = <SubtitleTrackCandidate>[];
+      for (final c in stored) {
+        if (c.id == candidateId) {
+          removed = c;
+        } else {
+          remaining.add(c);
+        }
+      }
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await _writeSlotCandidates(mediaId, slot, remaining, now);
+      if (removed != null) {
+        final active = await (db.select(db.subtitleBindings)
+              ..where(
+                (t) => t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
+              ))
+            .getSingleOrNull();
+        if (active != null && active.fileBlobHash == removed.fileBlobHash) {
+          await (db.delete(db.subtitleBindings)
+                ..where((t) => t.id.equals(active.id)))
+              .go();
+          await _rebuildTrackAndFts(mediaId);
+        }
+      }
+      return await loadAlignedTrack(mediaId);
+    } catch (e) {
+      return Err<AlignedSubtitleTrack, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '移除字幕候选失败',
           cause: e,
         ),
       );
@@ -241,6 +474,19 @@ final class SubtitleRepository {
         mediaId: mediaId,
         slot: SubtitleSlot.secondaryNative,
         originType: SubtitleOriginType.aiTranslate,
+        languageCode: targetLanguageCode.toLowerCase(),
+        fileBlobHash: blobHash,
+        now: now,
+      );
+      await _recordSlotCandidate(
+        mediaId: mediaId,
+        slot: SubtitleSlot.secondaryNative,
+        originType: SubtitleOriginType.aiTranslate,
+        label: _cleanCandidateLabel(
+          '智能翻译',
+          SubtitleOriginType.aiTranslate,
+          targetLanguageCode.toLowerCase(),
+        ),
         languageCode: targetLanguageCode.toLowerCase(),
         fileBlobHash: blobHash,
         now: now,
@@ -363,6 +609,7 @@ final class SubtitleRepository {
       final aligned = DualTrackAligner.align(
         primary: primaryCues,
         secondary: secondaryCues,
+        primaryOffsetMs: primary?.offsetMs ?? 0,
         secondaryOffsetMs: secondary?.offsetMs ?? 0,
       );
 
@@ -377,6 +624,7 @@ final class SubtitleRepository {
           primaryBindingId: primary?.id,
           primaryLanguageCode: primary?.languageCode,
           primaryOriginType: primary?.originType,
+          primaryOffsetMs: primary?.offsetMs ?? 0,
           secondaryBindingId: secondary?.id,
           secondaryLanguageCode: secondary?.languageCode,
           secondaryOriginType: secondary?.originType,
@@ -500,6 +748,104 @@ final class SubtitleRepository {
     final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
         .cast<Map<String, dynamic>>();
     return list.map(ParsedSubtitleCue.fromJson).toList(growable: false);
+  }
+
+  static String _slotCandidatesKey(String mediaId, SubtitleSlot slot) =>
+      'subtitle.candidates.$mediaId.${slot.dbValue}';
+
+  Future<List<SubtitleTrackCandidate>> _readSlotCandidates(
+    String mediaId,
+    SubtitleSlot slot,
+  ) async {
+    final raw = await db.getSetting(_slotCandidatesKey(mediaId, slot));
+    if (raw == null || raw.trim().isEmpty) {
+      return const <SubtitleTrackCandidate>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <SubtitleTrackCandidate>[];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(SubtitleTrackCandidate.fromJson)
+          .where((c) => c.id.isNotEmpty && c.fileBlobHash.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const <SubtitleTrackCandidate>[];
+    }
+  }
+
+  Future<void> _writeSlotCandidates(
+    String mediaId,
+    SubtitleSlot slot,
+    List<SubtitleTrackCandidate> candidates,
+    int now,
+  ) async {
+    final encoded = jsonEncode(
+      candidates.map((c) => c.toJson()).toList(growable: false),
+    );
+    await db.setSetting(
+      _slotCandidatesKey(mediaId, slot),
+      encoded,
+      updatedAtMs: now,
+    );
+  }
+
+  Future<void> _recordSlotCandidate({
+    required String mediaId,
+    required SubtitleSlot slot,
+    required SubtitleOriginType originType,
+    required String label,
+    required String languageCode,
+    required String fileBlobHash,
+    required int now,
+  }) async {
+    final current = List<SubtitleTrackCandidate>.of(
+      await _readSlotCandidates(mediaId, slot),
+    );
+    final existingIdx =
+        current.indexWhere((c) => c.fileBlobHash == fileBlobHash);
+    if (existingIdx >= 0) {
+      final existing = current.removeAt(existingIdx);
+      current.insert(
+        0,
+        existing.copyWith(label: label, languageCode: languageCode),
+      );
+    } else {
+      current.insert(
+        0,
+        SubtitleTrackCandidate(
+          id: UuidV7.generate(),
+          slot: slot,
+          originType: originType,
+          label: label,
+          languageCode: languageCode,
+          fileBlobHash: fileBlobHash,
+          addedAtMs: now,
+        ),
+      );
+    }
+    await _writeSlotCandidates(mediaId, slot, current, now);
+  }
+
+  static String _cleanCandidateLabel(
+    String? fileName,
+    SubtitleOriginType originType,
+    String languageCode,
+  ) {
+    final trimmed = (fileName ?? '').trim();
+    if (trimmed.isNotEmpty) {
+      return trimmed.replaceFirst(
+        RegExp(r'\.(srt|ass|ssa|vtt|lrc|smi)$', caseSensitive: false),
+        '',
+      );
+    }
+    return switch (originType) {
+      SubtitleOriginType.embedded => '视频内嵌字幕 ($languageCode)',
+      SubtitleOriginType.localFile => '本地字幕 ($languageCode)',
+      SubtitleOriginType.onlineDl => '在线字幕 ($languageCode)',
+      SubtitleOriginType.aiAsr => 'AI 生成字幕 ($languageCode)',
+      SubtitleOriginType.aiTranslate => '智能翻译 ($languageCode)',
+    };
   }
 
   static String _payloadHash(List<ParsedSubtitleCue> cues) {

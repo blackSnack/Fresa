@@ -439,7 +439,6 @@ void main() {
 
       expect(find.text('从资料库移除'), findsOneWidget);
       expect(find.text('不会删除设备上的原文件'), findsOneWidget);
-      expect(find.text('原始视频/音频文件绝不会被从磁盘删除。'), findsOneWidget);
       expect(find.text('仅移除原资源，保留学习记录'), findsOneWidget);
       expect(find.text('同时删除关联学习记录'), findsOneWidget);
 

@@ -201,39 +201,22 @@ class _SeriesCoverScraperDialogState
     return Dialog(
       backgroundColor: tokens.bgSurface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560, maxHeight: 540),
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '刮削剧集封面',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-                    icon: EchoV6Icon(
-                      EchoV6IconKind.close,
-                      size: 16,
-                      color: tokens.textSecondary,
-                    ),
-                  ),
-                ],
+              EchoModalHeader(
+                title: '刮削剧集封面',
+                centered: false,
+                onClose: _saving ? null : () => Navigator.of(context).pop(false),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Row(
                 children: <Widget>[
                   Expanded(

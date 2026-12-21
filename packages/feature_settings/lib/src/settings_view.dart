@@ -108,6 +108,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     'ko': CefrLevel.b1,
   };
   bool _hydrated = false;
+  bool _tmdbHasSecret = false;
   bool _englishModelDownloaded = false;
   bool _multilingualModelDownloaded = false;
   StreamSubscription<Int16List>? _micTestPcmSub;
@@ -156,7 +157,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final savedShadowingConfig = await repository.loadShadowingConfig();
     final savedStudyPlayback = await repository.loadStudyPlaybackSettings();
     final savedCoverScraper = await repository.loadCoverScraperSettings();
+    final providerStore = ref.read(settingsServiceProviderStoreProvider);
+    await providerStore.ensureSeededAndMigrated();
+    final tmdbRow = (await providerStore.getById('builtin_cover_tmdb')).valueOrNull;
     if (!mounted) return;
+    setState(() => _tmdbHasSecret = tmdbRow?.hasCredential == true);
 
     ref.read(settingsOnStudyPlaybackChangedProvider)?.call(savedStudyPlayback);
     ref.read(settingsCoverScraperProvider.notifier).state = savedCoverScraper;
@@ -1247,7 +1252,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             tokens: tokens,
             label: '字幕供应商',
             trailing: Text(
-              '免 Key / 官方 / 自定义 ›',
+              '公共源与自定义 ›',
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
             ),
             onTap: () =>
@@ -1261,7 +1266,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             tokens: tokens,
             label: '翻译供应商',
             trailing: Text(
-              'Echo 网关 / AI 翻译 ›',
+              '翻译网关与 AI ›',
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
             ),
             onTap: () => setState(
@@ -1398,6 +1403,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         secretPlaintext: saved,
       );
     }
+    if (mounted) {
+      setState(() => _tmdbHasSecret = saved.isNotEmpty);
+    }
     await _updateCoverScraper(current.copyWith(tmdbApiKey: ''));
   }
 
@@ -1406,6 +1414,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     CoverScraperSettings config,
   ) {
     final sourceLabel = _coverScraperSourceLabel(config.provider);
+    final hasTmdbKey = _tmdbHasSecret || config.tmdbApiKey.isNotEmpty;
     return _V6Card(
       key: const ValueKey<String>('settings_cover_scraper_card'),
       tokens: tokens,
@@ -1413,25 +1422,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Text(
-            '剧集封面刮削器',
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '自动从 TVmaze / iTunes（免 Key）或 TMDB 获取剧集海报封面，不影响本地视频文件。',
-            style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-          ),
-          const SizedBox(height: 10),
           _SettingsSwitchTile(
             key: const ValueKey<String>('settings_cover_scraper_enabled_switch'),
             tokens: tokens,
-            title: '启用封面刮削器',
-            helper: '开启后可在剧集详情页一键刮削或更换海报封面。',
+            title: '启用封面刮削',
+            helper: '在剧集详情页自动匹配或更换封面',
             value: config.enabled,
             onChanged: (value) =>
                 _updateCoverScraper(config.copyWith(enabled: value)),
@@ -1441,8 +1436,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             _SettingsSwitchTile(
               key: const ValueKey<String>('settings_cover_autoscrape_switch'),
               tokens: tokens,
-              title: '新剧集后台自动刮削封面',
-              helper: '导入本地剧集时自动在后台匹配海报（不阻塞导入流程）。',
+              title: '导入剧集时自动匹配封面',
+              helper: '后台静默获取海报，不阻塞导入',
               value: config.autoScrapeOnImport,
               onChanged: (value) => _updateCoverScraper(
                 config.copyWith(autoScrapeOnImport: value),
@@ -1455,9 +1450,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               children: <Widget>[
                 for (final entry in const <(CoverScraperSource, String)>[
                   (CoverScraperSource.auto, '自动推荐'),
-                  (CoverScraperSource.tvmaze, 'TVmaze（免 Key）'),
-                  (CoverScraperSource.itunes, 'iTunes（免 Key）'),
-                  (CoverScraperSource.tmdb, 'TMDB（需 Key）'),
+                  (CoverScraperSource.tvmaze, 'TVmaze'),
+                  (CoverScraperSource.itunes, 'iTunes'),
+                  (CoverScraperSource.tmdb, 'TMDB'),
                 ])
                   ChoiceChip(
                     key: ValueKey<String>(
@@ -1476,12 +1471,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               children: <Widget>[
                 Expanded(
                   child: Text(
-                    config.tmdbApiKey.isEmpty
-                        ? 'TMDB API Key：未配置（当前源：$sourceLabel）'
-                        : 'TMDB API Key：已配置（当前源：$sourceLabel）',
+                    hasTmdbKey
+                        ? 'TMDB API Key：已配置 · 当前源 $sourceLabel'
+                        : 'TMDB API Key：未配置 · 当前源 $sourceLabel',
                     style: TextStyle(
                       color: tokens.textSecondary,
-                      fontSize: 11.5,
+                      fontSize: 12,
                     ),
                   ),
                 ),
@@ -1489,7 +1484,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 _SmallActionButton(
                   key: const ValueKey<String>('settings_tmdb_key_btn'),
                   tokens: tokens,
-                  label: config.tmdbApiKey.isEmpty ? '配置 Key' : '修改 Key',
+                  label: hasTmdbKey ? '修改 Key' : '配置 Key',
                   onTap: () => _editTmdbApiKey(config),
                 ),
               ],
@@ -1964,13 +1959,11 @@ class _SettingsTopBar extends StatelessWidget {
           Align(
             alignment: Alignment.centerLeft,
             child: showBack
-                ? _RoundIconButton(
+                ? EchoNavButton.back(
                     key: const ValueKey<String>('settings_back_btn'),
-                    tokens: tokens,
-                    icon: EchoV6IconKind.back,
-                    onTap: onBack,
+                    onPressed: onBack,
                   )
-                : const SizedBox(width: 32),
+                : const SizedBox(width: 34),
           ),
           Text(
             title,
@@ -2356,7 +2349,7 @@ class _CefrPickerBar extends StatelessWidget {
                       level.label,
                       style: TextStyle(
                         color: tokens.onAccentPrimary,
-                        fontFamily: 'monospace',
+                        fontFamily: tokens.monoFontFamily,
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
                       ),
@@ -2704,37 +2697,6 @@ class _AudioDropdown extends StatelessWidget {
               ),
           ],
           onChanged: onChanged,
-        ),
-      ),
-    );
-  }
-}
-
-class _RoundIconButton extends StatelessWidget {
-  const _RoundIconButton({
-    Key? key,
-    required this.tokens,
-    required this.icon,
-    required this.onTap,
-  }) : _renderKey = key;
-
-  final Key? _renderKey;
-  final EchoStyleTokens tokens;
-  final EchoV6IconKind icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      key: _renderKey,
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
         ),
       ),
     );

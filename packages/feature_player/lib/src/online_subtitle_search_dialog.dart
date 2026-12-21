@@ -20,21 +20,12 @@ final class _ProviderTabState {
   _ProviderTabStatus status = _ProviderTabStatus.idle;
   List<OnlineSubtitleCandidate> items = const <OnlineSubtitleCandidate>[];
   EchoError? error;
-  List<String> warnings = const <String>[];
 
   String get instanceId => provider.instance.instanceId;
   String get displayName => provider.instance.displayName;
 }
 
-/// Responsive, concurrent multi-provider online subtitle search dialog with:
-/// - First-use transparent consent prompt for keyless public sources
-/// - Shared `MediaTitleParser` cleaning + editable season/episode tags
-/// - Optional OSDB 64-bit file hashing (local + SMB/WebDAV)
-/// - Wide layout (`>=560px`): left provider rail + right results pane
-/// - Narrow layout (`<560px`): top horizontal scrollable provider tabs + list
-/// - Per-provider progressive loading, isolated errors, and single-source retry
-/// - Isolate ZIP extraction with sorted multi-file picker dialog
-/// - Empty-state shortcut to `AI 生成字幕` for non-film content (YouTube/podcasts)
+/// Responsive, concurrent multi-provider online subtitle search dialog.
 class OnlineSubtitleSearchDialog extends ConsumerStatefulWidget {
   const OnlineSubtitleSearchDialog({
     super.key,
@@ -80,53 +71,66 @@ class _OnlineSubtitleSearchDialogState
     extends ConsumerState<OnlineSubtitleSearchDialog> {
   late final TextEditingController _queryController;
   late SubtitleSlot _targetSlot;
-  String? _selectedLanguage = 'en';
-  int? _season;
-  int? _episode;
-  List<String> _fallbackQueries = const <String>[];
+  String? _selectedLanguage;
   String? _osdbHash;
   int? _fileSizeBytes;
 
   bool _initializing = true;
   bool _needsKeylessConsent = false;
-  bool _consentWyzie = true;
   bool _consentOsv3 = true;
 
   bool _searching = false;
   bool _hasSearched = false;
   String? _bindingCandidateId;
+  String _bindingStage = '';
+  double? _bindingProgress;
   String _selectedTabId = _allTabKey;
-  String? _statusMessage;
-  bool _isError = false;
+  String? _inlineNotice;
+  bool _inlineNoticeIsError = false;
 
   final List<_ProviderTabState> _tabStates = <_ProviderTabState>[];
   List<OnlineSubtitleCandidate> _legacyResults = const <OnlineSubtitleCandidate>[];
   String? _resolvedImdbId;
-  CancelToken? _cancelToken;
+  String _lastResolvedTitle = '';
+  CancelToken? _searchCancelToken;
+  CancelToken? _downloadCancelToken;
   StreamSubscription<ProviderSearchEvent>? _searchSub;
 
-  bool get _useMultiProvider => widget.gatewayClient == null &&
-      (widget.providerStore ?? ref.read(playerServiceProviderStoreProvider)) != null;
+  bool get _useMultiProvider =>
+      widget.gatewayClient == null &&
+      (widget.providerStore ?? ref.read(playerServiceProviderStoreProvider)) !=
+          null;
 
   @override
   void initState() {
     super.initState();
     _targetSlot = widget.initialSlot;
+    _selectedLanguage =
+        widget.initialSlot == SubtitleSlot.secondaryNative ? 'zh' : 'en';
     final parsed = MediaTitleParser.parse(widget.initialQuery);
-    _queryController = TextEditingController(
-      text: parsed.cleanedTitle.isNotEmpty
-          ? parsed.cleanedTitle
-          : widget.initialQuery.trim(),
-    );
-    _season = parsed.season;
-    _episode = parsed.episode;
-    _fallbackQueries = parsed.fallbackQueries;
+    final initialText = _composeReadableInitialQuery(parsed, widget.initialQuery);
+    _queryController = TextEditingController(text: initialText);
     unawaited(_bootstrap());
+  }
+
+  static String _composeReadableInitialQuery(
+    ParsedMediaQuery parsed,
+    String raw,
+  ) {
+    final base = parsed.cleanedTitle.trim();
+    if (base.isEmpty) return raw.trim();
+    if (parsed.season != null && parsed.episode != null) {
+      final s = parsed.season.toString().padLeft(2, '0');
+      final e = parsed.episode.toString().padLeft(2, '0');
+      return '$base S${s}E$e';
+    }
+    return base;
   }
 
   @override
   void dispose() {
-    _cancelToken?.cancel('dialog disposed');
+    _searchCancelToken?.cancel('dialog disposed');
+    _downloadCancelToken?.cancel('dialog disposed');
     unawaited(_searchSub?.cancel());
     _queryController.dispose();
     super.dispose();
@@ -187,31 +191,41 @@ class _OnlineSubtitleSearchDialogState
         // Optional enhancement; never blocks keyword search.
       }
     }
+
+    // Auto-search immediately when providers are ready and query is pre-filled.
+    if (mounted &&
+        !_needsKeylessConsent &&
+        _tabStates.isNotEmpty &&
+        _queryController.text.trim().isNotEmpty) {
+      await _search();
+    }
   }
 
   Future<void> _confirmKeylessConsent() async {
     final store = _resolveStore();
     if (store == null) return;
     final toEnable = <String>[
-      if (_consentWyzie) 'builtin_sub_wyzie',
       if (_consentOsv3) 'builtin_sub_osv3',
     ];
     await store.grantKeylessSubtitleConsent(enableInstanceIds: toEnable);
     await _bootstrap();
-    if (!mounted) return;
-    if (_tabStates.isNotEmpty && _queryController.text.trim().isNotEmpty) {
-      await _search();
-    }
   }
 
   SubtitleSearchQuery _buildQuery() {
-    final text = _queryController.text.trim();
+    final rawText = _queryController.text.trim();
+    final parsed = MediaTitleParser.parse(rawText);
+    final cleanTitle =
+        parsed.cleanedTitle.isNotEmpty ? parsed.cleanedTitle : rawText;
+    if (cleanTitle.toLowerCase() != _lastResolvedTitle) {
+      _resolvedImdbId = null;
+      _lastResolvedTitle = cleanTitle.toLowerCase();
+    }
     return SubtitleSearchQuery(
-      rawQuery: text,
-      cleanedTitle: text,
-      fallbackQueries: _fallbackQueries,
-      season: _season,
-      episode: _episode,
+      rawQuery: rawText,
+      cleanedTitle: cleanTitle,
+      fallbackQueries: parsed.fallbackQueries,
+      season: parsed.season,
+      episode: parsed.episode,
       language: _selectedLanguage,
       imdbId: _resolvedImdbId,
       osdbHash: _osdbHash,
@@ -224,17 +238,17 @@ class _OnlineSubtitleSearchDialogState
     final queryText = _queryController.text.trim();
     if (queryText.isEmpty) {
       setState(() {
-        _statusMessage = '请输入剧名、视频名或季集关键词';
-        _isError = true;
+        _inlineNotice = '请输入剧名或影片关键词';
+        _inlineNoticeIsError = true;
       });
       return;
     }
 
-    _cancelToken?.cancel();
+    _searchCancelToken?.cancel();
     await _searchSub?.cancel();
     if (!mounted) return;
     final token = CancelToken();
-    _cancelToken = token;
+    _searchCancelToken = token;
 
     if (!_useMultiProvider) {
       await _searchLegacyGateway(queryText, token);
@@ -244,8 +258,8 @@ class _OnlineSubtitleSearchDialogState
     if (_tabStates.isEmpty) {
       setState(() {
         _hasSearched = true;
-        _statusMessage = '当前没有已启用的字幕供应商，请前往「设置 → 字幕 → 字幕供应商」开启';
-        _isError = true;
+        _inlineNotice = '尚未开启任何字幕供应商，请先前往「设置 → 字幕 → 字幕供应商」开启';
+        _inlineNoticeIsError = true;
       });
       return;
     }
@@ -253,13 +267,12 @@ class _OnlineSubtitleSearchDialogState
     setState(() {
       _searching = true;
       _hasSearched = true;
-      _statusMessage = null;
-      _isError = false;
+      _inlineNotice = null;
+      _inlineNoticeIsError = false;
       for (final st in _tabStates) {
         st.status = _ProviderTabStatus.loading;
         st.items = const <OnlineSubtitleCandidate>[];
         st.error = null;
-        st.warnings = const <String>[];
       }
       if (_selectedTabId != _allTabKey &&
           !_tabStates.any((s) => s.instanceId == _selectedTabId)) {
@@ -287,7 +300,6 @@ class _OnlineSubtitleSearchDialogState
               if (st != null) {
                 st.status = _ProviderTabStatus.loaded;
                 st.items = result.items;
-                st.warnings = result.warnings;
                 st.error = null;
               }
             case ProviderSearchFailed(:final instanceId, :final error):
@@ -326,7 +338,6 @@ class _OnlineSubtitleSearchDialogState
       if (event is ProviderSearchSucceeded) {
         tab.status = _ProviderTabStatus.loaded;
         tab.items = event.result.items;
-        tab.warnings = event.result.warnings;
         tab.error = null;
       } else if (event is ProviderSearchFailed) {
         tab.status = _ProviderTabStatus.error;
@@ -335,30 +346,34 @@ class _OnlineSubtitleSearchDialogState
     });
   }
 
+  SubtitleGatewayClient? _resolveLegacyGateway() =>
+      widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
+
   Future<void> _searchLegacyGateway(String query, CancelToken token) async {
-    final gw = widget.gatewayClient;
+    final gw = _resolveLegacyGateway();
     if (gw == null) {
       if (mounted) {
         setState(() {
           _searching = false;
           _hasSearched = true;
-          _statusMessage = '尚未配置字幕供应商';
-          _isError = true;
+          _inlineNotice = '尚未配置字幕供应商';
+          _inlineNoticeIsError = true;
         });
       }
       return;
     }
     setState(() {
       _searching = true;
-      _statusMessage = null;
-      _isError = false;
+      _inlineNotice = null;
+      _inlineNoticeIsError = false;
     });
 
+    final parsed = MediaTitleParser.parse(query);
     final res = await gw.searchSubtitles(
       query: query,
       language: _selectedLanguage,
-      season: _season,
-      episode: _episode,
+      season: parsed.season,
+      episode: parsed.episode,
       cancelToken: token,
     );
     if (!mounted || token.isCancelled) return;
@@ -371,8 +386,8 @@ class _OnlineSubtitleSearchDialogState
       onErr: (err) => setState(() {
         _searching = false;
         _hasSearched = true;
-        _statusMessage = err.message;
-        _isError = true;
+        _inlineNotice = err.message;
+        _inlineNoticeIsError = true;
       }),
     );
   }
@@ -397,72 +412,106 @@ class _OnlineSubtitleSearchDialogState
     return out;
   }
 
+  void _cancelActiveDownload() {
+    _downloadCancelToken?.cancel('user cancelled');
+    _downloadCancelToken = null;
+    if (mounted) {
+      setState(() {
+        _bindingCandidateId = null;
+        _bindingStage = '';
+      });
+    }
+  }
+
   Future<void> _downloadAndBind(OnlineSubtitleCandidate item) async {
-    if (_bindingCandidateId != null) return;
-    _cancelToken?.cancel();
+    // Allow switching immediately by cancelling any slow in-flight download.
+    _downloadCancelToken?.cancel('switched candidate');
     final token = CancelToken();
-    _cancelToken = token;
+    _downloadCancelToken = token;
 
     setState(() {
       _bindingCandidateId = item.id;
-      _statusMessage = null;
-      _isError = false;
+      _bindingStage = '下载中...';
+      _bindingProgress = null;
+      _inlineNotice = null;
+      _inlineNoticeIsError = false;
     });
 
-    final Result<OnlineSubtitleDownloadResponse, EchoError> dlRes;
-    if (!_useMultiProvider) {
-      final gw = widget.gatewayClient;
-      if (gw == null) {
-        setState(() {
-          _bindingCandidateId = null;
-          _statusMessage = '尚未配置字幕供应商';
-          _isError = true;
-        });
-        return;
+    Result<OnlineSubtitleDownloadResponse, EchoError> dlRes;
+    try {
+      if (!_useMultiProvider) {
+        final gw = _resolveLegacyGateway();
+        if (gw == null) {
+          setState(() {
+            _bindingCandidateId = null;
+            _bindingStage = '';
+            _inlineNotice = '尚未配置字幕供应商';
+            _inlineNoticeIsError = true;
+          });
+          return;
+        }
+        dlRes = await gw
+            .downloadSubtitle(
+              provider: item.provider,
+              downloadToken: item.downloadToken,
+              fileName: item.title,
+              cancelToken: token,
+            )
+            .timeout(const Duration(seconds: 15));
+      } else {
+        final tab = _findTab(item.instanceId);
+        if (tab == null) {
+          setState(() {
+            _bindingCandidateId = null;
+            _bindingStage = '';
+            _inlineNotice = '找不到对应字幕供应商';
+            _inlineNoticeIsError = true;
+          });
+          return;
+        }
+        dlRes = await tab.provider
+            .download(item, cancelToken: token)
+            .timeout(const Duration(seconds: 15));
       }
-      dlRes = await gw.downloadSubtitle(
-        provider: item.provider,
-        downloadToken: item.downloadToken,
-        fileName: item.title,
-        cancelToken: token,
-      );
-    } else {
-      final tab = _findTab(item.instanceId);
-      if (tab == null) {
-        setState(() {
-          _bindingCandidateId = null;
-          _statusMessage = '找不到对应字幕供应商实例';
-          _isError = true;
-        });
-        return;
-      }
-      dlRes = await tab.provider.download(item, cancelToken: token);
+    } on TimeoutException {
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        _bindingCandidateId = null;
+        _bindingStage = '';
+        _inlineNotice = '下载超时，请重试或换一条字幕';
+        _inlineNoticeIsError = true;
+      });
+      return;
     }
 
     if (!mounted || token.isCancelled) return;
     if (dlRes.isErr) {
       setState(() {
         _bindingCandidateId = null;
-        _statusMessage = dlRes.errorOrNull!.message;
-        _isError = true;
+        _bindingStage = '';
+        _inlineNotice = dlRes.errorOrNull!.message;
+        _inlineNoticeIsError = true;
       });
       return;
     }
 
+    setState(() => _bindingStage = '解析中...');
     final dl = dlRes.valueOrNull!;
+    final parsedQuery = MediaTitleParser.parse(_queryController.text.trim());
     final extractedRes = await SubtitleArchiveExtractor.extract(
       bytes: dl.bytes,
       fileName: dl.fileName,
       preferredLanguage: _selectedLanguage,
-      season: _season,
-      episode: _episode,
+      season: parsedQuery.season,
+      episode: parsedQuery.episode,
     );
     if (!mounted || token.isCancelled) return;
     if (extractedRes.isErr) {
       setState(() {
         _bindingCandidateId = null;
-        _statusMessage = extractedRes.errorOrNull!.message;
-        _isError = true;
+        _bindingStage = '';
+        _inlineNotice = extractedRes.errorOrNull!.message;
+        _inlineNoticeIsError = true;
       });
       return;
     }
@@ -470,12 +519,20 @@ class _OnlineSubtitleSearchDialogState
     final entries = extractedRes.valueOrNull!;
     ExtractedSubtitleEntry chosen = entries.first;
     if (entries.length > 1) {
+      setState(() {
+        _bindingStage = '等待选择文件';
+        _bindingProgress = 0.7;
+      });
       final picked = await showDialog<ExtractedSubtitleEntry>(
         context: context,
         builder: (_) => _ZipSubtitlePickerDialog(entries: entries),
       );
       if (!mounted || picked == null) {
-        setState(() => _bindingCandidateId = null);
+        setState(() {
+          _bindingCandidateId = null;
+          _bindingStage = '';
+          _bindingProgress = null;
+        });
         return;
       }
       chosen = picked;
@@ -485,8 +542,9 @@ class _OnlineSubtitleSearchDialogState
     if (decoded.isErr) {
       setState(() {
         _bindingCandidateId = null;
-        _statusMessage = decoded.errorOrNull!.message;
-        _isError = true;
+        _bindingStage = '';
+        _inlineNotice = decoded.errorOrNull!.message;
+        _inlineNoticeIsError = true;
       });
       return;
     }
@@ -499,8 +557,9 @@ class _OnlineSubtitleSearchDialogState
     if (parsed.isErr) {
       setState(() {
         _bindingCandidateId = null;
-        _statusMessage = parsed.errorOrNull!.message;
-        _isError = true;
+        _bindingStage = '';
+        _inlineNotice = parsed.errorOrNull!.message;
+        _inlineNoticeIsError = true;
       });
       return;
     }
@@ -513,10 +572,8 @@ class _OnlineSubtitleSearchDialogState
         final confirmSplit = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('检测到双语混排字幕'),
-            content: const Text(
-              '下载的在线字幕同时包含学习语与母语双行，是否自动拆分为「学习语主轨 + 母语副轨」？',
-            ),
+            title: const Text('检测到双语字幕'),
+            content: const Text('是否拆分为「主轨 + 副轨」？'),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
@@ -524,29 +581,35 @@ class _OnlineSubtitleSearchDialogState
               ),
               FilledButton(
                 onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('拆分绑定双轨'),
+                child: const Text('拆分双轨'),
               ),
             ],
           ),
         );
-        if (!mounted) return;
+        if (!mounted || token.isCancelled) return;
         splitBilingual = confirmSplit ?? false;
       }
     }
 
+    setState(() => _bindingStage = '绑定中...');
     final langCode = item.language.trim().isNotEmpty
         ? item.language.trim().toLowerCase()
         : (_targetSlot == SubtitleSlot.primaryTarget ? 'en' : 'zh');
+    final displayFileName = chosen.fileName.trim().isNotEmpty &&
+            !RegExp(r'^\d+\.srt$').hasMatch(chosen.fileName.trim())
+        ? chosen.fileName
+        : '${item.title}.${chosen.format}';
+
     final bindRes = await widget.repository.bindLocalSubtitle(
       mediaId: widget.mediaId,
       slot: _targetSlot,
       languageCode: langCode,
       bytes: chosen.bytes,
-      fileName: chosen.fileName,
+      fileName: displayFileName,
       splitBilingual: splitBilingual,
       originType: SubtitleOriginType.onlineDl,
     );
-    if (!mounted) return;
+    if (!mounted || token.isCancelled) return;
     bindRes.fold(
       onOk: (aligned) {
         widget.onBound(aligned);
@@ -554,21 +617,61 @@ class _OnlineSubtitleSearchDialogState
       },
       onErr: (err) => setState(() {
         _bindingCandidateId = null;
-        _statusMessage = err.message;
-        _isError = true;
+        _bindingStage = '';
+        _inlineNotice = err.message;
+        _inlineNoticeIsError = true;
       }),
     );
+  }
+
+  void _selectSlot(SubtitleSlot slot) {
+    if (_targetSlot == slot) return;
+    setState(() {
+      _targetSlot = slot;
+      if (slot == SubtitleSlot.secondaryNative && _selectedLanguage == 'en') {
+        _selectedLanguage = 'zh';
+      } else if (slot == SubtitleSlot.primaryTarget &&
+          _selectedLanguage == 'zh') {
+        _selectedLanguage = 'en';
+      }
+    });
+    if (_hasSearched) {
+      unawaited(_search());
+    }
+  }
+
+  void _selectLanguage(String? langCode) {
+    if (_selectedLanguage == langCode) return;
+    setState(() => _selectedLanguage = langCode);
+    if (_queryController.text.trim().isNotEmpty &&
+        (_useMultiProvider ? _tabStates.isNotEmpty : widget.gatewayClient != null)) {
+      unawaited(_search());
+    }
   }
 
   String _providerLabel(OnlineSubtitleCandidate item) {
     if (item.providerLabel.trim().isNotEmpty) return item.providerLabel;
     return switch (item.provider) {
-      'opensubtitles' => 'OpenSubtitles',
-      'opensubtitles_public' => 'OS 公共索引',
-      'wyzie' => 'Wyzie Subs',
+      'opensubtitles' || 'opensubtitles_public' => 'OpenSubtitles',
       'subdl' => 'SubDL',
       'assrt' => 'Assrt',
       _ => item.provider,
+    };
+  }
+
+  static String _languageLabel(String code) {
+    return switch (code.trim().toLowerCase()) {
+      'en' => '英语',
+      'zh' => '中文',
+      'ja' => '日语',
+      'ko' => '韩语',
+      'fr' => '法语',
+      'de' => '德语',
+      'es' => '西班牙语',
+      'ru' => '俄语',
+      'pt' => '葡萄牙语',
+      'it' => '意大利语',
+      _ => code.toUpperCase(),
     };
   }
 
@@ -576,37 +679,25 @@ class _OnlineSubtitleSearchDialogState
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     return Dialog(
+      backgroundColor: tokens.bgSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 640),
+        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 620),
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '在线检索字幕',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: const ValueKey<String>('online_sub_close_btn'),
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: EchoV6Icon(
-                      EchoV6IconKind.close,
-                      size: 16,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                ],
+              EchoModalHeader(
+                title: '在线检索字幕',
+                centered: false,
+                closeKey: const ValueKey<String>('online_sub_close_btn'),
+                onClose: () => Navigator.of(context).pop(),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Expanded(
                 child: _initializing
                     ? const Center(child: CircularProgressIndicator())
@@ -622,72 +713,78 @@ class _OnlineSubtitleSearchDialogState
   }
 
   Widget _buildConsentView(EchoStyleTokens tokens) {
-    return Column(
-      key: const ValueKey<String>('online_sub_consent_view'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        Text(
-          '启用免费在线字幕源',
-          style: TextStyle(
-            color: tokens.textPrimary,
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '在线检索会将清洗后的片名、季集或 OSDB 64-bit 文件指纹发送到所选第三方字幕服务。你也可以随时在「设置 → 字幕 → 字幕供应商」中关闭，或填入官方 API Key / 自建 Echo 网关。',
-          style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
-        ),
-        const SizedBox(height: 12),
-        CheckboxListTile(
-          key: const ValueKey<String>('consent_wyzie_checkbox'),
-          value: _consentWyzie,
-          onChanged: (v) => setState(() => _consentWyzie = v ?? false),
-          title: const Text('Wyzie Subs（免 Key）'),
-          subtitle: const Text('适合美剧、电影自动匹配'),
-        ),
-        CheckboxListTile(
-          key: const ValueKey<String>('consent_osv3_checkbox'),
-          value: _consentOsv3,
-          onChanged: (v) => setState(() => _consentOsv3 = v ?? false),
-          title: const Text('OpenSubtitles 公共索引（免 Key）'),
-          subtitle: const Text('支持 IMDb 与 OSDB 文件指纹匹配'),
-        ),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Column(
+          key: const ValueKey<String>('online_sub_consent_view'),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            TextButton(
-              key: const ValueKey<String>('consent_decline_btn'),
-              onPressed: () => setState(() {
-                _needsKeylessConsent = false;
-                _statusMessage = '未启用免 Key 源；可前往「设置 → 字幕 → 字幕供应商」配置官方 Key 或自建网关';
-                _isError = false;
-              }),
-              child: const Text('暂不开启'),
+            Text(
+              '开启免费字幕源',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            const SizedBox(width: 8),
-            FilledButton(
-              key: const ValueKey<String>('consent_accept_btn'),
-              onPressed: (_consentWyzie || _consentOsv3)
-                  ? _confirmKeylessConsent
-                  : null,
-              child: const Text('同意并启用'),
+            const SizedBox(height: 6),
+            Text(
+              '开启后将向所选字幕服务发送片名以匹配字幕，随时可在「设置 → 字幕」调整或添加其他供应商。',
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 12.5,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 14),
+            EchoSectionCard(
+              child: CheckboxListTile(
+                key: const ValueKey<String>('consent_osv3_checkbox'),
+                value: _consentOsv3,
+                onChanged: (v) => setState(() => _consentOsv3 = v ?? false),
+                title: const Text('OpenSubtitles'),
+                subtitle: Text(
+                  '免费可用',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                TextButton(
+                  key: const ValueKey<String>('consent_decline_btn'),
+                  onPressed: () => setState(() {
+                    _needsKeylessConsent = false;
+                    _inlineNotice = '可在「设置 → 字幕 → 字幕供应商」中启用或添加字幕源';
+                    _inlineNoticeIsError = false;
+                  }),
+                  child: const Text('暂不开启'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const ValueKey<String>('consent_accept_btn'),
+                  onPressed: _consentOsv3 ? _confirmKeylessConsent : null,
+                  child: const Text('同意并启用'),
+                ),
+              ],
             ),
           ],
         ),
-      ],
+      ),
     );
   }
 
   Widget _buildSearchWorkspace(EchoStyleTokens tokens) {
     const langs = <(String? code, String label)>[
-      (null, '全部语言'),
+      (null, '全部'),
       ('en', '英语'),
       ('zh', '中文'),
       ('ja', '日语'),
+      ('ko', '韩语'),
     ];
 
     return Column(
@@ -701,80 +798,86 @@ class _OnlineSubtitleSearchDialogState
                 controller: _queryController,
                 onSubmitted: (_) => _search(),
                 decoration: const InputDecoration(
-                  labelText: '剧名 / 影片名关键词',
-                  hintText: '如 Friends、Shameless US',
+                  hintText: '输入剧名或片名（如 Shameless US S01E01）',
+                  isDense: true,
                 ),
               ),
             ),
             const SizedBox(width: 8),
-            FilledButton.icon(
+            FilledButton(
               key: const ValueKey<String>('online_sub_search_btn'),
               onPressed: _searching ? null : _search,
-              icon: EchoV6Icon(
-                EchoV6IconKind.filter,
-                size: 16,
-                color: tokens.onAccentPrimary,
-              ),
-              label: Text(_searching ? '检索中...' : '搜索'),
+              child: Text(_searching ? '搜索中...' : '搜索'),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            ChoiceChip(
-              key: const ValueKey<String>('online_sub_slot_primary'),
-              label: const Text('绑定到学习语主轨'),
-              selected: _targetSlot == SubtitleSlot.primaryTarget,
-              onSelected: (_) =>
-                  setState(() => _targetSlot = SubtitleSlot.primaryTarget),
+            // Target slot segmented pill (visually distinct from language filter)
+            Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: tokens.bgElevated,
+                borderRadius: BorderRadius.circular(tokens.pillRadius),
+                border: Border.fromBorderSide(tokens.subtleBorderSide),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  _SlotSegmentChip(
+                    key: const ValueKey<String>('online_sub_slot_primary'),
+                    label: '绑定主轨',
+                    selected: _targetSlot == SubtitleSlot.primaryTarget,
+                    onTap: () => _selectSlot(SubtitleSlot.primaryTarget),
+                  ),
+                  _SlotSegmentChip(
+                    key: const ValueKey<String>('online_sub_slot_secondary'),
+                    label: '绑定副轨',
+                    selected: _targetSlot == SubtitleSlot.secondaryNative,
+                    onTap: () => _selectSlot(SubtitleSlot.secondaryNative),
+                  ),
+                ],
+              ),
             ),
-            ChoiceChip(
-              key: const ValueKey<String>('online_sub_slot_secondary'),
-              label: const Text('绑定到母语副轨'),
-              selected: _targetSlot == SubtitleSlot.secondaryNative,
-              onSelected: (_) =>
-                  setState(() => _targetSlot = SubtitleSlot.secondaryNative),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final item in langs)
+                  ChoiceChip(
+                    key: ValueKey<String>('online_sub_lang_${item.$1 ?? 'all'}'),
+                    label: Text(item.$2),
+                    selected: _selectedLanguage == item.$1,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => _selectLanguage(item.$1),
+                  ),
+              ],
             ),
-            for (final item in langs)
-              ChoiceChip(
-                label: Text(item.$2),
-                selected: _selectedLanguage == item.$1,
-                onSelected: (_) => setState(() => _selectedLanguage = item.$1),
-              ),
-            if (_season != null)
-              InputChip(
-                label: Text('S${_season.toString().padLeft(2, '0')}'),
-                onDeleted: () => setState(() => _season = null),
-              ),
-            if (_episode != null)
-              InputChip(
-                label: Text('E${_episode.toString().padLeft(2, '0')}'),
-                onDeleted: () => setState(() => _episode = null),
-              ),
           ],
         ),
-        if (_statusMessage != null) ...<Widget>[
+        if (_inlineNotice != null) ...<Widget>[
           const SizedBox(height: 8),
           Text(
-            _statusMessage!,
+            _inlineNotice!,
             style: TextStyle(
-              color: _isError ? tokens.danger : tokens.accentPrimary,
-              fontSize: 12.5,
+              color: _inlineNoticeIsError ? tokens.danger : tokens.textSecondary,
+              fontSize: 12,
             ),
           ),
         ],
+        const SizedBox(height: 10),
+        Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
         const SizedBox(height: 10),
         Expanded(
           child: !_hasSearched
               ? Center(
                   child: Text(
-                    _useMultiProvider
-                        ? '将并发聚合 ${_tabStates.length} 个已启用供应商的字幕结果'
-                        : '支持自由修改关键词检索在线字幕',
-                    style: TextStyle(color: tokens.textSecondary),
+                    '输入关键词后点击搜索',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 13),
                   ),
                 )
               : _useMultiProvider
@@ -796,7 +899,8 @@ class _OnlineSubtitleSearchDialogState
         final activeTab = _selectedTabId == _allTabKey
             ? null
             : _findTab(_selectedTabId);
-        final items = activeTab == null ? _allAggregatedItems() : activeTab.items;
+        final items =
+            activeTab == null ? _allAggregatedItems() : activeTab.items;
 
         final contentPane = activeTab != null &&
                 activeTab.status == _ProviderTabStatus.error
@@ -816,7 +920,7 @@ class _OnlineSubtitleSearchDialogState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               SizedBox(
-                width: 168,
+                width: 156,
                 child: _buildVerticalProviderRail(tokens),
               ),
               VerticalDivider(
@@ -834,7 +938,7 @@ class _OnlineSubtitleSearchDialogState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             SizedBox(
-              height: 40,
+              height: 38,
               child: _buildHorizontalProviderStrip(tokens),
             ),
             const SizedBox(height: 8),
@@ -888,6 +992,7 @@ class _OnlineSubtitleSearchDialogState
             key: const ValueKey<String>('online_sub_tab_all'),
             label: Text('全部 ($allCount)'),
             selected: _selectedTabId == _allTabKey,
+            visualDensity: VisualDensity.compact,
             onSelected: (_) => setState(() => _selectedTabId = _allTabKey),
           ),
         ),
@@ -896,6 +1001,7 @@ class _OnlineSubtitleSearchDialogState
             padding: const EdgeInsets.only(right: 6),
             child: ChoiceChip(
               key: ValueKey<String>('online_sub_tab_${tab.instanceId}'),
+              visualDensity: VisualDensity.compact,
               label: Text(
                 tab.status == _ProviderTabStatus.loading
                     ? '${tab.displayName} ...'
@@ -929,7 +1035,7 @@ class _OnlineSubtitleSearchDialogState
           OutlinedButton(
             key: ValueKey<String>('online_sub_retry_${tab.instanceId}'),
             onPressed: () => _retrySingleProvider(tab),
-            child: const Text('重试该供应商'),
+            child: const Text('重试'),
           ),
         ],
       ),
@@ -945,26 +1051,40 @@ class _OnlineSubtitleSearchDialogState
       return const Center(child: CircularProgressIndicator());
     }
     if (items.isEmpty) {
+      final hasLangFilter = _selectedLanguage != null;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Text(
-              '未找到匹配的在线字幕，请尝试调整搜索词或语言过滤',
+              hasLangFilter
+                  ? '当前源暂无${_languageLabel(_selectedLanguage!)}字幕，可切换「全部」或配置更多字幕源'
+                  : '未找到匹配字幕，可调整关键词或使用 AI 生成字幕',
               textAlign: TextAlign.center,
-              style: TextStyle(color: tokens.textSecondary),
+              style: TextStyle(color: tokens.textSecondary, fontSize: 13),
             ),
-            if (widget.onRequestAiSubtitles != null) ...<Widget>[
-              const SizedBox(height: 12),
-              FilledButton(
-                key: const ValueKey<String>('online_sub_empty_ai_cta'),
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  widget.onRequestAiSubtitles?.call();
-                },
-                child: const Text('使用 AI 生成字幕'),
-              ),
-            ],
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: <Widget>[
+                if (hasLangFilter)
+                  OutlinedButton(
+                    onPressed: () => _selectLanguage(null),
+                    child: const Text('查看全部语言'),
+                  ),
+                if (widget.onRequestAiSubtitles != null)
+                  FilledButton(
+                    key: const ValueKey<String>('online_sub_empty_ai_cta'),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      widget.onRequestAiSubtitles?.call();
+                    },
+                    child: const Text('AI 生成字幕'),
+                  ),
+              ],
+            ),
           ],
         ),
       );
@@ -975,35 +1095,155 @@ class _OnlineSubtitleSearchDialogState
       separatorBuilder: (_, __) => const SizedBox(height: 6),
       itemBuilder: (_, idx) {
         final item = items[idx];
-        final busy = _bindingCandidateId == item.id;
+        final isDownloadingThis = _bindingCandidateId == item.id;
         final parts = <String>[
           if (showProviderBadge) _providerLabel(item),
-          item.language,
+          _languageLabel(item.language),
           item.format.toUpperCase(),
           if (item.matchHint != null && item.matchHint!.isNotEmpty)
             item.matchHint!,
           if (item.downloadCount > 0) '${item.downloadCount} 次下载',
         ];
-        return Card(
-          child: ListTile(
-            title: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: tokens.bgCanvas,
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            border: Border.fromBorderSide(
+              isDownloadingThis
+                  ? BorderSide(
+                      color: tokens.accentPrimary,
+                      width: tokens.borderWidth,
+                    )
+                  : tokens.subtleBorderSide,
             ),
-            subtitle: Text(
-              parts.join(' · '),
-              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-            ),
-            trailing: FilledButton(
-              key: ValueKey<String>('online_sub_bind_${item.id}'),
-              onPressed:
-                  _bindingCandidateId != null ? null : () => _downloadAndBind(item),
-              child: Text(busy ? '绑定中...' : '下载绑定'),
-            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          parts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  if (isDownloadingThis)
+                    OutlinedButton(
+                      key: ValueKey<String>('online_sub_cancel_${item.id}'),
+                      onPressed: _cancelActiveDownload,
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: tokens.danger,
+                      ),
+                      child: const Text('取消'),
+                    )
+                  else
+                    FilledButton(
+                      key: ValueKey<String>('online_sub_bind_${item.id}'),
+                      onPressed: () => _downloadAndBind(item),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                      ),
+                      child: const Text('下载绑定'),
+                    ),
+                ],
+              ),
+              if (isDownloadingThis) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(tokens.pillRadius),
+                        child: LinearProgressIndicator(
+                          value: _bindingProgress,
+                          minHeight: 3,
+                          color: tokens.accentPrimary,
+                          backgroundColor: tokens.bgElevated,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      _bindingStage.isNotEmpty ? _bindingStage : '处理中...',
+                      style: TextStyle(
+                        color: tokens.accentPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
           ),
         );
       },
+    );
+  }
+}
+
+class _SlotSegmentChip extends StatelessWidget {
+  const _SlotSegmentChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: selected ? tokens.accentPrimary : tokens.bgElevated,
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? tokens.onAccentPrimary : tokens.textSecondary,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1031,10 +1271,10 @@ class _ProviderRailItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? tokens.bgElevated : Colors.transparent,
-      borderRadius: BorderRadius.circular(tokens.cardRadius * 0.65),
+      color: selected ? tokens.bgElevated : tokens.bgSurface,
+      borderRadius: BorderRadius.circular(tokens.controlRadius),
       child: InkWell(
-        borderRadius: BorderRadius.circular(tokens.cardRadius * 0.65),
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -1054,10 +1294,12 @@ class _ProviderRailItem extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               if (loading)
-                const SizedBox(
+                SizedBox(
                   width: 12,
                   height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 1.8),
+                  child: CircularProgressIndicator(
+                    strokeWidth: tokens.borderWidth * 1.5,
+                  ),
                 )
               else if (hasError)
                 Icon(Icons.error_outline, size: 14, color: tokens.danger)
@@ -1085,45 +1327,63 @@ class _ZipSubtitlePickerDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return AlertDialog(
+    return Dialog(
       backgroundColor: tokens.bgSurface,
-      title: const Text('选择 ZIP 包内的字幕文件'),
-      content: SizedBox(
-        width: 440,
-        child: ListView.separated(
-          shrinkWrap: true,
-          itemCount: entries.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 4),
-          itemBuilder: (_, idx) {
-            final entry = entries[idx];
-            final kb = (entry.bytes.length / 1024).toStringAsFixed(1);
-            return ListTile(
-              key: ValueKey<String>('zip_entry_$idx'),
-              title: Text(
-                entry.fileName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 480),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              EchoModalHeader(
+                title: '选择压缩包内的字幕',
+                centered: false,
+                onClose: () => Navigator.of(context).pop(),
               ),
-              subtitle: Text(
-                '${entry.format.toUpperCase()} · ${kb}KB${entry.isRecommended ? ' · 推荐' : ''}',
-                style: TextStyle(
-                  color: entry.isRecommended
-                      ? tokens.accentAcoustic
-                      : tokens.textSecondary,
-                  fontSize: 11.5,
+              const SizedBox(height: 10),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: entries.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 4),
+                  itemBuilder: (_, idx) {
+                    final entry = entries[idx];
+                    final kb = (entry.bytes.length / 1024).toStringAsFixed(1);
+                    return ListTile(
+                      key: ValueKey<String>('zip_entry_$idx'),
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                      ),
+                      title: Text(
+                        entry.fileName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${entry.format.toUpperCase()} · ${kb}KB${entry.isRecommended ? ' · 推荐' : ''}',
+                        style: TextStyle(
+                          color: entry.isRecommended
+                              ? tokens.accentAcoustic
+                              : tokens.textSecondary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      onTap: () => Navigator.of(context).pop(entry),
+                    );
+                  },
                 ),
               ),
-              onTap: () => Navigator.of(context).pop(entry),
-            );
-          },
+            ],
+          ),
         ),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-      ],
     );
   }
 }

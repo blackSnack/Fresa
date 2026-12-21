@@ -108,9 +108,9 @@ class _DetailBody extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: <Widget>[
-                  _MediaCircleButton(
+                  EchoNavButton.back(
                     key: const ValueKey<String>('detail_back_btn'),
-                    onTap: onBack,
+                    onPressed: onBack,
                   ),
                   Expanded(
                     child: Center(
@@ -658,7 +658,7 @@ class _ClipsTab extends StatelessWidget {
                 ),
               ),
               _DetailBadge(
-                text: '80KB 独立音频',
+                text: '独立音频',
                 bgColor: tokens.accentAcousticSoft,
                 fgColor: tokens.accentAcoustic,
               ),
@@ -731,38 +731,6 @@ class _DetailChip extends StatelessWidget {
               color: tokens.textPrimary,
               fontSize: 11,
               fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MediaCircleButton extends StatelessWidget {
-  const _MediaCircleButton({
-    super.key,
-    required this.onTap,
-  });
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: 32,
-          child: Center(
-            child: EchoV6Icon(
-              EchoV6IconKind.back,
-              size: 16,
-              color: tokens.textPrimary,
             ),
           ),
         ),

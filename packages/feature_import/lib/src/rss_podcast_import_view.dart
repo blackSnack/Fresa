@@ -196,7 +196,7 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
                             key: const ValueKey<String>('rss_url_input'),
                             controller: _urlController,
                             decoration: InputDecoration(
-                              labelText: '播客 RSS / Atom 地址',
+                              labelText: '播客订阅地址',
                               hintText: 'https://example.com/feed.xml',
                               filled: true,
                               fillColor: tokens.bgSurface,
