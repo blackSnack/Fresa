@@ -12,11 +12,21 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
+    if call.method == "extractAudioEnvelope" {
+      guard let srcPath = args["sourcePath"] as? String, !srcPath.isEmpty else {
+        result(FlutterError(code: "INVALID_ARGS", message: "音频包络参数无效", details: nil))
+        return
+      }
+      let frameMs = Int((args["frameMs"] as? NSNumber)?.int64Value ?? 100)
+      let maxMs = Int((args["maxDurationMs"] as? NSNumber)?.int64Value ?? 600000)
+      extractEnvelope(sourcePath: srcPath, frameMs: max(20, frameMs), maxMs: max(1000, maxMs), result: result)
+      return
+    }
     guard call.method == "extractClipToM4a" else {
       result(FlutterMethodNotImplemented)
       return
     }
-    let args = call.arguments as? [String: Any] ?? [:]
     guard let srcPath = args["sourcePath"] as? String, !srcPath.isEmpty,
           let outPath = args["outputPath"] as? String, !outPath.isEmpty,
           let startMs = (args["startMs"] as? NSNumber)?.int64Value,
@@ -81,6 +91,55 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           let msg = exporter.error?.localizedDescription ?? "iOS M4A 导出失败"
           result(FlutterError(code: "EXPORT_FAILED", message: msg, details: nil))
         }
+      }
+    }
+  }
+
+  private func extractEnvelope(sourcePath: String, frameMs: Int, maxMs: Int, result: @escaping FlutterResult) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let url = sourcePath.hasPrefix("http") ? URL(string: sourcePath) : URL(fileURLWithPath: sourcePath)
+      guard let srcUrl = url,
+            let track = AVURLAsset(url: srcUrl).tracks(withMediaType: .audio).first,
+            let reader = try? AVAssetReader(asset: track.asset!) else {
+        DispatchQueue.main.async { result(FlutterError(code: "NO_AUDIO", message: "未找到可用音轨", details: nil)) }
+        return
+      }
+      let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000,
+        AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+      ]
+      let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+      reader.add(out)
+      guard reader.startReading() else {
+        DispatchQueue.main.async { result(FlutterError(code: "READ_FAILED", message: "音轨解码失败", details: nil)) }
+        return
+      }
+      let spf = max(1, 16000 * frameMs / 1000), maxF = max(1, maxMs / frameMs)
+      var raw = [Double](), maxE = 0.0, sumSq = 0.0, count = 0, zc = 0, prev: Int16 = 0
+      while raw.count < maxF, let sb = out.copyNextSampleBuffer() {
+        guard let block = CMSampleBufferGetDataBuffer(sb) else { continue }
+        var len = 0; var ptr: UnsafeMutablePointer<Int8>?
+        CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr)
+        guard let base = ptr else { continue }
+        let samples = base.withMemoryRebound(to: Int16.self, capacity: len / 2) { Array(UnsafeBufferPointer(start: $0, count: len / 2)) }
+        for s in samples {
+          let v = Double(s) / 32768.0; sumSq += v * v
+          if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) { zc += 1 }
+          prev = s; count += 1
+          if count >= spf {
+            let zcr = Double(zc) / Double(count)
+            let w = zcr > 0.35 ? 0.35 : (zcr < 0.005 ? 0.5 : 1.0)
+            let e = sqrt(sumSq / Double(count)) * w
+            raw.append(e); maxE = max(maxE, e); sumSq = 0; count = 0; zc = 0
+            if raw.count >= maxF { break }
+          }
+        }
+      }
+      let bytes = raw.map { maxE > 1e-6 ? UInt8(min(255.0, max(0.0, ($0 / maxE * 255.0).rounded()))) : 0 }
+      DispatchQueue.main.async {
+        if bytes.isEmpty { result(FlutterError(code: "EMPTY_ENVELOPE", message: "无可用音频帧", details: nil)) }
+        else { result(["frameMs": frameMs, "levels": FlutterStandardTypedData(bytes: Data(bytes))]) }
       }
     }
   }

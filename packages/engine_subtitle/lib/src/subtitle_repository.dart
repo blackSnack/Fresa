@@ -5,6 +5,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
+import 'audio_subtitle_aligner.dart';
 import 'dual_track_aligner.dart';
 import 'encoding_detector.dart';
 import 'format_parser.dart';
@@ -134,8 +135,6 @@ final class SubtitleRepository {
           contentFingerprint: Value(fp),
           updatedAt: Value(now),
         ));
-      } else {
-        await _maybeAutoAlignSecondary(mediaId, now);
       }
 
       await _rebuildTrackAndFts(mediaId);
@@ -209,8 +208,92 @@ final class SubtitleRepository {
     );
   }
 
+  /// Automatically aligns [slot] (primary OR secondary independently) directly
+  /// against the video audio speech envelope using [AudioSubtitleAligner].
+  Future<
+      Result<
+          ({
+            AlignedSubtitleTrack track,
+            int appliedOffsetMs,
+            double confidence,
+            bool isReliable,
+          }),
+          EchoError>> autoAlignTrackWithAudio({
+    required String mediaId,
+    required SubtitleSlot slot,
+    required AudioSpeechEnvelope envelope,
+    int maxShiftMs = 30000,
+  }) async {
+    try {
+      final binding = await (db.select(db.subtitleBindings)
+            ..where(
+              (t) => t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
+            ))
+          .getSingleOrNull();
+      if (binding == null) {
+        return Err(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: slot == SubtitleSlot.primaryTarget
+                ? '当前尚未开启主轨字幕'
+                : '当前尚未开启副轨字幕',
+          ),
+        );
+      }
+
+      final cues = await _readCuePayload(binding.fileBlobHash);
+      final res = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: envelope,
+        cues: cues,
+        maxShiftMs: maxShiftMs,
+      );
+      if (!res.isReliable) {
+        final currentTrack = await loadAlignedTrack(mediaId);
+        if (currentTrack.isErr) {
+          return Err(currentTrack.errorOrNull!);
+        }
+        return Ok((
+          track: currentTrack.valueOrNull!,
+          appliedOffsetMs: binding.offsetMs,
+          confidence: res.confidence,
+          isReliable: false,
+        ));
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.subtitleBindings)
+            ..where((t) => t.id.equals(binding.id)))
+          .write(
+        SubtitleBindingsCompanion(
+          offsetMs: Value(res.offsetMs),
+          updatedAt: Value(now),
+        ),
+      );
+      await _rebuildTrackAndFts(mediaId);
+      final updatedTrack = await loadAlignedTrack(mediaId);
+      if (updatedTrack.isErr) {
+        return Err(updatedTrack.errorOrNull!);
+      }
+      return Ok((
+        track: updatedTrack.valueOrNull!,
+        appliedOffsetMs: res.offsetMs,
+        confidence: res.confidence,
+        isReliable: true,
+      ));
+    } catch (e) {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '音频自动对齐失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   /// Automatically aligns the secondary subtitle track onto the primary track
-  /// by estimating their constant relative timeline shift.
+  /// by estimating their constant relative timeline shift (fallback when audio
+  /// envelope extraction is unavailable).
   Future<Result<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>>
       autoAlignSecondaryTrack(String mediaId) async {
     try {
@@ -227,7 +310,7 @@ final class SubtitleRepository {
         return const Err<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
           EchoError(
             code: EchoErrorCode.invalidInput,
-            message: '需要同时开启主轨和副轨后才能自动对齐',
+            message: '需要同时开启主轨和副轨后才能按文本对齐',
           ),
         );
       }
@@ -238,12 +321,14 @@ final class SubtitleRepository {
         primary: primaryCues,
         secondary: secondaryCues,
       );
+      final absoluteSecondaryOffset = primary.offsetMs + est.offsetMs;
+      final secondaryId = secondary.id;
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       await (db.update(db.subtitleBindings)
-            ..where((t) => t.id.equals(secondary!.id)))
+            ..where((t) => t.id.equals(secondaryId)))
           .write(
         SubtitleBindingsCompanion(
-          offsetMs: Value(est.offsetMs),
+          offsetMs: Value(absoluteSecondaryOffset),
           updatedAt: Value(now),
         ),
       );
@@ -255,7 +340,10 @@ final class SubtitleRepository {
         );
       }
       return Ok<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
-        (track: trackRes.valueOrNull!, appliedOffsetMs: est.offsetMs),
+        (
+          track: trackRes.valueOrNull!,
+          appliedOffsetMs: absoluteSecondaryOffset,
+        ),
       );
     } catch (e) {
       return Err<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
@@ -263,40 +351,6 @@ final class SubtitleRepository {
           code: EchoErrorCode.storageError,
           message: '自动对齐副轨失败',
           cause: e,
-        ),
-      );
-    }
-  }
-
-  Future<void> _maybeAutoAlignSecondary(String mediaId, int now) async {
-    final bindings = await (db.select(db.subtitleBindings)
-          ..where((t) => t.mediaId.equals(mediaId)))
-        .get();
-    SubtitleBinding? primary;
-    SubtitleBinding? secondary;
-    for (final b in bindings) {
-      if (b.slot == SubtitleSlot.primaryTarget.dbValue) primary = b;
-      if (b.slot == SubtitleSlot.secondaryNative.dbValue) secondary = b;
-    }
-    if (primary == null || secondary == null) return;
-    final primaryHash = primary.fileBlobHash;
-    final secondaryHash = secondary.fileBlobHash;
-    final secondaryId = secondary.id;
-    final primaryCues = await _readCuePayload(primaryHash);
-    final secondaryCues = await _readCuePayload(secondaryHash);
-    final est = DualTrackAligner.estimateRelativeOffsetMs(
-      primary: primaryCues,
-      secondary: secondaryCues,
-    );
-    if (est.baselineCoverage < 0.45 &&
-        est.bestCoverage >= 0.70 &&
-        est.offsetMs != 0) {
-      await (db.update(db.subtitleBindings)
-            ..where((t) => t.id.equals(secondaryId)))
-          .write(
-        SubtitleBindingsCompanion(
-          offsetMs: Value(est.offsetMs),
-          updatedAt: Value(now),
         ),
       );
     }
@@ -403,8 +457,6 @@ final class SubtitleRepository {
           contentFingerprint: Value(fp),
           updatedAt: Value(now),
         ));
-      } else {
-        await _maybeAutoAlignSecondary(mediaId, now);
       }
       await _rebuildTrackAndFts(mediaId);
       return await loadAlignedTrack(mediaId);

@@ -215,6 +215,32 @@ void main() {
           findsNothing);
       expect(find.byKey(const ValueKey<String>('iphone_view_mode_toggle')),
           findsNothing);
+
+      // Transcript button aligns horizontally with the mic button row.
+      final micCenterY = tester
+          .getCenter(find.byKey(const ValueKey<String>('player_shadow_toggle_btn')))
+          .dy;
+      final transcriptCenterY = tester
+          .getCenter(
+            find.byKey(const ValueKey<String>('phone_transcript_floating_btn')),
+          )
+          .dy;
+      expect((transcriptCenterY - micCenterY).abs(), lessThanOrEqualTo(1.0));
+
+      // Tapping a word shows the popover via OverlayPortal with 0px shift on subtitle stage.
+      final stageBeforeTop = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('player_subtitle_stage')))
+          .dy;
+      await tester.tap(find.text('adorable'));
+      await tester.pumpAndSettle();
+      final stageAfterTop = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('player_subtitle_stage')))
+          .dy;
+      expect(stageAfterTop, stageBeforeTop);
+      expect(
+        find.byKey(const ValueKey<String>('player_word_popover')),
+        findsOneWidget,
+      );
     });
   });
 

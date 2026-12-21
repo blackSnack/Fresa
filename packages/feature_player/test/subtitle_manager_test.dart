@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -46,6 +47,7 @@ void main() {
     EchoDatabase? overrideDb,
     LocalSubtitlePicker? picker,
     SubtitleGatewayClient? gatewayClient,
+    MediaAudioEnvelopeExtractor? envelopeExtractor,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -55,6 +57,9 @@ void main() {
           playerDatabaseProvider.overrideWithValue(overrideDb),
         if (picker != null)
           localSubtitlePickerProvider.overrideWithValue(picker),
+        if (envelopeExtractor != null)
+          playerAudioEnvelopeExtractorProvider
+              .overrideWithValue(envelopeExtractor),
         if (gatewayClient != null) ...[
           subtitleGatewayClientProvider.overrideWithValue(gatewayClient),
           playerServiceProviderStoreProvider.overrideWithValue(null),
@@ -369,7 +374,11 @@ void main() {
           .where((b) => b.mediaId == 'm-offset' && b.slot == 'primary_target')
           .single;
       expect(primaryBinding.offsetMs, 100);
-      expect(find.text('微调主轨时间轴（副轨同步跟随）'), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('sub_auto_align_btn')),
+        findsOneWidget,
+      );
 
       // Return to secondary slot and confirm auto-align button works with no DropdownButtonFormField.
       expect(find.byType(DropdownButtonFormField<String>), findsNothing);
@@ -384,7 +393,7 @@ void main() {
       expect(find.byKey(const ValueKey<String>('sub_auto_align_btn')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('校准副轨与主轨时间差'), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
     });
 
     testWidgets(
@@ -688,5 +697,132 @@ Welcome aboard our explorer.
       await tester.pumpAndSettle();
       expect(find.text('熟睡时梦境很真实。'), findsWidgets);
     });
+
+    testWidgets(
+        'auto-aligns both primary and secondary tracks independently against audio envelope via sub_auto_align_btn',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'm-audio-align',
+              mediaType: 'video',
+              title: 'Audio Align Video',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/audio_align.mp4',
+              updatedAt: now,
+            ),
+          );
+
+      final levels = Uint8List(360);
+      final enBuf = StringBuffer();
+      final zhBuf = StringBuffer();
+      String fmt(int ms) {
+        final s = ms ~/ 1000;
+        final milli = ms % 1000;
+        return '00:${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')},${milli.toString().padLeft(3, '0')}';
+      }
+
+      for (var i = 0; i < 5; i++) {
+        final sStart = 5000 + i * 6000;
+        final sEnd = sStart + 2200;
+        for (var f = sStart ~/ 100; f < sEnd ~/ 100; f++) {
+          levels[f] = 220;
+        }
+        enBuf.writeln('${i + 1}\n${fmt(sStart - 1500)} --> ${fmt(sEnd - 1500)}\nLine $i\n');
+        zhBuf.writeln('${i + 1}\n${fmt(sStart + 2000)} --> ${fmt(sEnd + 2000)}\n中文 $i\n');
+      }
+
+      final repo = SubtitleRepository(db: db);
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-audio-align',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enBuf.toString())),
+        fileName: 'en.srt',
+      );
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-audio-align',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'zh',
+        bytes: Uint8List.fromList(utf8.encode(zhBuf.toString())),
+        fileName: 'zh.srt',
+      );
+      final initial = (await repo.loadAlignedTrack('m-audio-align')).valueOrNull!;
+      final request = PlayerLaunchRequest(
+        mediaId: 'm-audio-align',
+        title: 'Audio Align Video',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/audio_align.mp4',
+        cues: initial.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+      final fakeEnvExtractor = _FakeEnvelopeExtractor(
+        AudioSpeechEnvelope(frameMs: 100, levels: levels),
+      );
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideDb: db,
+          envelopeExtractor: fakeEnvExtractor,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _openTrackManagerFromSubtitleStage(tester);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pumpAndSettle();
+
+      final pBinding = (await db.select(db.subtitleBindings).get())
+          .where((b) => b.mediaId == 'm-audio-align' && b.slot == 'primary_target')
+          .single;
+      expect((pBinding.offsetMs - 1500).abs(), lessThanOrEqualTo(100));
+
+      await tester.tap(find.byKey(const ValueKey<String>('sub_mgr_close_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pumpAndSettle();
+
+      final sBinding = (await db.select(db.subtitleBindings).get())
+          .where((b) => b.mediaId == 'm-audio-align' && b.slot == 'secondary_native')
+          .single;
+      expect((sBinding.offsetMs + 2000).abs(), lessThanOrEqualTo(100));
+    });
   });
+}
+
+final class _FakeEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
+  const _FakeEnvelopeExtractor(this._envelope);
+
+  final AudioSpeechEnvelope _envelope;
+
+  @override
+  Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
+    required String sourceUri,
+    int frameMs = 100,
+    int maxDurationMs = 600000,
+    CancelToken? cancelToken,
+  }) async {
+    return Ok<AudioSpeechEnvelope, EchoError>(_envelope);
+  }
 }

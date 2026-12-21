@@ -157,6 +157,7 @@ void main() {
                 animateDictationBreathing: false,
               ),
               playerServiceProviderStoreProvider.overrideWithValue(null),
+              playerAudioEnvelopeExtractorProvider.overrideWithValue(null),
             ],
             child: const EchoApp(),
           ),

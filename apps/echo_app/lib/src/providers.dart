@@ -484,6 +484,11 @@ List<Override> buildRootProviderOverrides({
         bookmarkService: effectiveBookmarks,
       );
     }),
+    playerAudioEnvelopeExtractorProvider.overrideWith(
+      (ref) => PlatformAudioEnvelopeExtractor(
+        bookmarkService: effectiveBookmarks,
+      ),
+    ),
     sourceExistsCheckProvider.overrideWithValue(
       (scheme, uri) async {
         if (scheme == 'asset') return true;

@@ -581,6 +581,13 @@ void main() {
       await tester.tap(find.text('跟随系统'));
       await tester.pumpAndSettle();
       expect(selectValue, isNull);
+
+      final theme = buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light);
+      expect(theme.bottomSheetTheme.clipBehavior, Clip.antiAlias);
+      final sheetShape = theme.bottomSheetTheme.shape as RoundedRectangleBorder;
+      final sheetRadius = sheetShape.borderRadius as BorderRadius;
+      expect(sheetRadius.topLeft.x, EchoStyleRegistry.cobaltLight.sheetRadius);
+      expect(sheetRadius.topRight.x, EchoStyleRegistry.cobaltLight.sheetRadius);
     });
   });
 }

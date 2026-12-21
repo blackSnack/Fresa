@@ -58,6 +58,10 @@ class SentenceStudySheet extends ConsumerWidget {
 
     return Material(
       color: tokens.bgCanvas,
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(tokens.sheetRadius),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
         child: Container(

@@ -80,6 +80,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
     final choice = await showModalBottomSheet<String>(
       context: context,
+      clipBehavior: Clip.antiAlias,
       builder: (sheetCtx) {
         final tokens = EchoStyleTokens.of(sheetCtx);
         return SafeArea(
@@ -135,6 +136,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
     final choice = await showModalBottomSheet<String>(
       context: context,
+      clipBehavior: Clip.antiAlias,
       builder: (ctx) {
         final tokens = EchoStyleTokens.of(ctx);
         return SafeArea(

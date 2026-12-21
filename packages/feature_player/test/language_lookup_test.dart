@@ -104,6 +104,19 @@ void main() {
       expect(stageText('creature'), findsNothing);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('cartographers!'), findsOneWidget);
+      // Native gloss appears directly under revealed unfamiliar words in Blind Mode.
+      expect(
+        find.byKey(const ValueKey<String>('blind_gloss_adorable')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
+            )
+            .data,
+        '地图制图师',
+      );
 
       // Toggling blindRevealUnfamiliarOnly OFF masks even unfamiliar words immediately
       final container = ProviderScope.containerOf(tester.element(stage));
@@ -115,6 +128,10 @@ void main() {
       await tester.pump();
       expect(stageText('adorable'), findsNothing);
       expect(stageText('cartographers!'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
+        findsNothing,
+      );
     });
 
     testWidgets(

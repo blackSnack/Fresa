@@ -5,22 +5,35 @@ import 'subtitle_models.dart';
 /// Stage 4: Maps secondary native cues onto primary target cues by maximum
 /// time-overlap ratio.
 ///
-/// [primaryOffsetMs] shifts BOTH primary and secondary tracks together so
-/// adjusting audio-video sync never pulls dual tracks apart.
-/// [secondaryOffsetMs] acts strictly as the relative calibration offset
-/// between secondary and primary tracks.
+/// Both [primaryOffsetMs] and [secondaryOffsetMs] are anchored directly to the
+/// video timeline so either track can be aligned independently (including when
+/// only a secondary track has been imported).
 final class DualTrackAligner {
   DualTrackAligner._();
 
-  /// Aligns [secondary] (shifted by `primaryOffsetMs + secondaryOffsetMs`)
-  /// onto [primary] (shifted by [primaryOffsetMs]).
+  /// Aligns [secondary] (shifted by [secondaryOffsetMs]) onto [primary]
+  /// (shifted by [primaryOffsetMs]), both relative to the video timeline.
   static List<ParsedSubtitleCue> align({
     required List<ParsedSubtitleCue> primary,
     required List<ParsedSubtitleCue> secondary,
     int primaryOffsetMs = 0,
     int secondaryOffsetMs = 0,
   }) {
-    if (primary.isEmpty) return const <ParsedSubtitleCue>[];
+    if (primary.isEmpty) {
+      if (secondary.isEmpty) return const <ParsedSubtitleCue>[];
+      return List<ParsedSubtitleCue>.generate(secondary.length, (i) {
+        final s = secondary[i];
+        if (secondaryOffsetMs == 0) return s.copyWith(index: i);
+        final shiftedStart = math.max<int>(0, s.startMs + secondaryOffsetMs);
+        final shiftedEnd =
+            math.max<int>(shiftedStart, s.endMs + secondaryOffsetMs);
+        return s.copyWith(
+          index: i,
+          startMs: shiftedStart,
+          endMs: shiftedEnd,
+        );
+      }, growable: false);
+    }
 
     ParsedSubtitleCue shiftPrimary(ParsedSubtitleCue p, int idx) {
       if (primaryOffsetMs == 0) return p.copyWith(index: idx);
@@ -41,15 +54,14 @@ final class DualTrackAligner {
       );
     }
 
-    final totalSecondaryShift = primaryOffsetMs + secondaryOffsetMs;
     return List<ParsedSubtitleCue>.generate(primary.length, (i) {
       final p = shiftPrimary(primary[i], i);
       var bestOverlap = 0;
       String? bestText;
 
       for (final s in secondary) {
-        final sStart = s.startMs + totalSecondaryShift;
-        final sEnd = s.endMs + totalSecondaryShift;
+        final sStart = s.startMs + secondaryOffsetMs;
+        final sEnd = s.endMs + secondaryOffsetMs;
         final overlap =
             math.min<int>(p.endMs, sEnd) - math.max<int>(p.startMs, sStart);
         if (overlap > bestOverlap) {

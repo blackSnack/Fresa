@@ -184,6 +184,10 @@ final playerSubtitleSearchAggregatorProvider =
   );
 });
 
+/// Optional platform audio speech-envelope extractor for auto-aligning subtitles.
+final playerAudioEnvelopeExtractorProvider =
+    Provider<MediaAudioEnvelopeExtractor?>((ref) => null);
+
 /// Optional callback computing OSDB 64-bit hash for a media item.
 typedef OsdbHashComputer = Future<({String? hash, int? fileSize})> Function(
   String mediaId,

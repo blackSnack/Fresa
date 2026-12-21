@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter/services.dart';
 
@@ -262,6 +264,159 @@ final class PlatformAudioExtractor implements AudioExtractor {
           tempOutputFile.deleteSync();
         }
       } catch (_) {}
+    }
+  }
+}
+
+/// Platform speech-envelope extractor for automatic `audio <-> subtitle` sync.
+///
+/// Uses Windows Media Foundation / iOS AVAssetReader via
+/// `app.echospeak/media_extractor`, with an optional `ffmpeg` CLI fallback on
+/// desktop when encountering codecs (e.g. Opus/DTS in MKV) not decoded by MF.
+final class PlatformAudioEnvelopeExtractor
+    implements MediaAudioEnvelopeExtractor {
+  PlatformAudioEnvelopeExtractor({
+    MethodChannel? channel,
+    SecurityBookmarkService? bookmarkService,
+  })  : _channel =
+            channel ?? const MethodChannel('app.echospeak/media_extractor'),
+        _bookmarkService = bookmarkService;
+
+  final MethodChannel _channel;
+  final SecurityBookmarkService? _bookmarkService;
+
+  @override
+  Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
+    required String sourceUri,
+    int frameMs = 100,
+    int maxDurationMs = 600000,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err(
+        EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+      );
+    }
+
+    var effectivePath = sourceUri;
+    if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix) &&
+        _bookmarkService != null) {
+      final resolved = await _bookmarkService.resolveBookmark(sourceUri);
+      if (resolved.isErr) {
+        return Err(resolved.errorOrNull!);
+      }
+      effectivePath = resolved.valueOrNull!.resolvedPath;
+    }
+
+    if (effectivePath.startsWith('asset:///') ||
+        effectivePath.startsWith('assets/')) {
+      return const Err(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '内置演示资源暂不支持音频包络对齐，请手动微调延迟',
+        ),
+      );
+    }
+    if (!effectivePath.startsWith('http://') &&
+        !effectivePath.startsWith('https://') &&
+        !File(effectivePath).existsSync()) {
+      return const Err(
+        EchoError(
+          code: EchoErrorCode.fileMoved,
+          message: '找不到原视频文件，无法执行音频对齐',
+        ),
+      );
+    }
+
+    try {
+      final raw = await _channel.invokeMapMethod<String, Object?>(
+        'extractAudioEnvelope',
+        <String, Object?>{
+          'sourcePath': effectivePath,
+          'frameMs': frameMs,
+          'maxDurationMs': maxDurationMs,
+        },
+      );
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(
+          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+        );
+      }
+      final levels = raw?['levels'];
+      final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
+      if (levels is Uint8List && levels.isNotEmpty) {
+        return Ok(AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels));
+      }
+    } on MissingPluginException {
+      // Fall through to ffmpeg check on desktop.
+    } on PlatformException {
+      // Fall through to ffmpeg check on desktop.
+    }
+
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      final ff = await _tryFfmpegEnvelope(
+        effectivePath,
+        frameMs: frameMs,
+        maxDurationMs: maxDurationMs,
+        cancelToken: cancelToken,
+      );
+      if (ff != null) return Ok(ff);
+    }
+
+    return const Err(
+      EchoError(
+        code: EchoErrorCode.unknown,
+        message: '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+      ),
+    );
+  }
+
+  Future<AudioSpeechEnvelope?> _tryFfmpegEnvelope(
+    String sourcePath, {
+    required int frameMs,
+    required int maxDurationMs,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final maxSec = (maxDurationMs / 1000.0).ceil();
+      final proc = await Process.start('ffmpeg', <String>[
+        '-v',
+        'error',
+        '-t',
+        '$maxSec',
+        '-i',
+        sourcePath,
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        '8000',
+        '-f',
+        's16le',
+        'pipe:1',
+      ]);
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in proc.stdout) {
+        if (cancelToken?.isCancelled ?? false) {
+          proc.kill();
+          return null;
+        }
+        builder.add(chunk);
+      }
+      final code = await proc.exitCode;
+      if (code != 0) return null;
+      final bytes = builder.takeBytes();
+      final evenLen = bytes.length & ~1;
+      if (evenLen < 1600) return null;
+      final samples = bytes.buffer.asInt16List(bytes.offsetInBytes, evenLen ~/ 2);
+      final env = AudioSubtitleAligner.envelopeFromPcm16(
+        samples,
+        sampleRateHz: 8000,
+        frameMs: frameMs,
+      );
+      return env.levels.isEmpty ? null : env;
+    } catch (_) {
+      return null;
     }
   }
 }

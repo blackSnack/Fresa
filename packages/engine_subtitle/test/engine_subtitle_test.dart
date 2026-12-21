@@ -229,41 +229,99 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
     });
 
     test(
-        'primaryOffsetMs shifts both primary and secondary together while secondaryOffsetMs stays relative',
+        'keeps primaryOffsetMs and secondaryOffsetMs independent relative to video timeline and handles secondary-only tracks',
         () {
       const primary = <ParsedSubtitleCue>[
         ParsedSubtitleCue(index: 0, startMs: 1000, endMs: 4000, text: 'Line 1'),
         ParsedSubtitleCue(index: 1, startMs: 5000, endMs: 8000, text: 'Line 2'),
       ];
-      // Secondary is delayed +500ms relative to primary.
+      // Secondary aligns directly with the video timeline at +500ms while primary is +500ms.
       const secondary = <ParsedSubtitleCue>[
-        ParsedSubtitleCue(index: 0, startMs: 1500, endMs: 4500, text: '第一句'),
-        ParsedSubtitleCue(index: 1, startMs: 5500, endMs: 8500, text: '第二句'),
+        ParsedSubtitleCue(index: 0, startMs: 1000, endMs: 4000, text: '第一句'),
+        ParsedSubtitleCue(index: 1, startMs: 5000, endMs: 8000, text: '第二句'),
       ];
 
-      // Adjusting primary +3000ms moves both tracks together so alignment stays locked.
-      final shiftedTogether = DualTrackAligner.align(
+      final aligned = DualTrackAligner.align(
         primary: primary,
         secondary: secondary,
-        primaryOffsetMs: 3000,
+        primaryOffsetMs: 500,
+        secondaryOffsetMs: 500,
       );
-      expect(shiftedTogether[0].startMs, 4000);
-      expect(shiftedTogether[0].endMs, 7000);
-      expect(shiftedTogether[0].translation, '第一句');
-      expect(shiftedTogether[1].startMs, 8000);
-      expect(shiftedTogether[1].translation, '第二句');
+      expect(aligned[0].startMs, 1500);
+      expect(aligned[0].translation, '第一句');
+      expect(aligned[1].startMs, 5500);
+      expect(aligned[1].translation, '第二句');
 
-      // Relative secondary calibration survives subsequent primary delay changes.
-      final shiftedWithRelative = DualTrackAligner.align(
-        primary: primary,
+      // Secondary imported before primary still renders with its own video offset.
+      final secondaryOnly = DualTrackAligner.align(
+        primary: const <ParsedSubtitleCue>[],
         secondary: secondary,
-        primaryOffsetMs: 3000,
-        secondaryOffsetMs: -500,
+        secondaryOffsetMs: 1200,
       );
-      expect(shiftedWithRelative[0].startMs, 4000);
-      expect(shiftedWithRelative[0].translation, '第一句');
-      expect(shiftedWithRelative[1].startMs, 8000);
-      expect(shiftedWithRelative[1].translation, '第二句');
+      expect(secondaryOnly, hasLength(2));
+      expect(secondaryOnly.first.startMs, 2200);
+      expect(secondaryOnly.first.text, '第一句');
+    });
+
+    test('AudioSubtitleAligner recovers positive and negative offsets from PCM16 speech envelope', () {
+      const sampleRate = 8000;
+      const totalSec = 30;
+      final samples = Int16List(sampleRate * totalSec);
+      final speechWindows = <(int, int)>[
+        (4000, 6200),
+        (9500, 11800),
+        (15000, 17400),
+        (21000, 23200),
+        (25200, 27600),
+      ];
+      for (final (sMs, eMs) in speechWindows) {
+        final sIdx = (sMs * sampleRate) ~/ 1000;
+        final eIdx = (eMs * sampleRate) ~/ 1000;
+        for (var i = sIdx; i < eIdx; i++) {
+          // 220Hz square-like speech carrier (moderate zero-crossing rate).
+          samples[i] = ((i ~/ 18).isEven ? 14000 : -14000);
+        }
+      }
+
+      final envelope = AudioSubtitleAligner.envelopeFromPcm16(
+        samples,
+        sampleRateHz: sampleRate,
+        frameMs: 100,
+      );
+
+      // Cues arrive 2800ms EARLY -> aligner should recommend +2800ms.
+      final earlyCues = <ParsedSubtitleCue>[
+        for (var i = 0; i < speechWindows.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: speechWindows[i].$1 - 2800,
+            endMs: speechWindows[i].$2 - 2800,
+            text: 'Line $i',
+          ),
+      ];
+      final posRes = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: envelope,
+        cues: earlyCues,
+      );
+      expect(posRes.isReliable, isTrue);
+      expect((posRes.offsetMs - 2800).abs(), lessThanOrEqualTo(100));
+
+      // Cues arrive 1900ms LATE -> aligner should recommend -1900ms.
+      final lateCues = <ParsedSubtitleCue>[
+        for (var i = 0; i < speechWindows.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: speechWindows[i].$1 + 1900,
+            endMs: speechWindows[i].$2 + 1900,
+            text: 'Line $i',
+          ),
+      ];
+      final negRes = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: envelope,
+        cues: lateCues,
+      );
+      expect(negRes.isReliable, isTrue);
+      expect((negRes.offsetMs - (-1900)).abs(), lessThanOrEqualTo(100));
     });
 
     test('estimateRelativeOffsetMs recovers positive and negative constant shifts', () {
@@ -498,7 +556,7 @@ Track B world
     });
 
     test(
-        'auto-aligns shifted secondary subtitle on bind and supports manual autoAlignSecondaryTrack',
+        'aligns primary and secondary tracks independently against audio envelope (including secondary-only)',
         () async {
       final enBuf = StringBuffer();
       final zhLateBuf = StringBuffer();
@@ -510,45 +568,61 @@ Track B world
         return '00:${min.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')},${milli.toString().padLeft(3, '0')}';
       }
 
-      for (var i = 0; i < 6; i++) {
-        final pStart = 5000 + i * 6000;
-        final pEnd = pStart + 2200;
-        enBuf.writeln('${i + 1}\n${fmt(pStart)} --> ${fmt(pEnd)}\nEnglish line $i\n');
-        // Delayed by +3200ms relative to primary.
+      // Build speech envelope where speech happens at 5s, 11s, 17s, 23s, 29s.
+      final levels = Uint8List(360); // 36s at 100ms frames
+      for (var i = 0; i < 5; i++) {
+        final sStart = 5000 + i * 6000;
+        final sEnd = sStart + 2200;
+        for (var f = sStart ~/ 100; f < sEnd ~/ 100; f++) {
+          levels[f] = 220;
+        }
+        // Primary arrives 1500ms early; secondary arrives 3200ms late.
+        enBuf.writeln(
+          '${i + 1}\n${fmt(sStart - 1500)} --> ${fmt(sEnd - 1500)}\nEnglish line $i\n',
+        );
         zhLateBuf.writeln(
-          '${i + 1}\n${fmt(pStart + 3200)} --> ${fmt(pEnd + 3200)}\n中文字幕 $i\n',
+          '${i + 1}\n${fmt(sStart + 3200)} --> ${fmt(sEnd + 3200)}\n中文字幕 $i\n',
         );
       }
+      final envelope = AudioSpeechEnvelope(frameMs: 100, levels: levels);
 
-      await repo.bindLocalSubtitle(
-        mediaId: 'm1',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'en',
-        bytes: Uint8List.fromList(utf8.encode(enBuf.toString())),
-        fileName: 'en.srt',
-      );
-      final boundZh = await repo.bindLocalSubtitle(
+      // Import SECONDARY first (no primary bound yet).
+      final zhOnly = await repo.bindLocalSubtitle(
         mediaId: 'm1',
         slot: SubtitleSlot.secondaryNative,
         languageCode: 'zh',
         bytes: Uint8List.fromList(utf8.encode(zhLateBuf.toString())),
         fileName: 'zh_late.srt',
       );
-      expect(boundZh.isOk, isTrue);
-      expect(boundZh.valueOrNull!.secondaryOffsetMs, -3200);
-      expect(boundZh.valueOrNull!.cues.first.translation, '中文字幕 0');
+      expect(zhOnly.isOk, isTrue);
+      expect(zhOnly.valueOrNull!.cues, hasLength(5));
 
-      // Reset offset to 0, then trigger manual autoAlignSecondaryTrack.
-      await repo.updateTrackOffset(
+      final zhAligned = await repo.autoAlignTrackWithAudio(
         mediaId: 'm1',
         slot: SubtitleSlot.secondaryNative,
-        offsetMs: 0,
+        envelope: envelope,
       );
-      final manual = await repo.autoAlignSecondaryTrack('m1');
-      expect(manual.isOk, isTrue);
-      expect(manual.valueOrNull!.appliedOffsetMs, -3200);
-      expect(manual.valueOrNull!.track.secondaryOffsetMs, -3200);
-      expect(manual.valueOrNull!.track.cues.last.translation, '中文字幕 5');
+      expect(zhAligned.isOk, isTrue);
+      expect(zhAligned.valueOrNull!.isReliable, isTrue);
+      expect((zhAligned.valueOrNull!.appliedOffsetMs + 3200).abs(), lessThanOrEqualTo(100));
+
+      // Now bind PRIMARY and align independently against the same audio envelope.
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enBuf.toString())),
+        fileName: 'en_early.srt',
+      );
+      final enAligned = await repo.autoAlignTrackWithAudio(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        envelope: envelope,
+      );
+      expect(enAligned.isOk, isTrue);
+      expect(enAligned.valueOrNull!.isReliable, isTrue);
+      expect((enAligned.valueOrNull!.appliedOffsetMs - 1500).abs(), lessThanOrEqualTo(100));
+      expect(enAligned.valueOrNull!.track.cues.first.translation, '中文字幕 0');
     });
   });
 }

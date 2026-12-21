@@ -8,9 +8,11 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -293,6 +295,182 @@ bool ExtractAudioClipWithMf(const std::wstring& src_path,
   return true;
 }
 
+bool ExtractAudioEnvelopeWithMf(const std::wstring& src_path,
+                                int64_t frame_ms,
+                                int64_t max_duration_ms,
+                                std::vector<uint8_t>* out_levels,
+                                std::string* error_code,
+                                std::string* error_message) {
+  const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const bool should_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+  if (FAILED(MFStartup(MF_VERSION))) {
+    if (should_uninit) CoUninitialize();
+    *error_code = "MF_INIT_FAILED";
+    *error_message = "Failed to initialize Windows Media Foundation";
+    return false;
+  }
+
+  auto cleanup_mf = [&]() {
+    MFShutdown();
+    if (should_uninit) CoUninitialize();
+  };
+
+  ComScopedPtr<IMFSourceReader> reader;
+  HRESULT hr = MFCreateSourceReaderFromURL(src_path.c_str(), nullptr, reader.Put());
+  if (FAILED(hr) || !reader) {
+    cleanup_mf();
+    *error_code = "SOURCE_OPEN_FAILED";
+    *error_message = "Failed to open media source for envelope extraction";
+    return false;
+  }
+
+  hr = reader->SetStreamSelection(
+      static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+  if (SUCCEEDED(hr)) {
+    hr = reader->SetStreamSelection(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE);
+  }
+  if (FAILED(hr)) {
+    cleanup_mf();
+    *error_code = "NO_AUDIO_STREAM";
+    *error_message = "Media source does not contain an audio stream";
+    return false;
+  }
+
+  ComScopedPtr<IMFMediaType> pcm_req;
+  hr = MFCreateMediaType(pcm_req.Put());
+  if (SUCCEEDED(hr) && pcm_req) {
+    pcm_req->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+    pcm_req->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+    pcm_req->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    pcm_req->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 16000);
+    pcm_req->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1);
+    pcm_req->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 2);
+    pcm_req->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 32000);
+    hr = reader->SetCurrentMediaType(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
+        pcm_req.Get());
+  }
+  if (FAILED(hr)) {
+    ComScopedPtr<IMFMediaType> fallback_pcm;
+    if (SUCCEEDED(MFCreateMediaType(fallback_pcm.Put())) && fallback_pcm) {
+      fallback_pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+      fallback_pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+      fallback_pcm->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+      hr = reader->SetCurrentMediaType(
+          static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
+          fallback_pcm.Get());
+    }
+  }
+  if (FAILED(hr)) {
+    cleanup_mf();
+    *error_code = "DECODE_TYPE_FAILED";
+    *error_message = "Failed to configure PCM decoder for audio envelope";
+    return false;
+  }
+
+  ComScopedPtr<IMFMediaType> actual_pcm;
+  hr = reader->GetCurrentMediaType(
+      static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), actual_pcm.Put());
+  if (FAILED(hr) || !actual_pcm) {
+    cleanup_mf();
+    *error_code = "DECODE_TYPE_FAILED";
+    *error_message = "Failed to inspect PCM output format";
+    return false;
+  }
+
+  UINT32 sample_rate = 16000;
+  UINT32 channels = 1;
+  actual_pcm->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sample_rate);
+  actual_pcm->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
+  if (sample_rate == 0) sample_rate = 16000;
+  if (channels == 0) channels = 1;
+
+  const size_t safe_frame_ms = static_cast<size_t>(std::max<int64_t>(20, frame_ms));
+  const size_t samples_per_frame =
+      std::max<size_t>(1, (static_cast<size_t>(sample_rate) * safe_frame_ms) / 1000);
+  const size_t max_frames =
+      std::max<size_t>(1, static_cast<size_t>(max_duration_ms) / safe_frame_ms);
+
+  std::vector<double> raw_energy;
+  raw_energy.reserve(std::min<size_t>(max_frames, 6000));
+  double max_energy = 0.0;
+
+  double frame_sum_sq = 0.0;
+  size_t frame_samples = 0;
+  size_t frame_zc = 0;
+  int16_t prev_sample = 0;
+
+  while (raw_energy.size() < max_frames) {
+    DWORD stream_idx = 0;
+    DWORD flags = 0;
+    LONGLONG timestamp = 0;
+    ComScopedPtr<IMFSample> sample;
+    hr = reader->ReadSample(
+        static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &stream_idx,
+        &flags, &timestamp, sample.Put());
+    if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) break;
+    if (!sample) continue;
+
+    ComScopedPtr<IMFMediaBuffer> buf;
+    if (FAILED(sample->ConvertToContiguousBuffer(buf.Put())) || !buf) continue;
+    BYTE* data = nullptr;
+    DWORD max_len = 0;
+    DWORD cur_len = 0;
+    if (FAILED(buf->Lock(&data, &max_len, &cur_len)) || data == nullptr) continue;
+
+    const size_t total_i16 = cur_len / sizeof(int16_t);
+    const auto* pcm = reinterpret_cast<const int16_t*>(data);
+    for (size_t i = 0; i + channels - 1 < total_i16; i += channels) {
+      int32_t mixed = 0;
+      for (UINT32 ch = 0; ch < channels; ++ch) {
+        mixed += pcm[i + ch];
+      }
+      const int16_t s = static_cast<int16_t>(mixed / static_cast<int32_t>(channels));
+      const double norm = static_cast<double>(s) / 32768.0;
+      frame_sum_sq += norm * norm;
+      if ((s >= 0 && prev_sample < 0) || (s < 0 && prev_sample >= 0)) {
+        ++frame_zc;
+      }
+      prev_sample = s;
+      ++frame_samples;
+
+      if (frame_samples >= samples_per_frame) {
+        const double rms = std::sqrt(frame_sum_sq / static_cast<double>(frame_samples));
+        const double zcr = static_cast<double>(frame_zc) / static_cast<double>(frame_samples);
+        const double voice_w = zcr > 0.35 ? 0.35 : (zcr < 0.005 ? 0.5 : 1.0);
+        const double energy = rms * voice_w;
+        raw_energy.push_back(energy);
+        if (energy > max_energy) max_energy = energy;
+        frame_sum_sq = 0.0;
+        frame_samples = 0;
+        frame_zc = 0;
+        if (raw_energy.size() >= max_frames) break;
+      }
+    }
+    buf->Unlock();
+  }
+
+  reader.Reset();
+  cleanup_mf();
+
+  if (raw_energy.empty()) {
+    *error_code = "EMPTY_ENVELOPE";
+    *error_message = "No audio frames decoded for alignment";
+    return false;
+  }
+
+  out_levels->clear();
+  out_levels->resize(raw_energy.size(), 0);
+  if (max_energy > 1e-6) {
+    for (size_t i = 0; i < raw_energy.size(); ++i) {
+      const double scaled = std::clamp(raw_energy[i] / max_energy * 255.0, 0.0, 255.0);
+      (*out_levels)[i] = static_cast<uint8_t>(std::lround(scaled));
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 MediaExtractorPlugin::MediaExtractorPlugin(flutter::BinaryMessenger* messenger,
@@ -328,6 +506,49 @@ MediaExtractorPlugin::~MediaExtractorPlugin() {
 void MediaExtractorPlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (call.method_name() == "extractAudioEnvelope") {
+    const std::string source_path = ReadStringArg(call.arguments(), "sourcePath");
+    int64_t frame_ms = 100;
+    int64_t max_duration_ms = 600000;
+    ReadInt64Arg(call.arguments(), "frameMs", &frame_ms);
+    ReadInt64Arg(call.arguments(), "maxDurationMs", &max_duration_ms);
+    if (source_path.empty()) {
+      result->Error("INVALID_ARGS", "Invalid audio envelope arguments");
+      return;
+    }
+    const std::wstring w_src = Utf8ToWide(source_path);
+    auto shared_result =
+        std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
+            std::move(result));
+    auto alive = alive_;
+    auto poster = ui_poster_;
+    std::lock_guard<std::mutex> lock(workers_mutex_);
+    workers_.emplace_back([w_src, frame_ms, max_duration_ms, shared_result,
+                           alive, poster]() {
+      std::vector<uint8_t> levels;
+      std::string err_code;
+      std::string err_msg;
+      const bool ok = ExtractAudioEnvelopeWithMf(
+          w_src, frame_ms, max_duration_ms, &levels, &err_code, &err_msg);
+      if (!alive->load()) return;
+      poster([alive, shared_result, ok, frame_ms, levels = std::move(levels),
+              err_code, err_msg]() mutable {
+        if (!alive->load()) return;
+        if (ok) {
+          flutter::EncodableMap payload;
+          payload[flutter::EncodableValue("frameMs")] =
+              flutter::EncodableValue(frame_ms);
+          payload[flutter::EncodableValue("levels")] =
+              flutter::EncodableValue(std::move(levels));
+          shared_result->Success(flutter::EncodableValue(std::move(payload)));
+        } else {
+          shared_result->Error(err_code, err_msg);
+        }
+      });
+    });
+    return;
+  }
+
   if (call.method_name() != "extractClipToM4a") {
     result->NotImplemented();
     return;

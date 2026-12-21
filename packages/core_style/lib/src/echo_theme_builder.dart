@@ -305,6 +305,16 @@ ThemeData buildEchoTheme(EchoStyleTokens tokens, Brightness brightness) {
         fontSize: 13.5,
       ),
     ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: tokens.bgCanvas,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(tokens.sheetRadius),
+        ),
+      ),
+    ),
     dividerTheme: DividerThemeData(
       color: tokens.borderSubtle,
       thickness: tokens.borderWidth,

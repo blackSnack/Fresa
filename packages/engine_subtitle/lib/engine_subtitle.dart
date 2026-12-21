@@ -1,3 +1,4 @@
+export 'src/audio_subtitle_aligner.dart';
 export 'src/dual_track_aligner.dart';
 export 'src/encoding_detector.dart';
 export 'src/format_parser.dart';

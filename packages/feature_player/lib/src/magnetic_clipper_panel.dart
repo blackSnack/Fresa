@@ -792,6 +792,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      clipBehavior: Clip.antiAlias,
       backgroundColor: tokens.bgCanvas,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(

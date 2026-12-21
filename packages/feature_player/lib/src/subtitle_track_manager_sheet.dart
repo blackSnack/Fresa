@@ -84,8 +84,10 @@ class _SubtitleTrackManagerSheetState
 
   bool _loading = true;
   bool _translating = false;
+  bool _aligning = false;
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
+  CancelToken? _alignCancelToken;
   SubtitleSlot? _selectedSlot;
 
   String _selectedAiProviderId = 'local_asr';
@@ -100,6 +102,7 @@ class _SubtitleTrackManagerSheetState
   @override
   void dispose() {
     _translateCancelToken?.cancel('sheet disposed');
+    _alignCancelToken?.cancel('sheet disposed');
     super.dispose();
   }
 
@@ -175,22 +178,80 @@ class _SubtitleTrackManagerSheetState
     );
   }
 
-  Future<void> _autoAlignSecondary() async {
-    final res = await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
-    if (!mounted) return;
-    res.fold(
-      onOk: (aligned) {
-        setState(() => _track = aligned.track);
-        widget.onTrackUpdated(aligned.track);
-        showEchoToast(
-          context,
-          aligned.appliedOffsetMs == 0
-              ? '当前双轨已对齐'
-              : '已自动对齐（${_formatDelay(aligned.appliedOffsetMs)}）',
+  Future<void> _autoAlignSlot(
+    SubtitleSlot slot, {
+    bool silentOnUnsupported = false,
+  }) async {
+    if (_aligning || !_hasActiveTrack(slot)) return;
+    _alignCancelToken?.cancel('superseded');
+    final token = CancelToken();
+    _alignCancelToken = token;
+
+    setState(() => _aligning = true);
+    try {
+      final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
+      if (extractor != null && widget.sourceUri.isNotEmpty) {
+        final envRes = await extractor.extractSpeechEnvelope(
+          sourceUri: widget.sourceUri,
+          cancelToken: token,
         );
-      },
-      onErr: (error) => showEchoToast(context, error.message, isError: true),
-    );
+        if (!mounted || token.isCancelled) return;
+        if (envRes.isOk) {
+          final alignRes = await widget.repository.autoAlignTrackWithAudio(
+            mediaId: widget.mediaId,
+            slot: slot,
+            envelope: envRes.valueOrNull!,
+          );
+          if (!mounted || token.isCancelled) return;
+          if (alignRes.isOk) {
+            final outcome = alignRes.valueOrNull!;
+            setState(() => _track = outcome.track);
+            widget.onTrackUpdated(outcome.track);
+            if (!outcome.isReliable) {
+              if (!silentOnUnsupported) {
+                showEchoToast(context, '音频特征不足以自动对齐，请手动微调');
+              }
+            } else {
+              showEchoToast(
+                context,
+                outcome.appliedOffsetMs == 0
+                    ? '当前字幕已与音轨对齐'
+                    : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）',
+              );
+            }
+            return;
+          }
+        }
+      }
+
+      // Fallback: secondary track can still align against primary track when audio is unavailable.
+      final hasPrimary = _track?.primaryBindingId != null;
+      if (slot == SubtitleSlot.secondaryNative && hasPrimary) {
+        final textRes =
+            await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
+        if (!mounted || token.isCancelled) return;
+        if (textRes.isOk) {
+          final outcome = textRes.valueOrNull!;
+          setState(() => _track = outcome.track);
+          widget.onTrackUpdated(outcome.track);
+          showEchoToast(
+            context,
+            outcome.appliedOffsetMs == 0
+                ? '已按主轨时间轴对齐'
+                : '已按主轨自动对齐（${_formatDelay(outcome.appliedOffsetMs)}）',
+          );
+          return;
+        }
+      }
+
+      if (!silentOnUnsupported && mounted) {
+        showEchoToast(context, '当前视频音频编码暂不支持自动对齐，请手动微调延迟');
+      }
+    } finally {
+      if (mounted && _alignCancelToken == token) {
+        setState(() => _aligning = false);
+      }
+    }
   }
 
   Future<void> _toggleCandidate(
@@ -301,12 +362,12 @@ class _SubtitleTrackManagerSheetState
     }
     widget.onTrackUpdated(result.valueOrNull!);
     await _reload();
-    if (mounted) {
-      showEchoToast(
-        context,
-        splitBilingual ? '已拆分并应用双轨字幕' : '已导入并应用本地字幕',
-      );
-    }
+    if (!mounted) return;
+    showEchoToast(
+      context,
+      splitBilingual ? '已拆分并应用双轨字幕' : '已导入并应用本地字幕',
+    );
+    await _autoAlignSlot(targetSlot, silentOnUnsupported: true);
   }
 
   Future<void> _openOnlineSearch(SubtitleSlot slot) async {
@@ -327,9 +388,9 @@ class _SubtitleTrackManagerSheetState
     );
     if (!mounted || bound == null) return;
     await _reload();
-    if (mounted) {
-      showEchoToast(context, '已下载并应用在线字幕');
-    }
+    if (!mounted) return;
+    showEchoToast(context, '已下载并应用在线字幕');
+    await _autoAlignSlot(slot, silentOnUnsupported: true);
   }
 
   Future<void> _runSmartTranslation({required String targetLanguage}) async {
@@ -412,6 +473,10 @@ class _SubtitleTrackManagerSheetState
 
     return Material(
       color: tokens.bgCanvas,
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(tokens.sheetRadius),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
         child: Container(
@@ -534,13 +599,6 @@ class _SubtitleTrackManagerSheetState
         aiSourceOptions.any((o) => o.value == _selectedAiProviderId)
             ? _selectedAiProviderId
             : aiSourceOptions.first.value;
-    final hasBothTracks =
-        _track?.primaryBindingId != null && _track?.secondaryBindingId != null;
-    final delayDescription = isSecondary
-        ? (hasActive ? '校准副轨与主轨时间差' : '开启上方字幕后可调节')
-        : (hasActive
-            ? (hasBothTracks ? '微调主轨时间轴（副轨同步跟随）' : '微调主轨时间轴')
-            : '开启上方字幕后可调节');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -573,32 +631,20 @@ class _SubtitleTrackManagerSheetState
             ),
           ),
         const SizedBox(height: 16),
-        EchoSectionHeader(
-          title: isSecondary ? '相对主轨延迟' : '字幕延迟',
-          trailing: isSecondary
-              ? TextButton(
-                  key: const ValueKey<String>('sub_auto_align_btn'),
-                  onPressed: hasBothTracks ? _autoAlignSecondary : null,
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('自动对齐', style: TextStyle(fontSize: 12)),
-                )
-              : null,
-        ),
+        const EchoSectionHeader(title: '字幕延迟'),
         EchoSectionCard(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: <Widget>[
               Expanded(
                 child: Text(
-                  delayDescription,
+                  hasActive ? '延迟时间' : '未开启',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: hasActive ? tokens.textPrimary : tokens.textTertiary,
                     fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -610,6 +656,27 @@ class _SubtitleTrackManagerSheetState
                 incrementKey: const ValueKey<String>('sub_offset_plus_btn'),
                 onDecrement: () => _nudgeTrackOffset(slot, -100),
                 onIncrement: () => _nudgeTrackOffset(slot, 100),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                key: const ValueKey<String>('sub_auto_align_btn'),
+                onPressed: (hasActive && !_aligning)
+                    ? () => _autoAlignSlot(slot)
+                    : null,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(0, 28),
+                ),
+                child: _aligning
+                    ? const SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('自动对齐', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),

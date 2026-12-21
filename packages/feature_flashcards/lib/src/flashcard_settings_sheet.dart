@@ -16,6 +16,7 @@ Future<void> showFlashcardSettingsSheet(BuildContext context, WidgetRef ref) asy
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    clipBehavior: Clip.antiAlias,
     backgroundColor: tokens.bgCanvas,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(
@@ -68,6 +69,10 @@ class _FlashcardSettingsSheetState
 
     return Material(
       color: tokens.bgCanvas,
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(tokens.sheetRadius),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: SizedBox(
         width: double.infinity,
         child: ConstrainedBox(
