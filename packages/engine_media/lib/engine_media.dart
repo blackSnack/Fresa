@@ -1,6 +1,7 @@
 export 'src/ab_loop_controller.dart';
 export 'src/audio_extractor.dart';
 export 'src/clip_repository.dart';
+export 'src/cover_scraper_provider.dart';
 export 'src/fake_media_engine.dart';
 export 'src/magnetic_snap_math.dart';
 export 'src/media_engine.dart';

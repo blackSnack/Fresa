@@ -1342,7 +1342,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   }
 
   Future<void> _editTmdbApiKey(CoverScraperSettings current) async {
-    final controller = TextEditingController(text: current.tmdbApiKey);
+    final store = ref.read(settingsServiceProviderStoreProvider);
+    await store.ensureSeededAndMigrated();
+    final existingRow = (await store.getById('builtin_cover_tmdb')).valueOrNull;
+    final hasStoredKey =
+        (existingRow?.hasCredential ?? false) || current.tmdbApiKey.isNotEmpty;
+    if (!mounted) return;
+
+    final controller = TextEditingController();
     final saved = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
@@ -1354,9 +1361,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             key: const ValueKey<String>('settings_tmdb_key_input'),
             controller: controller,
             obscureText: true,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'TMDB API Key 或 Read Access Token',
-              hintText: '留空时自动使用免 Key 的 TVmaze / iTunes',
+              hintText: hasStoredKey
+                  ? '已加密保存，留空保持不变'
+                  : '留空时自动使用免 Key 的 TVmaze / iTunes',
             ),
           ),
           actions: <Widget>[
@@ -1364,7 +1373,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               onPressed: () => Navigator.of(dialogContext).pop(),
               child: const Text('取消'),
             ),
-            if (current.tmdbApiKey.isNotEmpty)
+            if (hasStoredKey)
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(''),
                 child: const Text('清除'),
@@ -1381,7 +1390,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
     controller.dispose();
     if (saved == null || !mounted) return;
-    await _updateCoverScraper(current.copyWith(tmdbApiKey: saved));
+
+    // Persist TMDB key strictly in encrypted SecretStore (never plaintext app_settings).
+    if (existingRow != null) {
+      await store.saveInstance(
+        existingRow.copyWith(enabled: saved.isNotEmpty),
+        secretPlaintext: saved,
+      );
+    }
+    await _updateCoverScraper(current.copyWith(tmdbApiKey: ''));
   }
 
   Widget _buildCoverScraperCard(
