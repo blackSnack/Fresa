@@ -13,7 +13,14 @@ final class _ImdbCacheEntry {
   final int expiresAtMs;
 }
 
-/// Keyless IMDb ID resolver with bounded in-memory TTL cache.
+final class _SourceGuard {
+  int nextAllowedAtMs = 0;
+  int consecutiveFailures = 0;
+  int openUntilMs = 0;
+}
+
+/// Keyless IMDb ID resolver with bounded in-memory TTL cache,
+/// per-source rate limiting, and transient-error circuit breaker.
 ///
 /// Queries TVmaze first (official public TV API returning `externals.imdb`) and
 /// falls back to the public IMDb suggestion JSON endpoint for films/movies.
@@ -22,20 +29,55 @@ final class ImdbIdResolver {
     http.Client? httpClient,
     Duration ttl = const Duration(days: 7),
     Duration timeout = const Duration(seconds: 6),
+    Duration minRequestInterval = const Duration(milliseconds: 250),
+    int circuitBreakThreshold = 3,
+    Duration circuitCooldown = const Duration(seconds: 30),
     int maxEntries = 256,
     int Function()? nowMs,
   })  : _client = httpClient ?? http.Client(),
         _ttlMs = ttl.inMilliseconds,
         _timeout = timeout,
+        _minIntervalMs = minRequestInterval.inMilliseconds,
+        _circuitBreakThreshold = circuitBreakThreshold,
+        _circuitCooldownMs = circuitCooldown.inMilliseconds,
         _maxEntries = maxEntries,
         _nowMs = nowMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch);
 
   final http.Client _client;
   final int _ttlMs;
   final Duration _timeout;
+  final int _minIntervalMs;
+  final int _circuitBreakThreshold;
+  final int _circuitCooldownMs;
   final int _maxEntries;
   final int Function() _nowMs;
   final Map<String, _ImdbCacheEntry> _cache = <String, _ImdbCacheEntry>{};
+  final Map<String, _SourceGuard> _guards = <String, _SourceGuard>{};
+
+  bool _allowSource(String source) {
+    final now = _nowMs();
+    final guard = _guards.putIfAbsent(source, _SourceGuard.new);
+    if (guard.openUntilMs > now) return false;
+    if (guard.nextAllowedAtMs > now) return false;
+    guard.nextAllowedAtMs = now + _minIntervalMs;
+    return true;
+  }
+
+  void _recordSourceOk(String source) {
+    final guard = _guards[source];
+    if (guard != null) {
+      guard.consecutiveFailures = 0;
+      guard.openUntilMs = 0;
+    }
+  }
+
+  void _recordSourceTransientFailure(String source) {
+    final guard = _guards.putIfAbsent(source, _SourceGuard.new);
+    guard.consecutiveFailures++;
+    if (guard.consecutiveFailures >= _circuitBreakThreshold) {
+      guard.openUntilMs = _nowMs() + _circuitCooldownMs;
+    }
+  }
 
   static final RegExp _imdbPattern = RegExp(r'^tt\d{6,10}$');
 
@@ -88,13 +130,19 @@ final class ImdbIdResolver {
     CancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled ?? false) return null;
+    if (!_allowSource('tvmaze')) return null;
     final uri = Uri.https('api.tvmaze.com', '/search/shows', <String, String>{
       'q': query,
     });
-    if (OutboundUrlPolicy.validate(uri).isErr) return null;
+    if ((await OutboundUrlPolicy.resolveAndValidate(uri)).isErr) return null;
     try {
       final resp = await _client.get(uri).timeout(_timeout);
+      if (resp.statusCode == 429 || resp.statusCode >= 500) {
+        _recordSourceTransientFailure('tvmaze');
+        return null;
+      }
       if (resp.statusCode != 200) return null;
+      _recordSourceOk('tvmaze');
       final decoded = jsonDecode(resp.body);
       if (decoded is! List) return null;
       for (final row in decoded) {
@@ -107,6 +155,7 @@ final class ImdbIdResolver {
         if (_imdbPattern.hasMatch(imdb)) return imdb;
       }
     } catch (_) {
+      _recordSourceTransientFailure('tvmaze');
       return null;
     }
     return null;
@@ -117,6 +166,7 @@ final class ImdbIdResolver {
     CancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled ?? false) return null;
+    if (!_allowSource('imdb_suggest')) return null;
     final clean = query.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ').trim();
     if (clean.isEmpty) return null;
     final firstChar = clean[0];
@@ -124,13 +174,18 @@ final class ImdbIdResolver {
     final uri = Uri.parse(
       'https://v3.sg.media-imdb.com/suggestion/$firstChar/$encoded.json',
     );
-    if (OutboundUrlPolicy.validate(uri).isErr) return null;
+    if ((await OutboundUrlPolicy.resolveAndValidate(uri)).isErr) return null;
     try {
       final resp = await _client.get(
         uri,
         headers: const <String, String>{'Accept': 'application/json'},
       ).timeout(_timeout);
+      if (resp.statusCode == 429 || resp.statusCode >= 500) {
+        _recordSourceTransientFailure('imdb_suggest');
+        return null;
+      }
       if (resp.statusCode != 200) return null;
+      _recordSourceOk('imdb_suggest');
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map<String, dynamic>) return null;
       final items = decoded['d'];
@@ -141,6 +196,7 @@ final class ImdbIdResolver {
         if (_imdbPattern.hasMatch(id)) return id;
       }
     } catch (_) {
+      _recordSourceTransientFailure('imdb_suggest');
       return null;
     }
     return null;

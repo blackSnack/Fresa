@@ -208,11 +208,14 @@ final class SubtitleSearchAggregator {
         _circuits.remove(id);
         return ProviderSearchSucceeded(result: res.valueOrNull!);
       }
-      _recordFailure(id);
+      final err = res.errorOrNull!;
+      if (_isTransientError(err)) {
+        _recordFailure(id);
+      }
       return ProviderSearchFailed(
         instanceId: id,
         providerName: name,
-        error: res.errorOrNull!,
+        error: err,
       );
     } on TimeoutException {
       _recordFailure(id);
@@ -236,6 +239,10 @@ final class SubtitleSearchAggregator {
         ),
       );
     }
+  }
+
+  static bool _isTransientError(EchoError error) {
+    return error.code == EchoErrorCode.networkError;
   }
 
   void _recordFailure(String instanceId) {

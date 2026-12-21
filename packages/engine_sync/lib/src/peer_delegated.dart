@@ -116,7 +116,7 @@ final class PeerDelegated<T> {
             );
           }
         });
-        token.addListener(() {
+        void cancelListener() {
           final jid = knownJobId;
           if (jid != null && jid.isNotEmpty) {
             unawaited(
@@ -133,7 +133,8 @@ final class PeerDelegated<T> {
               ),
             );
           }
-        });
+        }
+        token.addListener(cancelListener);
 
         try {
           final terminalRes = await rpcService.invoke(
@@ -178,6 +179,7 @@ final class PeerDelegated<T> {
             terminal.result ?? const <String, Object?>{},
           );
         } finally {
+          token.removeListener(cancelListener);
           await progSub.cancel();
         }
       } finally {

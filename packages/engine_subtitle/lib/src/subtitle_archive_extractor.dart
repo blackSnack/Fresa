@@ -192,7 +192,7 @@ final class SubtitleArchiveExtractor {
           ),
         );
       }
-      if (zipBytes.length > 4096 &&
+      if (zipBytes.isNotEmpty &&
           (totalDecompressed / zipBytes.length) > maxCompressionRatio) {
         return const Err<List<ExtractedSubtitleEntry>, EchoError>(
           EchoError(

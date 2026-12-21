@@ -484,10 +484,10 @@ final class SettingsRepository {
       coverScraperProviderKey,
       jsonEncode(settings.provider.name),
     );
-    await db.setSetting(
-      coverTmdbApiKey,
-      jsonEncode(settings.tmdbApiKey.trim()),
-    );
+    // Secrets must live strictly in encrypted SecretStore, never plaintext app_settings.
+    await (db.delete(db.appSettings)
+          ..where((t) => t.key.equals(coverTmdbApiKey)))
+        .go();
   }
 
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(

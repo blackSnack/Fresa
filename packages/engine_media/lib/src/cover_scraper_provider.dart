@@ -3,6 +3,47 @@ import 'dart:convert';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:http/http.dart' as http;
 
+const int _maxCoverRedirects = 5;
+
+Future<Result<({int statusCode, String body}), EchoError>> _validatedCoverGet({
+  required http.Client client,
+  required Uri uri,
+  Map<String, String>? headers,
+  Duration timeout = const Duration(seconds: 8),
+  CancelToken? cancelToken,
+}) async {
+  var currentUri = uri;
+  for (var hop = 0; hop <= _maxCoverRedirects; hop++) {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<({int statusCode, String body}), EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '封面检索已取消'),
+      );
+    }
+    final valid = await OutboundUrlPolicy.resolveAndValidate(currentUri);
+    if (valid.isErr) {
+      return Err<({int statusCode, String body}), EchoError>(valid.errorOrNull!);
+    }
+    final req = http.Request('GET', currentUri)..followRedirects = false;
+    if (headers != null) {
+      req.headers.addAll(headers);
+    }
+    final streamed = await client.send(req).timeout(timeout);
+    if (streamed.statusCode >= 300 &&
+        streamed.statusCode < 400 &&
+        streamed.headers['location'] != null) {
+      currentUri = currentUri.resolve(streamed.headers['location']!);
+      continue;
+    }
+    final resp = await http.Response.fromStream(streamed).timeout(timeout);
+    return Ok<({int statusCode, String body}), EchoError>(
+      (statusCode: resp.statusCode, body: resp.body),
+    );
+  }
+  return const Err<({int statusCode, String body}), EchoError>(
+    EchoError(code: EchoErrorCode.networkError, message: '重定向次数过多，已拦截'),
+  );
+}
+
 /// Single poster candidate returned by a [CoverScraperProvider].
 final class ScrapedCoverCandidate {
   const ScrapedCoverCandidate({
@@ -102,12 +143,19 @@ final class TvMazeCoverProvider implements CoverScraperProvider {
     final uri = Uri.https('api.tvmaze.com', '/search/shows', <String, String>{
       'q': q,
     });
-    final valid = OutboundUrlPolicy.validate(uri);
-    if (valid.isErr) {
-      return Err<List<ScrapedCoverCandidate>, EchoError>(valid.errorOrNull!);
-    }
     try {
-      final resp = await _client.get(uri).timeout(_timeout);
+      final respRes = await _validatedCoverGet(
+        client: _client,
+        uri: uri,
+        timeout: _timeout,
+        cancelToken: cancelToken,
+      );
+      if (respRes.isErr) {
+        return Err<List<ScrapedCoverCandidate>, EchoError>(
+          respRes.errorOrNull!,
+        );
+      }
+      final resp = respRes.valueOrNull!;
       if (resp.statusCode != 200) {
         return Err<List<ScrapedCoverCandidate>, EchoError>(
           EchoError(
@@ -194,12 +242,19 @@ final class ItunesCoverProvider implements CoverScraperProvider {
       'entity': 'tvSeason',
       'limit': '6',
     });
-    final valid = OutboundUrlPolicy.validate(uri);
-    if (valid.isErr) {
-      return Err<List<ScrapedCoverCandidate>, EchoError>(valid.errorOrNull!);
-    }
     try {
-      final resp = await _client.get(uri).timeout(_timeout);
+      final respRes = await _validatedCoverGet(
+        client: _client,
+        uri: uri,
+        timeout: _timeout,
+        cancelToken: cancelToken,
+      );
+      if (respRes.isErr) {
+        return Err<List<ScrapedCoverCandidate>, EchoError>(
+          respRes.errorOrNull!,
+        );
+      }
+      final resp = respRes.valueOrNull!;
       if (resp.statusCode != 200) {
         return Err<List<ScrapedCoverCandidate>, EchoError>(
           EchoError(
@@ -327,19 +382,21 @@ final class TmdbCoverProvider implements CoverScraperProvider {
       if (!isBearer) 'api_key': trimmedKey,
     };
     final uri = Uri.https('api.themoviedb.org', '/3/search/tv', params);
-    final valid = OutboundUrlPolicy.validate(uri);
-    if (valid.isErr) {
-      return Err<List<ScrapedCoverCandidate>, EchoError>(valid.errorOrNull!);
-    }
     try {
-      final resp = await httpClient
-          .get(
-            uri,
-            headers: isBearer
-                ? <String, String>{'Authorization': 'Bearer $trimmedKey'}
-                : null,
-          )
-          .timeout(timeout);
+      final respRes = await _validatedCoverGet(
+        client: httpClient,
+        uri: uri,
+        headers: isBearer
+            ? <String, String>{'Authorization': 'Bearer $trimmedKey'}
+            : null,
+        timeout: timeout,
+      );
+      if (respRes.isErr) {
+        return Err<List<ScrapedCoverCandidate>, EchoError>(
+          respRes.errorOrNull!,
+        );
+      }
+      final resp = respRes.valueOrNull!;
       if (resp.statusCode != 200) {
         return Err<List<ScrapedCoverCandidate>, EchoError>(
           EchoError(

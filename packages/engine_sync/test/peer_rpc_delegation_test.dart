@@ -399,5 +399,32 @@ void main() {
       expect(r2.isOk, isTrue);
       expect(r3.isOk, isTrue);
     });
+
+    test('supports reconnect status recovery via remote_jobs queryJobStatus (#49)', () async {
+      final now = clockMs;
+      await pcDb.into(pcDb.remoteJobs).insert(
+            RemoteJobsCompanion.insert(
+              jobId: 'job_reconnect_1',
+              requesterDeviceId: phoneId,
+              serviceTypeId: serviceType,
+              manifestId: 'mf_reconnect_1',
+              status: 'running',
+              progressFraction: const Value(0.62),
+              createdAt: now,
+              expiresAt: now + 600000,
+            ),
+          );
+
+      // Simulate reconnected session querying persisted job state on PC host.
+      final resRunning = await pcHost.queryJobStatus('job_reconnect_1');
+      expect(resRunning.isOk, isTrue);
+      expect(resRunning.valueOrNull, isNotNull);
+      expect(resRunning.valueOrNull!.status, 'running');
+      expect(resRunning.valueOrNull!.progressFraction, 0.62);
+
+      final resMissing = await pcHost.queryJobStatus('job_nonexistent');
+      expect(resMissing.isOk, isTrue);
+      expect(resMissing.valueOrNull, isNull);
+    });
   });
 }

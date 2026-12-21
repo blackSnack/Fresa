@@ -201,12 +201,30 @@ final class CoverScraperService {
         EchoError(code: EchoErrorCode.invalidInput, message: '无效的封面图片地址'),
       );
     }
-    final policy = OutboundUrlPolicy.validate(uri);
-    if (policy.isErr) {
-      return Err<Uint8List, EchoError>(policy.errorOrNull!);
-    }
     try {
-      final resp = await _httpClient.get(uri).timeout(_timeout);
+      var currentUri = uri;
+      http.Response? resp;
+      for (var hop = 0; hop <= 5; hop++) {
+        final policy = await OutboundUrlPolicy.resolveAndValidate(currentUri);
+        if (policy.isErr) {
+          return Err<Uint8List, EchoError>(policy.errorOrNull!);
+        }
+        final req = http.Request('GET', currentUri)..followRedirects = false;
+        final streamed = await _httpClient.send(req).timeout(_timeout);
+        if (streamed.statusCode >= 300 &&
+            streamed.statusCode < 400 &&
+            streamed.headers['location'] != null) {
+          currentUri = currentUri.resolve(streamed.headers['location']!);
+          continue;
+        }
+        resp = await http.Response.fromStream(streamed).timeout(_timeout);
+        break;
+      }
+      if (resp == null) {
+        return const Err<Uint8List, EchoError>(
+          EchoError(code: EchoErrorCode.networkError, message: '封面重定向次数过多'),
+        );
+      }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         return Err<Uint8List, EchoError>(
           EchoError(

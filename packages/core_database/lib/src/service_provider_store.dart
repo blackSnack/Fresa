@@ -116,9 +116,38 @@ final class ServiceProviderStore {
           );
         }
 
-        // 2. Migrate plaintext `cover.tmdbApiKey` into encrypted SecretStore.
+        // 2. Migrate legacy `cover.scraperProvider` and plaintext `cover.tmdbApiKey`.
+        final legacyCoverProvider =
+            _decodeMaybeJsonString(await db.getSetting(legacyCoverProviderKey));
         final rawTmdbKey = await db.getSetting(legacyCoverTmdbKey);
         final tmdbPlain = _decodeMaybeJsonString(rawTmdbKey);
+        if (legacyCoverProvider.isNotEmpty) {
+          final isAuto = legacyCoverProvider == 'auto';
+          await (db.update(db.serviceProviderInstances)
+                ..where((t) => t.instanceId.equals('builtin_cover_tvmaze')))
+              .write(
+            ServiceProviderInstancesCompanion(
+              enabled: Value(isAuto || legacyCoverProvider == 'tvmaze'),
+              updatedAt: Value(now),
+            ),
+          );
+          await (db.update(db.serviceProviderInstances)
+                ..where((t) => t.instanceId.equals('builtin_cover_itunes')))
+              .write(
+            ServiceProviderInstancesCompanion(
+              enabled: Value(isAuto || legacyCoverProvider == 'itunes'),
+              updatedAt: Value(now),
+            ),
+          );
+          await (db.update(db.serviceProviderInstances)
+                ..where((t) => t.instanceId.equals('builtin_cover_tmdb')))
+              .write(
+            ServiceProviderInstancesCompanion(
+              enabled: Value(isAuto || legacyCoverProvider == 'tmdb'),
+              updatedAt: Value(now),
+            ),
+          );
+        }
         if (tmdbPlain.isNotEmpty) {
           final putRes = await secretStore.putSecret(
             existingRef: 'sec_builtin_cover_tmdb',
@@ -134,8 +163,6 @@ final class ServiceProviderStore {
             throw StateError('TMDB 密钥加密迁移校验失败');
           }
 
-          final legacyCoverProvider =
-              _decodeMaybeJsonString(await db.getSetting(legacyCoverProviderKey));
           final enableTmdb = legacyCoverProvider.isEmpty ||
               legacyCoverProvider == 'auto' ||
               legacyCoverProvider == 'tmdb';
