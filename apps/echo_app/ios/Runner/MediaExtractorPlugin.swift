@@ -115,28 +115,28 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         DispatchQueue.main.async { result(FlutterError(code: "READ_FAILED", message: "音轨解码失败", details: nil)) }
         return
       }
-      let spf = max(1, 16000 * frameMs / 1000), maxF = max(1, maxMs / frameMs)
-      var raw = [Double](), maxE = 0.0, sumSq = 0.0, count = 0, zc = 0, prev: Int16 = 0
-      while raw.count < maxF, let sb = out.copyNextSampleBuffer() {
+      let spf = max(1, 16000 * frameMs / 1000), maxF = max(1, maxMs / frameMs), alpha = 0.9107
+      var bytes = [UInt8](), hpY = 0.0, prevX = 0.0, prevHp = 0.0, sumSq = 0.0, count = 0, zc = 0
+      while bytes.count < maxF, let sb = out.copyNextSampleBuffer() {
         guard let block = CMSampleBufferGetDataBuffer(sb) else { continue }
         var len = 0; var ptr: UnsafeMutablePointer<Int8>?
         CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr)
         guard let base = ptr else { continue }
         let samples = base.withMemoryRebound(to: Int16.self, capacity: len / 2) { Array(UnsafeBufferPointer(start: $0, count: len / 2)) }
         for s in samples {
-          let v = Double(s) / 32768.0; sumSq += v * v
-          if (s >= 0 && prev < 0) || (s < 0 && prev >= 0) { zc += 1 }
-          prev = s; count += 1
+          let x = Double(s) / 32768.0; hpY = alpha * (hpY + x - prevX); prevX = x; sumSq += hpY * hpY
+          if (hpY >= 0 && prevHp < 0) || (hpY < 0 && prevHp >= 0) { zc += 1 }
+          prevHp = hpY; count += 1
           if count >= spf {
             let zcr = Double(zc) / Double(count)
-            let w = zcr > 0.35 ? 0.35 : (zcr < 0.005 ? 0.5 : 1.0)
-            let e = sqrt(sumSq / Double(count)) * w
-            raw.append(e); maxE = max(maxE, e); sumSq = 0; count = 0; zc = 0
-            if raw.count >= maxF { break }
+            let e = sqrt(sumSq / Double(count)) * (zcr > 0.35 ? 0.45 : 1.0)
+            let db = 20.0 * log10(e + 1e-5)
+            bytes.append(UInt8(min(255.0, max(0.0, ((db + 60.0) / 60.0 * 255.0).rounded()))))
+            sumSq = 0; count = 0; zc = 0
+            if bytes.count >= maxF { break }
           }
         }
       }
-      let bytes = raw.map { maxE > 1e-6 ? UInt8(min(255.0, max(0.0, ($0 / maxE * 255.0).rounded()))) : 0 }
       DispatchQueue.main.async {
         if bytes.isEmpty { result(FlutterError(code: "EMPTY_ENVELOPE", message: "无可用音频帧", details: nil)) }
         else { result(["frameMs": frameMs, "levels": FlutterStandardTypedData(bytes: Data(bytes))]) }

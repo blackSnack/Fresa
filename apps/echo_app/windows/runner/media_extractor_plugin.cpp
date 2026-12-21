@@ -363,45 +363,81 @@ bool ExtractAudioEnvelopeWithMf(const std::wstring& src_path,
     }
   }
   if (FAILED(hr)) {
+    ComScopedPtr<IMFMediaType> fallback_float;
+    if (SUCCEEDED(MFCreateMediaType(fallback_float.Put())) && fallback_float) {
+      fallback_float->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+      fallback_float->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+      fallback_float->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
+      hr = reader->SetCurrentMediaType(
+          static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), nullptr,
+          fallback_float.Get());
+    }
+  }
+  if (FAILED(hr)) {
     cleanup_mf();
     *error_code = "DECODE_TYPE_FAILED";
     *error_message = "Failed to configure PCM decoder for audio envelope";
     return false;
   }
 
-  ComScopedPtr<IMFMediaType> actual_pcm;
-  hr = reader->GetCurrentMediaType(
-      static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), actual_pcm.Put());
-  if (FAILED(hr) || !actual_pcm) {
+  constexpr double kTwoPi = 6.28318530717958647692;
+  constexpr double kHighPassCutoffHz = 250.0;
+  constexpr double kDbFloor = -60.0;
+
+  UINT32 sample_rate = 16000;
+  UINT32 channels = 1;
+  UINT32 bits_per_sample = 16;
+  bool is_float_32 = false;
+  double hp_alpha = 0.9107;
+
+  auto refresh_format = [&]() -> bool {
+    ComScopedPtr<IMFMediaType> actual;
+    if (FAILED(reader->GetCurrentMediaType(
+            static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM),
+            actual.Put())) ||
+        !actual) {
+      return false;
+    }
+    UINT32 sr = 16000;
+    UINT32 ch = 1;
+    UINT32 bps = 16;
+    actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr);
+    actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch);
+    actual->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bps);
+    GUID subtype = GUID_NULL;
+    actual->GetGUID(MF_MT_SUBTYPE, &subtype);
+    sample_rate = sr > 0 ? sr : 16000;
+    channels = ch > 0 ? ch : 1;
+    bits_per_sample = (bps == 32) ? 32 : 16;
+    is_float_32 = (subtype == MFAudioFormat_Float && bits_per_sample == 32);
+    const double rc = 1.0 / (kTwoPi * kHighPassCutoffHz);
+    const double dt = 1.0 / static_cast<double>(sample_rate);
+    hp_alpha = rc / (rc + dt);
+    return true;
+  };
+
+  if (!refresh_format()) {
     cleanup_mf();
     *error_code = "DECODE_TYPE_FAILED";
     *error_message = "Failed to inspect PCM output format";
     return false;
   }
 
-  UINT32 sample_rate = 16000;
-  UINT32 channels = 1;
-  actual_pcm->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sample_rate);
-  actual_pcm->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
-  if (sample_rate == 0) sample_rate = 16000;
-  if (channels == 0) channels = 1;
-
   const size_t safe_frame_ms = static_cast<size_t>(std::max<int64_t>(20, frame_ms));
-  const size_t samples_per_frame =
-      std::max<size_t>(1, (static_cast<size_t>(sample_rate) * safe_frame_ms) / 1000);
   const size_t max_frames =
       std::max<size_t>(1, static_cast<size_t>(max_duration_ms) / safe_frame_ms);
 
-  std::vector<double> raw_energy;
-  raw_energy.reserve(std::min<size_t>(max_frames, 6000));
-  double max_energy = 0.0;
+  std::vector<double> bucket_sum_sq(max_frames, 0.0);
+  std::vector<size_t> bucket_count(max_frames, 0);
+  std::vector<size_t> bucket_zc(max_frames, 0);
+  size_t max_bucket = 0;
+  bool has_any_sample = false;
+  double fallback_clock_ms = 0.0;
+  double hp_y = 0.0;
+  double hp_prev_x = 0.0;
+  double prev_hp = 0.0;
 
-  double frame_sum_sq = 0.0;
-  size_t frame_samples = 0;
-  size_t frame_zc = 0;
-  int16_t prev_sample = 0;
-
-  while (raw_energy.size() < max_frames) {
+  while (true) {
     DWORD stream_idx = 0;
     DWORD flags = 0;
     LONGLONG timestamp = 0;
@@ -410,7 +446,15 @@ bool ExtractAudioEnvelopeWithMf(const std::wstring& src_path,
         static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, &stream_idx,
         &flags, &timestamp, sample.Put());
     if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) break;
+    if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0) {
+      refresh_format();
+    }
     if (!sample) continue;
+
+    const double base_ms = (timestamp >= 0)
+                               ? (static_cast<double>(timestamp) / 10000.0)
+                               : fallback_clock_ms;
+    if (base_ms >= static_cast<double>(max_duration_ms)) break;
 
     ComScopedPtr<IMFMediaBuffer> buf;
     if (FAILED(sample->ConvertToContiguousBuffer(buf.Put())) || !buf) continue;
@@ -419,54 +463,89 @@ bool ExtractAudioEnvelopeWithMf(const std::wstring& src_path,
     DWORD cur_len = 0;
     if (FAILED(buf->Lock(&data, &max_len, &cur_len)) || data == nullptr) continue;
 
-    const size_t total_i16 = cur_len / sizeof(int16_t);
-    const auto* pcm = reinterpret_cast<const int16_t*>(data);
-    for (size_t i = 0; i + channels - 1 < total_i16; i += channels) {
-      int32_t mixed = 0;
-      for (UINT32 ch = 0; ch < channels; ++ch) {
-        mixed += pcm[i + ch];
-      }
-      const int16_t s = static_cast<int16_t>(mixed / static_cast<int32_t>(channels));
-      const double norm = static_cast<double>(s) / 32768.0;
-      frame_sum_sq += norm * norm;
-      if ((s >= 0 && prev_sample < 0) || (s < 0 && prev_sample >= 0)) {
-        ++frame_zc;
-      }
-      prev_sample = s;
-      ++frame_samples;
+    const size_t bytes_per_sample = (bits_per_sample == 32) ? 4 : 2;
+    const size_t frame_stride = bytes_per_sample * static_cast<size_t>(channels);
+    const size_t num_frames = frame_stride > 0 ? (cur_len / frame_stride) : 0;
 
-      if (frame_samples >= samples_per_frame) {
-        const double rms = std::sqrt(frame_sum_sq / static_cast<double>(frame_samples));
-        const double zcr = static_cast<double>(frame_zc) / static_cast<double>(frame_samples);
-        const double voice_w = zcr > 0.35 ? 0.35 : (zcr < 0.005 ? 0.5 : 1.0);
-        const double energy = rms * voice_w;
-        raw_energy.push_back(energy);
-        if (energy > max_energy) max_energy = energy;
-        frame_sum_sq = 0.0;
-        frame_samples = 0;
-        frame_zc = 0;
-        if (raw_energy.size() >= max_frames) break;
+    auto read_ch = [&](size_t frame_idx, UINT32 ch) -> double {
+      const size_t off = frame_idx * static_cast<size_t>(channels) + ch;
+      if (is_float_32) {
+        return std::clamp(
+            static_cast<double>(reinterpret_cast<const float*>(data)[off]),
+            -1.0, 1.0);
       }
+      if (bits_per_sample == 32) {
+        return static_cast<double>(reinterpret_cast<const int32_t*>(data)[off]) /
+               2147483648.0;
+      }
+      return static_cast<double>(reinterpret_cast<const int16_t*>(data)[off]) /
+             32768.0;
+    };
+
+    for (size_t k = 0; k < num_frames; ++k) {
+      const double t_ms =
+          base_ms + (static_cast<double>(k) * 1000.0) / static_cast<double>(sample_rate);
+      if (t_ms < 0.0) continue;
+      const size_t bucket =
+          static_cast<size_t>(t_ms / static_cast<double>(safe_frame_ms));
+      if (bucket >= max_frames) break;
+
+      double mono = 0.0;
+      if (channels == 1) {
+        mono = read_ch(k, 0);
+      } else if (channels >= 5) {
+        // SMPTE 5.1/7.1 layout: FL(0), FR(1), FC(2), LFE(3), BL(4)...
+        // Prioritize Center channel dialogue while excluding LFE & surrounds.
+        mono = 0.75 * read_ch(k, 2) + 0.125 * read_ch(k, 0) +
+               0.125 * read_ch(k, 1);
+      } else {
+        for (UINT32 ch = 0; ch < channels; ++ch) {
+          mono += read_ch(k, ch);
+        }
+        mono /= static_cast<double>(channels);
+      }
+
+      hp_y = hp_alpha * (hp_y + mono - hp_prev_x);
+      hp_prev_x = mono;
+      bucket_sum_sq[bucket] += hp_y * hp_y;
+      ++bucket_count[bucket];
+      if ((hp_y >= 0.0 && prev_hp < 0.0) || (hp_y < 0.0 && prev_hp >= 0.0)) {
+        ++bucket_zc[bucket];
+      }
+      prev_hp = hp_y;
+      if (bucket > max_bucket) max_bucket = bucket;
+      has_any_sample = true;
     }
+
+    fallback_clock_ms =
+        base_ms +
+        (static_cast<double>(num_frames) * 1000.0) / static_cast<double>(sample_rate);
     buf->Unlock();
   }
 
   reader.Reset();
   cleanup_mf();
 
-  if (raw_energy.empty()) {
+  if (!has_any_sample) {
     *error_code = "EMPTY_ENVELOPE";
     *error_message = "No audio frames decoded for alignment";
     return false;
   }
 
-  out_levels->clear();
-  out_levels->resize(raw_energy.size(), 0);
-  if (max_energy > 1e-6) {
-    for (size_t i = 0; i < raw_energy.size(); ++i) {
-      const double scaled = std::clamp(raw_energy[i] / max_energy * 255.0, 0.0, 255.0);
-      (*out_levels)[i] = static_cast<uint8_t>(std::lround(scaled));
-    }
+  const size_t total_buckets = max_bucket + 1;
+  out_levels->assign(total_buckets, 0);
+  for (size_t b = 0; b < total_buckets; ++b) {
+    if (bucket_count[b] == 0) continue;
+    const double rms =
+        std::sqrt(bucket_sum_sq[b] / static_cast<double>(bucket_count[b]));
+    const double zcr =
+        static_cast<double>(bucket_zc[b]) / static_cast<double>(bucket_count[b]);
+    const double voice_w = zcr > 0.35 ? 0.45 : 1.0;
+    const double energy = rms * voice_w;
+    const double db = 20.0 * std::log10(energy + 1e-5);
+    const double scaled =
+        std::clamp((db - kDbFloor) / (-kDbFloor) * 255.0, 0.0, 255.0);
+    (*out_levels)[b] = static_cast<uint8_t>(std::lround(scaled));
   }
   return true;
 }

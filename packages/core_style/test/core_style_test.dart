@@ -589,5 +589,64 @@ void main() {
       expect(sheetRadius.topLeft.x, EchoStyleRegistry.cobaltLight.sheetRadius);
       expect(sheetRadius.topRight.x, EchoStyleRegistry.cobaltLight.sheetRadius);
     });
+
+    testWidgets(
+        'showEchoToast mounts in root overlay above modal bottom sheet and dismisses cleanly',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (outerCtx) => Center(
+                child: ElevatedButton(
+                  key: const ValueKey<String>('open_sheet_btn'),
+                  onPressed: () {
+                    showModalBottomSheet<void>(
+                      context: outerCtx,
+                      builder: (sheetCtx) => SizedBox(
+                        height: 200,
+                        child: Center(
+                          child: ElevatedButton(
+                            key: const ValueKey<String>('trigger_toast_btn'),
+                            onPressed: () => showEchoToast(
+                              sheetCtx,
+                              '测试浮层提示',
+                              isError: true,
+                            ),
+                            child: const Text('触发提示'),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('打开弹窗'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('open_sheet_btn')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('trigger_toast_btn')));
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
+      expect(find.text('测试浮层提示'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('echo_overlay_toast_close')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
+
+      // Re-trigger and ensure auto-dismiss timer leaves zero pending timers on dispose.
+      await tester.tap(find.byKey(const ValueKey<String>('trigger_toast_btn')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
+    });
   });
 }

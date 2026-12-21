@@ -85,6 +85,8 @@ class _SubtitleTrackManagerSheetState
   bool _loading = true;
   bool _translating = false;
   bool _aligning = false;
+  String? _alignStatusText;
+  bool _alignStatusIsError = false;
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
   CancelToken? _alignCancelToken;
@@ -171,7 +173,11 @@ class _SubtitleTrackManagerSheetState
     if (!mounted) return;
     res.fold(
       onOk: (updated) {
-        setState(() => _track = updated);
+        setState(() {
+          _track = updated;
+          _alignStatusText = null;
+          _alignStatusIsError = false;
+        });
         widget.onTrackUpdated(updated);
       },
       onErr: (error) => showEchoToast(context, error.message, isError: true),
@@ -187,7 +193,12 @@ class _SubtitleTrackManagerSheetState
     final token = CancelToken();
     _alignCancelToken = token;
 
-    setState(() => _aligning = true);
+    setState(() {
+      _aligning = true;
+      _alignStatusText = null;
+      _alignStatusIsError = false;
+    });
+    String? extractorErr;
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
       if (extractor != null && widget.sourceUri.isNotEmpty) {
@@ -196,7 +207,9 @@ class _SubtitleTrackManagerSheetState
           cancelToken: token,
         );
         if (!mounted || token.isCancelled) return;
-        if (envRes.isOk) {
+        if (envRes.isErr) {
+          extractorErr = envRes.errorOrNull?.message;
+        } else {
           final alignRes = await widget.repository.autoAlignTrackWithAudio(
             mediaId: widget.mediaId,
             slot: slot,
@@ -205,19 +218,30 @@ class _SubtitleTrackManagerSheetState
           if (!mounted || token.isCancelled) return;
           if (alignRes.isOk) {
             final outcome = alignRes.valueOrNull!;
-            setState(() => _track = outcome.track);
-            widget.onTrackUpdated(outcome.track);
             if (!outcome.isReliable) {
+              const msg = '音频特征不足以自动对齐，请手动微调';
+              setState(() {
+                _track = outcome.track;
+                if (!silentOnUnsupported) {
+                  _alignStatusText = msg;
+                  _alignStatusIsError = true;
+                }
+              });
+              widget.onTrackUpdated(outcome.track);
               if (!silentOnUnsupported) {
-                showEchoToast(context, '音频特征不足以自动对齐，请手动微调');
+                showEchoToast(context, msg, isError: true);
               }
             } else {
-              showEchoToast(
-                context,
-                outcome.appliedOffsetMs == 0
-                    ? '当前字幕已与音轨对齐'
-                    : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）',
-              );
+              final msg = outcome.appliedOffsetMs == 0
+                  ? '当前字幕已与音轨对齐'
+                  : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）';
+              setState(() {
+                _track = outcome.track;
+                _alignStatusText = msg;
+                _alignStatusIsError = false;
+              });
+              widget.onTrackUpdated(outcome.track);
+              showEchoToast(context, msg);
             }
             return;
           }
@@ -232,20 +256,27 @@ class _SubtitleTrackManagerSheetState
         if (!mounted || token.isCancelled) return;
         if (textRes.isOk) {
           final outcome = textRes.valueOrNull!;
-          setState(() => _track = outcome.track);
+          final msg = outcome.appliedOffsetMs == 0
+              ? '已按主轨时间轴对齐'
+              : '已按主轨自动对齐（${_formatDelay(outcome.appliedOffsetMs)}）';
+          setState(() {
+            _track = outcome.track;
+            _alignStatusText = msg;
+            _alignStatusIsError = false;
+          });
           widget.onTrackUpdated(outcome.track);
-          showEchoToast(
-            context,
-            outcome.appliedOffsetMs == 0
-                ? '已按主轨时间轴对齐'
-                : '已按主轨自动对齐（${_formatDelay(outcome.appliedOffsetMs)}）',
-          );
+          showEchoToast(context, msg);
           return;
         }
       }
 
       if (!silentOnUnsupported && mounted) {
-        showEchoToast(context, '当前视频音频编码暂不支持自动对齐，请手动微调延迟');
+        final msg = extractorErr ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟';
+        setState(() {
+          _alignStatusText = msg;
+          _alignStatusIsError = true;
+        });
+        showEchoToast(context, msg, isError: true);
       }
     } finally {
       if (mounted && _alignCancelToken == token) {
@@ -508,7 +539,11 @@ class _SubtitleTrackManagerSheetState
                         closeKey:
                             const ValueKey<String>('sub_mgr_close_btn'),
                         onBack: selectedSlot != null
-                            ? () => setState(() => _selectedSlot = null)
+                            ? () => setState(() {
+                                  _selectedSlot = null;
+                                  _alignStatusText = null;
+                                  _alignStatusIsError = false;
+                                })
                             : null,
                         onClose: selectedSlot == null
                             ? () => Navigator.of(context).pop()
@@ -555,6 +590,8 @@ class _SubtitleTrackManagerSheetState
             onTap: () => setState(() {
               _selectedSlot = SubtitleSlot.primaryTarget;
               _selectedAiLang = track?.primaryLanguageCode ?? 'en';
+              _alignStatusText = null;
+              _alignStatusIsError = false;
             }),
           ),
           Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
@@ -566,6 +603,8 @@ class _SubtitleTrackManagerSheetState
             onTap: () => setState(() {
               _selectedSlot = SubtitleSlot.secondaryNative;
               _selectedAiLang = track?.secondaryLanguageCode ?? 'zh';
+              _alignStatusText = null;
+              _alignStatusIsError = false;
             }),
           ),
         ],
@@ -681,6 +720,19 @@ class _SubtitleTrackManagerSheetState
             ],
           ),
         ),
+        if (_alignStatusText != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6, left: 4, right: 4),
+            child: Text(
+              _alignStatusText!,
+              key: const ValueKey<String>('sub_align_status_text'),
+              style: TextStyle(
+                color: _alignStatusIsError ? tokens.danger : tokens.accentAcoustic,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
         const SizedBox(height: 16),
         const EchoSectionHeader(title: '添加字幕'),
         EchoSectionCard(

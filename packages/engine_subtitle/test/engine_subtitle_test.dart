@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
@@ -623,6 +624,195 @@ Track B world
       expect(enAligned.valueOrNull!.isReliable, isTrue);
       expect((enAligned.valueOrNull!.appliedOffsetMs - 1500).abs(), lessThanOrEqualTo(100));
       expect(enAligned.valueOrNull!.track.cues.first.translation, '中文字幕 0');
+    });
+  });
+
+  group('AudioSubtitleAligner real-media DSP resilience', () {
+    test('recovers offset despite 0 dBFS impulse spike and 60 Hz rumble over quiet -26 dBFS speech', () {
+      const sampleRate = 8000;
+      const durationSec = 45;
+      const totalSamples = sampleRate * durationSec;
+      final samples = Int16List(totalSamples);
+      final cues = <ParsedSubtitleCue>[];
+
+      // Quiet speech (~ -26 dBFS => ~0.05 amplitude = ~1640 int16) at known windows.
+      final speechWindowsMs = <List<int>>[
+        [4000, 6200],
+        [9500, 12000],
+        [15200, 17800],
+        [22000, 24500],
+        [28300, 31000],
+        [35000, 37600],
+      ];
+
+      for (var i = 0; i < totalSamples; i++) {
+        final t = i / sampleRate;
+        // Constant 60 Hz rumble (-22 dBFS ~ 0.08).
+        var v = 0.08 * math.sin(2 * math.pi * 60.0 * t);
+        final tMs = t * 1000.0;
+        for (final w in speechWindowsMs) {
+          if (tMs >= w[0] && tMs < w[1]) {
+            // Mix 320 Hz and 540 Hz speech-like formants at ~ -26 dBFS.
+            v += 0.035 * math.sin(2 * math.pi * 320.0 * t) +
+                0.025 * math.sin(2 * math.pi * 540.0 * t);
+            break;
+          }
+        }
+        samples[i] = (v * 32767.0).round().clamp(-32768, 32767);
+      }
+
+      // Inject loud 0 dBFS impulse spike (gunshot/explosion) at 19.0s.
+      for (var i = 19 * sampleRate; i < 19 * sampleRate + 600; i++) {
+        final t = i / sampleRate;
+        samples[i] = (32000 * math.sin(2 * math.pi * 900.0 * t)).round();
+      }
+
+      // Cues arrive 1400ms early => aligner must recommend +1400ms.
+      for (var i = 0; i < speechWindowsMs.length; i++) {
+        cues.add(
+          ParsedSubtitleCue(
+            index: i,
+            startMs: speechWindowsMs[i][0] - 1400,
+            endMs: speechWindowsMs[i][1] - 1400,
+            text: 'Quiet line $i',
+          ),
+        );
+      }
+
+      final env = AudioSubtitleAligner.envelopeFromPcm16(
+        samples,
+        sampleRateHz: sampleRate,
+        frameMs: 100,
+      );
+      final res = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'confidence=${res.confidence}');
+      expect((res.offsetMs - 1400).abs(), lessThanOrEqualTo(100));
+    });
+
+    test('recovers offset across loud-music intro and quiet-dialogue scene drift', () {
+      const n = 1800; // 180s at 100ms
+      final levels = Uint8List(n);
+      final cues = <ParsedSubtitleCue>[];
+
+      // 0..60s: loud constant music floor (205), speech lifts slightly (228).
+      for (var f = 0; f < 600; f++) {
+        levels[f] = 205;
+      }
+      // 60..180s: quiet room tone (50), dialogue (140).
+      for (var f = 600; f < n; f++) {
+        levels[f] = 50;
+      }
+
+      for (var tSec = 8; tSec < 170; tSec += 9) {
+        final startF = tSec * 10;
+        final endF = startF + 26;
+        final speechLevel = tSec < 60 ? 228 : 140;
+        for (var f = startF; f < endF && f < n; f++) {
+          levels[f] = speechLevel;
+        }
+        // Cues arrive 2300ms late => aligner must recommend -2300ms.
+        cues.add(
+          ParsedSubtitleCue(
+            index: cues.length,
+            startMs: tSec * 1000 + 2300,
+            endMs: (tSec * 1000) + 2600 + 2300,
+            text: 'Scene line ${cues.length}',
+          ),
+        );
+      }
+
+      final res = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: AudioSpeechEnvelope(frameMs: 100, levels: levels),
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'confidence=${res.confidence}');
+      expect((res.offsetMs + 2300).abs(), lessThanOrEqualTo(100));
+    });
+
+    test('recovers +42s shift using default ±60s search range', () {
+      const n = 1800; // 180s at 100ms
+      final levels = Uint8List.fromList(List<int>.filled(n, 40));
+      final cues = <ParsedSubtitleCue>[];
+
+      for (var tSec = 50; tSec < 170; tSec += 8) {
+        final durF = 18 + (tSec % 3) * 7; // vary durations slightly
+        final startF = tSec * 10;
+        for (var f = startF; f < startF + durF && f < n; f++) {
+          levels[f] = 175;
+        }
+        // Cues are 42s early => aligner must recommend +42000ms.
+        cues.add(
+          ParsedSubtitleCue(
+            index: cues.length,
+            startMs: (tSec - 42) * 1000,
+            endMs: (tSec - 42) * 1000 + durF * 100,
+            text: 'Recap line ${cues.length}',
+          ),
+        );
+      }
+
+      final res = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: AudioSpeechEnvelope(frameMs: 100, levels: levels),
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'confidence=${res.confidence}');
+      expect((res.offsetMs - 42000).abs(), lessThanOrEqualTo(100));
+    });
+
+    test('handles ~75% high duty cycle banter without P30 collapse', () {
+      const n = 600; // 60s at 100ms
+      final levels = Uint8List.fromList(List<int>.filled(n, 45));
+      final cues = <ParsedSubtitleCue>[];
+      var cursor = 20; // start at 2s
+      var idx = 0;
+      while (cursor + 40 < n - 30) {
+        final dur = 25 + (idx % 3) * 10; // 2.5s, 3.5s, 4.5s
+        final gap = 9 + (idx % 2) * 3; // 0.9s, 1.2s (~76% duty cycle)
+        for (var f = cursor; f < cursor + dur; f++) {
+          levels[f] = 165;
+        }
+        cues.add(
+          ParsedSubtitleCue(
+            index: idx,
+            startMs: (cursor - 12) * 100, // 1.2s early => +1200ms
+            endMs: (cursor + dur - 12) * 100,
+            text: 'Banter $idx',
+          ),
+        );
+        cursor += dur + gap;
+        idx++;
+      }
+
+      final res = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: AudioSpeechEnvelope(frameMs: 100, levels: levels),
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'confidence=${res.confidence}');
+      expect((res.offsetMs - 1200).abs(), lessThanOrEqualTo(100));
+    });
+
+    test('rejects flat silence and constant tone envelopes', () {
+      final cues = <ParsedSubtitleCue>[
+        const ParsedSubtitleCue(index: 0, startMs: 2000, endMs: 5000, text: 'A'),
+        const ParsedSubtitleCue(index: 1, startMs: 8000, endMs: 11000, text: 'B'),
+      ];
+      final silenceRes = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: AudioSpeechEnvelope(frameMs: 100, levels: Uint8List(300)),
+        cues: cues,
+      );
+      expect(silenceRes.isReliable, isFalse);
+
+      final flatToneRes = AudioSubtitleAligner.estimateOffsetMs(
+        envelope: AudioSpeechEnvelope(
+          frameMs: 100,
+          levels: Uint8List.fromList(List<int>.filled(300, 120)),
+        ),
+        cues: cues,
+      );
+      expect(flatToneRes.isReliable, isFalse);
     });
   });
 }

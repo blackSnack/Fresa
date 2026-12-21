@@ -222,7 +222,7 @@ final class SubtitleRepository {
     required String mediaId,
     required SubtitleSlot slot,
     required AudioSpeechEnvelope envelope,
-    int maxShiftMs = 30000,
+    int maxShiftMs = 60000,
   }) async {
     try {
       final binding = await (db.select(db.subtitleBindings)

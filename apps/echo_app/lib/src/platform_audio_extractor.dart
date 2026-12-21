@@ -328,6 +328,7 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
+    String? lastNativeError;
     try {
       final raw = await _channel.invokeMapMethod<String, Object?>(
         'extractAudioEnvelope',
@@ -349,8 +350,16 @@ final class PlatformAudioEnvelopeExtractor
       }
     } on MissingPluginException {
       // Fall through to ffmpeg check on desktop.
-    } on PlatformException {
-      // Fall through to ffmpeg check on desktop.
+    } on PlatformException catch (e) {
+      lastNativeError = switch (e.code) {
+        'SOURCE_OPEN_FAILED' => '无法打开原视频文件以提取音轨特征',
+        'NO_AUDIO_STREAM' => '原视频文件中未检测到可用音轨',
+        'DECODE_TYPE_FAILED' => '当前视频音频编码暂不支持原生解码自动对齐',
+        'EMPTY_ENVELOPE' => '未从原视频音轨中解码到有效音频帧',
+        'MF_INIT_FAILED' => '系统媒体解码组件初始化失败',
+        'INVALID_ARGS' => '音频特征提取参数无效',
+        _ => (e.message != null && e.message!.isNotEmpty) ? e.message : null,
+      };
     }
 
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
@@ -363,10 +372,10 @@ final class PlatformAudioEnvelopeExtractor
       if (ff != null) return Ok(ff);
     }
 
-    return const Err(
+    return Err(
       EchoError(
         code: EchoErrorCode.unknown,
-        message: '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+        message: lastNativeError ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
       ),
     );
   }

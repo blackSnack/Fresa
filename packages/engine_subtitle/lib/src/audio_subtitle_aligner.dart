@@ -54,9 +54,13 @@ abstract interface class MediaAudioEnvelopeExtractor {
 final class AudioSubtitleAligner {
   const AudioSubtitleAligner._();
 
-  static const double minReliableZScore = 2.0;
+  static const double minReliableZScore = 2.8;
+  static const double minReliableCorrelation = 0.20;
+  static const double _highPassCutoffHz = 250.0;
+  static const double _dbFloor = -60.0;
 
-  /// Builds a `[0..255]` speech-weighted energy envelope from 16-bit mono PCM.
+  /// Builds a logarithmic dB-scaled `[0..255]` (`[-60 dB, 0 dB]`) speech
+  /// envelope from 16-bit mono PCM after a 250 Hz 1-pole high-pass filter.
   static AudioSpeechEnvelope envelopeFromPcm16(
     Int16List samples, {
     required int sampleRateHz,
@@ -72,38 +76,37 @@ final class AudioSubtitleAligner {
       return AudioSpeechEnvelope(frameMs: frameMs, levels: Uint8List(0));
     }
 
-    final raw = Float64List(frameCount);
-    var maxEnergy = 0.0;
+    const rc = 1.0 / (2.0 * math.pi * _highPassCutoffHz);
+    final dt = 1.0 / sampleRateHz;
+    final alpha = rc / (rc + dt);
+
+    final levels = Uint8List(frameCount);
+    var hpY = 0.0;
+    var prevX = 0.0;
+    var prevHp = 0.0;
     for (var f = 0; f < frameCount; f++) {
       final start = f * samplesPerFrame;
       final end = start + samplesPerFrame;
       var sumSq = 0.0;
       var zeroCrossings = 0;
-      var prev = samples[start];
       for (var i = start; i < end; i++) {
-        final v = samples[i];
-        final norm = v / 32768.0;
-        sumSq += norm * norm;
-        if ((v >= 0 && prev < 0) || (v < 0 && prev >= 0)) {
+        final norm = samples[i] / 32768.0;
+        hpY = alpha * (hpY + norm - prevX);
+        prevX = norm;
+        sumSq += hpY * hpY;
+        if ((hpY >= 0.0 && prevHp < 0.0) || (hpY < 0.0 && prevHp >= 0.0)) {
           zeroCrossings++;
         }
-        prev = v;
+        prevHp = hpY;
       }
       final rms = math.sqrt(sumSq / samplesPerFrame);
       final zcr = zeroCrossings / samplesPerFrame;
       // Gently attenuate pure high-frequency hiss/static while keeping speech.
-      final voiceWeight = zcr > 0.35 ? 0.35 : (zcr < 0.005 ? 0.5 : 1.0);
+      final voiceWeight = zcr > 0.35 ? 0.45 : 1.0;
       final energy = rms * voiceWeight;
-      raw[f] = energy;
-      if (energy > maxEnergy) maxEnergy = energy;
-    }
-
-    final levels = Uint8List(frameCount);
-    if (maxEnergy > 1e-6) {
-      for (var f = 0; f < frameCount; f++) {
-        final scaled = (raw[f] / maxEnergy * 255.0).round().clamp(0, 255);
-        levels[f] = scaled;
-      }
+      final db = 20.0 * math.log(energy + 1e-5) / math.ln10;
+      final scaled = ((db - _dbFloor) / (-_dbFloor) * 255.0).round().clamp(0, 255);
+      levels[f] = scaled;
     }
     return AudioSpeechEnvelope(frameMs: frameMs, levels: levels);
   }
@@ -113,7 +116,7 @@ final class AudioSubtitleAligner {
   static AudioSubtitleAlignResult estimateOffsetMs({
     required AudioSpeechEnvelope envelope,
     required List<ParsedSubtitleCue> cues,
-    int maxShiftMs = 30000,
+    int maxShiftMs = 60000,
   }) {
     final frameMs = envelope.frameMs;
     final n = envelope.levels.length;
@@ -125,12 +128,12 @@ final class AudioSubtitleAligner {
       );
     }
 
-    // 1. Adaptive soft-normalized audio speech activity (`P30..P90`).
+    // 1. Adaptive soft-normalized audio speech activity (`P10..P95`).
     final sorted = List<int>.from(envelope.levels)..sort();
-    final p30 = sorted[(n * 0.30).floor().clamp(0, n - 1)].toDouble();
-    final p90 = sorted[(n * 0.90).floor().clamp(0, n - 1)].toDouble();
-    final span = p90 - p30;
-    if (span < 8.0) {
+    final p10 = sorted[(n * 0.10).floor().clamp(0, n - 1)].toDouble();
+    final p95 = sorted[(n * 0.95).floor().clamp(0, n - 1)].toDouble();
+    final span = p95 - p10;
+    if (span < 4.0) {
       return const AudioSubtitleAlignResult(
         offsetMs: 0,
         confidence: 0,
@@ -138,16 +141,57 @@ final class AudioSubtitleAligner {
       );
     }
 
-    final audio = Float64List(n);
-    var audioSum = 0.0;
+    final base = Float64List(n);
+    var baseSum = 0.0;
     for (var i = 0; i < n; i++) {
-      final norm = ((envelope.levels[i] - p30) / span).clamp(0.0, 1.0);
-      audio[i] = norm;
-      audioSum += norm;
+      final norm = ((envelope.levels[i] - p10) / span).clamp(0.0, 1.0);
+      base[i] = norm;
+      baseSum += norm;
     }
-    final audioMean = audioSum / n;
+
+    // Remove slow scene-to-scene music/volume drift with a 15s sliding window.
+    final audio = Float64List(n);
+    if (n >= 200) {
+      final prefix = Float64List(n + 1);
+      for (var i = 0; i < n; i++) {
+        prefix[i + 1] = prefix[i] + base[i];
+      }
+      final halfW = math.min<int>(75, n ~/ 4);
+      for (var i = 0; i < n; i++) {
+        final lo = math.max<int>(0, i - halfW);
+        final hi = math.min<int>(n, i + halfW + 1);
+        final localMean = (prefix[hi] - prefix[lo]) / (hi - lo);
+        audio[i] = base[i] - localMean;
+      }
+    } else {
+      final globalMean = baseSum / n;
+      for (var i = 0; i < n; i++) {
+        audio[i] = base[i] - globalMean;
+      }
+    }
+
+    // Re-center to exact zero-mean and normalize to unit RMS.
+    var audioMean = 0.0;
     for (var i = 0; i < n; i++) {
-      audio[i] -= audioMean;
+      audioMean += audio[i];
+    }
+    audioMean /= n;
+    var audioSumSq = 0.0;
+    for (var i = 0; i < n; i++) {
+      final centered = audio[i] - audioMean;
+      audio[i] = centered;
+      audioSumSq += centered * centered;
+    }
+    final audioRms = math.sqrt(audioSumSq / n);
+    if (audioRms < 1e-9) {
+      return const AudioSubtitleAlignResult(
+        offsetMs: 0,
+        confidence: 0,
+        isReliable: false,
+      );
+    }
+    for (var i = 0; i < n; i++) {
+      audio[i] /= audioRms;
     }
 
     // 2. Rasterize subtitle cue active intervals onto the same frame grid.
@@ -171,8 +215,22 @@ final class AudioSubtitleAligner {
       );
     }
     final subMean = activeFrames / n;
+    var subSumSq = 0.0;
     for (var i = 0; i < n; i++) {
-      sub[i] -= subMean;
+      final centered = sub[i] - subMean;
+      sub[i] = centered;
+      subSumSq += centered * centered;
+    }
+    final subRms = math.sqrt(subSumSq / n);
+    if (subRms < 1e-9) {
+      return const AudioSubtitleAlignResult(
+        offsetMs: 0,
+        confidence: 0,
+        isReliable: false,
+      );
+    }
+    for (var i = 0; i < n; i++) {
+      sub[i] /= subRms;
     }
 
     // 3. Cross-correlate: R(lag) = avg_{t} audio[t + lag] * sub[t].
@@ -190,7 +248,6 @@ final class AudioSubtitleAligner {
     final scores = Float64List(lagCount);
     var bestLag = 0;
     var bestScore = -double.infinity;
-    var scoreSum = 0.0;
 
     for (var idx = 0; idx < lagCount; idx++) {
       final lag = idx - maxLag;
@@ -203,24 +260,53 @@ final class AudioSubtitleAligner {
       for (var t = tStart; t < tEnd; t++) {
         dot += audio[t + lag] * sub[t];
       }
-      final score = dot / len;
+      // Divide by total length n (not overlap len) so edge-truncated periodic
+      // aliases near ±maxLag cannot artificially outscore the full-overlap lag.
+      final score = dot / n;
       scores[idx] = score;
-      scoreSum += score;
       if (score > bestScore) {
         bestScore = score;
         bestLag = lag;
       }
     }
 
-    final mean = scoreSum / lagCount;
-    var varianceSum = 0.0;
+    // Peak-lobe-excluded sidelobe statistics so wide dialogue cues don't
+    // inflate noise stdDev and suppress genuine correlation peaks.
+    final excludeRadius = math.min<int>(
+      (2000 / frameMs).round(),
+      math.max<int>(1, maxLag ~/ 3),
+    );
+    var bgSum = 0.0;
+    var bgCount = 0;
     for (var idx = 0; idx < lagCount; idx++) {
-      final d = scores[idx] - mean;
-      varianceSum += d * d;
+      final lag = idx - maxLag;
+      if ((lag - bestLag).abs() > excludeRadius) {
+        bgSum += scores[idx];
+        bgCount++;
+      }
     }
-    final stdDev = math.sqrt(varianceSum / lagCount);
-    final zScore = stdDev > 1e-9 ? (bestScore - mean) / stdDev : 0.0;
-    final reliable = zScore >= minReliableZScore;
+    final useAllLags = bgCount < 5;
+    if (useAllLags) {
+      bgSum = 0.0;
+      for (var idx = 0; idx < lagCount; idx++) {
+        bgSum += scores[idx];
+      }
+      bgCount = lagCount;
+    }
+    final bgMean = bgSum / bgCount;
+    var bgVarianceSum = 0.0;
+    for (var idx = 0; idx < lagCount; idx++) {
+      final lag = idx - maxLag;
+      if (useAllLags || (lag - bestLag).abs() > excludeRadius) {
+        final d = scores[idx] - bgMean;
+        bgVarianceSum += d * d;
+      }
+    }
+    final bgStdDev = math.sqrt(bgVarianceSum / bgCount);
+    final zScore = bgStdDev > 1e-9 ? (bestScore - bgMean) / bgStdDev : 0.0;
+    final reliable =
+        (bestScore >= minReliableCorrelation && zScore >= minReliableZScore) ||
+            (bestScore >= 0.50 && zScore >= 2.3);
 
     return AudioSubtitleAlignResult(
       offsetMs: bestLag * frameMs,

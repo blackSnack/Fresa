@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'echo_style_tokens.dart';
@@ -344,22 +346,50 @@ class _StepperBtn extends StatelessWidget {
   }
 }
 
-/// Shows a lightweight, non-blocking floating toast instead of persistent
-/// top-of-sheet boxed status banners.
+OverlayEntry? _activeEchoToastEntry;
+
+/// Shows a lightweight, non-blocking floating toast mounted on the root
+/// [Overlay] so it stays visible above modal bottom sheets and dialogs.
+///
+/// Falls back to [ScaffoldMessenger] when no [Overlay] ancestor exists.
 void showEchoToast(
   BuildContext context,
   String message, {
   bool isError = false,
-  Duration duration = const Duration(seconds: 2),
+  Duration? duration,
 }) {
+  final effectiveDuration =
+      duration ?? (isError ? const Duration(seconds: 5) : const Duration(seconds: 4));
+  final tokens = EchoStyleTokens.of(context);
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay != null) {
+    final prev = _activeEchoToastEntry;
+    if (prev != null) {
+      _activeEchoToastEntry = null;
+      if (prev.mounted) prev.remove();
+    }
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => _EchoOverlayToast(
+        entry: entry,
+        message: message,
+        isError: isError,
+        duration: effectiveDuration,
+        tokens: tokens,
+      ),
+    );
+    _activeEchoToastEntry = entry;
+    overlay.insert(entry);
+    return;
+  }
+
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
-  final tokens = EchoStyleTokens.of(context);
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
     SnackBar(
       behavior: SnackBarBehavior.floating,
-      duration: duration,
+      duration: effectiveDuration,
       backgroundColor: isError ? tokens.danger : tokens.bgSurface,
       elevation: 2,
       shape: RoundedRectangleBorder(
@@ -376,6 +406,137 @@ void showEchoToast(
       ),
     ),
   );
+}
+
+class _EchoOverlayToast extends StatefulWidget {
+  const _EchoOverlayToast({
+    required this.entry,
+    required this.message,
+    required this.isError,
+    required this.duration,
+    required this.tokens,
+  });
+
+  final OverlayEntry entry;
+  final String message;
+  final bool isError;
+  final Duration duration;
+  final EchoStyleTokens tokens;
+
+  @override
+  State<_EchoOverlayToast> createState() => _EchoOverlayToastState();
+}
+
+class _EchoOverlayToastState extends State<_EchoOverlayToast> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(widget.duration, _dismiss);
+  }
+
+  void _dismiss() {
+    _timer?.cancel();
+    _timer = null;
+    if (identical(_activeEchoToastEntry, widget.entry)) {
+      _activeEchoToastEntry = null;
+    }
+    if (widget.entry.mounted) {
+      widget.entry.remove();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    if (identical(_activeEchoToastEntry, widget.entry)) {
+      _activeEchoToastEntry = null;
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = widget.tokens;
+    final fg = widget.isError ? tokens.onAccentPrimary : tokens.textPrimary;
+    final bg = widget.isError ? tokens.danger : tokens.bgSurface;
+    final topInset = MediaQuery.paddingOf(context).top + 14;
+
+    return Positioned(
+      top: topInset,
+      left: 16,
+      right: 16,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              key: const ValueKey<String>('echo_overlay_toast'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+                border: widget.isError
+                    ? null
+                    : Border.fromBorderSide(tokens.subtleBorderSide),
+                boxShadow: <BoxShadow>[
+                  ...tokens.cardShadows,
+                  BoxShadow(
+                    color: tokens.overlayScrim.withValues(alpha: 0.18),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    widget.isError
+                        ? Icons.error_outline_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 18,
+                    color: widget.isError ? fg : tokens.accentAcoustic,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      widget.message,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    key: const ValueKey<String>('echo_overlay_toast_close'),
+                    onTap: _dismiss,
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: fg.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Option descriptor for [EchoSegmentedControl].

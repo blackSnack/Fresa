@@ -808,6 +808,103 @@ Welcome aboard our explorer.
           .single;
       expect((sBinding.offsetMs + 2000).abs(), lessThanOrEqualTo(100));
     });
+
+    testWidgets(
+        'shows persistent inline status caption and overlay toast on unreliable auto-align, cleared by manual nudge',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'm-flat-align',
+              mediaType: 'video',
+              title: 'Flat Audio Video',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/flat_audio.mp4',
+              updatedAt: now,
+            ),
+          );
+
+      final repo = SubtitleRepository(db: db);
+      const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nHello world!\n';
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-flat-align',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enSrt)),
+        fileName: 'en.srt',
+      );
+      final initial = (await repo.loadAlignedTrack('m-flat-align')).valueOrNull!;
+      final request = PlayerLaunchRequest(
+        mediaId: 'm-flat-align',
+        title: 'Flat Audio Video',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/flat_audio.mp4',
+        cues: initial.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+      final flatExtractor = _FakeEnvelopeExtractor(
+        AudioSpeechEnvelope(frameMs: 100, levels: Uint8List(300)),
+      );
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideDb: db,
+          envelopeExtractor: flatExtractor,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _openTrackManagerFromSubtitleStage(tester);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('sub_align_status_text')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('echo_overlay_toast')),
+        findsOneWidget,
+      );
+      expect(find.text('音频特征不足以自动对齐，请手动微调'), findsNWidgets(2));
+
+      // Dismiss overlay toast cleanly; inline caption stays visible.
+      await tester.tap(find.byKey(const ValueKey<String>('echo_overlay_toast_close')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('echo_overlay_toast')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('sub_align_status_text')),
+        findsOneWidget,
+      );
+
+      // Manual nudge clears the inline alignment status caption.
+      await tester.tap(find.byKey(const ValueKey<String>('sub_offset_plus_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('sub_align_status_text')),
+        findsNothing,
+      );
+    });
   });
 }
 
