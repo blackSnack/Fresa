@@ -22,7 +22,7 @@ final class EchoLogger {
     caseSensitive: false,
   );
   static final RegExp _keyValueSecretPattern = RegExp(
-    r'\b(token|password|passwd|secret|api_?key|authorization)\s*[:=]\s*[^\s,;]+',
+    r'\b(token|password|passwd|secret|api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+',
     caseSensitive: false,
   );
   static final RegExp _homePathPattern = RegExp(

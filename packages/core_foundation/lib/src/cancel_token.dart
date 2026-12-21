@@ -1,3 +1,5 @@
+import 'result.dart';
+
 /// Cooperative cancellation token required for tasks exceeding 300ms.
 final class CancelToken {
   bool _isCancelled = false;
@@ -55,4 +57,20 @@ final class TaskProgress {
     if (ratio > 1) return 1.0;
     return ratio;
   }
+}
+
+/// Unambiguous handle for long-running operations returning both live
+/// [TaskProgress] updates and a typed [Result] completion value.
+final class TaskHandle<T> {
+  const TaskHandle({
+    required this.progress,
+    required this.result,
+    required this.cancelToken,
+  });
+
+  final Stream<TaskProgress> progress;
+  final Future<Result<T, EchoError>> result;
+  final CancelToken cancelToken;
+
+  void cancel([String? reason]) => cancelToken.cancel(reason);
 }
