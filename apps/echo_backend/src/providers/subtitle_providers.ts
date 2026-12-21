@@ -385,14 +385,23 @@ export class AssrtProvider implements SubtitleProvider {
         subs?: Array<{
           url?: string;
           filename?: string;
+          filelist?: Array<{ url?: string; f?: string }>;
         }>;
       };
     };
     const first = detail.sub?.subs?.[0];
-    if (!first?.url || !first.url.startsWith('https://')) {
+    const directSub = first?.filelist?.find(
+      (entry) =>
+        entry.url?.startsWith('https://') &&
+        entry.f !== undefined &&
+        /\.(srt|ass|ssa|vtt|lrc|smi)$/i.test(entry.f),
+    );
+    const chosenUrl = directSub?.url ?? first?.url;
+    const chosenName = directSub?.f ?? fileNameHint ?? first?.filename ?? 'assrt_subtitle.srt';
+    if (!chosenUrl || !chosenUrl.startsWith('https://')) {
       throw new UpstreamProviderError(this.name, 502, 'Invalid Assrt download URL');
     }
-    const fileResp = await this.fetchImpl(first.url, { method: 'GET', signal });
+    const fileResp = await this.fetchImpl(chosenUrl, { method: 'GET', signal });
     if (!fileResp.ok) {
       throw new UpstreamProviderError(
         this.name,
@@ -401,10 +410,9 @@ export class AssrtProvider implements SubtitleProvider {
       );
     }
     const bytes = await readCappedBody(fileResp);
-    const fileName = fileNameHint || first.filename || 'assrt_subtitle.srt';
     return {
-      fileName,
-      format: inferFormat(fileName),
+      fileName: chosenName,
+      format: inferFormat(chosenName),
       bytes,
     };
   }

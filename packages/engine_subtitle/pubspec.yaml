@@ -8,6 +8,7 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
+  archive: ^4.0.0
   charset: ^2.0.1
   core_database:
     path: ../core_database

@@ -324,4 +324,44 @@ describe('Echo Speak Cloudflare Workers Gateway (#23)', () => {
     expect(res4.status).toBe(429);
     expect(res4.headers.get('Retry-After')).toBeTruthy();
   });
+
+  it('enforces optional Bearer authentication when gatewayApiKey is configured', async () => {
+    const app = createApp({
+      gatewayApiKey: 'secret-gateway-token',
+      subtitleProviders: [],
+    });
+
+    // /health stays accessible without auth for readiness checks.
+    const health = await app.request('/health');
+    expect(health.status).toBe(200);
+
+    // Missing or wrong Bearer token returns 401.
+    const noAuth = await app.request('/v1/subtitles/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Friends' }),
+    });
+    expect(noAuth.status).toBe(401);
+
+    const wrongAuth = await app.request('/v1/subtitles/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer wrong-token',
+      },
+      body: JSON.stringify({ query: 'Friends' }),
+    });
+    expect(wrongAuth.status).toBe(401);
+
+    // Valid Bearer token succeeds.
+    const ok = await app.request('/v1/subtitles/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer secret-gateway-token',
+      },
+      body: JSON.stringify({ query: 'Friends' }),
+    });
+    expect(ok.status).toBe(200);
+  });
 });

@@ -17,6 +17,7 @@ export interface WorkerEnv {
   TRANSLATE_MODEL?: string;
   CACHE_TTL_SECONDS?: string;
   RATE_LIMIT_PER_MIN?: string;
+  GATEWAY_API_KEY?: string;
 }
 
 function wrapCloudflareKv(ns: KVNamespace): KvLike {
@@ -48,6 +49,7 @@ export default {
       translationProvider: translator.isConfigured() ? translator : undefined,
       cacheTtlSeconds: cacheTtl,
       rateLimitPerMinute: rateLimit,
+      gatewayApiKey: env.GATEWAY_API_KEY,
     });
 
     return Promise.resolve(app.fetch(request, env, ctx));

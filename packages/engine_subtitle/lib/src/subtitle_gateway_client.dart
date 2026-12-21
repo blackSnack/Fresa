@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// Single subtitle search candidate returned by the Echo Speak cloud gateway.
+/// Single subtitle search candidate returned by a subtitle provider or gateway.
 final class OnlineSubtitleCandidate {
   const OnlineSubtitleCandidate({
     required this.id,
@@ -15,6 +15,11 @@ final class OnlineSubtitleCandidate {
     required this.downloadCount,
     required this.releaseName,
     required this.downloadToken,
+    this.instanceId = '',
+    this.providerLabel = '',
+    this.downloadUrl,
+    this.matchHint,
+    this.hearingImpaired = false,
   });
 
   final String id;
@@ -25,6 +30,43 @@ final class OnlineSubtitleCandidate {
   final int downloadCount;
   final String releaseName;
   final String downloadToken;
+  final String instanceId;
+  final String providerLabel;
+  final String? downloadUrl;
+  final String? matchHint;
+  final bool hearingImpaired;
+
+  OnlineSubtitleCandidate copyWith({
+    String? id,
+    String? provider,
+    String? title,
+    String? language,
+    String? format,
+    int? downloadCount,
+    String? releaseName,
+    String? downloadToken,
+    String? instanceId,
+    String? providerLabel,
+    String? downloadUrl,
+    String? matchHint,
+    bool? hearingImpaired,
+  }) {
+    return OnlineSubtitleCandidate(
+      id: id ?? this.id,
+      provider: provider ?? this.provider,
+      title: title ?? this.title,
+      language: language ?? this.language,
+      format: format ?? this.format,
+      downloadCount: downloadCount ?? this.downloadCount,
+      releaseName: releaseName ?? this.releaseName,
+      downloadToken: downloadToken ?? this.downloadToken,
+      instanceId: instanceId ?? this.instanceId,
+      providerLabel: providerLabel ?? this.providerLabel,
+      downloadUrl: downloadUrl ?? this.downloadUrl,
+      matchHint: matchHint ?? this.matchHint,
+      hearingImpaired: hearingImpaired ?? this.hearingImpaired,
+    );
+  }
 
   factory OnlineSubtitleCandidate.fromJson(Map<String, dynamic> json) {
     return OnlineSubtitleCandidate(
@@ -36,6 +78,11 @@ final class OnlineSubtitleCandidate {
       downloadCount: (json['downloadCount'] as num?)?.toInt() ?? 0,
       releaseName: json['releaseName'] as String? ?? '',
       downloadToken: json['downloadToken'] as String? ?? '',
+      instanceId: json['instanceId'] as String? ?? '',
+      providerLabel: json['providerLabel'] as String? ?? '',
+      downloadUrl: json['downloadUrl'] as String?,
+      matchHint: json['matchHint'] as String?,
+      hearingImpaired: json['hearingImpaired'] == true,
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:core_foundation/core_foundation.dart';
 
 import 'subtitle_gateway_client.dart';
 import 'subtitle_models.dart';
+import 'subtitle_provider_contracts.dart';
 import 'subtitle_repository.dart';
 
 /// Output returned after running secondary-track `智能翻译`.
@@ -19,17 +20,22 @@ final class SmartTranslationOutcome {
   final int networkBatchCount;
 }
 
-/// Chunks primary subtitle cues into gateway batches, streams [TaskProgress],
+/// Chunks primary subtitle cues into batches, streams [TaskProgress],
 /// honors [CancelToken], and serves permanent local cache hits with 0 network calls.
 final class SmartTranslationService {
   SmartTranslationService({
     required this.repository,
-    required this.gateway,
+    this.gateway,
+    this.translationProvider,
     this.batchSize = 30,
-  });
+  }) : assert(
+          gateway != null || translationProvider != null,
+          'Either gateway or translationProvider must be provided',
+        );
 
   final SubtitleRepository repository;
-  final SubtitleGatewayClient gateway;
+  final SubtitleGatewayClient? gateway;
+  final SubtitleTranslationProvider? translationProvider;
   final int batchSize;
 
   /// Generates or restores a cached `ai_translate` secondary track for [mediaId].
@@ -159,12 +165,19 @@ final class SmartTranslationService {
 
       if (nonEmptyItems.isNotEmpty) {
         networkBatches++;
-        final batchRes = await gateway.translateBatch(
-          sourceLang: sourceLang,
-          targetLang: targetLang,
-          items: nonEmptyItems,
-          cancelToken: cancelToken,
-        );
+        final batchRes = translationProvider != null
+            ? await translationProvider!.translateBatch(
+                sourceLang: sourceLang,
+                targetLang: targetLang,
+                items: nonEmptyItems,
+                cancelToken: cancelToken,
+              )
+            : await gateway!.translateBatch(
+                sourceLang: sourceLang,
+                targetLang: targetLang,
+                items: nonEmptyItems,
+                cancelToken: cancelToken,
+              );
         if (batchRes.isErr) {
           return Err<SmartTranslationOutcome, EchoError>(batchRes.errorOrNull!);
         }

@@ -33,6 +33,7 @@ export interface AppDeps {
   translationProvider?: TranslationProvider;
   cacheTtlSeconds?: number;
   rateLimitPerMinute?: number;
+  gatewayApiKey?: string;
   nowMs?: () => number;
 }
 
@@ -42,7 +43,18 @@ export function createApp(deps: AppDeps = {}): Hono {
   const providers = deps.subtitleProviders ?? [];
   const ttlSeconds = deps.cacheTtlSeconds ?? SUBTITLE_CACHE_TTL_SECONDS;
   const rateLimitPerMinute = deps.rateLimitPerMinute ?? 60;
+  const requiredApiKey = (deps.gatewayApiKey ?? '').trim();
   const nowMs = deps.nowMs ?? (() => Date.now());
+
+  if (requiredApiKey.length > 0) {
+    app.use('/v1/*', async (c, next) => {
+      const auth = (c.req.header('authorization') ?? '').trim();
+      if (auth !== `Bearer ${requiredApiKey}`) {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      await next();
+    });
+  }
 
   const getClientKey = (req: Request): string => {
     const forwarded =
