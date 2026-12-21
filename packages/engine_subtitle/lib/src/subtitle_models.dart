@@ -179,10 +179,14 @@ final class AlignedSubtitleTrack {
     this.primaryLanguageCode,
     this.primaryOriginType,
     this.primaryOffsetMs = 0,
+    this.primarySegmentCount = 1,
+    this.primaryScale = 1.0,
     this.secondaryBindingId,
     this.secondaryLanguageCode,
     this.secondaryOriginType,
     this.secondaryOffsetMs = 0,
+    this.secondarySegmentCount = 1,
+    this.secondaryScale = 1.0,
   });
 
   final String mediaId;
@@ -191,8 +195,12 @@ final class AlignedSubtitleTrack {
   final String? primaryLanguageCode;
   final String? primaryOriginType;
   final int primaryOffsetMs;
+  final int primarySegmentCount;
+  final double primaryScale;
   final String? secondaryBindingId;
   final String? secondaryLanguageCode;
   final String? secondaryOriginType;
   final int secondaryOffsetMs;
+  final int secondarySegmentCount;
+  final double secondaryScale;
 }

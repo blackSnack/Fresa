@@ -484,11 +484,15 @@ List<Override> buildRootProviderOverrides({
         bookmarkService: effectiveBookmarks,
       );
     }),
-    playerAudioEnvelopeExtractorProvider.overrideWith(
-      (ref) => PlatformAudioEnvelopeExtractor(
+    playerAudioEnvelopeExtractorProvider.overrideWith((ref) {
+      final root = ref.watch(appStorageRootProvider);
+      return PlatformAudioEnvelopeExtractor(
         bookmarkService: effectiveBookmarks,
-      ),
-    ),
+        cacheDirectory: root != null
+            ? Directory('${root.path}${Platform.pathSeparator}TempCache')
+            : null,
+      );
+    }),
     sourceExistsCheckProvider.overrideWithValue(
       (scheme, uri) async {
         if (scheme == 'asset') return true;

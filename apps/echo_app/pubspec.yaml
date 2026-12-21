@@ -51,6 +51,7 @@ dependencies:
   material_ui: ^1.1.0
   media_kit: ^1.2.5
   path_provider: ^2.1.5
+  sherpa_onnx: ^2.0.4
 
 dev_dependencies:
   drift: ^2.26.0
@@ -65,3 +66,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/demo/
+    - assets/models/silero_vad.onnx

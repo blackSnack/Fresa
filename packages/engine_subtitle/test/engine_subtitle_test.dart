@@ -815,4 +815,299 @@ Track B world
       expect(flatToneRes.isReliable, isFalse);
     });
   });
+
+  group('Universal full-timeline alignment (FFT + framerate + ALASS DP)', () {
+    List<(int, int)> buildNonPeriodicSpeech(int totalMs, {int seed = 11}) {
+      final rng = math.Random(seed);
+      final spans = <(int, int)>[];
+      var cursor = 8000;
+      while (cursor + 5000 < totalMs - 10000) {
+        final dur = 900 + rng.nextInt(3200);
+        spans.add((cursor, cursor + dur));
+        final gap = 600 + rng.nextInt(4500);
+        cursor += dur + gap;
+      }
+      return spans;
+    }
+
+    test('recovers constant shift from neural VAD speechSpans', () {
+      final truth = buildNonPeriodicSpeech(120000, seed: 3);
+      final spans = truth
+          .map((s) => AudioSpeechSpan(startMs: s.$1, endMs: s.$2))
+          .toList(growable: false);
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: 120000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+      final cues = <ParsedSubtitleCue>[
+        for (var i = 0; i < truth.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: truth[i].$1 - 2150,
+            endMs: truth[i].$2 - 2150,
+            text: 'VAD line $i',
+          ),
+      ];
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'z=${res.confidence}');
+      expect(res.segmentCount, 1);
+      expect((res.scale - 1.0).abs(), lessThan(0.0005));
+      expect((res.globalOffsetMs - 2150).abs(), lessThanOrEqualTo(100));
+    });
+
+    test('auto-detects 23.976 fps -> 25 fps framerate drift over 10 minutes', () {
+      final truth = buildNonPeriodicSpeech(600000, seed: 7);
+      final spans = truth
+          .map((s) => AudioSpeechSpan(startMs: s.$1, endMs: s.$2))
+          .toList(growable: false);
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: 600000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+
+      // Subtitle timestamps run slow by 23.976024/25.0 (need scale ~ 25/23.976024).
+      const invRatio = 23.976023976 / 25.0;
+      final cues = <ParsedSubtitleCue>[
+        for (var i = 0; i < truth.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: ((truth[i].$1 - 1500) * invRatio).round(),
+            endMs: ((truth[i].$2 - 1500) * invRatio).round(),
+            text: 'FPS line $i',
+          ),
+      ];
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'z=${res.confidence}');
+      expect((res.scale - (25.0 / 23.976023976)).abs(), lessThan(0.005));
+
+      final applied = res.timelineMap.apply(cues);
+      final errors = <int>[
+        for (var i = 0; i < applied.length; i++)
+          (applied[i].startMs - truth[i].$1).abs(),
+      ]..sort();
+      final medianErr = errors[errors.length ~/ 2];
+      expect(medianErr, lessThanOrEqualTo(250));
+    });
+
+    test('splits mid-episode HDTV-vs-Blu-ray 5.0s jump cleanly via ALASS DP', () {
+      final truth = buildNonPeriodicSpeech(900000, seed: 19);
+      final spans = truth
+          .map((s) => AudioSpeechSpan(startMs: s.$1, endMs: s.$2))
+          .toList(growable: false);
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: 900000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+
+      // First 300s: cues are +3600ms late (need -3600ms).
+      // After 300s: cues are -1400ms early (need +1400ms) -> 5.0s cut jump.
+      final cues = <ParsedSubtitleCue>[
+        for (var i = 0; i < truth.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: truth[i].$1 + (truth[i].$1 < 300000 ? 3600 : -1400),
+            endMs: truth[i].$2 + (truth[i].$1 < 300000 ? 3600 : -1400),
+            text: 'Split line $i',
+          ),
+      ];
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'z=${res.confidence}');
+      expect(res.segmentCount, greaterThanOrEqualTo(2));
+      expect(res.segmentCount, lessThanOrEqualTo(4));
+
+      final applied = res.timelineMap.apply(cues);
+      final earlyErrs = <int>[
+        for (var i = 0; i < applied.length; i++)
+          if (truth[i].$1 < 250000) (applied[i].startMs - truth[i].$1).abs(),
+      ]..sort();
+      final lateErrs = <int>[
+        for (var i = 0; i < applied.length; i++)
+          if (truth[i].$1 > 350000 && truth[i].$1 < 880000)
+            (applied[i].startMs - truth[i].$1).abs(),
+      ]..sort();
+      expect(earlyErrs[earlyErrs.length ~/ 2], lessThanOrEqualTo(200));
+      expect(lateErrs[lateErrs.length ~/ 2], lessThanOrEqualTo(200));
+    });
+
+    test('does not introduce spurious splits on constant shift with 20% noisy VAD bursts', () {
+      final truth = buildNonPeriodicSpeech(600000, seed: 29);
+      final rng = math.Random(99);
+      final spans = <AudioSpeechSpan>[
+        for (final s in truth) AudioSpeechSpan(startMs: s.$1, endMs: s.$2),
+      ];
+      for (var i = 0; i < truth.length ~/ 5; i++) {
+        final t0 = rng.nextInt(585000);
+        spans.add(AudioSpeechSpan(startMs: t0, endMs: t0 + 800 + rng.nextInt(900)));
+      }
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: 600000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+      final cues = <ParsedSubtitleCue>[
+        for (var i = 0; i < truth.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: truth[i].$1 + 1800,
+            endMs: truth[i].$2 + 1800,
+            text: 'Noisy const $i',
+          ),
+      ];
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'z=${res.confidence}');
+      expect(res.segmentCount, 1);
+      expect((res.globalOffsetMs + 1800).abs(), lessThanOrEqualTo(150));
+    });
+
+    test('rejects completely unrelated / wrong-episode subtitle cues', () {
+      final truth = buildNonPeriodicSpeech(300000, seed: 41);
+      final unrelated = buildNonPeriodicSpeech(300000, seed: 999);
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        truth.map((s) => AudioSpeechSpan(startMs: s.$1, endMs: s.$2)).toList(),
+        durationMs: 300000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+      final cues = <ParsedSubtitleCue>[
+        for (var i = 0; i < unrelated.length; i++)
+          ParsedSubtitleCue(
+            index: i,
+            startMs: unrelated[i].$1,
+            endMs: unrelated[i].$2,
+            text: 'Wrong ep $i',
+          ),
+      ];
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(res.isReliable, isFalse, reason: 'z=${res.confidence}');
+    });
+
+    test('persists non-destructive SubtitleTimelineMap in repository, layers manual trim, preserves text patches & clears on rebind', () async {
+      final db = EchoDatabase.inMemory();
+      addTearDown(db.close);
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'm-dp',
+              mediaType: 'video',
+              title: 'DP Movie',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/dp.mkv',
+              updatedAt: now,
+            ),
+          );
+
+      final truth = buildNonPeriodicSpeech(900000, seed: 19);
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        truth.map((s) => AudioSpeechSpan(startMs: s.$1, endMs: s.$2)).toList(),
+        durationMs: 900000,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+
+      String fmt(int ms) {
+        final h = ms ~/ 3600000;
+        final m = (ms % 3600000) ~/ 60000;
+        final s = (ms % 60000) ~/ 1000;
+        final mi = ms % 1000;
+        return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')},${mi.toString().padLeft(3, '0')}';
+      }
+
+      final srtBuf = StringBuffer();
+      for (var i = 0; i < truth.length; i++) {
+        final shift = truth[i].$1 < 300000 ? 3600 : -1400;
+        srtBuf.writeln(
+          '${i + 1}\n${fmt(truth[i].$1 + shift)} --> ${fmt(truth[i].$2 + shift)}\nLine $i\n',
+        );
+      }
+
+      final repo = SubtitleRepository(db: db);
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-dp',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(srtBuf.toString())),
+        fileName: 'split.srt',
+      );
+
+      final aligned = await repo.autoAlignTrackWithAudio(
+        mediaId: 'm-dp',
+        slot: SubtitleSlot.primaryTarget,
+        envelope: env,
+      );
+      expect(aligned.isOk, isTrue);
+      expect(aligned.valueOrNull!.isReliable, isTrue);
+      expect(aligned.valueOrNull!.segmentCount, greaterThanOrEqualTo(2));
+      expect(aligned.valueOrNull!.track.primarySegmentCount, greaterThanOrEqualTo(2));
+
+      final loaded = (await repo.loadAlignedTrack('m-dp')).valueOrNull!;
+      final firstAlignedStart = loaded.cues.first.startMs;
+      final lastAlignedStart = loaded.cues.last.startMs;
+      expect((firstAlignedStart - truth.first.$1).abs(), lessThanOrEqualTo(250));
+      expect((lastAlignedStart - truth.last.$1).abs(), lessThanOrEqualTo(250));
+
+      // Layer manual +200ms fine trim on top of piecewise alignment.
+      final trimmed = (await repo.updateTrackOffset(
+        mediaId: 'm-dp',
+        slot: SubtitleSlot.primaryTarget,
+        offsetMs: 200,
+      ))
+          .valueOrNull!;
+      expect(trimmed.cues.first.startMs, firstAlignedStart + 200);
+      expect(trimmed.cues.last.startMs, lastAlignedStart + 200);
+
+      // Save text patch and confirm piecewise timestamp stays intact.
+      expect(
+        (await repo.saveCuePatch(
+          bindingId: trimmed.primaryBindingId!,
+          cueIndex: trimmed.cues.first.index,
+          editedText: 'Patched line',
+        ))
+            .isOk,
+        isTrue,
+      );
+      final afterPatch = (await repo.loadAlignedTrack('m-dp')).valueOrNull!;
+      expect(afterPatch.cues.first.text, 'Patched line');
+      expect(afterPatch.cues.first.startMs, firstAlignedStart + 200);
+
+      // Rebinding replaces fileBlobHash and clears stale timeline map.
+      const freshSrt = '1\n00:00:05,000 --> 00:00:07,000\nFresh\n';
+      final rebound = (await repo.bindLocalSubtitle(
+        mediaId: 'm-dp',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(freshSrt)),
+        fileName: 'fresh.srt',
+      ))
+          .valueOrNull!;
+      expect(rebound.primarySegmentCount, 1);
+      expect(rebound.cues.first.startMs, 5000);
+    });
+  });
 }

@@ -215,6 +215,8 @@ final class SubtitleRepository {
           ({
             AlignedSubtitleTrack track,
             int appliedOffsetMs,
+            int segmentCount,
+            double scale,
             double confidence,
             bool isReliable,
           }),
@@ -222,7 +224,7 @@ final class SubtitleRepository {
     required String mediaId,
     required SubtitleSlot slot,
     required AudioSpeechEnvelope envelope,
-    int maxShiftMs = 60000,
+    int maxShiftMs = 120000,
   }) async {
     try {
       final binding = await (db.select(db.subtitleBindings)
@@ -242,7 +244,7 @@ final class SubtitleRepository {
       }
 
       final cues = await _readCuePayload(binding.fileBlobHash);
-      final res = AudioSubtitleAligner.estimateOffsetMs(
+      final res = AudioSubtitleAligner.alignTimeline(
         envelope: envelope,
         cues: cues,
         maxShiftMs: maxShiftMs,
@@ -255,17 +257,27 @@ final class SubtitleRepository {
         return Ok((
           track: currentTrack.valueOrNull!,
           appliedOffsetMs: binding.offsetMs,
+          segmentCount: 1,
+          scale: 1.0,
           confidence: res.confidence,
           isReliable: false,
         ));
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final isSimpleShift = res.timelineMap.isSingleConstantShift;
+      final persistedOffsetMs =
+          isSimpleShift ? res.timelineMap.primaryOffsetMs : 0;
+      if (isSimpleShift) {
+        await _clearTimelineMap(binding.id);
+      } else {
+        await _writeTimelineMap(binding.id, res.timelineMap, now);
+      }
       await (db.update(db.subtitleBindings)
             ..where((t) => t.id.equals(binding.id)))
           .write(
         SubtitleBindingsCompanion(
-          offsetMs: Value(res.offsetMs),
+          offsetMs: Value(persistedOffsetMs),
           updatedAt: Value(now),
         ),
       );
@@ -276,7 +288,11 @@ final class SubtitleRepository {
       }
       return Ok((
         track: updatedTrack.valueOrNull!,
-        appliedOffsetMs: res.offsetMs,
+        appliedOffsetMs: isSimpleShift
+            ? res.timelineMap.primaryOffsetMs
+            : res.globalOffsetMs,
+        segmentCount: res.segmentCount,
+        scale: res.scale,
         confidence: res.confidence,
         isReliable: true,
       ));
@@ -483,6 +499,7 @@ final class SubtitleRepository {
             ))
           .getSingleOrNull();
       if (existing != null) {
+        await _clearTimelineMap(existing.id);
         await (db.delete(db.subtitleBindings)
               ..where((t) => t.id.equals(existing.id)))
             .go();
@@ -526,6 +543,7 @@ final class SubtitleRepository {
               ))
             .getSingleOrNull();
         if (active != null && active.fileBlobHash == removed.fileBlobHash) {
+          await _clearTimelineMap(active.id);
           await (db.delete(db.subtitleBindings)
                 ..where((t) => t.id.equals(active.id)))
               .go();
@@ -748,12 +766,21 @@ final class SubtitleRepository {
         if (b.slot == SubtitleSlot.secondaryNative.dbValue) secondary = b;
       }
 
-      final primaryCues = primary != null
+      final rawPrimaryCues = primary != null
           ? await _readCuePayload(primary.fileBlobHash)
           : const <ParsedSubtitleCue>[];
-      final secondaryCues = secondary != null
+      final rawSecondaryCues = secondary != null
           ? await _readCuePayload(secondary.fileBlobHash)
           : const <ParsedSubtitleCue>[];
+
+      final primaryMap = await _readTimelineMap(primary?.id);
+      final secondaryMap = await _readTimelineMap(secondary?.id);
+      final primaryCues = primaryMap != null
+          ? primaryMap.apply(rawPrimaryCues)
+          : rawPrimaryCues;
+      final secondaryCues = secondaryMap != null
+          ? secondaryMap.apply(rawSecondaryCues)
+          : rawSecondaryCues;
 
       final aligned = DualTrackAligner.align(
         primary: primaryCues,
@@ -774,10 +801,14 @@ final class SubtitleRepository {
           primaryLanguageCode: primary?.languageCode,
           primaryOriginType: primary?.originType,
           primaryOffsetMs: primary?.offsetMs ?? 0,
+          primarySegmentCount: primaryMap?.segments.length ?? 1,
+          primaryScale: primaryMap?.scale ?? 1.0,
           secondaryBindingId: secondary?.id,
           secondaryLanguageCode: secondary?.languageCode,
           secondaryOriginType: secondary?.originType,
           secondaryOffsetMs: secondary?.offsetMs ?? 0,
+          secondarySegmentCount: secondaryMap?.segments.length ?? 1,
+          secondaryScale: secondaryMap?.scale ?? 1.0,
         ),
       );
     } catch (e) {
@@ -849,7 +880,8 @@ final class SubtitleRepository {
           ))
         .getSingleOrNull();
     if (existing != null) {
-      // Clear stale patches tied to replaced track
+      // Clear stale patches and timeline map tied to replaced track
+      await _clearTimelineMap(existing.id);
       await (db.delete(db.subtitlePatches)
             ..where((t) => t.bindingId.equals(existing.id)))
           .go();
@@ -860,6 +892,7 @@ final class SubtitleRepository {
           originType: Value(originType.dbValue),
           languageCode: Value(languageCode),
           fileBlobHash: Value(fileBlobHash),
+          offsetMs: const Value(0),
           updatedAt: Value(now),
         ),
       );
@@ -876,6 +909,41 @@ final class SubtitleRepository {
             ),
           );
     }
+  }
+
+  static String _timelineMapKey(String bindingId) =>
+      'subtitle.timeline_map.$bindingId';
+
+  Future<SubtitleTimelineMap?> _readTimelineMap(String? bindingId) async {
+    if (bindingId == null || bindingId.isEmpty) return null;
+    final raw = await db.getSetting(_timelineMapKey(bindingId));
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final map = SubtitleTimelineMap.fromJson(decoded);
+      return map.segments.isEmpty ? null : map;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeTimelineMap(
+    String bindingId,
+    SubtitleTimelineMap map,
+    int now,
+  ) async {
+    await db.setSetting(
+      _timelineMapKey(bindingId),
+      jsonEncode(map.toJson()),
+      updatedAtMs: now,
+    );
+  }
+
+  Future<void> _clearTimelineMap(String bindingId) async {
+    await (db.delete(db.appSettings)
+          ..where((t) => t.key.equals(_timelineMapKey(bindingId))))
+        .go();
   }
 
   Future<void> _writeCuePayload(

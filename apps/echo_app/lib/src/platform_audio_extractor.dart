@@ -1,11 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter/services.dart';
+
+import 'silero_vad_runner.dart';
 
 typedef AssetBytesLoader = Future<Uint8List> Function(String assetPath);
 
@@ -268,29 +270,101 @@ final class PlatformAudioExtractor implements AudioExtractor {
   }
 }
 
-/// Platform speech-envelope extractor for automatic `audio <-> subtitle` sync.
+/// Platform speech-activity extractor for automatic `audio <-> subtitle` sync.
 ///
-/// Uses Windows Media Foundation / iOS AVAssetReader via
-/// `app.echospeak/media_extractor`, with an optional `ffmpeg` CLI fallback on
-/// desktop when encountering codecs (e.g. Opus/DTS in MKV) not decoded by MF.
+/// Pipeline:
+/// 1. Full-format 16 kHz mono s16le PCM decode via native `extractPcm16ToFile`
+///    (Windows `libmpv-2.dll` with MF fallback; iOS `AVAssetReader`), with
+///    optional desktop `ffmpeg` fallback.
+/// 2. Offline bundled **Silero VAD** (`sherpa_onnx` + `silero_vad.onnx`) run
+///    in a background `Isolate` with disk caching keyed by `(path, size, mtime)`.
+/// 3. Falls back cleanly to native dB energy envelope (`extractAudioEnvelope`)
+///    if the ONNX runtime cannot load on an unsupported environment.
 final class PlatformAudioEnvelopeExtractor
     implements MediaAudioEnvelopeExtractor {
   PlatformAudioEnvelopeExtractor({
     MethodChannel? channel,
     SecurityBookmarkService? bookmarkService,
+    Directory? cacheDirectory,
   })  : _channel =
             channel ?? const MethodChannel('app.echospeak/media_extractor'),
-        _bookmarkService = bookmarkService;
+        _bookmarkService = bookmarkService,
+        _cacheDirectory = cacheDirectory;
 
   final MethodChannel _channel;
   final SecurityBookmarkService? _bookmarkService;
+  final Directory? _cacheDirectory;
+  static int _seq = 0;
+
+  Directory _resolveCacheDir() {
+    final dir = _cacheDirectory ??
+        Directory(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}echo_vad_cache',
+        );
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    return dir;
+  }
+
+  static String _cacheKeyFor(String path, int frameMs) {
+    var sig = '$path|$frameMs';
+    try {
+      final f = File(path);
+      if (f.existsSync()) {
+        final stat = f.statSync();
+        sig = '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs';
+      }
+    } catch (_) {}
+    // 64-bit FNV-1a hex digest (zero extra package dependency).
+    var h = 0xcbf29ce484222325;
+    for (final b in utf8.encode(sig)) {
+      h ^= b;
+      h = (h * 0x100000001b3) & 0x7fffffffffffffff;
+    }
+    return h.toRadixString(16).padLeft(16, '0');
+  }
+
+  AudioSpeechEnvelope? _loadCachedEnvelope(File cacheFile, int frameMs) {
+    if (!cacheFile.existsSync()) return null;
+    try {
+      final decoded = jsonDecode(cacheFile.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) return null;
+      final durMs = (decoded['durationMs'] as num?)?.toInt() ?? 0;
+      final rawSpans = decoded['spans'];
+      if (durMs <= 0 || rawSpans is! List) return null;
+      final spans = <AudioSpeechSpan>[
+        for (final item in rawSpans)
+          if (item is Map<String, dynamic>) AudioSpeechSpan.fromJson(item),
+      ];
+      return AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: durMs,
+        frameMs: frameMs,
+        isNeuralVad: true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _saveCachedEnvelope(File cacheFile, AudioSpeechEnvelope env) {
+    try {
+      final encoded = jsonEncode(<String, dynamic>{
+        'durationMs': env.durationMs,
+        'spans': env.speechSpans.map((s) => s.toJson()).toList(growable: false),
+      });
+      cacheFile.writeAsStringSync(encoded, flush: true);
+    } catch (_) {}
+  }
 
   @override
   Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
     required String sourceUri,
     int frameMs = 100,
-    int maxDurationMs = 600000,
+    int maxDurationMs = 0,
     CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
   }) async {
     if (cancelToken?.isCancelled ?? false) {
       return const Err(
@@ -313,13 +387,13 @@ final class PlatformAudioEnvelopeExtractor
       return const Err(
         EchoError(
           code: EchoErrorCode.invalidInput,
-          message: '内置演示资源暂不支持音频包络对齐，请手动微调延迟',
+          message: '内置演示资源暂不支持音频对齐，请手动微调延迟',
         ),
       );
     }
-    if (!effectivePath.startsWith('http://') &&
-        !effectivePath.startsWith('https://') &&
-        !File(effectivePath).existsSync()) {
+    final isHttp = effectivePath.startsWith('http://') ||
+        effectivePath.startsWith('https://');
+    if (!isHttp && !File(effectivePath).existsSync()) {
       return const Err(
         EchoError(
           code: EchoErrorCode.fileMoved,
@@ -328,14 +402,131 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
+    final cacheDir = _resolveCacheDir();
+    final cacheFile = (!isHttp && maxDurationMs == 0)
+        ? File(
+            '${cacheDir.path}${Platform.pathSeparator}'
+            'vad_${_cacheKeyFor(effectivePath, frameMs)}.json',
+          )
+        : null;
+    if (cacheFile != null) {
+      final cached = _loadCachedEnvelope(cacheFile, frameMs);
+      if (cached != null) {
+        onProgress?.call(
+          const TaskProgress(completed: 3, total: 3, message: '已命中人声缓存，正在对齐…'),
+        );
+        return Ok(cached);
+      }
+    }
+
+    // Step 1: Full-format 16 kHz mono PCM decode + Step 2: Offline Silero VAD.
+    File? tempPcm;
     String? lastNativeError;
+    try {
+      onProgress?.call(
+        const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
+      );
+      tempPcm = File(
+        '${cacheDir.path}${Platform.pathSeparator}'
+        'align_pcm_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.pcm',
+      );
+      var pcmReady = false;
+      try {
+        final pcmRes = await _channel.invokeMapMethod<String, Object?>(
+          'extractPcm16ToFile',
+          <String, Object?>{
+            'sourcePath': effectivePath,
+            'outputPath': tempPcm.path,
+            'sampleRate': 16000,
+            'maxDurationMs': maxDurationMs,
+          },
+        );
+        final byteLen = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+        pcmReady = tempPcm.existsSync() && byteLen > 0;
+      } on MissingPluginException {
+        pcmReady = false;
+      } on PlatformException catch (e) {
+        lastNativeError = _localizeNativeError(e);
+        pcmReady = false;
+      }
+
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(
+          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+        );
+      }
+
+      if (!pcmReady &&
+          (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+        pcmReady = await _tryFfmpegPcm16File(
+          effectivePath,
+          outputPath: tempPcm.path,
+          maxDurationMs: maxDurationMs,
+          cancelToken: cancelToken,
+        );
+      }
+
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(
+          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+        );
+      }
+
+      if (pcmReady) {
+        onProgress?.call(
+          const TaskProgress(
+            completed: 2,
+            total: 3,
+            message: '正在识别纯人声区间（Silero VAD）…',
+          ),
+        );
+        try {
+          final modelFile = await ensureSileroVadModelFile(
+            modelCacheDir: cacheDir,
+          );
+          final env = await runSileroVadOnPcm16File(
+            pcmPath: tempPcm.path,
+            modelPath: modelFile.path,
+            sampleRate: 16000,
+            frameMs: frameMs,
+          );
+          if (cancelToken?.isCancelled ?? false) {
+            return const Err(
+              EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+            );
+          }
+          if (env.levels.isNotEmpty) {
+            if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
+            onProgress?.call(
+              const TaskProgress(
+                completed: 3,
+                total: 3,
+                message: '人声识别完成，正在动态对齐…',
+                isDone: true,
+              ),
+            );
+            return Ok(env);
+          }
+        } catch (_) {
+          // Fall through to legacy dB envelope if ONNX runtime cannot load.
+        }
+      }
+    } finally {
+      try {
+        if (tempPcm != null && tempPcm.existsSync()) {
+          tempPcm.deleteSync();
+        }
+      } catch (_) {}
+    }
+
+    // Fallback: native dB-scale energy envelope.
     try {
       final raw = await _channel.invokeMapMethod<String, Object?>(
         'extractAudioEnvelope',
         <String, Object?>{
           'sourcePath': effectivePath,
           'frameMs': frameMs,
-          'maxDurationMs': maxDurationMs,
+          'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
         },
       );
       if (cancelToken?.isCancelled ?? false) {
@@ -349,27 +540,9 @@ final class PlatformAudioEnvelopeExtractor
         return Ok(AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels));
       }
     } on MissingPluginException {
-      // Fall through to ffmpeg check on desktop.
+      // Fall through to error message.
     } on PlatformException catch (e) {
-      lastNativeError = switch (e.code) {
-        'SOURCE_OPEN_FAILED' => '无法打开原视频文件以提取音轨特征',
-        'NO_AUDIO_STREAM' => '原视频文件中未检测到可用音轨',
-        'DECODE_TYPE_FAILED' => '当前视频音频编码暂不支持原生解码自动对齐',
-        'EMPTY_ENVELOPE' => '未从原视频音轨中解码到有效音频帧',
-        'MF_INIT_FAILED' => '系统媒体解码组件初始化失败',
-        'INVALID_ARGS' => '音频特征提取参数无效',
-        _ => (e.message != null && e.message!.isNotEmpty) ? e.message : null,
-      };
-    }
-
-    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
-      final ff = await _tryFfmpegEnvelope(
-        effectivePath,
-        frameMs: frameMs,
-        maxDurationMs: maxDurationMs,
-        cancelToken: cancelToken,
-      );
-      if (ff != null) return Ok(ff);
+      lastNativeError ??= _localizeNativeError(e);
     }
 
     return Err(
@@ -380,52 +553,67 @@ final class PlatformAudioEnvelopeExtractor
     );
   }
 
-  Future<AudioSpeechEnvelope?> _tryFfmpegEnvelope(
+  static String? _localizeNativeError(PlatformException e) => switch (e.code) {
+        'SOURCE_OPEN_FAILED' => '无法打开原视频文件以提取音轨特征',
+        'NO_AUDIO_STREAM' => '原视频文件中未检测到可用音轨',
+        'DECODE_TYPE_FAILED' => '当前视频音频编码暂不支持原生解码自动对齐',
+        'EMPTY_ENVELOPE' || 'EMPTY_PCM' => '未从原视频音轨中解码到有效音频帧',
+        'MF_INIT_FAILED' => '系统媒体解码组件初始化失败',
+        'INVALID_ARGS' => '音频特征提取参数无效',
+        _ => (e.message != null && e.message!.isNotEmpty) ? e.message : null,
+      };
+
+  Future<bool> _tryFfmpegPcm16File(
     String sourcePath, {
-    required int frameMs,
+    required String outputPath,
     required int maxDurationMs,
     CancelToken? cancelToken,
   }) async {
     try {
-      final maxSec = (maxDurationMs / 1000.0).ceil();
-      final proc = await Process.start('ffmpeg', <String>[
+      final args = <String>[
         '-v',
         'error',
-        '-t',
-        '$maxSec',
+        '-y',
+        if (maxDurationMs > 0) ...<String>[
+          '-t',
+          '${(maxDurationMs / 1000.0).ceil()}',
+        ],
         '-i',
         sourcePath,
         '-vn',
         '-ac',
         '1',
         '-ar',
-        '8000',
+        '16000',
         '-f',
         's16le',
-        'pipe:1',
-      ]);
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in proc.stdout) {
+        outputPath,
+      ];
+      final proc = await Process.start('ffmpeg', args);
+      while (true) {
         if (cancelToken?.isCancelled ?? false) {
           proc.kill();
-          return null;
+          return false;
         }
-        builder.add(chunk);
+        final done = await Future.any<bool>(<Future<bool>>[
+          proc.exitCode.then((c) => c == 0),
+          Future<bool>.delayed(const Duration(milliseconds: 200), () => false),
+        ]);
+        if (done) break;
+        final exitCode = await proc.exitCode.timeout(
+          const Duration(milliseconds: 50),
+          onTimeout: () => -999,
+        );
+        if (exitCode != -999) {
+          return exitCode == 0 &&
+              File(outputPath).existsSync() &&
+              File(outputPath).lengthSync() > 1600;
+        }
       }
-      final code = await proc.exitCode;
-      if (code != 0) return null;
-      final bytes = builder.takeBytes();
-      final evenLen = bytes.length & ~1;
-      if (evenLen < 1600) return null;
-      final samples = bytes.buffer.asInt16List(bytes.offsetInBytes, evenLen ~/ 2);
-      final env = AudioSubtitleAligner.envelopeFromPcm16(
-        samples,
-        sampleRateHz: 8000,
-        frameMs: frameMs,
-      );
-      return env.levels.isEmpty ? null : env;
+      final out = File(outputPath);
+      return out.existsSync() && out.lengthSync() > 1600;
     } catch (_) {
-      return null;
+      return false;
     }
   }
 }

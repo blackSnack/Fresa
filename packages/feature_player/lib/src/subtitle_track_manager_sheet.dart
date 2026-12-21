@@ -188,14 +188,23 @@ class _SubtitleTrackManagerSheetState
     SubtitleSlot slot, {
     bool silentOnUnsupported = false,
   }) async {
-    if (_aligning || !_hasActiveTrack(slot)) return;
+    if (_aligning) {
+      _alignCancelToken?.cancel('user cancelled');
+      setState(() {
+        _aligning = false;
+        _alignStatusText = '已取消自动对齐';
+        _alignStatusIsError = false;
+      });
+      return;
+    }
+    if (!_hasActiveTrack(slot)) return;
     _alignCancelToken?.cancel('superseded');
     final token = CancelToken();
     _alignCancelToken = token;
 
     setState(() {
       _aligning = true;
-      _alignStatusText = null;
+      _alignStatusText = '正在准备音轨分析…';
       _alignStatusIsError = false;
     });
     String? extractorErr;
@@ -204,7 +213,15 @@ class _SubtitleTrackManagerSheetState
       if (extractor != null && widget.sourceUri.isNotEmpty) {
         final envRes = await extractor.extractSpeechEnvelope(
           sourceUri: widget.sourceUri,
+          maxDurationMs: 0,
           cancelToken: token,
+          onProgress: (p) {
+            if (!mounted || token.isCancelled) return;
+            setState(() {
+              _alignStatusText = p.message;
+              _alignStatusIsError = false;
+            });
+          },
         );
         if (!mounted || token.isCancelled) return;
         if (envRes.isErr) {
@@ -232,9 +249,14 @@ class _SubtitleTrackManagerSheetState
                 showEchoToast(context, msg, isError: true);
               }
             } else {
-              final msg = outcome.appliedOffsetMs == 0
-                  ? '当前字幕已与音轨对齐'
-                  : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）';
+              final hasScale = (outcome.scale - 1.0).abs() > 0.0005;
+              final msg = outcome.segmentCount > 1
+                  ? '已全片分段对齐（${outcome.segmentCount} 段${hasScale ? '，已校正帧率' : ''}）'
+                  : hasScale
+                      ? '已自动校正帧率并对齐音轨'
+                      : (outcome.appliedOffsetMs == 0
+                          ? '当前字幕已与音轨对齐'
+                          : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）');
               setState(() {
                 _track = outcome.track;
                 _alignStatusText = msg;
@@ -567,14 +589,24 @@ class _SubtitleTrackManagerSheetState
     final pActive = _primaryCandidates.where((c) => c.isActive).firstOrNull;
     final sActive = _secondaryCandidates.where((c) => c.isActive).firstOrNull;
 
+    final pAlignedMeta = (track?.primarySegmentCount ?? 1) > 1
+        ? ' · 已分段对齐(${track!.primarySegmentCount}段)'
+        : (track?.primaryOffsetMs ?? 0) != 0
+            ? ' · 延迟 ${_formatDelay(track!.primaryOffsetMs)}'
+            : '';
     final pSubtitle = track?.primaryBindingId != null
-        ? '${pActive?.label ?? _langLabel(track!.primaryLanguageCode ?? 'en')} · ${track!.cues.length} 句${track.primaryOffsetMs != 0 ? ' · 延迟 ${_formatDelay(track.primaryOffsetMs)}' : ''}'
+        ? '${pActive?.label ?? _langLabel(track!.primaryLanguageCode ?? 'en')} · ${track!.cues.length} 句$pAlignedMeta'
         : (_primaryCandidates.isNotEmpty
             ? '已暂停（${_primaryCandidates.length} 条可选）'
             : '未添加字幕');
 
+    final sAlignedMeta = (track?.secondarySegmentCount ?? 1) > 1
+        ? ' · 已分段对齐(${track!.secondarySegmentCount}段)'
+        : (track?.secondaryOffsetMs ?? 0) != 0
+            ? ' · 延迟 ${_formatDelay(track!.secondaryOffsetMs)}'
+            : '';
     final sSubtitle = track?.secondaryBindingId != null
-        ? '${sActive?.label ?? _langLabel(track!.secondaryLanguageCode ?? 'zh')}${track!.secondaryOffsetMs != 0 ? ' · 延迟 ${_formatDelay(track.secondaryOffsetMs)}' : ''}'
+        ? '${sActive?.label ?? _langLabel(track!.secondaryLanguageCode ?? 'zh')}$sAlignedMeta'
         : (_secondaryCandidates.isNotEmpty
             ? '已暂停（${_secondaryCandidates.length} 条可选）'
             : '未添加字幕');
@@ -699,9 +731,7 @@ class _SubtitleTrackManagerSheetState
               const SizedBox(width: 8),
               OutlinedButton(
                 key: const ValueKey<String>('sub_auto_align_btn'),
-                onPressed: (hasActive && !_aligning)
-                    ? () => _autoAlignSlot(slot)
-                    : null,
+                onPressed: hasActive ? () => _autoAlignSlot(slot) : null,
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(
@@ -711,9 +741,16 @@ class _SubtitleTrackManagerSheetState
                   minimumSize: const Size(0, 28),
                 ),
                 child: _aligning
-                    ? const SizedBox.square(
-                        dimension: 13,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                    ? const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          SizedBox.square(
+                            dimension: 12,
+                            child: CircularProgressIndicator(strokeWidth: 1.8),
+                          ),
+                          SizedBox(width: 6),
+                          Text('取消', style: TextStyle(fontSize: 12)),
+                        ],
                       )
                     : const Text('自动对齐', style: TextStyle(fontSize: 12)),
               ),

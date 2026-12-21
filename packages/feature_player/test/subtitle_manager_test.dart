@@ -917,8 +917,9 @@ final class _FakeEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
   Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
     required String sourceUri,
     int frameMs = 100,
-    int maxDurationMs = 600000,
+    int maxDurationMs = 0,
     CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
   }) async {
     return Ok<AudioSpeechEnvelope, EchoError>(_envelope);
   }

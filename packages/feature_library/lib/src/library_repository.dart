@@ -562,15 +562,25 @@ final class LibraryRepository {
     SubtitleBinding? primaryBinding,
     SubtitleBinding? secondaryBinding,
   ) async {
-    final primaryCues = await _readCueList(primaryBinding?.fileBlobHash);
-    if (primaryBinding == null || primaryCues.isEmpty) {
+    final rawPrimaryCues = await _readCueList(primaryBinding?.fileBlobHash);
+    if (primaryBinding == null || rawPrimaryCues.isEmpty) {
       return const <LibrarySubtitleCue>[];
     }
 
-    final secondaryCues = await _readCueList(secondaryBinding?.fileBlobHash);
+    final rawSecondaryCues = await _readCueList(secondaryBinding?.fileBlobHash);
+    final primaryMap = await _readTimelineMap(primaryBinding.id);
+    final secondaryMap = await _readTimelineMap(secondaryBinding?.id);
+    final primaryCues = primaryMap != null
+        ? primaryMap.apply(rawPrimaryCues)
+        : rawPrimaryCues;
+    final secondaryCues = secondaryMap != null
+        ? secondaryMap.apply(rawSecondaryCues)
+        : rawSecondaryCues;
+
     final aligned = DualTrackAligner.align(
       primary: primaryCues,
       secondary: secondaryCues,
+      primaryOffsetMs: primaryBinding.offsetMs,
       secondaryOffsetMs: secondaryBinding?.offsetMs ?? 0,
     );
 
@@ -591,6 +601,20 @@ final class LibraryRepository {
         translation: p?.editedTrans ?? c.translation,
       );
     }).toList(growable: false);
+  }
+
+  Future<SubtitleTimelineMap?> _readTimelineMap(String? bindingId) async {
+    if (bindingId == null || bindingId.isEmpty) return null;
+    final raw = await db.getSetting('subtitle.timeline_map.$bindingId');
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final map = SubtitleTimelineMap.fromJson(decoded);
+      return map.segments.isEmpty ? null : map;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<ParsedSubtitleCue>> _readCueList(String? hash) async {
