@@ -134,6 +134,8 @@ final class SubtitleRepository {
           contentFingerprint: Value(fp),
           updatedAt: Value(now),
         ));
+      } else {
+        await _maybeAutoAlignSecondary(mediaId, now);
       }
 
       await _rebuildTrackAndFts(mediaId);
@@ -205,6 +207,99 @@ final class SubtitleRepository {
       slot: SubtitleSlot.secondaryNative,
       offsetMs: offsetMs,
     );
+  }
+
+  /// Automatically aligns the secondary subtitle track onto the primary track
+  /// by estimating their constant relative timeline shift.
+  Future<Result<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>>
+      autoAlignSecondaryTrack(String mediaId) async {
+    try {
+      final bindings = await (db.select(db.subtitleBindings)
+            ..where((t) => t.mediaId.equals(mediaId)))
+          .get();
+      SubtitleBinding? primary;
+      SubtitleBinding? secondary;
+      for (final b in bindings) {
+        if (b.slot == SubtitleSlot.primaryTarget.dbValue) primary = b;
+        if (b.slot == SubtitleSlot.secondaryNative.dbValue) secondary = b;
+      }
+      if (primary == null || secondary == null) {
+        return const Err<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '需要同时开启主轨和副轨后才能自动对齐',
+          ),
+        );
+      }
+
+      final primaryCues = await _readCuePayload(primary.fileBlobHash);
+      final secondaryCues = await _readCuePayload(secondary.fileBlobHash);
+      final est = DualTrackAligner.estimateRelativeOffsetMs(
+        primary: primaryCues,
+        secondary: secondaryCues,
+      );
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.subtitleBindings)
+            ..where((t) => t.id.equals(secondary!.id)))
+          .write(
+        SubtitleBindingsCompanion(
+          offsetMs: Value(est.offsetMs),
+          updatedAt: Value(now),
+        ),
+      );
+      await _rebuildTrackAndFts(mediaId);
+      final trackRes = await loadAlignedTrack(mediaId);
+      if (trackRes.isErr) {
+        return Err<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
+          trackRes.errorOrNull!,
+        );
+      }
+      return Ok<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
+        (track: trackRes.valueOrNull!, appliedOffsetMs: est.offsetMs),
+      );
+    } catch (e) {
+      return Err<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '自动对齐副轨失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  Future<void> _maybeAutoAlignSecondary(String mediaId, int now) async {
+    final bindings = await (db.select(db.subtitleBindings)
+          ..where((t) => t.mediaId.equals(mediaId)))
+        .get();
+    SubtitleBinding? primary;
+    SubtitleBinding? secondary;
+    for (final b in bindings) {
+      if (b.slot == SubtitleSlot.primaryTarget.dbValue) primary = b;
+      if (b.slot == SubtitleSlot.secondaryNative.dbValue) secondary = b;
+    }
+    if (primary == null || secondary == null) return;
+    final primaryHash = primary.fileBlobHash;
+    final secondaryHash = secondary.fileBlobHash;
+    final secondaryId = secondary.id;
+    final primaryCues = await _readCuePayload(primaryHash);
+    final secondaryCues = await _readCuePayload(secondaryHash);
+    final est = DualTrackAligner.estimateRelativeOffsetMs(
+      primary: primaryCues,
+      secondary: secondaryCues,
+    );
+    if (est.baselineCoverage < 0.45 &&
+        est.bestCoverage >= 0.70 &&
+        est.offsetMs != 0) {
+      await (db.update(db.subtitleBindings)
+            ..where((t) => t.id.equals(secondaryId)))
+          .write(
+        SubtitleBindingsCompanion(
+          offsetMs: Value(est.offsetMs),
+          updatedAt: Value(now),
+        ),
+      );
+    }
   }
 
   /// Lists all stored subtitle candidates for [mediaId] + [slot], marking the
@@ -308,6 +403,8 @@ final class SubtitleRepository {
           contentFingerprint: Value(fp),
           updatedAt: Value(now),
         ));
+      } else {
+        await _maybeAutoAlignSecondary(mediaId, now);
       }
       await _rebuildTrackAndFts(mediaId);
       return await loadAlignedTrack(mediaId);

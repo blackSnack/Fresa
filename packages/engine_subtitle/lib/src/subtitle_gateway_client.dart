@@ -107,12 +107,18 @@ final class OnlineSubtitleDownloadResponse {
     required this.format,
     required this.bytes,
     required this.cached,
+    this.quotaRemaining,
+    this.quotaLimit,
+    this.quotaResetAtMs,
   });
 
   final String fileName;
   final String format;
   final Uint8List bytes;
   final bool cached;
+  final int? quotaRemaining;
+  final int? quotaLimit;
+  final int? quotaResetAtMs;
 }
 
 /// Single cue item sent/received through `/v1/translate`.

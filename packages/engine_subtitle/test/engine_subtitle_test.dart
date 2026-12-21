@@ -227,6 +227,91 @@ Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an8\\pos(320,40)}Hello, Mr.
       expect(aligned[0].translation, '第一句');
       expect(aligned[1].translation, '第二句');
     });
+
+    test(
+        'primaryOffsetMs shifts both primary and secondary together while secondaryOffsetMs stays relative',
+        () {
+      const primary = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(index: 0, startMs: 1000, endMs: 4000, text: 'Line 1'),
+        ParsedSubtitleCue(index: 1, startMs: 5000, endMs: 8000, text: 'Line 2'),
+      ];
+      // Secondary is delayed +500ms relative to primary.
+      const secondary = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(index: 0, startMs: 1500, endMs: 4500, text: '第一句'),
+        ParsedSubtitleCue(index: 1, startMs: 5500, endMs: 8500, text: '第二句'),
+      ];
+
+      // Adjusting primary +3000ms moves both tracks together so alignment stays locked.
+      final shiftedTogether = DualTrackAligner.align(
+        primary: primary,
+        secondary: secondary,
+        primaryOffsetMs: 3000,
+      );
+      expect(shiftedTogether[0].startMs, 4000);
+      expect(shiftedTogether[0].endMs, 7000);
+      expect(shiftedTogether[0].translation, '第一句');
+      expect(shiftedTogether[1].startMs, 8000);
+      expect(shiftedTogether[1].translation, '第二句');
+
+      // Relative secondary calibration survives subsequent primary delay changes.
+      final shiftedWithRelative = DualTrackAligner.align(
+        primary: primary,
+        secondary: secondary,
+        primaryOffsetMs: 3000,
+        secondaryOffsetMs: -500,
+      );
+      expect(shiftedWithRelative[0].startMs, 4000);
+      expect(shiftedWithRelative[0].translation, '第一句');
+      expect(shiftedWithRelative[1].startMs, 8000);
+      expect(shiftedWithRelative[1].translation, '第二句');
+    });
+
+    test('estimateRelativeOffsetMs recovers positive and negative constant shifts', () {
+      final primary = List<ParsedSubtitleCue>.generate(
+        8,
+        (i) => ParsedSubtitleCue(
+          index: i,
+          startMs: 1000 + i * 5000,
+          endMs: 3000 + i * 5000,
+          text: 'Line $i',
+        ),
+      );
+      // Secondary is 2400ms early -> needs +2400ms shift.
+      final earlySecondary = List<ParsedSubtitleCue>.generate(
+        8,
+        (i) => ParsedSubtitleCue(
+          index: i,
+          startMs: 1000 + i * 5000 - 2400,
+          endMs: 3000 + i * 5000 - 2400,
+          text: '早到 $i',
+        ),
+      );
+      final posEst = DualTrackAligner.estimateRelativeOffsetMs(
+        primary: primary,
+        secondary: earlySecondary,
+      );
+      expect(posEst.offsetMs, 2400);
+      expect(posEst.baselineCoverage, lessThan(0.45));
+      expect(posEst.bestCoverage, greaterThanOrEqualTo(0.70));
+
+      // Secondary is 1500ms late -> needs -1500ms shift.
+      final lateSecondary = List<ParsedSubtitleCue>.generate(
+        8,
+        (i) => ParsedSubtitleCue(
+          index: i,
+          startMs: 1000 + i * 5000 + 1500,
+          endMs: 3000 + i * 5000 + 1500,
+          text: '晚到 $i',
+        ),
+      );
+      final negEst = DualTrackAligner.estimateRelativeOffsetMs(
+        primary: primary,
+        secondary: lateSecondary,
+      );
+      expect(negEst.offsetMs, -1500);
+      expect(negEst.baselineCoverage, lessThan(0.45));
+      expect(negEst.bestCoverage, greaterThanOrEqualTo(0.70));
+    });
   });
 
   group('Stage 5: SubtitleRepository non-destructive patches & FTS5', () {
@@ -410,6 +495,60 @@ Track B world
           .valueOrNull!;
       expect(afterOff, hasLength(2));
       expect(afterOff.where((c) => c.isActive), isEmpty);
+    });
+
+    test(
+        'auto-aligns shifted secondary subtitle on bind and supports manual autoAlignSecondaryTrack',
+        () async {
+      final enBuf = StringBuffer();
+      final zhLateBuf = StringBuffer();
+      String fmt(int ms) {
+        final s = ms ~/ 1000;
+        final milli = ms % 1000;
+        final min = s ~/ 60;
+        final sec = s % 60;
+        return '00:${min.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')},${milli.toString().padLeft(3, '0')}';
+      }
+
+      for (var i = 0; i < 6; i++) {
+        final pStart = 5000 + i * 6000;
+        final pEnd = pStart + 2200;
+        enBuf.writeln('${i + 1}\n${fmt(pStart)} --> ${fmt(pEnd)}\nEnglish line $i\n');
+        // Delayed by +3200ms relative to primary.
+        zhLateBuf.writeln(
+          '${i + 1}\n${fmt(pStart + 3200)} --> ${fmt(pEnd + 3200)}\n中文字幕 $i\n',
+        );
+      }
+
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enBuf.toString())),
+        fileName: 'en.srt',
+      );
+      final boundZh = await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'zh',
+        bytes: Uint8List.fromList(utf8.encode(zhLateBuf.toString())),
+        fileName: 'zh_late.srt',
+      );
+      expect(boundZh.isOk, isTrue);
+      expect(boundZh.valueOrNull!.secondaryOffsetMs, -3200);
+      expect(boundZh.valueOrNull!.cues.first.translation, '中文字幕 0');
+
+      // Reset offset to 0, then trigger manual autoAlignSecondaryTrack.
+      await repo.updateTrackOffset(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        offsetMs: 0,
+      );
+      final manual = await repo.autoAlignSecondaryTrack('m1');
+      expect(manual.isOk, isTrue);
+      expect(manual.valueOrNull!.appliedOffsetMs, -3200);
+      expect(manual.valueOrNull!.track.secondaryOffsetMs, -3200);
+      expect(manual.valueOrNull!.track.cues.last.translation, '中文字幕 5');
     });
   });
 }

@@ -159,9 +159,9 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: <Widget>[
-                _RssCircleButton(
+                EchoNavButton.back(
                   key: const ValueKey<String>('rss_back_btn'),
-                  onTap: widget.onBack,
+                  onPressed: widget.onBack,
                 ),
                 Expanded(
                   child: Center(
@@ -428,30 +428,3 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
   }
 }
 
-class _RssCircleButton extends StatelessWidget {
-  const _RssCircleButton({
-    super.key,
-    required this.onTap,
-  });
-
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: const SizedBox.square(
-          dimension: 32,
-          child: Center(
-            child: EchoV6Icon(EchoV6IconKind.back, size: 16),
-          ),
-        ),
-      ),
-    );
-  }
-}

@@ -369,6 +369,22 @@ void main() {
           .where((b) => b.mediaId == 'm-offset' && b.slot == 'primary_target')
           .single;
       expect(primaryBinding.offsetMs, 100);
+      expect(find.text('微调主轨时间轴（副轨同步跟随）'), findsOneWidget);
+
+      // Return to secondary slot and confirm auto-align button works with no DropdownButtonFormField.
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('校准副轨与主轨时间差'), findsOneWidget);
     });
 
     testWidgets(

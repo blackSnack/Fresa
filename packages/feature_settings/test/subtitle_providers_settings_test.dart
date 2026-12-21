@@ -67,9 +67,43 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Built-in keyless OpenSubtitles switch is rendered; defunct Wyzie is excluded.
+        // Built-in keyless OpenSubtitles switch is rendered without redundant '无需密钥' text;
+        // defunct Wyzie is excluded; Assrt uses clearer label.
         expect(find.text('Wyzie Subs'), findsNothing);
         expect(find.text('OpenSubtitles'), findsOneWidget);
+        expect(find.text('无需密钥'), findsNothing);
+        expect(find.text('Assrt（射手字幕）'), findsOneWidget);
+        expect(find.text('官方接口（需免费 Key）'), findsOneWidget);
+
+        // Unconfigured official providers MUST NOT render an interactive Switch.
+        expect(
+          find.byKey(const ValueKey<String>('settings_provider_switch_official_sub_subdl')),
+          findsNothing,
+        );
+        expect(find.text('免费 Key · 50 次下载/天'), findsOneWidget);
+        expect(find.text('免费 Key · 5 次下载/天'), findsOneWidget);
+        expect(find.text('免费 Token · 20 次/分钟'), findsOneWidget);
+
+        // Configuring SubDL Key unlocks its Switch and displays live remaining quota.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_provider_config_official_sub_subdl')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(DropdownButtonFormField<ProviderSyncScope>), findsNothing);
+        expect(find.textContaining('subdl.com'), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('settings_official_key_input')),
+          'subdl-free-key-123',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_official_key_save_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings_provider_switch_official_sub_subdl')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('今日剩余 50/50 次'), findsOneWidget);
 
         // Toggle OpenSubtitles ON
         await tester.tap(

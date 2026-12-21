@@ -377,3 +377,368 @@ void showEchoToast(
     ),
   );
 }
+
+/// Option descriptor for [EchoSegmentedControl].
+final class EchoSegmentOption<T> {
+  const EchoSegmentOption({
+    required this.value,
+    required this.label,
+    this.key,
+  });
+
+  final T value;
+  final String label;
+  final Key? key;
+}
+
+/// V6-style segmented pill selector replacing native dropdowns for small fixed
+/// option sets (2–4 items).
+class EchoSegmentedControl<T> extends StatelessWidget {
+  const EchoSegmentedControl({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.label,
+  });
+
+  final List<EchoSegmentOption<T>> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final control = Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+      ),
+      child: Row(
+        children: <Widget>[
+          for (final option in options)
+            Expanded(
+              child: _SegmentPillItem(
+                key: option.key,
+                label: option.label,
+                selected: option.value == value,
+                onTap: () => onChanged(option.value),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (label == null || label!.isEmpty) return control;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 6),
+          child: Text(
+            label!,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        control,
+      ],
+    );
+  }
+}
+
+class _SegmentPillItem extends StatelessWidget {
+  const _SegmentPillItem({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final innerRadius = (tokens.controlRadius - 3).clamp(4.0, 20.0);
+    return Material(
+      color: selected ? tokens.accentPrimary : Colors.transparent,
+      borderRadius: BorderRadius.circular(innerRadius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(innerRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: selected ? tokens.onAccentPrimary : tokens.textSecondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Option descriptor for [EchoSelectField].
+final class EchoSelectOption<T> {
+  const EchoSelectOption({
+    required this.value,
+    required this.label,
+    this.subtitle,
+  });
+
+  final T value;
+  final String label;
+  final String? subtitle;
+}
+
+/// V6-style select row opening a clean modal option list instead of native OS
+/// comboboxes / dropdown menus.
+class EchoSelectField<T> extends StatelessWidget {
+  const EchoSelectField({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.label,
+    this.dialogTitle,
+    this.placeholder = '请选择',
+    this.fieldKey,
+  });
+
+  final List<EchoSelectOption<T>> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final String? label;
+  final String? dialogTitle;
+  final String placeholder;
+  final Key? fieldKey;
+
+  EchoSelectOption<T>? get _selectedOption {
+    for (final option in options) {
+      if (option.value == value) return option;
+    }
+    return null;
+  }
+
+  Future<void> _openPicker(BuildContext context) async {
+    final picked = await showDialog<({T value})>(
+      context: context,
+      builder: (dialogContext) {
+        final tokens = EchoStyleTokens.of(dialogContext);
+        return Dialog(
+          backgroundColor: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.sheetRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 480),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  EchoModalHeader(
+                    title: dialogTitle ?? label ?? placeholder,
+                    centered: false,
+                    onClose: () => Navigator.of(dialogContext).pop(),
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: EchoSectionCard(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            for (var i = 0; i < options.length; i++) ...<Widget>[
+                              if (i > 0)
+                                Divider(
+                                  height: 1,
+                                  thickness: 1,
+                                  color: tokens.borderSubtle,
+                                ),
+                              _SelectDialogOptionRow(
+                                label: options[i].label,
+                                subtitle: options[i].subtitle,
+                                selected: options[i].value == value,
+                                onTap: () => Navigator.of(dialogContext)
+                                    .pop((value: options[i].value)),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (picked != null) {
+      onChanged(picked.value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final current = _selectedOption;
+    final hasSelection = current != null;
+
+    return Material(
+      key: fieldKey,
+      color: tokens.bgElevated,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        side: tokens.subtleBorderSide,
+      ),
+      child: InkWell(
+        onTap: options.isEmpty ? null : () => _openPicker(context),
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: <Widget>[
+              if (label != null && label!.isNotEmpty) ...<Widget>[
+                Text(
+                  label!,
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Text(
+                  current?.label ?? placeholder,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: label != null && label!.isNotEmpty
+                      ? TextAlign.end
+                      : TextAlign.start,
+                  style: TextStyle(
+                    color: hasSelection
+                        ? tokens.textPrimary
+                        : tokens.textTertiary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right,
+                size: 16,
+                color: tokens.textTertiary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectDialogOptionRow extends StatelessWidget {
+  const _SelectDialogOptionRow({
+    required this.label,
+    this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final String? subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Material(
+      color: selected ? tokens.accentPrimarySoft : Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected ? tokens.accentPrimary : Colors.transparent,
+                  border: Border.all(
+                    color: selected
+                        ? tokens.accentPrimary
+                        : tokens.borderSubtle,
+                  ),
+                ),
+                child: selected
+                    ? Icon(
+                        Icons.check,
+                        size: 12,
+                        color: tokens.onAccentPrimary,
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

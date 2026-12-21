@@ -175,6 +175,24 @@ class _SubtitleTrackManagerSheetState
     );
   }
 
+  Future<void> _autoAlignSecondary() async {
+    final res = await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
+    if (!mounted) return;
+    res.fold(
+      onOk: (aligned) {
+        setState(() => _track = aligned.track);
+        widget.onTrackUpdated(aligned.track);
+        showEchoToast(
+          context,
+          aligned.appliedOffsetMs == 0
+              ? '当前双轨已对齐'
+              : '已自动对齐（${_formatDelay(aligned.appliedOffsetMs)}）',
+        );
+      },
+      onErr: (error) => showEchoToast(context, error.message, isError: true),
+    );
+  }
+
   Future<void> _toggleCandidate(
     SubtitleSlot slot,
     SubtitleTrackCandidate candidate,
@@ -500,21 +518,29 @@ class _SubtitleTrackManagerSheetState
     final offsetText = _formatDelay(_offsetFor(slot));
     final isSecondary = slot == SubtitleSlot.secondaryNative;
 
-    final aiSourceItems = <DropdownMenuItem<String>>[
+    final aiSourceOptions = <EchoSelectOption<String>>[
       if (isSecondary && _aiProviders.isNotEmpty)
         for (final p in _aiProviders)
-          DropdownMenuItem<String>(
+          EchoSelectOption<String>(
             value: p.instanceId,
-            child: Text(p.displayName),
+            label: p.displayName,
           ),
-      const DropdownMenuItem<String>(
+      const EchoSelectOption<String>(
         value: 'local_asr',
-        child: Text('端侧本地模型'),
+        label: '端侧本地模型',
       ),
     ];
-    final effectiveAiSource = aiSourceItems.any((i) => i.value == _selectedAiProviderId)
-        ? _selectedAiProviderId
-        : aiSourceItems.first.value!;
+    final effectiveAiSource =
+        aiSourceOptions.any((o) => o.value == _selectedAiProviderId)
+            ? _selectedAiProviderId
+            : aiSourceOptions.first.value;
+    final hasBothTracks =
+        _track?.primaryBindingId != null && _track?.secondaryBindingId != null;
+    final delayDescription = isSecondary
+        ? (hasActive ? '校准副轨与主轨时间差' : '开启上方字幕后可调节')
+        : (hasActive
+            ? (hasBothTracks ? '微调主轨时间轴（副轨同步跟随）' : '微调主轨时间轴')
+            : '开启上方字幕后可调节');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -547,14 +573,29 @@ class _SubtitleTrackManagerSheetState
             ),
           ),
         const SizedBox(height: 16),
-        const EchoSectionHeader(title: '字幕延迟'),
+        EchoSectionHeader(
+          title: isSecondary ? '相对主轨延迟' : '字幕延迟',
+          trailing: isSecondary
+              ? TextButton(
+                  key: const ValueKey<String>('sub_auto_align_btn'),
+                  onPressed: hasBothTracks ? _autoAlignSecondary : null,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('自动对齐', style: TextStyle(fontSize: 12)),
+                )
+              : null,
+        ),
         EchoSectionCard(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             children: <Widget>[
               Expanded(
                 child: Text(
-                  hasActive ? '微调当前轨道时间轴' : '开启上方字幕后可调节',
+                  delayDescription,
                   style: TextStyle(
                     color: hasActive ? tokens.textPrimary : tokens.textTertiary,
                     fontSize: 13,
@@ -636,45 +677,24 @@ class _SubtitleTrackManagerSheetState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: effectiveAiSource,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: '来源供应商',
-                        isDense: true,
-                      ),
-                      items: aiSourceItems,
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() => _selectedAiProviderId = v);
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 112,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _selectedAiLang,
-                      decoration: const InputDecoration(
-                        labelText: '语言',
-                        isDense: true,
-                      ),
-                      items: const <DropdownMenuItem<String>>[
-                        DropdownMenuItem(value: 'en', child: Text('英语')),
-                        DropdownMenuItem(value: 'zh', child: Text('中文')),
-                        DropdownMenuItem(value: 'ja', child: Text('日语')),
-                        DropdownMenuItem(value: 'ko', child: Text('韩语')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _selectedAiLang = v);
-                      },
-                    ),
-                  ),
+              EchoSelectField<String>(
+                label: '来源供应商',
+                dialogTitle: '选择来源供应商',
+                value: effectiveAiSource,
+                options: aiSourceOptions,
+                onChanged: (v) => setState(() => _selectedAiProviderId = v),
+              ),
+              const SizedBox(height: 10),
+              EchoSegmentedControl<String>(
+                label: '语言',
+                value: _selectedAiLang,
+                options: const <EchoSegmentOption<String>>[
+                  EchoSegmentOption(value: 'en', label: '英语'),
+                  EchoSegmentOption(value: 'zh', label: '中文'),
+                  EchoSegmentOption(value: 'ja', label: '日语'),
+                  EchoSegmentOption(value: 'ko', label: '韩语'),
                 ],
+                onChanged: (v) => setState(() => _selectedAiLang = v),
               ),
               const SizedBox(height: 12),
               Row(

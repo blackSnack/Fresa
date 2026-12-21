@@ -1,3 +1,4 @@
+import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,8 @@ class SubtitleProvidersSettingsView extends ConsumerStatefulWidget {
 class _SubtitleProvidersSettingsViewState
     extends ConsumerState<SubtitleProvidersSettingsView> {
   List<ServiceProviderInstance> _instances = const <ServiceProviderInstance>[];
+  Map<String, ProviderQuotaSnapshot> _quotas =
+      const <String, ProviderQuotaSnapshot>{};
   bool _loading = true;
   final Map<String, String> _probeMessages = <String, String>{};
   final Map<String, bool> _probeErrors = <String, bool>{};
@@ -51,16 +54,26 @@ class _SubtitleProvidersSettingsViewState
     await store.ensureSeededAndMigrated();
     final res = await store.listByDomain(widget.domain);
     if (!mounted) return;
-    res.fold(
-      onOk: (items) => setState(() {
-        _instances = items;
-        _loading = false;
-      }),
-      onErr: (err) {
-        setState(() => _loading = false);
-        showEchoToast(context, err.message, isError: true);
-      },
-    );
+    if (res.isErr) {
+      setState(() => _loading = false);
+      showEchoToast(context, res.errorOrNull!.message, isError: true);
+      return;
+    }
+    final items = res.valueOrNull!;
+    final tracker = ProviderQuotaTracker(db: store.db);
+    final quotas = <String, ProviderQuotaSnapshot>{};
+    for (final item in items) {
+      final snap = await tracker.loadSnapshot(item);
+      if (snap != null) {
+        quotas[item.instanceId] = snap;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _instances = items;
+      _quotas = quotas;
+      _loading = false;
+    });
   }
 
   void _notifyChanged() {
@@ -256,7 +269,6 @@ class _SubtitleProvidersSettingsViewState
                 _buildProviderTile(
                   tokens,
                   keyless[i],
-                  subtitle: '无需密钥',
                 ),
               ],
             ],
@@ -264,7 +276,7 @@ class _SubtitleProvidersSettingsViewState
         ),
         const SizedBox(height: 18),
       ],
-      const EchoSectionHeader(title: '官方接口'),
+      const EchoSectionHeader(title: '官方接口（需免费 Key）'),
       EchoSectionCard(
         child: Column(
           children: <Widget>[
@@ -274,7 +286,8 @@ class _SubtitleProvidersSettingsViewState
               _buildProviderTile(
                 tokens,
                 official[i],
-                subtitle: official[i].hasCredential ? '已配置' : '未配置',
+                subtitle: _officialSubtitle(official[i]),
+                showSwitch: official[i].hasCredential,
                 trailingAction: OutlinedButton(
                   key: ValueKey<String>(
                     'settings_provider_config_${official[i].instanceId}',
@@ -389,14 +402,30 @@ class _SubtitleProvidersSettingsViewState
     ];
   }
 
+  String _officialSubtitle(ServiceProviderInstance item) {
+    if (!item.hasCredential) {
+      return ProviderQuotaTracker.unconfiguredHintFor(item.typeId);
+    }
+    final quota = _quotas[item.instanceId];
+    if (quota != null && quota.hasDailyDownloadLimit) {
+      return '今日剩余 ${quota.remaining}/${quota.dailyLimit} 次 · ${quota.formatResetTimeLocal()} 重置';
+    }
+    if (quota != null && quota.rateLimitLabel != null) {
+      return '已配置 · ${quota.rateLimitLabel}';
+    }
+    return '已配置';
+  }
+
   Widget _buildProviderTile(
     EchoStyleTokens tokens,
     ServiceProviderInstance item, {
-    required String subtitle,
+    String? subtitle,
     Widget? trailingAction,
+    bool showSwitch = true,
   }) {
     final probeMsg = _probeMessages[item.instanceId];
     final probeErr = _probeErrors[item.instanceId] == true;
+    final hasSubtitle = subtitle != null && subtitle.isNotEmpty;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Column(
@@ -416,30 +445,32 @@ class _SubtitleProvidersSettingsViewState
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: TextStyle(
-                        color: item.hasCredential
-                            ? tokens.accentAcoustic
-                            : tokens.textSecondary,
-                        fontSize: 11.5,
+                    if (hasSubtitle) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          color: item.hasCredential
+                              ? tokens.accentAcoustic
+                              : tokens.textSecondary,
+                          fontSize: 11.5,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
-              if (trailingAction != null) ...<Widget>[
-                trailingAction,
-                const SizedBox(width: 8),
-              ],
-              Switch(
-                key: ValueKey<String>(
-                  'settings_provider_switch_${item.instanceId}',
+              if (trailingAction != null) trailingAction,
+              if (showSwitch) ...<Widget>[
+                if (trailingAction != null) const SizedBox(width: 8),
+                Switch(
+                  key: ValueKey<String>(
+                    'settings_provider_switch_${item.instanceId}',
+                  ),
+                  value: item.enabled,
+                  onChanged: (v) => _toggleEnabled(item, v),
                 ),
-                value: item.enabled,
-                onChanged: (v) => _toggleEnabled(item, v),
-              ),
+              ],
             ],
           ),
           if (probeMsg != null) ...<Widget>[
@@ -626,6 +657,18 @@ class _OfficialSecretDialogState extends State<_OfficialSecretDialog> {
                 onClose: () => Navigator.of(context).pop(),
               ),
               const SizedBox(height: 14),
+              if (ProviderQuotaTracker.signupHintFor(widget.item.typeId)
+                  case final hint?) ...<Widget>[
+                Text(
+                  hint,
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 key: const ValueKey<String>('settings_official_key_input'),
                 controller: _controller,
@@ -636,26 +679,24 @@ class _OfficialSecretDialogState extends State<_OfficialSecretDialog> {
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<ProviderSyncScope>(
-                initialValue: _syncScope,
-                decoration: const InputDecoration(labelText: '多端同步'),
-                items: const <DropdownMenuItem<ProviderSyncScope>>[
-                  DropdownMenuItem(
+              EchoSegmentedControl<ProviderSyncScope>(
+                label: '多端同步',
+                value: _syncScope,
+                options: const <EchoSegmentOption<ProviderSyncScope>>[
+                  EchoSegmentOption(
                     value: ProviderSyncScope.synced,
-                    child: Text('随账号同步'),
+                    label: '随账号同步',
                   ),
-                  DropdownMenuItem(
+                  EchoSegmentOption(
                     value: ProviderSyncScope.syncedWithoutSecret,
-                    child: Text('仅同步配置'),
+                    label: '仅同步配置',
                   ),
-                  DropdownMenuItem(
+                  EchoSegmentOption(
                     value: ProviderSyncScope.deviceLocal,
-                    child: Text('仅本机'),
+                    label: '仅本机',
                   ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _syncScope = v);
-                },
+                onChanged: (v) => setState(() => _syncScope = v),
               ),
               const SizedBox(height: 18),
               Row(
@@ -898,26 +939,24 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
                 onChanged: (v) => setState(() => _allowPrivate = v),
               ),
               const SizedBox(height: 6),
-              DropdownButtonFormField<ProviderSyncScope>(
-                initialValue: _syncScope,
-                decoration: const InputDecoration(labelText: '多端同步'),
-                items: const <DropdownMenuItem<ProviderSyncScope>>[
-                  DropdownMenuItem(
+              EchoSegmentedControl<ProviderSyncScope>(
+                label: '多端同步',
+                value: _syncScope,
+                options: const <EchoSegmentOption<ProviderSyncScope>>[
+                  EchoSegmentOption(
                     value: ProviderSyncScope.synced,
-                    child: Text('随账号同步'),
+                    label: '随账号同步',
                   ),
-                  DropdownMenuItem(
+                  EchoSegmentOption(
                     value: ProviderSyncScope.syncedWithoutSecret,
-                    child: Text('仅同步配置'),
+                    label: '仅同步配置',
                   ),
-                  DropdownMenuItem(
+                  EchoSegmentOption(
                     value: ProviderSyncScope.deviceLocal,
-                    child: Text('仅本机'),
+                    label: '仅本机',
                   ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _syncScope = v);
-                },
+                onChanged: (v) => setState(() => _syncScope = v),
               ),
               if (_error != null) ...<Widget>[
                 const SizedBox(height: 8),

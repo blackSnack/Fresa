@@ -175,8 +175,8 @@ abstract final class SubtitleProviderDescriptors {
   static const ServiceProviderDescriptor assrt = ServiceProviderDescriptor(
     typeId: ProviderTypeIds.assrtOfficial,
     domain: ServiceDomains.subtitleSearch,
-    defaultDisplayName: 'Assrt 伪射手',
-    subtitle: '中文/双语字幕最全，免费注册获取 Token 后启用',
+    defaultDisplayName: 'Assrt（射手字幕）',
+    subtitle: '中文/双语字幕最全，免费 Token 限速 20 次/分钟',
     builtIn: true,
     requiresSecret: true,
     defaultSyncScope: ProviderSyncScope.synced,
@@ -195,7 +195,7 @@ abstract final class SubtitleProviderDescriptors {
     typeId: ProviderTypeIds.subdlOfficial,
     domain: ServiceDomains.subtitleSearch,
     defaultDisplayName: 'SubDL',
-    subtitle: '多语种影视字幕库，免费注册 API Key 后启用（自动解压 ZIP）',
+    subtitle: '多语种影视字幕库，免费 Key 每日 50 次下载',
     builtIn: true,
     requiresSecret: true,
     defaultSyncScope: ProviderSyncScope.synced,
@@ -215,7 +215,7 @@ abstract final class SubtitleProviderDescriptors {
     typeId: ProviderTypeIds.openSubtitlesOfficial,
     domain: ServiceDomains.subtitleSearch,
     defaultDisplayName: 'OpenSubtitles 官方 API',
-    subtitle: '官方 REST v1 接口，支持关键词与 OSDB 文件指纹精确匹配',
+    subtitle: '官方接口，免费 Key 每日 5 次下载',
     builtIn: true,
     requiresSecret: true,
     defaultSyncScope: ProviderSyncScope.synced,
@@ -234,8 +234,8 @@ abstract final class SubtitleProviderDescriptors {
       ServiceProviderDescriptor(
     typeId: ProviderTypeIds.echoHttpSubtitle,
     domain: ServiceDomains.subtitleSearch,
-    defaultDisplayName: '自定义字幕服务 (Echo 协议)',
-    subtitle: '自部署 echo_backend 或第三方兼容接口，不填 Key 则无鉴权',
+    defaultDisplayName: '自定义字幕服务',
+    subtitle: '自部署或第三方兼容字幕服务，留空 Key 则无鉴权',
     builtIn: false,
     supportsMultipleInstances: true,
     defaultSyncScope: ProviderSyncScope.synced,
@@ -1269,12 +1269,20 @@ final class OpenSubtitlesOfficialProvider implements SubtitleSearchProvider {
     final fileName = (meta['file_name'] as String?)?.trim().isNotEmpty == true
         ? (meta['file_name'] as String).trim()
         : candidate.title;
+    final quotaRemaining = (meta['remaining'] as num?)?.toInt();
+    final resetRaw = (meta['reset_time_utc'] as String?)?.trim();
+    final quotaResetAtMs = resetRaw != null && resetRaw.isNotEmpty
+        ? DateTime.tryParse(resetRaw)?.toUtc().millisecondsSinceEpoch
+        : null;
     return Ok<OnlineSubtitleDownloadResponse, EchoError>(
       OnlineSubtitleDownloadResponse(
         fileName: fileName,
         format: _inferSubtitleFormat(fileName),
         bytes: fileHttp.body,
         cached: false,
+        quotaRemaining: quotaRemaining,
+        quotaLimit: 5,
+        quotaResetAtMs: quotaResetAtMs,
       ),
     );
   }

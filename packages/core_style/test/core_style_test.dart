@@ -508,5 +508,79 @@ void main() {
         }
       }
     });
+
+    testWidgets(
+        'renders EchoSegmentedControl and EchoSelectField with V6 dialog selection',
+        (tester) async {
+      var segValue = 'zh';
+      String? selectValue = 'opt_1';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(
+            EchoStyleRegistry.cobaltLight,
+            Brightness.light,
+          ),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: <Widget>[
+                    EchoSegmentedControl<String>(
+                      label: '语言',
+                      value: segValue,
+                      options: const <EchoSegmentOption<String>>[
+                        EchoSegmentOption(
+                          key: ValueKey<String>('seg_en'),
+                          value: 'en',
+                          label: '英语',
+                        ),
+                        EchoSegmentOption(
+                          key: ValueKey<String>('seg_zh'),
+                          value: 'zh',
+                          label: '中文',
+                        ),
+                      ],
+                      onChanged: (v) => setState(() => segValue = v),
+                    ),
+                    const SizedBox(height: 16),
+                    EchoSelectField<String?>(
+                      fieldKey: const ValueKey<String>('v6_select_trigger'),
+                      label: '设备',
+                      value: selectValue,
+                      options: const <EchoSelectOption<String?>>[
+                        EchoSelectOption(value: null, label: '跟随系统'),
+                        EchoSelectOption(value: 'opt_1', label: '内置扬声器'),
+                        EchoSelectOption(value: 'opt_2', label: 'AirPods'),
+                      ],
+                      onChanged: (v) => setState(() => selectValue = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('seg_en')));
+      await tester.pumpAndSettle();
+      expect(segValue, 'en');
+
+      await tester.tap(find.byKey(const ValueKey<String>('v6_select_trigger')));
+      await tester.pumpAndSettle();
+      expect(find.text('AirPods'), findsOneWidget);
+      await tester.tap(find.text('AirPods'));
+      await tester.pumpAndSettle();
+      expect(selectValue, 'opt_2');
+
+      // Allows choosing a nullable option (`null`) cleanly.
+      await tester.tap(find.byKey(const ValueKey<String>('v6_select_trigger')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('跟随系统'));
+      await tester.pumpAndSettle();
+      expect(selectValue, isNull);
+    });
   });
 }

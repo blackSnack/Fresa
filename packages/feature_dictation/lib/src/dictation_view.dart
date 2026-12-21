@@ -836,13 +836,11 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         children: <Widget>[
           Positioned(
             left: 16,
-            child: _roundIconButton(
+            child: EchoNavButton.close(
               key: const ValueKey<String>('dictation_exit_zen_btn'),
-              tokens: tokens,
-              icon: EchoV6IconKind.close,
-              iconSize: 15,
-              onTap: _exitZenMode,
+              onPressed: _exitZenMode,
               tooltip: '退出专注',
+              iconSize: 15,
             ),
           ),
           Text(
@@ -855,48 +853,15 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
           ),
           Positioned(
             right: 16,
-            child: _roundIconButton(
+            child: EchoNavButton(
               key: const ValueKey<String>('dictation_zen_more_btn'),
-              tokens: tokens,
-              icon: EchoV6IconKind.more,
+              kind: EchoV6IconKind.more,
               iconSize: 16,
-              onTap: () => setState(() => _prefsOpen = !_prefsOpen),
+              onPressed: () => setState(() => _prefsOpen = !_prefsOpen),
               tooltip: '听写设置',
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _roundIconButton({
-    required Key key,
-    required EchoStyleTokens tokens,
-    required EchoV6IconKind icon,
-    required double iconSize,
-    required VoidCallback onTap,
-    required String tooltip,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        key: key,
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: tokens.bgElevated,
-            shape: BoxShape.circle,
-          ),
-          alignment: Alignment.center,
-          child: EchoV6Icon(
-            icon,
-            size: iconSize,
-            color: tokens.textPrimary,
-          ),
-        ),
       ),
     );
   }

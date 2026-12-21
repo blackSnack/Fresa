@@ -495,6 +495,21 @@ class _OnlineSubtitleSearchDialogState
       return;
     }
 
+    // Track free-tier download quota decrement (or authoritative server remaining).
+    if (_useMultiProvider) {
+      final store = ref.read(playerServiceProviderStoreProvider);
+      final tab = _findTab(item.instanceId);
+      final dlMeta = dlRes.valueOrNull!;
+      if (store != null && tab != null) {
+        await ProviderQuotaTracker(db: store.db).recordDownload(
+          tab.provider.instance,
+          serverRemaining: dlMeta.quotaRemaining,
+          serverResetAtMs: dlMeta.quotaResetAtMs,
+        );
+      }
+    }
+
+    if (!mounted || token.isCancelled) return;
     setState(() => _bindingStage = '解析中...');
     final dl = dlRes.valueOrNull!;
     final parsedQuery = MediaTitleParser.parse(_queryController.text.trim());

@@ -216,6 +216,37 @@ final class ServiceProviderStore {
         updatedAt: Value(now),
       ),
     );
+    // Rename Assrt legacy label to clearer user-facing title.
+    await (db.update(db.serviceProviderInstances)
+          ..where(
+            (t) =>
+                t.instanceId.equals('official_sub_assrt') &
+                t.displayName.equals('Assrt 伪射手'),
+          ))
+        .write(
+      ServiceProviderInstancesCompanion(
+        displayName: const Value('Assrt（射手字幕）'),
+        updatedAt: Value(now),
+      ),
+    );
+    // Disable official providers that were previously flipped ON without a key.
+    await (db.update(db.serviceProviderInstances)
+          ..where(
+            (t) =>
+                t.instanceId.isIn(const <String>[
+                  'official_sub_assrt',
+                  'official_sub_subdl',
+                  'official_sub_opensubtitles',
+                ]) &
+                t.credentialRef.isNull() &
+                t.enabled.equals(true),
+          ))
+        .write(
+      ServiceProviderInstancesCompanion(
+        enabled: const Value(false),
+        updatedAt: Value(now),
+      ),
+    );
     final defaults = <ServiceProviderInstance>[
       // Built-in keyless subtitle search (opt-in via first-use consent dialog)
       ServiceProviderInstance(
@@ -233,7 +264,7 @@ final class ServiceProviderStore {
         instanceId: 'official_sub_assrt',
         domain: ServiceDomains.subtitleSearch,
         typeId: ProviderTypeIds.assrtOfficial,
-        displayName: 'Assrt 伪射手',
+        displayName: 'Assrt（射手字幕）',
         enabled: false,
         priority: 30,
         syncScope: ProviderSyncScope.synced,

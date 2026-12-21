@@ -984,6 +984,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 ),
                 onTap: _cleanCache,
               ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsRow(
+                key: const ValueKey<String>('settings_replay_onboarding_btn'),
+                tokens: tokens,
+                label: '重新播放新手引导',
+                onTap: ref.read(settingsOnReplayOnboardingProvider),
+              ),
             ],
           ),
         ),
@@ -1312,17 +1319,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           size: '460 MB',
           downloaded: _multilingualModelDownloaded,
           onTap: () => _toggleModel(false),
-        ),
-        const SizedBox(height: 24),
-        _V6Card(
-          tokens: tokens,
-          padding: EdgeInsets.zero,
-          child: _SettingsRow(
-            key: const ValueKey<String>('settings_replay_onboarding_btn'),
-            tokens: tokens,
-            label: '重新播放新手引导',
-            onTap: ref.read(settingsOnReplayOnboardingProvider),
-          ),
         ),
       ],
     );
@@ -1949,6 +1945,7 @@ class _SettingsTopBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       height: 52,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: tokens.bgSurface,
         border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
@@ -2667,38 +2664,18 @@ class _AudioDropdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InputDecorator(
-      decoration: InputDecoration(
-        labelText: label,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(tokens.controlRadius),
-          borderSide: tokens.subtleBorderSide,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(tokens.controlRadius),
-          borderSide: tokens.subtleBorderSide,
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String?>(
-          key: ValueKey<String>(settingKey),
-          isExpanded: true,
-          value: value,
-          items: <DropdownMenuItem<String?>>[
-            DropdownMenuItem<String?>(
-              value: null,
-              child: Text(emptyLabel),
-            ),
-            for (final device in devices)
-              DropdownMenuItem<String?>(
-                value: device.id,
-                child: Text(device.name),
-              ),
-          ],
-          onChanged: onChanged,
-        ),
-      ),
+    return EchoSelectField<String?>(
+      fieldKey: ValueKey<String>(settingKey),
+      label: label,
+      dialogTitle: label,
+      value: value,
+      placeholder: emptyLabel,
+      options: <EchoSelectOption<String?>>[
+        EchoSelectOption<String?>(value: null, label: emptyLabel),
+        for (final device in devices)
+          EchoSelectOption<String?>(value: device.id, label: device.name),
+      ],
+      onChanged: onChanged,
     );
   }
 }

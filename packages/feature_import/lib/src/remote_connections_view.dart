@@ -143,10 +143,9 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: <Widget>[
-                _V6CircleButton(
+                EchoNavButton.back(
                   key: const ValueKey<String>('remote_conn_back_btn'),
-                  icon: EchoV6IconKind.back,
-                  onTap: widget.onBack,
+                  onPressed: widget.onBack,
                 ),
                 Expanded(
                   child: Center(
@@ -600,35 +599,6 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
   }
 }
 
-class _V6CircleButton extends StatelessWidget {
-  const _V6CircleButton({
-    super.key,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final EchoV6IconKind icon;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: 32,
-          child: Center(
-            child: EchoV6Icon(icon, size: 16, color: tokens.textPrimary),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _V6PillButton extends StatelessWidget {
   const _V6PillButton({

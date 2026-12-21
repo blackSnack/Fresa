@@ -152,5 +152,63 @@ void main() {
       expect((await store.getById('custom-2')).valueOrNull, isNull);
       expect((await store.secretStore.getSecret(oldRef)).valueOrNull, isNull);
     });
+
+    test('migrates legacy Assrt label and disables unconfigured official providers', () async {
+      await store.ensureSeededAndMigrated();
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.serviceProviderInstances)
+            ..where((t) => t.instanceId.equals('official_sub_assrt')))
+          .write(
+        ServiceProviderInstancesCompanion(
+          displayName: const Value('Assrt 伪射手'),
+          enabled: const Value(true),
+          credentialRef: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+
+      await store.ensureSeededAndMigrated();
+      final assrt = (await store.getById('official_sub_assrt')).valueOrNull!;
+      expect(assrt.displayName, 'Assrt（射手字幕）');
+      expect(assrt.enabled, isFalse);
+    });
+
+    test('ProviderQuotaTracker decrements, applies server overrides, and auto-resets after resetAtMs', () async {
+      await store.ensureSeededAndMigrated();
+      final tracker = ProviderQuotaTracker(db: db);
+      final subdl = (await store.getById('official_sub_subdl')).valueOrNull!;
+      final osOfficial =
+          (await store.getById('official_sub_opensubtitles')).valueOrNull!;
+      final assrt = (await store.getById('official_sub_assrt')).valueOrNull!;
+      final day1 = DateTime.utc(2026, 12, 21, 10);
+      final day2 = DateTime.utc(2026, 12, 22, 0, 1);
+
+      final initSubdl = await tracker.loadSnapshot(subdl, now: day1);
+      expect(initSubdl!.dailyLimit, 50);
+      expect(initSubdl.remaining, 50);
+
+      final afterOne = await tracker.recordDownload(subdl, now: day1);
+      expect(afterOne!.remaining, 49);
+
+      // Next UTC day auto-resets cleanly.
+      final afterReset = await tracker.loadSnapshot(subdl, now: day2);
+      expect(afterReset!.remaining, 50);
+
+      // Server remaining/reset override wins for OpenSubtitles official API.
+      final customReset = DateTime.utc(2026, 12, 21, 20).millisecondsSinceEpoch;
+      final afterOs = await tracker.recordDownload(
+        osOfficial,
+        serverRemaining: 3,
+        serverResetAtMs: customReset,
+        now: day1,
+      );
+      expect(afterOs!.dailyLimit, 5);
+      expect(afterOs.remaining, 3);
+      expect(afterOs.resetAtMs, customReset);
+
+      final assrtSnap = await tracker.loadSnapshot(assrt, now: day1);
+      expect(assrtSnap!.hasDailyDownloadLimit, isFalse);
+      expect(assrtSnap.rateLimitLabel, '20 次/分钟');
+    });
   });
 }
