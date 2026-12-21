@@ -16,12 +16,14 @@ final class WebDavVfsAdapter implements VfsAdapter {
     this.credentials,
     http.Client? httpClient,
     this.maxXmlBytes = 10 * 1024 * 1024,
+    this.requestTimeout = const Duration(seconds: 10),
   })  : _client = httpClient ?? http.Client(),
         _ownsClient = httpClient == null;
 
   final VfsConnectionConfig config;
   final VfsCredentials? credentials;
   final int maxXmlBytes;
+  final Duration requestTimeout;
   final http.Client _client;
   final bool _ownsClient;
 
@@ -111,7 +113,7 @@ final class WebDavVfsAdapter implements VfsAdapter {
           req.body = textBody;
         }
 
-        final streamed = await _client.send(req);
+        final streamed = await _client.send(req).timeout(requestTimeout);
         if (cancelToken?.isCancelled ?? false) {
           await streamed.stream.drain<void>().catchError((_) {});
           return const Err(
@@ -167,6 +169,13 @@ final class WebDavVfsAdapter implements VfsAdapter {
       return const Err(
         EchoError(code: EchoErrorCode.networkError, message: 'WebDAV 重定向次数过多'),
       );
+    } on TimeoutException {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'WebDAV 请求超时，请检查地址或网络 (${sanitizeUrlForDisplay(uri)})',
+        ),
+      );
     } catch (e) {
       return Err(
         EchoError(
@@ -182,10 +191,11 @@ final class WebDavVfsAdapter implements VfsAdapter {
   Future<Result<void, EchoError>> testConnection({CancelToken? cancelToken}) async {
     final uriRes = _resolveUri('/', trailingSlash: true);
     if (uriRes.isErr) return Err(uriRes.errorOrNull!);
+    final targetUri = uriRes.valueOrNull!;
 
-    final res = await _sendRequest(
+    var res = await _sendRequest(
       method: 'PROPFIND',
-      uri: uriRes.valueOrNull!,
+      uri: targetUri,
       extraHeaders: const <String, String>{
         'Depth': '0',
         'Content-Type': 'application/xml; charset=utf-8',
@@ -196,16 +206,45 @@ final class WebDavVfsAdapter implements VfsAdapter {
     );
     if (res.isErr) return Err(res.errorOrNull!);
 
-    final response = res.valueOrNull!;
+    var response = res.valueOrNull!;
+    // Some WebDAV servers disallow Depth: 0 on root collections; retry with Depth: 1.
+    if (response.statusCode == 403 || response.statusCode == 405) {
+      final retryRes = await _sendRequest(
+        method: 'PROPFIND',
+        uri: targetUri,
+        extraHeaders: const <String, String>{
+          'Depth': '1',
+          'Content-Type': 'application/xml; charset=utf-8',
+        },
+        textBody: _propfindBody,
+        maxBodyBytes: maxXmlBytes,
+        cancelToken: cancelToken,
+      );
+      if (retryRes.isOk) {
+        res = retryRes;
+        response = retryRes.valueOrNull!;
+      }
+    }
+
     final status = response.statusCode;
-    if (status == 401 || status == 403) {
+    if (status == 401) {
       return const Err(
         EchoError(code: EchoErrorCode.authFailed, message: 'WebDAV 认证失败，请检查用户名或密码'),
+      );
+    }
+    if (status == 403) {
+      return const Err(
+        EchoError(code: EchoErrorCode.authFailed, message: 'WebDAV 拒绝访问，请检查账号权限或目录路径'),
       );
     }
     if (status == 404) {
       return const Err(
         EchoError(code: EchoErrorCode.notFound, message: 'WebDAV 目录路径不存在'),
+      );
+    }
+    if (status == 405) {
+      return const Err(
+        EchoError(code: EchoErrorCode.invalidInput, message: '目标地址不支持 WebDAV PROPFIND，请确认服务路径'),
       );
     }
     if (status != 207 && status != 200) {

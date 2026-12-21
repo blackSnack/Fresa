@@ -6,6 +6,7 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_settings/feature_settings.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -13,6 +14,8 @@ import 'package:path_provider/path_provider.dart';
 
 import 'src/echo_app.dart';
 import 'src/providers.dart';
+
+const String _kCoreEnDictAssetPath = 'assets/dict/en_core_dict.sqlite';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,6 +31,7 @@ Future<void> main() async {
   final db = EchoDatabase.openFile(dbFile);
   await ServiceProviderStore(db: db).ensureSeededAndMigrated();
   await _cleanupLegacyDemoIfUnused(db);
+  final coreDict = await _loadBundledEnDictionary(supportDir);
   final initial = await _hydrateStartupPrefs(db);
 
   runApp(
@@ -35,6 +39,7 @@ Future<void> main() async {
       overrides: buildRootProviderOverrides(
         database: db,
         storageRoot: supportDir,
+        coreEnDictionary: coreDict,
         initialThemeMode: initial.themeMode,
         initialStyleId: initial.styleId,
         initialLocale: initial.locale,
@@ -49,6 +54,23 @@ Future<void> main() async {
       child: const EchoApp(),
     ),
   );
+}
+
+Future<CoreEnDictionary> _loadBundledEnDictionary(Directory supportDir) async {
+  try {
+    final dictFile = File(
+      '${supportDir.path}${Platform.pathSeparator}en_core_dict.sqlite',
+    );
+    final data = await rootBundle.load(_kCoreEnDictAssetPath);
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    if (!dictFile.existsSync() || dictFile.lengthSync() != bytes.length) {
+      await dictFile.writeAsBytes(bytes, flush: true);
+    }
+    return CoreEnDictionary.openFile(dictFile.path);
+  } catch (_) {
+    // Graceful fallback so startup never fails if asset extraction fails.
+    return CoreEnDictionary.inMemory();
+  }
 }
 
 /// Removes the legacy bundled `Sprite Fright` demo row on startup when it has

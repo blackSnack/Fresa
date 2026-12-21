@@ -180,5 +180,47 @@ void main() {
       expect(res200.isOk, isTrue);
       expect(res200.valueOrNull!.bytes, equals(fullPayload.sublist(10, 20)));
     });
+
+    test('testConnection retries PROPFIND with Depth 1 when server returns 405', () async {
+      final depths = <String>[];
+      final client = MockClient((req) async {
+        depths.add(req.headers['Depth'] ?? '');
+        if (req.headers['Depth'] == '0') {
+          return http.Response('Method Not Allowed', 405);
+        }
+        return http.Response(
+          '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/root/</D:href></D:response></D:multistatus>',
+          207,
+        );
+      });
+
+      final adapter = WebDavVfsAdapter(
+        config: baseConfig,
+        credentials: creds,
+        httpClient: client,
+      );
+
+      expect((await adapter.testConnection()).isOk, isTrue);
+      expect(depths, <String>['0', '1']);
+    });
+
+    test('testConnection times out cleanly with localized error', () async {
+      final client = MockClient((req) async {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        return http.Response('late', 207);
+      });
+
+      final adapter = WebDavVfsAdapter(
+        config: baseConfig,
+        credentials: creds,
+        httpClient: client,
+        requestTimeout: const Duration(milliseconds: 40),
+      );
+
+      final res = await adapter.testConnection();
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull?.code, EchoErrorCode.networkError);
+      expect(res.errorOrNull?.message, contains('超时'));
+    });
   });
 }

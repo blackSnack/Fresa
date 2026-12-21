@@ -1871,6 +1871,8 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
     );
 
     if (!widget.isPhone) return card;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final popoverMaxWidth = (screenWidth - 24).clamp(156.0, 320.0);
     return OverlayPortal(
       controller: _popoverController,
       overlayChildBuilder: (_) {
@@ -1880,16 +1882,23 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
           showWhenUnlinked: false,
           targetAnchor: Alignment.topCenter,
           followerAnchor: Alignment.bottomCenter,
-          offset: const Offset(0, -8),
+          offset: const Offset(0, -10),
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: _PhoneWordPopover(
-              word: widget.uiState.popoverWord!,
-              onDismiss: widget.controller.clearWordPopover,
-              mediaId: widget.uiState.launchRequest.mediaId,
-              languageCode:
-                  widget.uiState.launchRequest.primaryLanguageCode ?? 'en',
-              cue: cue,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: popoverMaxWidth),
+                child: _PhoneWordPopover(
+                  word: widget.uiState.popoverWord!,
+                  onDismiss: widget.controller.clearWordPopover,
+                  mediaId: widget.uiState.launchRequest.mediaId,
+                  languageCode:
+                      widget.uiState.launchRequest.primaryLanguageCode ?? 'en',
+                  cue: cue,
+                  maxWidth: popoverMaxWidth,
+                ),
+              ),
             ),
           ),
         );
@@ -2158,8 +2167,16 @@ String _compactBlindGloss(DictEntry? entry) {
   if (entry == null) return '';
   final firstZh = entry.meaningZh
       .replaceAll(RegExp(r'（[^）]*）|\([^)]*\)'), '')
+      .replaceAll(RegExp(r'^\[[^\]]+\]\s*'), '')
       .split(RegExp(r'[；;，,/]'))
       .first
+      .replaceFirst(
+        RegExp(
+          r'^(?:vt|vi|v|n|adj|adv|ad|a|r|s|prep|conj|pron|art|int|num)\.\s*',
+          caseSensitive: false,
+        ),
+        '',
+      )
       .trim();
   if (firstZh.isNotEmpty) {
     return firstZh.length > 8 ? '${firstZh.substring(0, 8)}…' : firstZh;
@@ -2185,6 +2202,7 @@ class _PhoneWordPopover extends ConsumerWidget {
     required this.mediaId,
     required this.languageCode,
     required this.cue,
+    required this.maxWidth,
   });
 
   final String word;
@@ -2192,6 +2210,7 @@ class _PhoneWordPopover extends ConsumerWidget {
   final String mediaId;
   final String languageCode;
   final PlayerCueItem cue;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -2205,7 +2224,7 @@ class _PhoneWordPopover extends ConsumerWidget {
           cefr: CefrLevel.c1,
           ipaUk: '',
           ipaUs: '',
-          pos: 'word',
+          pos: '',
           meaningZh: '离线词库暂无详释',
           meaningEn: '',
         );
@@ -2217,34 +2236,52 @@ class _PhoneWordPopover extends ConsumerWidget {
             )
             .valueOrNull ??
         false;
-    final chipStyle = OutlinedButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+    final isUltraNarrow = maxWidth < 210;
+    final showIpa = maxWidth >= 235;
+    final ukIpa = entry.ipaUk.trim();
+    final usIpa = entry.ipaUs.trim();
+    final ukLabel = showIpa && ukIpa.isNotEmpty ? 'UK $ukIpa' : 'UK';
+    final usLabel = showIpa && usIpa.isNotEmpty ? 'US $usIpa' : 'US';
+    final posLabel = entry.pos.trim();
+    final enGloss = entry.meaningEn.trim();
+
+    final accentChipStyle = OutlinedButton.styleFrom(
+      padding: EdgeInsets.symmetric(
+        horizontal: isUltraNarrow ? 7 : 9,
+        vertical: 5,
+      ),
       minimumSize: Size.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       foregroundColor: tokens.textPrimary,
       backgroundColor: tokens.bgElevated,
+      side: BorderSide.none,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.pillRadius),
-        side: tokens.subtleBorderSide,
       ),
     );
 
-    return Material(
+    return Container(
       key: const ValueKey<String>('player_word_popover'),
-      color: tokens.bgSurface,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(
+        isUltraNarrow ? 10 : 14,
+        isUltraNarrow ? 10 : 12,
+        isUltraNarrow ? 10 : 14,
+        isUltraNarrow ? 10 : 12,
       ),
-      child: Container(
-        width: double.infinity,
-        constraints: const BoxConstraints(maxWidth: 248),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(tokens.cardRadius),
-          boxShadow: tokens.cardShadows,
-        ),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: tokens.overlayScrim.withValues(alpha: 0.16),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -2252,33 +2289,60 @@ class _PhoneWordPopover extends ConsumerWidget {
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Text(
-                    entry.lemma,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  child: Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          entry.lemma,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: isUltraNarrow ? 14 : 16,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.accentAcousticSoft,
+                          borderRadius:
+                              BorderRadius.circular(tokens.pillRadius),
+                        ),
+                        child: Text(
+                          entry.cefr.label,
+                          style: TextStyle(
+                            color: tokens.accentAcoustic,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  entry.cefr.label,
-                  style: TextStyle(
-                    color: tokens.accentAcoustic,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
+                if (!isUltraNarrow) ...<Widget>[
+                  const SizedBox(width: 6),
+                  EchoNavButton.close(
+                    size: 26,
+                    iconSize: 12,
+                    onPressed: onDismiss,
                   ),
-                ),
+                ],
               ],
             ),
-            const SizedBox(height: 7),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 5,
-              runSpacing: 5,
+              spacing: 6,
+              runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 OutlinedButton.icon(
@@ -2286,96 +2350,159 @@ class _PhoneWordPopover extends ConsumerWidget {
                   onPressed: () => unawaited(
                     speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
                   ),
-                  style: chipStyle,
+                  style: accentChipStyle,
                   icon: EchoV6Icon(
                     EchoV6IconKind.vol,
-                    size: 13,
+                    size: 12,
                     color: tokens.textSecondary,
                   ),
-                  label: const Text('UK'),
+                  label: Text(
+                    ukLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
                 ),
                 OutlinedButton.icon(
                   key: const ValueKey<String>('phone_pronounce_us_btn'),
                   onPressed: () => unawaited(
                     speaker.speak(entry.lemma, accent: PronunciationAccent.us),
                   ),
-                  style: chipStyle,
+                  style: accentChipStyle,
                   icon: EchoV6Icon(
                     EchoV6IconKind.vol,
-                    size: 13,
+                    size: 12,
                     color: tokens.textSecondary,
                   ),
-                  label: const Text('US'),
-                ),
-                FilledButton(
-                  key: const ValueKey<String>('phone_add_word_flashcard_btn'),
-                  onPressed: () async {
-                    if (profileService == null) {
-                      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                        const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
-                      );
-                      return;
-                    }
-                    final result = savedFlashcard
-                        ? await profileService.deleteWordFromFlashcard(
-                            languageCode: languageCode,
-                            lemma: entry.lemma,
-                          )
-                        : await profileService.saveWordToFlashcard(
-                            languageCode: languageCode,
-                            entry: entry,
-                            contextSentence: cue.text,
-                            contextTrans: cue.translation,
-                            mediaId: mediaId,
-                            timestampMs: cue.startMs,
-                          );
-                    if (!context.mounted) return;
-                    if (result.isOk) {
-                      ref.invalidate(
-                        wordFlashcardSavedProvider(
-                          (languageCode: languageCode, lemma: entry.lemma),
-                        ),
-                      );
-                    }
-                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          result.isOk
-                              ? (savedFlashcard
-                                  ? '已删除单词闪卡：${entry.lemma}'
-                                  : '已收入单词闪卡：${entry.lemma}')
-                              : result.errorOrNull!.message,
-                        ),
-                      ),
-                    );
-                  },
-                  style: FilledButton.styleFrom(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    backgroundColor: savedFlashcard
-                        ? tokens.dangerSoft
-                        : tokens.accentPrimary,
-                    foregroundColor:
-                        savedFlashcard ? tokens.danger : tokens.onAccentPrimary,
-                    disabledBackgroundColor: tokens.bgElevated,
-                    disabledForegroundColor: tokens.textSecondary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  label: Text(
+                    usLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
                     ),
-                  ),
-                  child: Text(
-                    savedFlashcard ? '删除闪卡' : '+ 闪卡',
-                    style: const TextStyle(fontSize: 10),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              '${entry.pos} ${entry.meaningZh}',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            const SizedBox(height: 10),
+            Text.rich(
+              TextSpan(
+                children: <InlineSpan>[
+                  if (posLabel.isNotEmpty)
+                    TextSpan(
+                      text: '$posLabel  ',
+                      style: TextStyle(
+                        color: tokens.accentPrimary,
+                        fontFamily: tokens.monoFontFamily,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  TextSpan(
+                    text: entry.meaningZh,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: isUltraNarrow ? 12 : 13,
+                      fontWeight: FontWeight.w500,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (enGloss.isNotEmpty && !isUltraNarrow) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                enGloss,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11.5,
+                  height: 1.35,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                key: const ValueKey<String>('phone_add_word_flashcard_btn'),
+                onPressed: () async {
+                  if (profileService == null) {
+                    showEchoToast(
+                      context,
+                      '当前环境未挂载闪卡仓库',
+                      isError: true,
+                    );
+                    return;
+                  }
+                  final result = savedFlashcard
+                      ? await profileService.deleteWordFromFlashcard(
+                          languageCode: languageCode,
+                          lemma: entry.lemma,
+                        )
+                      : await profileService.saveWordToFlashcard(
+                          languageCode: languageCode,
+                          entry: entry,
+                          contextSentence: cue.text,
+                          contextTrans: cue.translation,
+                          mediaId: mediaId,
+                          timestampMs: cue.startMs,
+                        );
+                  if (!context.mounted) return;
+                  if (result.isOk) {
+                    ref.invalidate(
+                      wordFlashcardSavedProvider(
+                        (languageCode: languageCode, lemma: entry.lemma),
+                      ),
+                    );
+                  }
+                  showEchoToast(
+                    context,
+                    result.isOk
+                        ? (savedFlashcard
+                            ? '已移出闪卡：${entry.lemma}'
+                            : '已加入闪卡：${entry.lemma}')
+                        : result.errorOrNull!.message,
+                    isError: result.isErr,
+                  );
+                },
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: savedFlashcard
+                      ? tokens.dangerSoft
+                      : tokens.accentPrimary,
+                  foregroundColor:
+                      savedFlashcard ? tokens.danger : tokens.onAccentPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  ),
+                ),
+                child: Text(
+                  savedFlashcard ? '移出闪卡' : '+ 加入闪卡',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
             ),
           ],
         ),

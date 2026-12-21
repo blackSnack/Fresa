@@ -339,6 +339,7 @@ List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
   DomainEventBus? eventBus,
   Directory? storageRoot,
+  CoreEnDictionary? coreEnDictionary,
   EchoLogger? logger,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
@@ -384,6 +385,10 @@ List<Override> buildRootProviderOverrides({
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)
       appStorageRootProvider.overrideWithValue(storageRoot),
+    if (coreEnDictionary != null) ...<Override>[
+      coreEnDictionaryProvider.overrideWithValue(coreEnDictionary),
+      dictationCoreDictionaryProvider.overrideWithValue(coreEnDictionary),
+    ],
     if (logger != null) echoLoggerProvider.overrideWithValue(logger),
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),

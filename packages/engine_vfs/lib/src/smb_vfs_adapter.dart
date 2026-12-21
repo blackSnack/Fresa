@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -229,19 +230,21 @@ final class TcpAndUncSmbTransport implements SmbTransport {
           '/user:${credentials.username.trim()}',
           '/persistent:no',
         ],
-      );
+      ).timeout(const Duration(seconds: 6));
       if (result.exitCode == 0) {
         return const Ok<void, EchoError>(null);
       }
       final errText = '${result.stderr} ${result.stdout}'.toLowerCase();
       // Error 1219 / already connected means an active session already exists.
-      if (errText.contains('1219') || errText.contains('already')) {
+      if (RegExp(r'(?:error|错误)\s*1219\b').hasMatch(errText) ||
+          errText.contains('already')) {
         return const Ok<void, EchoError>(null);
       }
-      if (errText.contains('86') ||
-          errText.contains('1326') ||
+      if (RegExp(r'(?:error|错误)\s*(?:5|86|1326)\b').hasMatch(errText) ||
           errText.contains('access is denied') ||
-          errText.contains('password')) {
+          errText.contains('拒绝访问') ||
+          errText.contains('password') ||
+          errText.contains('密码')) {
         return const Err<void, EchoError>(
           EchoError(
             code: EchoErrorCode.authFailed,
@@ -249,7 +252,26 @@ final class TcpAndUncSmbTransport implements SmbTransport {
           ),
         );
       }
+      if (RegExp(r'(?:error|错误)\s*(?:53|67)\b').hasMatch(errText) ||
+          errText.contains('network path') ||
+          errText.contains('network name') ||
+          errText.contains('找不到网络路径') ||
+          errText.contains('找不到网络名')) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.notFound,
+            message: 'SMB 共享路径或主机不可达',
+          ),
+        );
+      }
       return const Ok<void, EchoError>(null);
+    } on TimeoutException {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'SMB 认证请求超时，请检查地址与网络',
+        ),
+      );
     } catch (_) {
       return const Ok<void, EchoError>(null);
     }

@@ -305,9 +305,11 @@ final class SmbConnectTransport implements SmbTransport {
   }
 }
 
-/// Composite SMB transport: prefers pure-Dart cross-platform `SmbConnectTransport`
-/// (works on Windows, iOS/iPadOS, macOS, and Linux), and on Windows port 445
-/// falls back to authenticated UNC access if an SMB3-only server rejects SMB2.1.
+/// Composite SMB transport: on Windows port 445 anonymous shares prefer native
+/// Windows SSPI/UNC access (`TcpAndUncSmbTransport`) so local shares that reject
+/// blank-password NTLM work seamlessly; authenticated and non-Windows connections
+/// prefer pure-Dart cross-platform `SmbConnectTransport`, falling back to
+/// Windows UNC (`net use` / SMB3) when needed.
 final class CompositeSmbTransport implements SmbTransport {
   const CompositeSmbTransport({
     SmbTransport? primary,
@@ -322,29 +324,52 @@ final class CompositeSmbTransport implements SmbTransport {
   bool _canUseWindowsFallback(SmbEndpoint endpoint) =>
       Platform.isWindows && endpoint.port == 445 && endpoint.share.isNotEmpty;
 
+  bool _isAnonymous(VfsCredentials? credentials) =>
+      credentials == null ||
+      (credentials.username.trim().isEmpty && credentials.password.isEmpty);
+
+  Future<Result<T, EchoError>> _run<T>(
+    SmbEndpoint endpoint,
+    VfsCredentials? credentials,
+    Future<Result<T, EchoError>> Function(SmbTransport transport) operation,
+  ) async {
+    final canFallback = _canUseWindowsFallback(endpoint);
+    final preferUnc = canFallback && _isAnonymous(credentials);
+    final first = preferUnc ? _windowsUncFallback : _primary;
+    final second = preferUnc ? _primary : _windowsUncFallback;
+
+    final firstRes = await operation(first);
+    final firstErr = firstRes.errorOrNull;
+    if (firstRes.isOk ||
+        !canFallback ||
+        firstErr!.code == EchoErrorCode.cancelled ||
+        (!preferUnc && firstErr.code == EchoErrorCode.authFailed)) {
+      return firstRes;
+    }
+
+    final secondRes = await operation(second);
+    if (secondRes.isOk ||
+        secondRes.errorOrNull!.code == EchoErrorCode.cancelled) {
+      return secondRes;
+    }
+    return preferUnc ? firstRes : secondRes;
+  }
+
   @override
   Future<Result<void, EchoError>> probe(
     SmbEndpoint endpoint, {
     VfsCredentials? credentials,
     CancelToken? cancelToken,
-  }) async {
-    final res = await _primary.probe(
-      endpoint,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-    if (res.isOk ||
-        res.errorOrNull!.code == EchoErrorCode.authFailed ||
-        res.errorOrNull!.code == EchoErrorCode.cancelled ||
-        !_canUseWindowsFallback(endpoint)) {
-      return res;
-    }
-    return _windowsUncFallback.probe(
-      endpoint,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-  }
+  }) =>
+      _run(
+        endpoint,
+        credentials,
+        (transport) => transport.probe(
+          endpoint,
+          credentials: credentials,
+          cancelToken: cancelToken,
+        ),
+      );
 
   @override
   Future<Result<List<VfsEntry>, EchoError>> list(
@@ -352,26 +377,17 @@ final class CompositeSmbTransport implements SmbTransport {
     String dirPath, {
     VfsCredentials? credentials,
     CancelToken? cancelToken,
-  }) async {
-    final res = await _primary.list(
-      endpoint,
-      dirPath,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-    if (res.isOk ||
-        res.errorOrNull!.code == EchoErrorCode.authFailed ||
-        res.errorOrNull!.code == EchoErrorCode.cancelled ||
-        !_canUseWindowsFallback(endpoint)) {
-      return res;
-    }
-    return _windowsUncFallback.list(
-      endpoint,
-      dirPath,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-  }
+  }) =>
+      _run(
+        endpoint,
+        credentials,
+        (transport) => transport.list(
+          endpoint,
+          dirPath,
+          credentials: credentials,
+          cancelToken: cancelToken,
+        ),
+      );
 
   @override
   Future<Result<VfsByteSlice, EchoError>> readRange(
@@ -381,30 +397,19 @@ final class CompositeSmbTransport implements SmbTransport {
     required int length,
     VfsCredentials? credentials,
     CancelToken? cancelToken,
-  }) async {
-    final res = await _primary.readRange(
-      endpoint,
-      remotePath,
-      offset: offset,
-      length: length,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-    if (res.isOk ||
-        res.errorOrNull!.code == EchoErrorCode.authFailed ||
-        res.errorOrNull!.code == EchoErrorCode.cancelled ||
-        !_canUseWindowsFallback(endpoint)) {
-      return res;
-    }
-    return _windowsUncFallback.readRange(
-      endpoint,
-      remotePath,
-      offset: offset,
-      length: length,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-  }
+  }) =>
+      _run(
+        endpoint,
+        credentials,
+        (transport) => transport.readRange(
+          endpoint,
+          remotePath,
+          offset: offset,
+          length: length,
+          credentials: credentials,
+          cancelToken: cancelToken,
+        ),
+      );
 
   @override
   Future<Result<Uint8List, EchoError>> readFile(
@@ -413,26 +418,16 @@ final class CompositeSmbTransport implements SmbTransport {
     required int maxBytes,
     VfsCredentials? credentials,
     CancelToken? cancelToken,
-  }) async {
-    final res = await _primary.readFile(
-      endpoint,
-      remotePath,
-      maxBytes: maxBytes,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-    if (res.isOk ||
-        res.errorOrNull!.code == EchoErrorCode.authFailed ||
-        res.errorOrNull!.code == EchoErrorCode.cancelled ||
-        !_canUseWindowsFallback(endpoint)) {
-      return res;
-    }
-    return _windowsUncFallback.readFile(
-      endpoint,
-      remotePath,
-      maxBytes: maxBytes,
-      credentials: credentials,
-      cancelToken: cancelToken,
-    );
-  }
+  }) =>
+      _run(
+        endpoint,
+        credentials,
+        (transport) => transport.readFile(
+          endpoint,
+          remotePath,
+          maxBytes: maxBytes,
+          credentials: credentials,
+          cancelToken: cancelToken,
+        ),
+      );
 }

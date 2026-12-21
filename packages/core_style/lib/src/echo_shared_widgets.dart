@@ -239,6 +239,117 @@ class EchoSectionCard extends StatelessWidget {
   }
 }
 
+/// Reusable V6 pill / compact action button enforcing consistent typography,
+/// border/elevation tokens, and disabled feedback across feature packages.
+class EchoPillButton extends StatelessWidget {
+  const EchoPillButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+    this.compact = false,
+    this.destructive = false,
+    this.loading = false,
+    this.icon,
+    this.expand = false,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool primary;
+  final bool compact;
+  final bool destructive;
+  final bool loading;
+  final EchoV6IconKind? icon;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final enabled = onTap != null && !loading;
+    final radius = compact ? tokens.controlRadius : tokens.pillRadius;
+
+    final Color bg;
+    final Color fg;
+    Border? border;
+    if (!enabled) {
+      bg = tokens.bgElevated;
+      fg = tokens.textTertiary;
+      border = Border.fromBorderSide(tokens.subtleBorderSide);
+    } else if (destructive) {
+      bg = primary ? tokens.danger : tokens.dangerSoft;
+      fg = primary ? tokens.onAccentPrimary : tokens.danger;
+      border = null;
+    } else if (primary) {
+      bg = tokens.accentPrimary;
+      fg = tokens.onAccentPrimary;
+      border = null;
+    } else {
+      bg = compact ? tokens.bgElevated : tokens.bgSurface;
+      fg = tokens.textPrimary;
+      border = Border.fromBorderSide(tokens.subtleBorderSide);
+    }
+
+    final pad = compact
+        ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+        : const EdgeInsets.symmetric(horizontal: 13, vertical: 7);
+    final fontSize = compact ? 11.5 : 12.0;
+
+    final row = Row(
+      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        if (loading) ...<Widget>[
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.8,
+              color: fg,
+            ),
+          ),
+          const SizedBox(width: 6),
+        ] else if (icon != null) ...<Widget>[
+          EchoV6Icon(icon!, size: compact ? 12 : 13, color: fg),
+          const SizedBox(width: 5),
+        ],
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontSize: fontSize,
+              fontWeight: FontWeight.w600,
+              height: 1.1,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(radius),
+        child: Container(
+          width: expand ? double.infinity : null,
+          padding: pad,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            border: border,
+          ),
+          child: row,
+        ),
+      ),
+    );
+  }
+}
+
 /// Compact `− value +` stepper with real disabled visuals and non-interactive
 /// buttons when [enabled] is false.
 class EchoStepperControl extends StatelessWidget {

@@ -216,4 +216,155 @@ void main() {
       expect(tooBig.errorOrNull?.code, EchoErrorCode.invalidInput);
     });
   });
+
+  group('CompositeSmbTransport routing & fallback', () {
+    const endpoint = SmbEndpoint(
+      host: '127.0.0.1',
+      port: 445,
+      share: 'EchoTest',
+    );
+
+    test('anonymous Windows connection prefers UNC transport before SMB2 NTLM', () async {
+      final calls = <String>[];
+      final primary = _RecordingSmbTransport(
+        label: 'primary',
+        calls: calls,
+        probeResult: const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.authFailed, message: 'blank ntlm rejected'),
+        ),
+      );
+      final unc = _RecordingSmbTransport(
+        label: 'unc',
+        calls: calls,
+        probeResult: const Ok<void, EchoError>(null),
+      );
+      final composite = CompositeSmbTransport(
+        primary: primary,
+        windowsUncFallback: unc,
+      );
+
+      final res = await composite.probe(endpoint);
+      expect(res.isOk, isTrue);
+      expect(calls, <String>['unc:probe']);
+    });
+
+    test('authenticated connection falls back from primary networkError to UNC', () async {
+      final calls = <String>[];
+      final primary = _RecordingSmbTransport(
+        label: 'primary',
+        calls: calls,
+        probeResult: const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.networkError, message: 'smb2.1 rejected'),
+        ),
+      );
+      final unc = _RecordingSmbTransport(
+        label: 'unc',
+        calls: calls,
+        probeResult: const Ok<void, EchoError>(null),
+      );
+      final composite = CompositeSmbTransport(
+        primary: primary,
+        windowsUncFallback: unc,
+      );
+
+      final res = await composite.probe(
+        endpoint,
+        credentials: const VfsCredentials(username: 'user', password: 'pw'),
+      );
+      expect(res.isOk, isTrue);
+      expect(calls, <String>['primary:probe', 'unc:probe']);
+    });
+
+    test('authenticated authFailed and cancelled errors do not trigger fallback', () async {
+      for (final code in <EchoErrorCode>[
+        EchoErrorCode.authFailed,
+        EchoErrorCode.cancelled,
+      ]) {
+        final calls = <String>[];
+        final primary = _RecordingSmbTransport(
+          label: 'primary',
+          calls: calls,
+          probeResult: Err<void, EchoError>(
+            EchoError(code: code, message: 'stop'),
+          ),
+        );
+        final unc = _RecordingSmbTransport(
+          label: 'unc',
+          calls: calls,
+          probeResult: const Ok<void, EchoError>(null),
+        );
+        final composite = CompositeSmbTransport(
+          primary: primary,
+          windowsUncFallback: unc,
+        );
+
+        final res = await composite.probe(
+          endpoint,
+          credentials: const VfsCredentials(username: 'user', password: 'pw'),
+        );
+        expect(res.errorOrNull?.code, code);
+        expect(calls, <String>['primary:probe']);
+      }
+    });
+  });
+}
+
+final class _RecordingSmbTransport implements SmbTransport {
+  const _RecordingSmbTransport({
+    required this.label,
+    required this.calls,
+    required this.probeResult,
+  });
+
+  final String label;
+  final List<String> calls;
+  final Result<void, EchoError> probeResult;
+
+  @override
+  Future<Result<void, EchoError>> probe(
+    SmbEndpoint endpoint, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    calls.add('$label:probe');
+    return probeResult;
+  }
+
+  @override
+  Future<Result<List<VfsEntry>, EchoError>> list(
+    SmbEndpoint endpoint,
+    String dirPath, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    calls.add('$label:list');
+    return const Ok<List<VfsEntry>, EchoError>(<VfsEntry>[]);
+  }
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int offset,
+    required int length,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    calls.add('$label:readRange');
+    return Ok<VfsByteSlice, EchoError>(
+      VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: 0),
+    );
+  }
+
+  @override
+  Future<Result<Uint8List, EchoError>> readFile(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int maxBytes,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    calls.add('$label:readFile');
+    return Ok<Uint8List, EchoError>(Uint8List(0));
+  }
 }
