@@ -648,5 +648,87 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
     });
+
+    testWidgets(
+        'showEchoModal uses bottom sheet on phone width and centered dialog on wide screens',
+        (tester) async {
+      // Phone viewport (< 600)
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const ValueKey<String>('open_echo_modal'),
+                onPressed: () => showEchoModal<void>(
+                  context: context,
+                  builder: (_) => const SizedBox(
+                    height: 120,
+                    child: Center(child: Text('统一弹窗内容')),
+                  ),
+                ),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('open_echo_modal')));
+      await tester.pumpAndSettle();
+      expect(find.text('统一弹窗内容'), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      final phoneBottom = tester.getBottomRight(find.text('统一弹窗内容')).dy;
+      expect(phoneBottom, greaterThan(600));
+      Navigator.of(tester.element(find.text('统一弹窗内容'))).pop();
+      await tester.pumpAndSettle();
+
+      // PC/iPad viewport (>= 600)
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_echo_modal')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('统一弹窗内容'), findsOneWidget);
+      Navigator.of(tester.element(find.text('统一弹窗内容'))).pop();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'EchoCefrLadderCard displays language aliases and selects levels across presets',
+        (tester) async {
+      var selected = 'B1';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.kyotoLight, Brightness.light),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => EchoCefrLadderCard(
+                languageCode: 'ja',
+                languageLabel: '日语',
+                selectedLevel: selected,
+                levelKeyBuilder: (code) => ValueKey<String>('ladder_$code'),
+                onLevelSelected: (code) => setState(() => selected = code),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('日语 · 等级阶梯'), findsOneWidget);
+      expect(find.text('B1 · N3'), findsOneWidget);
+      expect(find.text('N5'), findsOneWidget);
+      expect(find.text('N1+'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('ladder_C1')));
+      await tester.pumpAndSettle();
+      expect(selected, 'C1');
+      expect(find.text('C1 · N1'), findsOneWidget);
+      expect(find.textContaining('高于 C1'), findsOneWidget);
+    });
   });
 }

@@ -1,0 +1,2274 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'player_models.dart';
+import 'player_providers.dart';
+import 'sentence_study_sheet.dart';
+import 'subtitle_track_manager_sheet.dart';
+
+/// Mutually exclusive L4 overlay panels inside the fullscreen player.
+enum FullscreenOverlayPanel {
+  none,
+  speed,
+  subtitleSettings,
+  shortcuts,
+}
+
+/// Fullscreen v4 immersive overlay implementing:
+/// - Pure empty-subtitle fullscreen (zero hint/buttons/mic/hidden-pill).
+/// - Subtitle-backdrop-anchored circular mic button whose idle opacity tracks
+///   `backdropOpacity` (transparent in `shadow` mode), recording timer pill
+///   positioned above, and auto-compare pulse (zero bulky bottom bar/dual wave).
+/// - Interactive CEFR-highlighted subtitles (3 modes + independent hide + long-press
+///   `0.7x` temp slow rate) + word lookup popover (silent tap, zero toast).
+/// - Mutually exclusive L4 panels (speed `0.5x–2.0x` + `0.05x` slider, dual-tab
+///   subtitle settings drawer `外观与显示` + `轨道与同步`, shortcuts cheat-sheet).
+/// - Unified `Esc` peel stack: L3 word → L4 panel → recording confirm → exit.
+class FullscreenPlayerOverlay extends ConsumerStatefulWidget {
+  const FullscreenPlayerOverlay({
+    super.key,
+    required this.request,
+    required this.desktop,
+    required this.onExitFullscreen,
+    this.onTrackUpdated,
+    this.enableHardwareKeyboard = true,
+  });
+
+  final PlayerLaunchRequest request;
+  final bool desktop;
+  final VoidCallback onExitFullscreen;
+  final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final bool enableHardwareKeyboard;
+
+  @override
+  ConsumerState<FullscreenPlayerOverlay> createState() =>
+      _FullscreenPlayerOverlayState();
+}
+
+class _FullscreenPlayerOverlayState
+    extends ConsumerState<FullscreenPlayerOverlay> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_overlay');
+  Timer? _hideTimer;
+  Timer? _recordTickTimer;
+  DateTime? _recordStartAt;
+  bool _controlsVisible = true;
+  bool _micHovered = false;
+  bool _showRecordingExitConfirm = false;
+  FullscreenOverlayPanel _activePanel = FullscreenOverlayPanel.none;
+  int _subtitleSettingsTab = 0;
+  bool _isTempSlowActive = false;
+
+  static const List<double> _speedPresets = <double>[
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    2.0,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enableHardwareKeyboard) {
+      HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _focusNode.requestFocus();
+      _restartHideTimer();
+    });
+  }
+
+  @override
+  void dispose() {
+    if (widget.enableHardwareKeyboard) {
+      HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    }
+    _hideTimer?.cancel();
+    _recordTickTimer?.cancel();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  bool get _hasFrozenOverlay {
+    final uiState = ref.read(intensivePlayerControllerProvider(widget.request));
+    return _activePanel != FullscreenOverlayPanel.none ||
+        uiState.popoverWord != null ||
+        uiState.shadowingState.isRecording ||
+        _showRecordingExitConfirm;
+  }
+
+  void _restartHideTimer() {
+    _hideTimer?.cancel();
+    if (_hasFrozenOverlay) return;
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || _hasFrozenOverlay) return;
+      setState(() => _controlsVisible = false);
+    });
+  }
+
+  void _revealControls() {
+    if (!_controlsVisible) {
+      setState(() => _controlsVisible = true);
+    }
+    _restartHideTimer();
+  }
+
+  void _freezeVisibility() {
+    _hideTimer?.cancel();
+  }
+
+  void _togglePanel(FullscreenOverlayPanel panel) {
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    setState(() {
+      if (_activePanel == panel) {
+        _activePanel = FullscreenOverlayPanel.none;
+      } else {
+        _activePanel = panel;
+        _controlsVisible = true;
+        _showRecordingExitConfirm = false;
+        controller.clearWordPopover();
+      }
+    });
+    if (_activePanel == FullscreenOverlayPanel.none) {
+      _restartHideTimer();
+    } else {
+      _hideTimer?.cancel();
+    }
+  }
+
+  void _closeAllPanels() {
+    if (_activePanel == FullscreenOverlayPanel.none) return;
+    setState(() => _activePanel = FullscreenOverlayPanel.none);
+    _restartHideTimer();
+  }
+
+  void _handleEscapePeel() {
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final uiState = ref.read(intensivePlayerControllerProvider(widget.request));
+
+    if (_showRecordingExitConfirm) {
+      setState(() => _showRecordingExitConfirm = false);
+      return;
+    }
+    if (uiState.popoverWord != null) {
+      controller.clearWordPopover();
+      _restartHideTimer();
+      return;
+    }
+    if (_activePanel != FullscreenOverlayPanel.none) {
+      _closeAllPanels();
+      return;
+    }
+    if (uiState.shadowingState.isRecording) {
+      setState(() {
+        _showRecordingExitConfirm = true;
+        _controlsVisible = true;
+      });
+      _hideTimer?.cancel();
+      return;
+    }
+    widget.onExitFullscreen();
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted) return false;
+    return _processKeyEvent(event) == KeyEventResult.handled;
+  }
+
+  KeyEventResult _processKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.escape) {
+      _handleEscapePeel();
+      return KeyEventResult.handled;
+    }
+
+    // Do not hijack typing while a text input owns focus or an L4 panel is open.
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus?.context?.widget is EditableText) {
+      return KeyEventResult.ignored;
+    }
+    if (_activePanel != FullscreenOverlayPanel.none) {
+      return KeyEventResult.ignored;
+    }
+
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final uiState = ref.read(intensivePlayerControllerProvider(widget.request));
+    final hasCues = uiState.launchRequest.cues.isNotEmpty;
+
+    if (key == LogicalKeyboardKey.space) {
+      if (!uiState.shadowingState.isRecording) {
+        unawaited(controller.togglePlayPause());
+        _revealControls();
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (hasCues) unawaited(controller.stepCue(-1));
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (hasCues) unawaited(controller.stepCue(1));
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyR) {
+      unawaited(controller.toggleSingleCueLoop());
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyM && hasCues) {
+      controller.cycleDisplayMode();
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyH && hasCues) {
+      controller.toggleSubtitleHidden();
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyV && hasCues) {
+      unawaited(controller.toggleShadowRecording());
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.bracketLeft) {
+      unawaited(
+        controller.setSpeed((uiState.playback.rate - 0.1).clamp(0.5, 2.0)),
+      );
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.bracketRight) {
+      unawaited(
+        controller.setSpeed((uiState.playback.rate + 0.1).clamp(0.5, 2.0)),
+      );
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyS) {
+      _togglePanel(FullscreenOverlayPanel.subtitleSettings);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyB && hasCues) {
+      controller.toggleCurrentCueBookmark();
+      _revealControls();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyI && hasCues) {
+      unawaited(_openSentenceStudySheet(uiState));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _syncRecordTimer(bool isRecording) {
+    if (isRecording && _recordTickTimer == null) {
+      _recordStartAt = DateTime.now();
+      _recordTickTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (!mounted) return;
+        setState(() {});
+      });
+      _hideTimer?.cancel();
+    } else if (!isRecording && _recordTickTimer != null) {
+      _recordTickTimer?.cancel();
+      _recordTickTimer = null;
+      _recordStartAt = null;
+      _showRecordingExitConfirm = false;
+      _restartHideTimer();
+    }
+  }
+
+  String _elapsedRecordingLabel() {
+    final start = _recordStartAt;
+    if (start == null) return '0.0s';
+    final tenths =
+        (DateTime.now().difference(start).inMilliseconds / 100).floor();
+    return '${(tenths / 10).toStringAsFixed(1)}s';
+  }
+
+  Future<void> _openSentenceStudySheet(PlayerUiState uiState) async {
+    final cue = uiState.activeCue;
+    if (cue == null) return;
+    _closeAllPanels();
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    await showEchoModal<void>(
+      context: context,
+      maxWidth: 480,
+      maxHeightFactor: 0.88,
+      builder: (_) => SentenceStudySheet(
+        cue: cue,
+        mediaId: uiState.launchRequest.mediaId,
+        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'en',
+        onToggleShadowRecording: controller.toggleShadowRecording,
+        onPlayOriginal: controller.playOriginalForShadowComparison,
+        onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
+        onResumeEcho: controller.resumeAfterEchoPause,
+      ),
+    );
+  }
+
+  void _beginTempSlow() {
+    if (_isTempSlowActive) return;
+    _isTempSlowActive = true;
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    unawaited(controller.beginTempSlowSpeed());
+    setState(() {});
+  }
+
+  void _endTempSlow() {
+    if (!_isTempSlowActive) return;
+    _isTempSlowActive = false;
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    unawaited(controller.endTempSlowSpeed());
+    setState(() {});
+  }
+
+  void _applyAlignedTrack(AlignedSubtitleTrack aligned) {
+    final currentRequest = widget.request;
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final segmented = SubtitleSegmenter.segment(
+      aligned.cues,
+      cefrLevel: ref.read(activeCefrLevelProvider).label,
+    );
+    controller.updateCues(
+      PlayerLaunchRequest(
+        mediaId: currentRequest.mediaId,
+        title: currentRequest.title,
+        sourceScheme: currentRequest.sourceScheme,
+        sourceUri: currentRequest.sourceUri,
+        initialPositionMs: currentRequest.initialPositionMs,
+        primaryLanguageCode: aligned.primaryLanguageCode,
+        primarySlotLabel: aligned.primaryLanguageCode != null
+            ? '主字幕 · ${aligned.primaryLanguageCode}'
+            : '未绑定主字幕',
+        secondarySlotLabel: aligned.secondaryLanguageCode != null
+            ? '副字幕 · ${aligned.secondaryLanguageCode}'
+            : '未绑定副字幕',
+        secondaryOffsetMs: aligned.secondaryOffsetMs,
+        httpHeaders: currentRequest.httpHeaders,
+        cues: segmented
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      ),
+    );
+    widget.onTrackUpdated?.call(aligned);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final uiState =
+        ref.watch(intensivePlayerControllerProvider(widget.request));
+    final controller =
+        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final prefs = ref.watch(subtitleAppearancePrefsProvider);
+    final hasCues = uiState.launchRequest.cues.isNotEmpty;
+    final isRecording = uiState.shadowingState.isRecording;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncRecordTimer(isRecording);
+    });
+
+    final size = MediaQuery.sizeOf(context);
+    final safePadding = MediaQuery.paddingOf(context);
+    final isPhonePortrait = size.width < 600;
+    final dockRightDrawer =
+        _activePanel == FullscreenOverlayPanel.subtitleSettings &&
+            size.width >= 1024;
+    final rightDrawerWidth = dockRightDrawer ? 348.0 : 0.0;
+    final contentBottomOffset = switch (prefs.verticalPosition) {
+      SubtitleVerticalPosition.bottom => _controlsVisible
+          ? (isPhonePortrait ? 132.0 : 94.0)
+          : (safePadding.bottom + 20.0),
+      SubtitleVerticalPosition.middle => _controlsVisible
+          ? (isPhonePortrait ? 168.0 : 128.0)
+          : (safePadding.bottom + 56.0),
+      SubtitleVerticalPosition.high => _controlsVisible
+          ? (isPhonePortrait ? 204.0 : 164.0)
+          : (safePadding.bottom + 94.0),
+    };
+
+    return Material(
+      type: MaterialType.transparency,
+      child: Focus(
+        focusNode: _focusNode,
+        autofocus: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.basic,
+          onHover: (_) {
+            if (widget.desktop) _revealControls();
+          },
+          onEnter: (_) {
+            if (widget.desktop) _revealControls();
+          },
+          onExit: (_) {
+            if (widget.desktop) _freezeVisibility();
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              // Base tap/double-tap video backdrop (disabled play/pause while recording)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                right: rightDrawerWidth,
+                child: GestureDetector(
+                  key: const ValueKey<String>('fullscreen_video_backdrop'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (uiState.popoverWord != null) {
+                      controller.clearWordPopover();
+                      _restartHideTimer();
+                      return;
+                    }
+                    if (_activePanel != FullscreenOverlayPanel.none &&
+                        !dockRightDrawer) {
+                      _closeAllPanels();
+                      return;
+                    }
+                    if (widget.desktop) {
+                      if (!isRecording) {
+                        unawaited(controller.togglePlayPause());
+                      }
+                      _revealControls();
+                    } else {
+                      setState(() => _controlsVisible = !_controlsVisible);
+                      if (_controlsVisible) _restartHideTimer();
+                    }
+                  },
+                  onDoubleTap: widget.desktop
+                      ? null
+                      : () {
+                          if (!isRecording) {
+                            unawaited(controller.togglePlayPause());
+                          }
+                          _revealControls();
+                        },
+                ),
+              ),
+
+              // L0: Interactive Subtitles + Anchored Shadowing Mic Button
+              // STRICT V4 INVARIANT: when cues are empty, render NOTHING here
+              // (pure video frame — zero hint, zero 3-action guide, zero mic).
+              if (hasCues && !uiState.isSubtitleHidden)
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                  left: math.max(16.0, safePadding.left + 12.0),
+                  right: math.max(16.0, safePadding.right + 12.0) +
+                      rightDrawerWidth,
+                  bottom: contentBottomOffset,
+                  child: _buildSubtitleStage(
+                    tokens: tokens,
+                    uiState: uiState,
+                    controller: controller,
+                    prefs: prefs,
+                    isPhonePortrait: isPhonePortrait,
+                  ),
+                ),
+
+              // Compact hidden-subtitle indicator (only when cues exist AND hidden)
+              if (hasCues && uiState.isSubtitleHidden && _controlsVisible)
+                Positioned(
+                  left: 0,
+                  right: rightDrawerWidth,
+                  bottom: contentBottomOffset,
+                  child: Center(
+                    child: InkWell(
+                      key: const ValueKey<String>('fullscreen_sub_hidden_pill'),
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                      onTap: () {
+                        controller.toggleSubtitleHidden();
+                        _revealControls();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.overlayScrim.withValues(alpha: 0.65),
+                          borderRadius:
+                              BorderRadius.circular(tokens.pillRadius),
+                          border: Border.all(
+                            color: tokens.mediaOverlayTrack,
+                          ),
+                        ),
+                        child: Text(
+                          '字幕已隐藏 · 点击显示',
+                          style: TextStyle(
+                            color: tokens.mediaOverlayForeground,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Recording exit confirmation bubble (Esc peel guard)
+              if (_showRecordingExitConfirm)
+                Positioned(
+                  left: 0,
+                  right: rightDrawerWidth,
+                  bottom: contentBottomOffset + 76,
+                  child: Center(
+                    child: Container(
+                      key: const ValueKey<String>(
+                        'fullscreen_recording_exit_confirm',
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.bgSurface,
+                        borderRadius: BorderRadius.circular(tokens.cardRadius),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                        boxShadow: tokens.cardShadows,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '正在跟读录音',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          EchoPillButton(
+                            label: '保留并停止',
+                            primary: true,
+                            compact: true,
+                            onTap: () {
+                              setState(() => _showRecordingExitConfirm = false);
+                              unawaited(controller.toggleShadowRecording());
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          EchoPillButton(
+                            label: '放弃本次录音',
+                            destructive: true,
+                            compact: true,
+                            onTap: () {
+                              setState(() => _showRecordingExitConfirm = false);
+                              unawaited(controller.toggleShadowRecording());
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+              // Temporary slow badge (long-press subtitle)
+              if (_isTempSlowActive)
+                Positioned(
+                  left: 0,
+                  right: rightDrawerWidth,
+                  top: safePadding.top + 56,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.accentAcoustic,
+                        borderRadius: BorderRadius.circular(tokens.pillRadius),
+                      ),
+                      child: Text(
+                        '临时慢速 · 0.7x',
+                        style: TextStyle(
+                          color: tokens.onAccentAcoustic,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+              // L1: Top Chrome Bar
+              Positioned(
+                top: 0,
+                left: 0,
+                right: rightDrawerWidth,
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: AnimatedOpacity(
+                    opacity: _controlsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: _buildTopBar(tokens, uiState),
+                  ),
+                ),
+              ),
+
+              // L1: Bottom Scrubber & Controls
+              Positioned(
+                left: 0,
+                right: rightDrawerWidth,
+                bottom: 0,
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: AnimatedOpacity(
+                    opacity: _controlsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: _buildBottomControls(
+                      tokens: tokens,
+                      uiState: uiState,
+                      controller: controller,
+                      hasCues: hasCues,
+                      isPhonePortrait: isPhonePortrait,
+                    ),
+                  ),
+                ),
+              ),
+
+              // L3: Word Lookup Popover (silent lookup, zero toast!)
+              if (uiState.popoverWord != null && uiState.activeCue != null)
+                _buildWordPopover(
+                  tokens: tokens,
+                  uiState: uiState,
+                  controller: controller,
+                  isPhonePortrait: isPhonePortrait,
+                  rightDrawerWidth: rightDrawerWidth,
+                  bottomOffset: contentBottomOffset + 88,
+                ),
+
+              // L4: Speed Control Panel
+              if (_activePanel == FullscreenOverlayPanel.speed)
+                _buildSpeedPanel(
+                  tokens: tokens,
+                  uiState: uiState,
+                  controller: controller,
+                  isPhonePortrait: isPhonePortrait,
+                ),
+
+              // L4: Desktop Shortcuts Cheat-sheet
+              if (_activePanel == FullscreenOverlayPanel.shortcuts)
+                _buildShortcutsPanel(tokens),
+
+              // L4: Dual-Tab Subtitle Settings Drawer (`外观与显示` + `轨道与同步`)
+              if (_activePanel == FullscreenOverlayPanel.subtitleSettings)
+                _buildSubtitleSettingsDrawer(
+                  tokens: tokens,
+                  uiState: uiState,
+                  controller: controller,
+                  prefs: prefs,
+                  docked: dockRightDrawer,
+                  isPhonePortrait: isPhonePortrait,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(EchoStyleTokens tokens, PlayerUiState uiState) {
+    final activeLevel = ref.watch(activeCefrLevelProvider);
+    final langCode = (uiState.launchRequest.primaryLanguageCode ?? 'en')
+        .toUpperCase();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            tokens.overlayScrim,
+            tokens.overlayScrim.withValues(alpha: 0),
+          ],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
+          child: Row(
+            children: <Widget>[
+              InkWell(
+                key: const ValueKey<String>('fullscreen_top_exit_btn'),
+                borderRadius: BorderRadius.circular(tokens.pillRadius),
+                onTap: widget.onExitFullscreen,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      EchoV6Icon(
+                        EchoV6IconKind.back,
+                        size: 16,
+                        color: tokens.mediaOverlayForeground,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '退出全屏',
+                        style: TextStyle(
+                          color: tokens.mediaOverlayForeground,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '${uiState.launchRequest.title} · $langCode/${activeLevel.label}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (widget.desktop)
+                InkWell(
+                  key: const ValueKey<String>('fullscreen_shortcuts_btn'),
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  onTap: () => _togglePanel(FullscreenOverlayPanel.shortcuts),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.keyboard_outlined,
+                      size: 18,
+                      color: _activePanel == FullscreenOverlayPanel.shortcuts
+                          ? tokens.accentPrimary
+                          : tokens.mediaOverlayForeground,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubtitleStage({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required SubtitleAppearancePrefs prefs,
+    required bool isPhonePortrait,
+  }) {
+    final cue = uiState.activeCue;
+    if (cue == null) return const SizedBox.shrink();
+
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final activeLevel = ref.watch(activeCefrLevelProvider);
+    final shadow = uiState.shadowingState;
+    final isRecording = shadow.isRecording;
+    final isComparingOriginal =
+        shadow.comparisonTarget == ShadowComparisonTarget.originalCue;
+    final isComparingSelf =
+        shadow.comparisonTarget == ShadowComparisonTarget.selfRecording;
+    final isComparing = isComparingOriginal || isComparingSelf;
+    final micActive = isRecording || isComparing;
+    final micSize = widget.desktop ? 38.0 : 34.0;
+    final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
+        ? 0.0
+        : prefs.backdropOpacity;
+
+    final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
+    final secondaryTextSize = primaryTextSize * 0.74;
+    final analyzed = analyzer.analyzeCue(
+      cue.text,
+      userLevel: activeLevel,
+      prefs: VocabRecognitionPrefs(
+        highlightUnfamiliar: prefs.highlightVocab,
+        blindRevealUnfamiliarOnly: prefs.blindRevealUnfamiliar,
+        autoAddToFlashcards: false,
+      ),
+    );
+    final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
+    final showTranslation =
+        uiState.displayMode == PlayerSubtitleDisplayMode.bilingual &&
+            cue.translation.trim().isNotEmpty;
+
+    final textShadows = prefs.backdropStyle == SubtitleBackdropStyle.shadow
+        ? <Shadow>[
+            Shadow(
+              color: tokens.overlayScrim.withValues(alpha: 0.92),
+              blurRadius: 8,
+              offset: const Offset(0, 1.5),
+            ),
+            Shadow(
+              color: tokens.overlayScrim.withValues(alpha: 0.78),
+              blurRadius: 16,
+              offset: const Offset(0, 3),
+            ),
+          ]
+        : const <Shadow>[];
+
+    // Idle mic strictly follows subtitle backdrop opacity (`shadow` => transparent fill)
+    final Color micBg = isRecording
+        ? tokens.danger
+        : (isComparingOriginal
+            ? tokens.accentPrimary
+            : (isComparingSelf
+                ? tokens.danger
+                : (prefs.backdropStyle == SubtitleBackdropStyle.shadow
+                    ? Colors.transparent
+                    : tokens.overlayScrim.withValues(alpha: subAlpha))));
+    final double micOpacity = (micActive || _micHovered)
+        ? 1.0
+        : (prefs.backdropStyle == SubtitleBackdropStyle.shadow
+            ? 0.75
+            : math.max(0.28, subAlpha));
+
+    final micButton = MouseRegion(
+      onEnter: (_) => setState(() => _micHovered = true),
+      onExit: (_) => setState(() => _micHovered = false),
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: <Widget>[
+          if (isRecording || isComparing)
+            Positioned(
+              bottom: micSize + 6,
+              child: Container(
+                key: const ValueKey<String>('fullscreen_mic_status_pill'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isRecording
+                      ? tokens.danger
+                      : (isComparingOriginal
+                          ? tokens.accentPrimary
+                          : tokens.danger),
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
+                ),
+                child: Text(
+                  isRecording
+                      ? '● ${_elapsedRecordingLabel()}'
+                      : (isComparingOriginal ? '原声' : '自录'),
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          AnimatedOpacity(
+            key: const ValueKey<String>('fullscreen_mic_opacity'),
+            opacity: micOpacity,
+            duration: const Duration(milliseconds: 140),
+            child: Semantics(
+              button: true,
+              label: isRecording ? '停止跟读录音' : '开始影子跟读',
+              child: InkWell(
+                key: const ValueKey<String>('fullscreen_shadow_mic_btn'),
+                customBorder: const CircleBorder(),
+                onTap: () {
+                  unawaited(controller.toggleShadowRecording());
+                  _revealControls();
+                },
+                child: Container(
+                  width: micSize,
+                  height: micSize,
+                  decoration: BoxDecoration(
+                    color: micBg,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: micActive
+                          ? Colors.transparent
+                          : tokens.mediaOverlayForeground
+                              .withValues(alpha: 0.42),
+                      width: 1,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: micActive
+                      ? _FullscreenWaveBars(
+                          bars: isComparingSelf
+                              ? (shadow
+                                      .takeForCue(uiState.activeCueIndex)
+                                      ?.waveformBars ??
+                                  const <double>[])
+                              : shadow.liveBars,
+                          color: tokens.mediaOverlayForeground,
+                          isPulse: isComparing,
+                        )
+                      : EchoV6Icon(
+                          EchoV6IconKind.mic,
+                          size: widget.desktop ? 17 : 15,
+                          color: tokens.mediaOverlayForeground,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final subtitleBackdrop = GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPressStart: (_) {
+        if (!isRecording) _beginTempSlow();
+      },
+      onLongPressEnd: (_) => _endTempSlow(),
+      onLongPressCancel: _endTempSlow,
+      child: Container(
+        key: const ValueKey<String>('fullscreen_subtitle_box'),
+        width: prefs.backdropStyle == SubtitleBackdropStyle.band
+            ? double.infinity
+            : null,
+        constraints: prefs.backdropStyle == SubtitleBackdropStyle.band
+            ? null
+            : const BoxConstraints(maxWidth: 760),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          10,
+          micSize + 24,
+          10,
+        ),
+        decoration: BoxDecoration(
+          color: prefs.backdropStyle == SubtitleBackdropStyle.shadow
+              ? Colors.transparent
+              : tokens.overlayScrim.withValues(alpha: subAlpha),
+          borderRadius: prefs.backdropStyle == SubtitleBackdropStyle.pill
+              ? BorderRadius.circular(tokens.cardRadius)
+              : null,
+        ),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  runAlignment: WrapAlignment.center,
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    for (final tok in analyzed)
+                      _buildSubtitleToken(
+                        tokens: tokens,
+                        token: tok,
+                        meaningZh: (isBlind && tok.isUnfamiliar && prefs.blindShowGloss)
+                            ? analyzer.lookup(tok.surface)?.meaningZh
+                            : null,
+                        isBlind: isBlind,
+                        prefs: prefs,
+                        fontSize: primaryTextSize,
+                        shadows: textShadows,
+                        isSelected: uiState.popoverWord?.toLowerCase() ==
+                            tok.surface.toLowerCase(),
+                        onTap: isRecording || !tok.isWord
+                            ? null
+                            : () {
+                                // Silent lookup — zero toast/snackbar!
+                                unawaited(controller.selectWord(tok.surface));
+                                _hideTimer?.cancel();
+                              },
+                      ),
+                  ],
+                ),
+                if (showTranslation) ...<Widget>[
+                  const SizedBox(height: 5),
+                  Text(
+                    cue.translation,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.mediaOverlayForeground
+                          .withValues(alpha: 0.88),
+                      fontSize: secondaryTextSize,
+                      fontWeight: FontWeight.w400,
+                      height: 1.35,
+                      shadows: textShadows,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            Positioned(
+              right: -(micSize + 12),
+              bottom: 0,
+              child: micButton,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: subtitleBackdrop,
+    );
+  }
+
+  Widget _buildSubtitleToken({
+    required EchoStyleTokens tokens,
+    required AnalyzedToken token,
+    String? meaningZh,
+    required bool isBlind,
+    required SubtitleAppearancePrefs prefs,
+    required double fontSize,
+    required List<Shadow> shadows,
+    required bool isSelected,
+    required VoidCallback? onTap,
+  }) {
+    final isUnfamiliar = token.isWord && token.isUnfamiliar && prefs.highlightVocab;
+    final hideWord = isBlind && token.isWord && !(prefs.blindRevealUnfamiliar && token.isUnfamiliar);
+
+    final baseStyle = TextStyle(
+      color: hideWord
+          ? Colors.transparent
+          : tokens.mediaOverlayForeground,
+      fontFamily: tokens.subtitleFontFamily,
+      fontFamilyFallback: tokens.subtitleFontFamilyFallback,
+      fontSize: fontSize,
+      fontWeight: isUnfamiliar ? FontWeight.w600 : FontWeight.w500,
+      height: 1.32,
+      shadows: hideWord ? const <Shadow>[] : shadows,
+    );
+
+    Widget child;
+    if (hideWord) {
+      child = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: tokens.mediaOverlayForeground.withValues(alpha: 0.55),
+              width: 1.5,
+            ),
+          ),
+        ),
+        child: Text(token.surface, style: baseStyle),
+      );
+    } else if (isUnfamiliar) {
+      child = switch (tokens.vocabHighlightStyle) {
+        VocabHighlightStyle.underline => Container(
+            padding: const EdgeInsets.only(bottom: 1),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: tokens.accentAcoustic,
+                  width: 2,
+                ),
+              ),
+            ),
+            child: Text(token.surface, style: baseStyle),
+          ),
+        VocabHighlightStyle.brush => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            decoration: BoxDecoration(
+              color: tokens.accentAcousticSoft.withValues(alpha: 0.42),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(token.surface, style: baseStyle),
+          ),
+        VocabHighlightStyle.bracket => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 3),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: tokens.accentAcoustic, width: 2),
+                right: BorderSide(color: tokens.accentAcoustic, width: 2),
+              ),
+            ),
+            child: Text(token.surface, style: baseStyle),
+          ),
+      };
+    } else {
+      child = Text(token.surface, style: baseStyle);
+    }
+
+    if (isBlind && isUnfamiliar && prefs.blindShowGloss && meaningZh != null && meaningZh.isNotEmpty) {
+      child = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          child,
+          Text(
+            meaningZh,
+            style: TextStyle(
+              color: tokens.mediaOverlayForeground.withValues(alpha: 0.72),
+              fontSize: 10.5,
+              height: 1.15,
+              shadows: shadows,
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (isSelected) {
+      child = DecoratedBox(
+        decoration: BoxDecoration(
+          color: tokens.accentPrimary.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: child,
+      );
+    }
+
+    if (onTap == null) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: child,
+    );
+  }
+
+  Widget _buildBottomControls({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required bool hasCues,
+    required bool isPhonePortrait,
+  }) {
+    final durMs = math.max(1, uiState.playback.duration.inMilliseconds);
+    final posMs = uiState.playback.position.inMilliseconds.clamp(0, durMs);
+    final rate = uiState.playback.rate;
+    final rateHighlighted = (rate - 1.0).abs() > 0.01;
+    final modeLabel = switch (uiState.displayMode) {
+      PlayerSubtitleDisplayMode.bilingual => '双语',
+      PlayerSubtitleDisplayMode.targetOnly => '仅学习语',
+      PlayerSubtitleDisplayMode.blind => '盲听',
+    };
+    final loopBadge = switch (uiState.cueLoopMode) {
+      PlayerCueLoopMode.off => '',
+      PlayerCueLoopMode.once => '1',
+      PlayerCueLoopMode.infinite => '∞',
+    };
+
+    final scrubberRow = Row(
+      children: <Widget>[
+        Text(
+          _fmtDuration(uiState.playback.position),
+          style: TextStyle(
+            color: tokens.mediaOverlayForeground,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 11,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              activeTrackColor: tokens.accentPrimary,
+              inactiveTrackColor: tokens.mediaOverlayTrack,
+              thumbColor: tokens.mediaOverlayForeground,
+            ),
+            child: Slider(
+              key: const ValueKey<String>('fullscreen_scrubber_slider'),
+              value: posMs / durMs,
+              onChanged: (fraction) {
+                _revealControls();
+                unawaited(
+                  controller.seekToPosition(
+                    Duration(milliseconds: (fraction * durMs).round()),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          _fmtDuration(uiState.playback.duration),
+          style: TextStyle(
+            color: tokens.mediaOverlayForeground,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 11,
+          ),
+        ),
+      ],
+    );
+
+    final speedButton = InkWell(
+      key: const ValueKey<String>('fullscreen_rate_menu'),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      onTap: () => _togglePanel(FullscreenOverlayPanel.speed),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: rateHighlighted || _activePanel == FullscreenOverlayPanel.speed
+              ? tokens.accentPrimary
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+        ),
+        child: Text(
+          '${rate.toStringAsFixed(rate % 0.1 == 0 ? 1 : 2)}x',
+          style: TextStyle(
+            color: tokens.mediaOverlayForeground,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+
+    final ccButton = InkWell(
+      key: const ValueKey<String>('fullscreen_subtitle_settings_btn'),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      onTap: () => _togglePanel(FullscreenOverlayPanel.subtitleSettings),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: _activePanel == FullscreenOverlayPanel.subtitleSettings
+              ? tokens.accentPrimary
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+        ),
+        child: Text(
+          'CC',
+          style: TextStyle(
+            color: tokens.mediaOverlayForeground,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+
+    final playIcon = InkWell(
+      key: const ValueKey<String>('player_scrubber_play_btn'),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      onTap: () {
+        if (!uiState.shadowingState.isRecording) {
+          unawaited(controller.togglePlayPause());
+        }
+        _revealControls();
+      },
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: EchoV6Icon(
+          uiState.playback.isPlaying
+              ? EchoV6IconKind.pause
+              : EchoV6IconKind.play,
+          size: 16,
+          color: tokens.mediaOverlayForeground,
+        ),
+      ),
+    );
+
+    final exitBtn = IconButton(
+      key: const ValueKey<String>('player_fullscreen_exit_btn'),
+      tooltip: '退出全屏',
+      onPressed: widget.onExitFullscreen,
+      icon: Icon(
+        Icons.fullscreen_exit_rounded,
+        size: 18,
+        color: tokens.mediaOverlayForeground,
+      ),
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: <Color>[
+            tokens.overlayScrim,
+            tokens.overlayScrim.withValues(alpha: 0),
+          ],
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+          child: Listener(
+            onPointerDown: (_) => _revealControls(),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                scrubberRow,
+                const SizedBox(height: 2),
+                if (isPhonePortrait)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      IconButton(
+                        onPressed: hasCues
+                            ? () => unawaited(controller.stepCue(-1))
+                            : null,
+                        icon: Icon(
+                          Icons.skip_previous_rounded,
+                          size: 20,
+                          color: hasCues
+                              ? tokens.mediaOverlayForeground
+                              : tokens.mediaOverlayTrack,
+                        ),
+                      ),
+                      playIcon,
+                      IconButton(
+                        onPressed: hasCues
+                            ? () => unawaited(controller.stepCue(1))
+                            : null,
+                        icon: Icon(
+                          Icons.skip_next_rounded,
+                          size: 20,
+                          color: hasCues
+                              ? tokens.mediaOverlayForeground
+                              : tokens.mediaOverlayTrack,
+                        ),
+                      ),
+                      if (hasCues)
+                        InkWell(
+                          onTap: () {
+                            controller.cycleDisplayMode();
+                            _revealControls();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              modeLabel,
+                              style: TextStyle(
+                                color: tokens.mediaOverlayForeground,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      speedButton,
+                      ccButton,
+                      exitBtn,
+                    ],
+                  )
+                else
+                  Row(
+                    children: <Widget>[
+                      playIcon,
+                      IconButton(
+                        tooltip: '上一句',
+                        onPressed: hasCues
+                            ? () => unawaited(controller.stepCue(-1))
+                            : null,
+                        icon: Icon(
+                          Icons.skip_previous_rounded,
+                          size: 18,
+                          color: hasCues
+                              ? tokens.mediaOverlayForeground
+                              : tokens.mediaOverlayTrack,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '下一句',
+                        onPressed: hasCues
+                            ? () => unawaited(controller.stepCue(1))
+                            : null,
+                        icon: Icon(
+                          Icons.skip_next_rounded,
+                          size: 18,
+                          color: hasCues
+                              ? tokens.mediaOverlayForeground
+                              : tokens.mediaOverlayTrack,
+                        ),
+                      ),
+                      if (hasCues) ...<Widget>[
+                        InkWell(
+                          borderRadius: BorderRadius.circular(tokens.pillRadius),
+                          onTap: () {
+                            unawaited(controller.toggleSingleCueLoop());
+                            _revealControls();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 5,
+                            ),
+                            child: Text(
+                              loopBadge.isEmpty ? '循环' : '循环 $loopBadge',
+                              style: TextStyle(
+                                color: uiState.cueLoopMode ==
+                                        PlayerCueLoopMode.off
+                                    ? tokens.mediaOverlayForeground
+                                    : tokens.accentAcoustic,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          key: const ValueKey<String>(
+                            'fullscreen_sub_hide_btn',
+                          ),
+                          tooltip: uiState.isSubtitleHidden ? '显示字幕' : '隐藏字幕',
+                          onPressed: () {
+                            controller.toggleSubtitleHidden();
+                            _revealControls();
+                          },
+                          icon: EchoV6Icon(
+                            uiState.isSubtitleHidden
+                                ? EchoV6IconKind.eyeOff
+                                : EchoV6IconKind.eye,
+                            size: 16,
+                            color: tokens.mediaOverlayForeground,
+                          ),
+                        ),
+                        InkWell(
+                          key: const ValueKey<String>(
+                            'fullscreen_sub_mode_btn',
+                          ),
+                          borderRadius: BorderRadius.circular(tokens.pillRadius),
+                          onTap: () {
+                            controller.cycleDisplayMode();
+                            _revealControls();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            child: Text(
+                              modeLabel,
+                              style: TextStyle(
+                                color: tokens.mediaOverlayForeground,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          key: const ValueKey<String>(
+                            'fullscreen_bookmark_btn',
+                          ),
+                          tooltip: '收藏本句',
+                          onPressed: controller.toggleCurrentCueBookmark,
+                          icon: EchoV6Icon(
+                            uiState.isCurrentCueBookmarked
+                                ? EchoV6IconKind.bookmarkOn
+                                : EchoV6IconKind.bookmark,
+                            size: 16,
+                            color: uiState.isCurrentCueBookmarked
+                                ? tokens.accentPrimary
+                                : tokens.mediaOverlayForeground,
+                          ),
+                        ),
+                        IconButton(
+                          key: const ValueKey<String>('fullscreen_info_btn'),
+                          tooltip: '单句精学',
+                          onPressed: () =>
+                              unawaited(_openSentenceStudySheet(uiState)),
+                          icon: EchoV6Icon(
+                            EchoV6IconKind.info,
+                            size: 16,
+                            color: tokens.mediaOverlayForeground,
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      ccButton,
+                      const SizedBox(width: 4),
+                      speedButton,
+                      exitBtn,
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWordPopover({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required bool isPhonePortrait,
+    required double rightDrawerWidth,
+    required double bottomOffset,
+  }) {
+    final word = uiState.popoverWord!;
+    final cue = uiState.activeCue!;
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    final entry = analyzer.lookup(word) ??
+        DictEntry(
+          lemma: analyzer.lemmatize(word),
+          cefr: CefrLevel.c1,
+          ipaUk: '',
+          ipaUs: '',
+          pos: 'word',
+          meaningZh: '离线词库暂无详释',
+          meaningEn: '',
+        );
+    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'en';
+    final savedFlashcard = ref
+            .watch(
+              wordFlashcardSavedProvider(
+                (languageCode: languageCode, lemma: entry.lemma),
+              ),
+            )
+            .valueOrNull ??
+        false;
+    final palette = EchoV6Palettes.cefrLevel(entry.cefr.label);
+
+    final card = Container(
+      key: const ValueKey<String>('fullscreen_word_popover'),
+      width: isPhonePortrait ? double.infinity : 300,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: isPhonePortrait
+            ? BorderRadius.vertical(top: Radius.circular(tokens.sheetRadius))
+            : BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  entry.lemma,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: palette.softBg,
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
+                ),
+                child: Text(
+                  entry.cefr.label,
+                  style: TextStyle(
+                    color: palette.solid,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              EchoNavButton.close(
+                size: 28,
+                iconSize: 13,
+                onPressed: () {
+                  controller.clearWordPopover();
+                  _restartHideTimer();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            children: <Widget>[
+              EchoPillButton(
+                label: entry.ipaUk.isEmpty ? 'UK' : 'UK ${entry.ipaUk}',
+                compact: true,
+                icon: EchoV6IconKind.vol,
+                onTap: () => unawaited(
+                  speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                ),
+              ),
+              EchoPillButton(
+                label: entry.ipaUs.isEmpty ? 'US' : 'US ${entry.ipaUs}',
+                compact: true,
+                icon: EchoV6IconKind.vol,
+                onTap: () => unawaited(
+                  speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${entry.pos} ${entry.meaningZh}',
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
+          if (entry.meaningEn.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 3),
+            Text(
+              entry.meaningEn,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: EchoPillButton(
+                  label: savedFlashcard ? '移出闪卡' : '+ 收入闪卡',
+                  primary: !savedFlashcard,
+                  destructive: savedFlashcard,
+                  expand: true,
+                  onTap: () async {
+                    if (profileService == null) return;
+                    final res = savedFlashcard
+                        ? await profileService.deleteWordFromFlashcard(
+                            languageCode: languageCode,
+                            lemma: entry.lemma,
+                          )
+                        : await profileService.saveWordToFlashcard(
+                            languageCode: languageCode,
+                            entry: entry,
+                            contextSentence: cue.text,
+                            contextTrans: cue.translation,
+                            mediaId: uiState.launchRequest.mediaId,
+                            timestampMs: cue.startMs,
+                          );
+                    if (res.isOk && mounted) {
+                      ref.invalidate(
+                        wordFlashcardSavedProvider(
+                          (languageCode: languageCode, lemma: entry.lemma),
+                        ),
+                      );
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              EchoPillButton(
+                label: '单句精学',
+                onTap: () => unawaited(_openSentenceStudySheet(uiState)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (isPhonePortrait) {
+      return Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: SafeArea(top: false, child: card),
+      );
+    }
+
+    return Positioned(
+      left: 0,
+      right: rightDrawerWidth,
+      bottom: bottomOffset,
+      child: Center(child: card),
+    );
+  }
+
+  Widget _buildSpeedPanel({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required bool isPhonePortrait,
+  }) {
+    final rate = uiState.playback.rate;
+    final panel = Container(
+      key: const ValueKey<String>('fullscreen_speed_panel'),
+      width: isPhonePortrait ? double.infinity : 310,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: isPhonePortrait
+            ? BorderRadius.vertical(top: Radius.circular(tokens.sheetRadius))
+            : BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+        boxShadow: tokens.cardShadows,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(
+                '${rate.toStringAsFixed(2)}x',
+                style: TextStyle(
+                  color: _isTempSlowActive
+                      ? tokens.accentAcoustic
+                      : tokens.textPrimary,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (_isTempSlowActive) ...<Widget>[
+                const SizedBox(width: 6),
+                Text(
+                  '临时',
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              const Spacer(),
+              EchoPillButton(
+                label: '重置 1.0x',
+                compact: true,
+                onTap: () => unawaited(controller.setSpeed(1.0)),
+              ),
+              const SizedBox(width: 6),
+              EchoNavButton.close(
+                size: 28,
+                iconSize: 13,
+                onPressed: _closeAllPanels,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final preset in _speedPresets)
+                EchoPillButton(
+                  label: '${preset}x',
+                  compact: true,
+                  primary: (rate - preset).abs() < 0.01,
+                  onTap: () => unawaited(controller.setSpeed(preset)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Slider(
+            value: rate.clamp(0.5, 2.0),
+            min: 0.5,
+            max: 2.0,
+            divisions: 30,
+            onChanged: (next) {
+              final snapped = (next / 0.05).round() * 0.05;
+              unawaited(controller.setSpeed(snapped.clamp(0.5, 2.0)));
+            },
+          ),
+          Text(
+            '保持原声调（防变声）',
+            style: TextStyle(color: tokens.textTertiary, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+
+    if (isPhonePortrait) {
+      return Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        child: SafeArea(top: false, child: panel),
+      );
+    }
+    return Positioned(
+      right: 18,
+      bottom: 68,
+      child: panel,
+    );
+  }
+
+  Widget _buildShortcutsPanel(EchoStyleTokens tokens) {
+    const items = <(String, String)>[
+      ('Space', '播放 / 暂停'),
+      ('← / →', '上一句 / 下一句'),
+      ('R', '单句循环切换'),
+      ('M', '双语 / 仅学习语 / 盲听'),
+      ('H', '隐藏 / 显示字幕'),
+      ('V', '开始 / 停止跟读'),
+      ('[ / ]', '倍速 −0.1x / +0.1x'),
+      ('S', '字幕设置'),
+      ('B / I', '收藏本句 / 单句精学'),
+      ('Esc', '逐层退出浮层或全屏'),
+    ];
+    return Positioned(
+      top: 56,
+      right: 16,
+      child: Container(
+        key: const ValueKey<String>('fullscreen_shortcuts_panel'),
+        width: 280,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '快捷键速查',
+              centered: false,
+              onClose: _closeAllPanels,
+            ),
+            const SizedBox(height: 8),
+            for (final (key, desc) in items)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.bgElevated,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      ),
+                      child: Text(
+                        key,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontFamily: tokens.monoFontFamily,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        desc,
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubtitleSettingsDrawer({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required SubtitleAppearancePrefs prefs,
+    required bool docked,
+    required bool isPhonePortrait,
+  }) {
+    final repo = ref.watch(subtitleRepositoryProvider);
+    final picker = ref.watch(localSubtitlePickerProvider);
+    final autoPause = ref.watch(playerAutoPauseOnWordTapProvider);
+
+    void updatePrefs(SubtitleAppearancePrefs next) {
+      ref.read(subtitleAppearancePrefsProvider.notifier).state = next;
+    }
+
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+          child: EchoModalHeader(
+            title: '字幕设置',
+            centered: false,
+            onClose: _closeAllPanels,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: EchoSegmentedControl<int>(
+            value: _subtitleSettingsTab,
+            options: const <EchoSegmentOption<int>>[
+              EchoSegmentOption<int>(value: 0, label: '外观与显示'),
+              EchoSegmentOption<int>(value: 1, label: '轨道与同步'),
+            ],
+            onChanged: (idx) => setState(() => _subtitleSettingsTab = idx),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: _subtitleSettingsTab == 0
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      const EchoSectionHeader(title: '显示模式'),
+                      EchoSegmentedControl<PlayerSubtitleDisplayMode>(
+                        value: uiState.displayMode,
+                        options: const <EchoSegmentOption<
+                            PlayerSubtitleDisplayMode>>[
+                          EchoSegmentOption(
+                            value: PlayerSubtitleDisplayMode.bilingual,
+                            label: '双语',
+                          ),
+                          EchoSegmentOption(
+                            value: PlayerSubtitleDisplayMode.targetOnly,
+                            label: '仅学习语',
+                          ),
+                          EchoSegmentOption(
+                            value: PlayerSubtitleDisplayMode.blind,
+                            label: '盲听',
+                          ),
+                        ],
+                        onChanged: (mode) {
+                          while (ref
+                                  .read(
+                                    intensivePlayerControllerProvider(
+                                      widget.request,
+                                    ),
+                                  )
+                                  .displayMode !=
+                              mode) {
+                            controller.cycleDisplayMode();
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('隐藏字幕'),
+                        value: uiState.isSubtitleHidden,
+                        onChanged: (_) => controller.toggleSubtitleHidden(),
+                      ),
+                      const SizedBox(height: 10),
+                      EchoSectionHeader(
+                        title: '字幕大小（${(prefs.fontScale * 100).round()}%）',
+                      ),
+                      Slider(
+                        value: prefs.fontScale,
+                        min: 0.8,
+                        max: 1.5,
+                        divisions: 14,
+                        onChanged: (v) =>
+                            updatePrefs(prefs.copyWith(fontScale: v)),
+                      ),
+                      const SizedBox(height: 8),
+                      const EchoSectionHeader(title: '垂直位置'),
+                      EchoSegmentedControl<SubtitleVerticalPosition>(
+                        value: prefs.verticalPosition,
+                        options: const <EchoSegmentOption<
+                            SubtitleVerticalPosition>>[
+                          EchoSegmentOption(
+                            value: SubtitleVerticalPosition.bottom,
+                            label: '贴底',
+                          ),
+                          EchoSegmentOption(
+                            value: SubtitleVerticalPosition.middle,
+                            label: '适中',
+                          ),
+                          EchoSegmentOption(
+                            value: SubtitleVerticalPosition.high,
+                            label: '偏上',
+                          ),
+                        ],
+                        onChanged: (pos) =>
+                            updatePrefs(prefs.copyWith(verticalPosition: pos)),
+                      ),
+                      const SizedBox(height: 12),
+                      const EchoSectionHeader(title: '背景衬底'),
+                      EchoSegmentedControl<SubtitleBackdropStyle>(
+                        value: prefs.backdropStyle,
+                        options: const <EchoSegmentOption<
+                            SubtitleBackdropStyle>>[
+                          EchoSegmentOption(
+                            value: SubtitleBackdropStyle.shadow,
+                            label: '无底描边',
+                          ),
+                          EchoSegmentOption(
+                            value: SubtitleBackdropStyle.pill,
+                            label: '半透胶囊',
+                          ),
+                          EchoSegmentOption(
+                            value: SubtitleBackdropStyle.band,
+                            label: '柔暗底带',
+                          ),
+                        ],
+                        onChanged: (style) =>
+                            updatePrefs(prefs.copyWith(backdropStyle: style)),
+                      ),
+                      const SizedBox(height: 8),
+                      EchoSectionHeader(
+                        title:
+                            '背景不透明度（${(prefs.backdropOpacity * 100).round()}%）',
+                      ),
+                      Slider(
+                        value: prefs.backdropOpacity,
+                        min: 0.0,
+                        max: 0.95,
+                        divisions: 19,
+                        onChanged: (v) =>
+                            updatePrefs(prefs.copyWith(backdropOpacity: v)),
+                      ),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('CEFR 生词高亮'),
+                        value: prefs.highlightVocab,
+                        onChanged: (v) =>
+                            updatePrefs(prefs.copyWith(highlightVocab: v)),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('盲听仅透出生词'),
+                        value: prefs.blindRevealUnfamiliar,
+                        onChanged: (v) => updatePrefs(
+                          prefs.copyWith(blindRevealUnfamiliar: v),
+                        ),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('盲听显示极简释义'),
+                        value: prefs.blindShowGloss,
+                        onChanged: (v) =>
+                            updatePrefs(prefs.copyWith(blindShowGloss: v)),
+                      ),
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('点词自动暂停播放'),
+                        value: autoPause,
+                        onChanged: (v) => ref
+                            .read(playerAutoPauseOnWordTapProvider.notifier)
+                            .state = v,
+                      ),
+                      const SizedBox(height: 10),
+                      EchoPillButton(
+                        label: '恢复默认外观',
+                        expand: true,
+                        onTap: () =>
+                            updatePrefs(const SubtitleAppearancePrefs()),
+                      ),
+                    ],
+                  ),
+                )
+              : (repo == null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          '当前环境未挂载字幕仓库',
+                          style: TextStyle(color: tokens.textSecondary),
+                        ),
+                      ),
+                    )
+                  : SubtitleTrackManagerSheet(
+                      mediaId: uiState.launchRequest.mediaId,
+                      repository: repo,
+                      pickLocalSubtitle: picker,
+                      initialSearchQuery: uiState.launchRequest.title,
+                      sourceScheme: uiState.launchRequest.sourceScheme,
+                      sourceUri: uiState.launchRequest.sourceUri,
+                      embeddedInDrawer: true,
+                      onTrackUpdated: _applyAlignedTrack,
+                    )),
+        ),
+      ],
+    );
+
+    if (docked) {
+      return Positioned(
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: 348,
+        child: Material(
+          key: const ValueKey<String>('fullscreen_subtitle_drawer'),
+          color: tokens.bgSurface,
+          shape: Border(left: tokens.subtleBorderSide),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(left: false, child: body),
+        ),
+      );
+    }
+
+    if (isPhonePortrait) {
+      return Positioned(
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: MediaQuery.sizeOf(context).height * 0.68,
+        child: Material(
+          key: const ValueKey<String>('fullscreen_subtitle_drawer'),
+          color: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(tokens.sheetRadius),
+            ),
+            side: tokens.subtleBorderSide,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(top: false, child: body),
+        ),
+      );
+    }
+
+    return Positioned(
+      top: 0,
+      right: 0,
+      bottom: 0,
+      width: math.min(340, MediaQuery.sizeOf(context).width * 0.48),
+      child: Material(
+        key: const ValueKey<String>('fullscreen_subtitle_drawer'),
+        color: tokens.bgSurface,
+        shape: Border(left: tokens.subtleBorderSide),
+        clipBehavior: Clip.antiAlias,
+        child: SafeArea(left: false, child: body),
+      ),
+    );
+  }
+
+  static String _fmtDuration(Duration d) {
+    final totalSec = math.max(0, d.inSeconds);
+    final m = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+}
+
+class _FullscreenWaveBars extends StatefulWidget {
+  const _FullscreenWaveBars({
+    required this.bars,
+    required this.color,
+    required this.isPulse,
+  });
+
+  final List<double> bars;
+  final Color color;
+  final bool isPulse;
+
+  @override
+  State<_FullscreenWaveBars> createState() => _FullscreenWaveBarsState();
+}
+
+class _FullscreenWaveBarsState extends State<_FullscreenWaveBars> {
+  Timer? _timer;
+  int _phase = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FullscreenWaveBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isPulse != widget.isPulse) _sync();
+  }
+
+  void _sync() {
+    _timer?.cancel();
+    _timer = null;
+    if (widget.isPulse) {
+      _timer = Timer.periodic(const Duration(milliseconds: 95), (_) {
+        if (!mounted) return;
+        setState(() => _phase++);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    List<double> heights;
+    if (widget.isPulse) {
+      heights = <double>[
+        6.0 + 10.0 * ((_phase % 3) == 0 ? 1.0 : 0.45),
+        8.0 + 11.0 * ((_phase % 3) == 1 ? 1.0 : 0.55),
+        6.0 + 10.0 * ((_phase % 3) == 2 ? 1.0 : 0.45),
+      ];
+    } else if (widget.bars.length >= 3) {
+      final tail = widget.bars.sublist(widget.bars.length - 3);
+      heights = tail
+          .map((v) => 6.0 + v.clamp(0.0, 1.0) * 14.0)
+          .toList(growable: false);
+    } else {
+      heights = const <double>[6.0, 12.0, 6.0];
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        for (var i = 0; i < 3; i++) ...<Widget>[
+          if (i > 0) const SizedBox(width: 2.5),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 80),
+            width: 3,
+            height: heights[i],
+            decoration: BoxDecoration(
+              color: widget.color,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}

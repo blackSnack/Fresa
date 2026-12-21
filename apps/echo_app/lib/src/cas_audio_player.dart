@@ -188,9 +188,13 @@ final class CasAudioBytesPlayer {
   }
 
   /// Writes [audioBytes] into a temporary cache file (`.wav` for RIFF/WAVE or
-  /// `.m4a` otherwise), plays at [speed] with full volume, and cleans up the
-  /// previous temp file safely without racing stale `completed` events.
-  Future<void> playBytes(Uint8List audioBytes, double speed) async {
+  /// `.m4a` otherwise), plays at [speed] with [volume] (`0..100`), and cleans
+  /// up the previous temp file safely without racing stale `completed` events.
+  Future<void> playBytes(
+    Uint8List audioBytes,
+    double speed, {
+    double volume = 100.0,
+  }) async {
     if (_disposed || audioBytes.isEmpty) return;
 
     final gen = ++_playGeneration;
@@ -232,8 +236,9 @@ final class CasAudioBytesPlayer {
     _activeTempFile = tempFile;
 
     final clampedSpeed = speed.clamp(0.5, 2.0).toDouble();
+    final clampedVolume = volume.clamp(0.0, 100.0).toDouble();
     try {
-      await backend.setVolume(100.0);
+      await backend.setVolume(clampedVolume);
       await backend.setRate(clampedSpeed);
       if (_disposed || gen != _playGeneration) {
         if (identical(_activeTempFile, tempFile)) _deleteActiveTempFile();

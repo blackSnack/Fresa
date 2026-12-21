@@ -98,9 +98,17 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        expect(
           find.byKey(const ValueKey<String>('echo_bottom_nav')),
           findsOneWidget,
         );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('dictation_finish_btn')),
+        );
+        await tester.pumpAndSettle();
 
         // Desktop surface (1280x800)
         await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -228,7 +236,11 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey<String>('fc_cat_clip')));
         await tester.pumpAndSettle();
-        expect(find.text('Saved Adrenaline Clip'), findsWidgets);
+        expect(find.text('今日复习队列'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
+          findsOneWidget,
+        );
         await tester.tap(
           find.byKey(const ValueKey<String>('flashcard_play_audio_btn')),
         );

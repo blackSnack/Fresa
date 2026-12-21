@@ -94,6 +94,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   bool _currentSentenceHadError = false;
   int _cleanFirstTryCount = 0;
+  int _completedCount = 0;
+  bool _exitedEarly = false;
+  final List<int> _lastSlotTextLengths = <int>[];
   final Set<String> _missedWords = <String>{};
   List<WordDiffSegment>? _fullDiffSegments;
   String? _hintTemplate;
@@ -194,18 +197,43 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _beginZenWithItems(List<DictationQueueItem> items) {
+    final config = ref.read(dictationConfigProvider).valueOrNull;
+    final defaultMode = config?.defaultInputMode ?? DictationInputMode.wordByWord;
     ref.read(dictationZenModeProvider.notifier).state = true;
     setState(() {
       _stage = _DictationStage.zen;
+      _inputMode = defaultMode;
       _batch = items;
       _itemIndex = 0;
       _cleanFirstTryCount = 0;
+      _completedCount = 0;
+      _exitedEarly = false;
       _missedWords.clear();
       _prefsOpen = false;
       _prepareCurrentSentence();
     });
     _syncBreathing();
     unawaited(_playCurrentSentenceAudio());
+  }
+
+  void _playKeySfx() {
+    final sfx = ref.read(dictationSfxSettingsProvider);
+    final path = sfx.keyAssetPath;
+    if (path == null) return;
+    final play = ref.read(dictationSfxPlayAssetProvider);
+    if (play != null) {
+      unawaited(play(path, sfx.volume));
+    }
+  }
+
+  void _playErrorSfx() {
+    final sfx = ref.read(dictationSfxSettingsProvider);
+    final path = sfx.errorAssetPath;
+    if (path == null) return;
+    final play = ref.read(dictationSfxPlayAssetProvider);
+    if (play != null) {
+      unawaited(play(path, sfx.volume));
+    }
   }
 
   void _prepareCurrentSentence() {
@@ -224,6 +252,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _slots.length,
       _WordSlotStatus.idle,
     );
+    _lastSlotTextLengths
+      ..clear()
+      ..addAll(List<int>.filled(_slots.length, 0));
     _slotIndex = 0;
     _hintLevel = 0;
     _errorSlotIndex = null;
@@ -354,6 +385,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _onWordInputChangedAt(int index, String raw) {
     if (index >= _wordStatuses.length) return;
     if (_wordStatuses[index] == _WordSlotStatus.error) {
+      if (index < _lastSlotTextLengths.length) {
+        _lastSlotTextLengths[index] = 0;
+      }
       // The field already owns the keyboard when the learner starts correcting
       // the word. Re-requesting focus from inside onChanged races the platform
       // text-input connection and was the reason the next character was lost.
@@ -377,6 +411,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _scheduleWordInputConnectionRestart(index);
     }
     if (index != _slotIndex) return;
+    if (index < _lastSlotTextLengths.length) {
+      final prevLen = _lastSlotTextLengths[index];
+      _lastSlotTextLengths[index] = raw.length;
+      if (raw.length > prevLen && !raw.endsWith(' ')) {
+        _playKeySfx();
+      }
+    }
     if (raw.endsWith(' ')) {
       _evaluateWordInput(index, raw.trim(), submittedWithSpace: true);
       return;
@@ -439,6 +480,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     }
 
     _clearHintState();
+    _playErrorSfx();
     setState(() {
       _errorSlotIndex = index;
       _wordStatuses[index] = _WordSlotStatus.error;
@@ -472,6 +514,11 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       expected,
     );
     final anyError = segments.any((s) => s.status != WordDiffStatus.correct);
+    if (anyError) {
+      _playErrorSfx();
+    } else {
+      _playKeySfx();
+    }
     for (final segment in segments) {
       if (segment.status != WordDiffStatus.correct &&
           segment.expected != null) {
@@ -502,9 +549,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       if (wasCorrect) {
         _cleanFirstTryCount++;
       }
+      _completedCount++;
 
       if (_itemIndex + 1 >= _batch.length) {
-        setState(() => _stage = _DictationStage.summary);
+        setState(() {
+          _exitedEarly = false;
+          _stage = _DictationStage.summary;
+        });
         _syncBreathing();
         return;
       }
@@ -554,9 +605,27 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _exitZenMode() {
     unawaited(_stopCurrentAudio());
     _waveController.stop();
+    if (_stage == _DictationStage.zen && _batch.isNotEmpty) {
+      ref.read(dictationZenModeProvider.notifier).state = false;
+      setState(() {
+        _exitedEarly = true;
+        _stage = _DictationStage.summary;
+        _prefsOpen = false;
+        _audioPlaying = false;
+      });
+      _syncBreathing();
+      return;
+    }
+    _returnToEntry();
+  }
+
+  void _returnToEntry() {
+    unawaited(_stopCurrentAudio());
+    _waveController.stop();
     ref.read(dictationZenModeProvider.notifier).state = false;
     setState(() {
       _stage = _DictationStage.entry;
+      _exitedEarly = false;
       _prefsOpen = false;
       _poolEmpty = false;
       _audioPlaying = false;
@@ -1344,9 +1413,11 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   Widget _buildSummaryView(EchoStyleTokens tokens) {
     final total = _batch.length;
-    final accuracyPct = total == 0
-        ? 100
-        : ((_cleanFirstTryCount / total) * 100).round().clamp(0, 100);
+    final done = _exitedEarly ? _completedCount : total;
+    final denom = _exitedEarly ? done : total;
+    final accuracyPct = denom == 0
+        ? 0
+        : ((_cleanFirstTryCount / denom) * 100).round().clamp(0, 100);
     final missedList = _missedWords.toList(growable: false);
 
     return Container(
@@ -1370,7 +1441,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Text(
-                  '本轮听写完成',
+                  _exitedEarly ? '本轮已提前结束' : '本轮听写完成',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: tokens.textPrimary,
@@ -1378,14 +1449,25 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                if (_exitedEarly) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    '已放弃本轮听写，可查看已完成进度与错词',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 20),
                 Row(
                   children: <Widget>[
                     Expanded(
                       child: _summaryStat(
                         tokens: tokens,
-                        label: '完成句数',
-                        value: '$total',
+                        label: _exitedEarly ? '已完成进度' : '完成句数',
+                        value: _exitedEarly ? '$done / $total' : '$total',
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1489,7 +1571,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                         label: '返回',
                         foreground: tokens.onAccentPrimary,
                         background: tokens.accentPrimary,
-                        onTap: _exitZenMode,
+                        onTap: _returnToEntry,
                       ),
                     ),
                   ],

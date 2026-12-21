@@ -18,6 +18,7 @@ class RemoteBrowserView extends ConsumerStatefulWidget {
     super.key,
     required this.connection,
     required this.onBack,
+    this.onSwitchConnection,
     this.onSingleImported,
     this.onCreateSeries,
     this.onEpisodesPicked,
@@ -25,6 +26,7 @@ class RemoteBrowserView extends ConsumerStatefulWidget {
 
   final VfsConnectionConfig connection;
   final VoidCallback onBack;
+  final ValueChanged<VfsConnectionConfig>? onSwitchConnection;
   final ValueChanged<String>? onSingleImported;
   final void Function({
     required String suggestedTitle,
@@ -66,6 +68,16 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
       _multiSelect = true;
     }
     unawaited(_initAndLoad(_currentDir, persistLastDir: false));
+  }
+
+  @override
+  void didUpdateWidget(covariant RemoteBrowserView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.connection.id != widget.connection.id) {
+      _adapter = null;
+      _currentDir = normalizeRemotePath(widget.connection.lastBrowseDir ?? '/');
+      unawaited(_initAndLoad(_currentDir, persistLastDir: false));
+    }
   }
 
   Future<VfsAdapter?> _ensureAdapter() async {
@@ -324,6 +336,12 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
     final segments = _currentDir == '/'
         ? const <String>[]
         : _currentDir.substring(1).split('/');
+    final siblingConns = ref
+            .watch(remoteConnectionsProvider(widget.connection.protocol))
+            .valueOrNull ??
+        const <VfsConnectionConfig>[];
+    final canSwitchConn =
+        widget.onSwitchConnection != null && siblingConns.length > 1;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -344,16 +362,61 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        widget.connection.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
+                      if (canSwitchConn)
+                        DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const ValueKey<String>(
+                              'remote_browser_conn_switcher',
+                            ),
+                            value: siblingConns
+                                    .any((c) => c.id == widget.connection.id)
+                                ? widget.connection.id
+                                : null,
+                            isDense: true,
+                            dropdownColor: tokens.bgSurface,
+                            borderRadius: BorderRadius.circular(
+                              tokens.controlRadius,
+                            ),
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            items: <DropdownMenuItem<String>>[
+                              for (final conn in siblingConns)
+                                DropdownMenuItem<String>(
+                                  value: conn.id,
+                                  child: Text(
+                                    conn.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: (nextId) {
+                              if (nextId == null ||
+                                  nextId == widget.connection.id) {
+                                return;
+                              }
+                              for (final c in siblingConns) {
+                                if (c.id == nextId) {
+                                  widget.onSwitchConnection?.call(c);
+                                  break;
+                                }
+                              }
+                            },
+                          ),
+                        )
+                      else
+                        Text(
+                          widget.connection.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
                       Text(
                         '$_protocolLabel 远程浏览',
                         maxLines: 1,

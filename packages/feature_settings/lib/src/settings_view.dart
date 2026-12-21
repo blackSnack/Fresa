@@ -9,6 +9,7 @@ import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'dictation_sfx_settings_page.dart';
 import 'settings_providers.dart';
 import 'settings_repository.dart';
 import 'storage_maintenance_service.dart';
@@ -22,6 +23,7 @@ enum _SettingsSubView {
   cefrPicker,
   appearance,
   dictation,
+  dictationSfx,
   subtitles,
   subtitleProviders,
   translationProviders,
@@ -43,6 +45,16 @@ class SettingsView extends ConsumerStatefulWidget {
 }
 
 class _SettingsViewState extends ConsumerState<SettingsView> {
+  static const List<({String code, String label})> _nativeLanguages =
+      <({String code, String label})>[
+    (code: 'zh-Hans', label: '简体中文'),
+    (code: 'zh-Hant', label: '繁體中文'),
+    (code: 'en', label: 'English'),
+    (code: 'ja', label: '日本語'),
+    (code: 'ko', label: '한국어'),
+    (code: 'es', label: 'Español'),
+  ];
+
   static const Map<String, String> _languageNames = <String, String>{
     'en': '英语',
     'es': '西班牙语',
@@ -150,6 +162,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final profileResult = await repository.loadLanguageProfile(activeLanguage);
     final prefsResult = await repository.loadVocabPrefs(activeLanguage);
     final savedStyleId = await repository.loadStyleId();
+    final savedNativeLang = await repository.loadNativeLanguageCode();
+    final savedDictationSfx = await repository.loadDictationSfx();
     final savedGatewayUrl = await repository.loadSubtitleGatewayBaseUrl();
     final savedExitBehavior = await repository.loadExitBehavior();
     final savedShadowAutoCompare = await repository.loadShadowAutoCompare();
@@ -163,6 +177,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (!mounted) return;
     setState(() => _tmdbHasSecret = tmdbRow?.hasCredential == true);
 
+    ref.read(settingsNativeLanguageProvider.notifier).state = savedNativeLang;
+    ref.read(settingsDictationSfxProvider.notifier).state = savedDictationSfx;
+    ref.read(settingsOnDictationSfxChangedProvider)?.call(savedDictationSfx);
     ref.read(settingsOnStudyPlaybackChangedProvider)?.call(savedStudyPlayback);
     ref.read(settingsCoverScraperProvider.notifier).state = savedCoverScraper;
     ref.read(settingsOnCoverScraperChangedProvider)?.call(savedCoverScraper);
@@ -283,58 +300,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     await ref.read(settingsRepositoryProvider).saveStyleId(presetId);
   }
 
-  Future<void> _updateLocale(Locale locale) async {
-    ref.read(settingsLocaleProvider.notifier).state = locale;
-    ref.read(settingsOnLocaleChangedProvider)?.call(locale);
-    await ref.read(settingsRepositoryProvider).saveLocaleCode(locale.languageCode);
-  }
-
-  Future<void> _showLocalePicker() async {
-    final selected = await showDialog<Locale>(
-      context: context,
-      builder: (dialogContext) {
-        final tokens = EchoStyleTokens.of(dialogContext);
-        return Dialog(
-          backgroundColor: tokens.bgCanvas,
-          surfaceTintColor: tokens.bgCanvas,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  '母语（翻译与界面语言）',
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                _SmallActionButton(
-                  key: const ValueKey<String>('settings_locale_zh'),
-                  tokens: tokens,
-                  label: '简体中文',
-                  onTap: () => Navigator.of(dialogContext).pop(const Locale('zh')),
-                ),
-                const SizedBox(height: 8),
-                _SmallActionButton(
-                  key: const ValueKey<String>('settings_locale_en'),
-                  tokens: tokens,
-                  label: 'English',
-                  onTap: () => Navigator.of(dialogContext).pop(const Locale('en')),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-    if (selected != null && mounted) await _updateLocale(selected);
+  Future<void> _selectNativeLanguage(String code) async {
+    ref.read(settingsNativeLanguageProvider.notifier).state = code;
+    final uiLocale =
+        code.startsWith('zh') ? const Locale('zh') : const Locale('en');
+    ref.read(settingsLocaleProvider.notifier).state = uiLocale;
+    ref.read(settingsOnLocaleChangedProvider)?.call(uiLocale);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.saveNativeLanguageCode(code);
+    await repo.saveLocaleCode(uiLocale.languageCode);
   }
 
   Future<void> _updateVocabPrefs(VocabRecognitionPrefs next) async {
@@ -603,24 +577,91 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
   Future<void> _cleanCache() async {
+    final stats = ref.read(settingsStorageStatsProvider).valueOrNull;
+    final cacheLabel = _formatStorageBytes(stats?.tempCacheBytes ?? 0);
+    final orphanCount = stats?.orphanBlobCount ?? 0;
+
+    final confirmed = await showEchoModal<bool>(
+      context: context,
+      maxWidth: 400,
+      contentPadding: const EdgeInsets.all(20),
+      builder: (modalContext) {
+        final tokens = EchoStyleTokens.of(modalContext);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '清理本地缓存',
+              centered: false,
+              onClose: () => Navigator.of(modalContext).pop(false),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '将清理临时缓存（$cacheLabel）与 $orphanCount 个无引用孤儿文件。',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 13.5,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: tokens.accentAcousticSoft,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+              ),
+              child: Text(
+                '100% 完整保留：~80KB 离线切片音频、闪卡、听写题库与本地原始媒体文件。',
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontSize: 12,
+                  height: 1.45,
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: EchoPillButton(
+                    key: const ValueKey<String>('settings_clean_cache_cancel'),
+                    label: '取消',
+                    onTap: () => Navigator.of(modalContext).pop(false),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: EchoPillButton(
+                    key: const ValueKey<String>('settings_clean_cache_confirm'),
+                    label: '确认清理',
+                    primary: true,
+                    destructive: true,
+                    onTap: () => Navigator.of(modalContext).pop(true),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
     final result =
         await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
     if (!mounted) return;
     result.fold(
       onOk: (report) {
         ref.read(settingsRefreshTickProvider.notifier).state++;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '已清理 ${_formatStorageBytes(report.deletedTempBytes)} 临时缓存与 '
-              '${report.deletedOrphanCount} 个孤儿资源，已完整保留离线切片音频',
-            ),
-          ),
+        showEchoToast(
+          context,
+          '已清理 ${_formatStorageBytes(report.deletedTempBytes)} 临时缓存与 '
+          '${report.deletedOrphanCount} 个孤儿资源，已完整保留离线切片音频',
         );
       },
-      onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      ),
+      onErr: (error) => showEchoToast(context, error.message, isError: true),
     );
   }
 
@@ -651,6 +692,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         '${_languageNames[_cefrPickerLanguageCode] ?? '英语'} · 选择等级',
       _SettingsSubView.appearance => '外观与皮肤',
       _SettingsSubView.dictation => '听写配置与题库',
+      _SettingsSubView.dictationSfx => '听写音效配置',
       _SettingsSubView.subtitles => '字幕',
       _SettingsSubView.subtitleProviders => '字幕供应商',
       _SettingsSubView.translationProviders => '翻译供应商',
@@ -671,6 +713,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           _subView == _SettingsSubView.translationProviders ||
           _subView == _SettingsSubView.models) {
         _subView = _SettingsSubView.subtitles;
+      } else if (_subView == _SettingsSubView.dictationSfx) {
+        _subView = _SettingsSubView.dictation;
       } else {
         _subView = _SettingsSubView.root;
       }
@@ -752,6 +796,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         ),
         Expanded(
           child: _SettingsBody(
+            maxWidth: switch (_subView) {
+              _SettingsSubView.langs => 840,
+              _SettingsSubView.dictationSfx => 740,
+              _ => 540,
+            },
             child: switch (_subView) {
               _SettingsSubView.root => _buildRoot(
                   tokens,
@@ -780,6 +829,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   dictationConfig,
                   mediaOptions,
                 ),
+              _SettingsSubView.dictationSfx =>
+                const DictationSfxSettingsPage(),
               _SettingsSubView.subtitles => _buildSubtitlesHub(tokens),
               _SettingsSubView.subtitleProviders =>
                 const SubtitleProvidersSettingsView(
@@ -843,14 +894,65 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           padding: EdgeInsets.zero,
           child: Column(
             children: <Widget>[
-              _SettingsRow(
-                tokens: tokens,
-                label: '母语（翻译与界面语言）',
-                trailing: Text(
-                  locale.languageCode == 'en' ? 'English' : '简体中文',
-                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '母语（翻译与界面语言）',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: tokens.bgElevated,
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const ValueKey<String>(
+                            'settings_native_lang_dropdown',
+                          ),
+                          value: _nativeLanguages.any(
+                            (e) =>
+                                e.code ==
+                                ref.watch(settingsNativeLanguageProvider),
+                          )
+                              ? ref.watch(settingsNativeLanguageProvider)
+                              : (locale.languageCode == 'en' ? 'en' : 'zh-Hans'),
+                          isDense: true,
+                          dropdownColor: tokens.bgSurface,
+                          borderRadius:
+                              BorderRadius.circular(tokens.controlRadius),
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          items: <DropdownMenuItem<String>>[
+                            for (final lang in _nativeLanguages)
+                              DropdownMenuItem<String>(
+                                value: lang.code,
+                                child: Text(lang.label),
+                              ),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) _selectNativeLanguage(next);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                onTap: _showLocalePicker,
               ),
               _SettingsDivider(tokens: tokens),
               _SettingsRow(
@@ -1026,10 +1128,43 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       );
       index++;
     }
-    return _V6Card(
+    final listCard = _V6Card(
       tokens: tokens,
       padding: EdgeInsets.zero,
       child: Column(children: rows),
+    );
+    final ladderCard = EchoCefrLadderCard(
+      languageCode: activeLanguage,
+      languageLabel: _languageNames[activeLanguage] ?? '英语',
+      selectedLevel: activeCefr.label,
+      levelKeyBuilder: (code) =>
+          ValueKey<String>('settings_ladder_cefr_$code'),
+      onLevelSelected: (code) => _selectCefr(
+        activeLanguage,
+        CefrLevel.parse(code),
+      ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 680) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(flex: 5, child: listCard),
+              const SizedBox(width: 16),
+              Expanded(flex: 6, child: ladderCard),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            listCard,
+            const SizedBox(height: 16),
+            ladderCard,
+          ],
+        );
+      },
     );
   }
 
@@ -1120,9 +1255,52 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     DictationDeckSettings config,
     List<DictationMediaOption> mediaOptions,
   ) {
+    final sfx = ref.watch(settingsDictationSfxProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        _SettingsCaption(tokens: tokens, text: '默认听写模式'),
+        _SegmentBar(
+          tokens: tokens,
+          children: <Widget>[
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_mode_word'),
+              tokens: tokens,
+              label: '逐词即时',
+              selected: config.defaultInputMode != 'fullSentence',
+              onTap: () => _updateDictationConfig(
+                config.copyWith(defaultInputMode: 'wordByWord'),
+              ),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_dictation_mode_full'),
+              tokens: tokens,
+              label: '整句盲打',
+              selected: config.defaultInputMode == 'fullSentence',
+              onTap: () => _updateDictationConfig(
+                config.copyWith(defaultInputMode: 'fullSentence'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsCaption(tokens: tokens, text: '反馈音效'),
+        _V6Card(
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: _SettingsRow(
+            key: const ValueKey<String>('settings_nav_dictation_sfx_btn'),
+            tokens: tokens,
+            label: '听写音效配置（6 套）',
+            trailing: Text(
+              '${sfx.summaryLabel} ›',
+              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+            ),
+            onTap: () =>
+                setState(() => _subView = _SettingsSubView.dictationSfx),
+          ),
+        ),
+        const SizedBox(height: 18),
         _SettingsCaption(tokens: tokens, text: '单轮题量'),
         _SegmentBar(
           tokens: tokens,
@@ -1992,9 +2170,13 @@ class _SettingsTopBar extends StatelessWidget {
 }
 
 class _SettingsBody extends StatelessWidget {
-  const _SettingsBody({required this.child});
+  const _SettingsBody({
+    required this.child,
+    this.maxWidth = 540,
+  });
 
   final Widget child;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -2002,7 +2184,7 @@ class _SettingsBody extends StatelessWidget {
       padding: const EdgeInsets.all(20),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 540),
+          constraints: BoxConstraints(maxWidth: maxWidth),
           child: child,
         ),
       ),

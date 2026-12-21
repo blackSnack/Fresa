@@ -317,12 +317,18 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
       await tester.pumpAndSettle();
 
-      // Clean cache via the compact root CTA.
+      // Clean cache via the compact root CTA (now opens confirmation modal).
       await tester.ensureVisible(
         find.byKey(const ValueKey<String>('settings_clean_cache_btn')),
       );
       await tester.tap(
         find.byKey(const ValueKey<String>('settings_clean_cache_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('清理本地缓存'), findsOneWidget);
+      expect(tempCacheFile.existsSync(), isTrue);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_clean_cache_confirm')),
       );
       await tester.pumpAndSettle();
       expect(tempCacheFile.existsSync(), isFalse);

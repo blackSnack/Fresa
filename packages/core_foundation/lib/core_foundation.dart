@@ -1,4 +1,5 @@
 export 'src/cancel_token.dart';
+export 'src/dictation_sfx.dart';
 export 'src/domain_event_bus.dart';
 export 'src/echo_logger.dart';
 export 'src/feature_flags.dart';

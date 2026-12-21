@@ -75,7 +75,7 @@ final settingsOnShadowingConfigChangedProvider =
     Provider<ValueChanged<ShadowingConfig>?>((ref) => null);
 
 final settingsThemeModeProvider = StateProvider<ThemeMode>(
-  (ref) => ThemeMode.light,
+  (ref) => ThemeMode.system,
 );
 final settingsStyleIdProvider = StateProvider<String>(
   (ref) => EchoStyleRegistry.defaultStyleId,
@@ -83,6 +83,16 @@ final settingsStyleIdProvider = StateProvider<String>(
 final settingsLocaleProvider = StateProvider<Locale>(
   (ref) => const Locale('zh'),
 );
+final settingsNativeLanguageProvider = StateProvider<String>(
+  (ref) => 'zh-Hans',
+);
+final settingsDictationSfxProvider = StateProvider<DictationSfxSettings>(
+  (ref) => const DictationSfxSettings(),
+);
+final settingsOnDictationSfxChangedProvider =
+    Provider<ValueChanged<DictationSfxSettings>?>((ref) => null);
+final settingsPlaySfxAssetProvider =
+    Provider<Future<void> Function(String assetPath, int volume)?>((ref) => null);
 final settingsActiveLanguageProvider = StateProvider<String>((ref) => 'en');
 final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
 final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(

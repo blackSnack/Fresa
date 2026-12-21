@@ -202,36 +202,19 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                       if (isWide) {
                         return Padding(
                           padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              Expanded(
-                                child: Center(
-                                  child: _buildCardStage(
-                                    tokens: tokens,
-                                    item: activeItem,
-                                    settings: settings,
-                                    positionLabel:
-                                        '${_selectedListIndex + 1} / ${items.length}',
-                                  ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 640),
+                              child: SingleChildScrollView(
+                                child: _buildCardStage(
+                                  tokens: tokens,
+                                  item: activeItem,
+                                  settings: settings,
+                                  positionLabel:
+                                      '${_selectedListIndex + 1} / ${items.length}',
                                 ),
                               ),
-                              const SizedBox(width: 20),
-                              SizedBox(
-                                width: 300,
-                                child: _QueueListPanel(
-                                  items: items,
-                                  statusFilter: statusFilter,
-                                  selectedIndex: _selectedListIndex,
-                                  onSelect: (index) {
-                                    setState(() {
-                                      _selectedListIndex = index;
-                                      _resetFlipForCardChanged(items.length);
-                                    });
-                                  },
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
                         );
                       }

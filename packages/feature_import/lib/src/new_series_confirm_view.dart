@@ -17,6 +17,7 @@ class NewSeriesConfirmView extends ConsumerStatefulWidget {
     required this.initialEpisodes,
     required this.onCancel,
     required this.onCreated,
+    this.onAppended,
     this.browseDirectory,
   });
 
@@ -24,6 +25,11 @@ class NewSeriesConfirmView extends ConsumerStatefulWidget {
   final List<SeriesEpisodeDraft> initialEpisodes;
   final VoidCallback onCancel;
   final ValueChanged<String> onCreated;
+  final void Function(
+    String containerId,
+    String title,
+    AppendEpisodesResult result,
+  )? onAppended;
   final String? browseDirectory;
 
   @override
@@ -34,6 +40,15 @@ class NewSeriesConfirmView extends ConsumerStatefulWidget {
 class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   late final TextEditingController _titleController;
   late List<SeriesEpisodeDraft> _episodes;
+  List<({String id, String title, int episodeCount, Set<String> sourceKeys})>
+      _existingSeries = const <({
+    String id,
+    String title,
+    int episodeCount,
+    Set<String> sourceKeys,
+  })>[];
+  bool _appendMode = false;
+  String? _selectedSeriesId;
   String? _duplicateError;
   String? _submitError;
   bool _submitting = false;
@@ -44,6 +59,32 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
     _titleController = TextEditingController(text: widget.initialTitle);
     _episodes = List<SeriesEpisodeDraft>.from(widget.initialEpisodes);
     unawaited(_validateTitle(widget.initialTitle));
+    unawaited(_loadExistingSeries());
+  }
+
+  Future<void> _loadExistingSeries() async {
+    final items = await ref.read(importRepositoryProvider).listExistingSeries();
+    if (!mounted) return;
+    setState(() {
+      _existingSeries = items;
+      if (_selectedSeriesId == null && items.isNotEmpty) {
+        _selectedSeriesId = items.first.id;
+      }
+    });
+  }
+
+  ({String id, String title, int episodeCount, Set<String> sourceKeys})?
+      get _selectedSeries {
+    for (final s in _existingSeries) {
+      if (s.id == _selectedSeriesId) return s;
+    }
+    return null;
+  }
+
+  bool _isEpisodeDuplicateInSelected(SeriesEpisodeDraft ep) {
+    final target = _selectedSeries;
+    if (!_appendMode || target == null) return false;
+    return target.sourceKeys.contains('${ep.sourceScheme}|${ep.filePath}');
   }
 
   @override
@@ -68,7 +109,40 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   }
 
   Future<void> _submit() async {
-    if (_submitting || _duplicateError != null || _episodes.isEmpty) return;
+    if (_submitting || _episodes.isEmpty) return;
+    if (_appendMode) {
+      final target = _selectedSeries;
+      if (target == null) return;
+      setState(() {
+        _submitting = true;
+        _submitError = null;
+      });
+      final repo = ref.read(importRepositoryProvider);
+      final res = await repo.appendEpisodesToSeries(
+        containerId: target.id,
+        candidates: _episodes,
+        lastBrowseDir: widget.browseDirectory,
+        deferMetadataProbe: true,
+      );
+      if (!mounted) return;
+      res.fold(
+        onOk: (result) {
+          setState(() => _submitting = false);
+          if (widget.onAppended != null) {
+            widget.onAppended!(target.id, target.title, result);
+          } else {
+            widget.onCreated(target.id);
+          }
+        },
+        onErr: (err) => setState(() {
+          _submitting = false;
+          _submitError = err.message;
+        }),
+      );
+      return;
+    }
+
+    if (_duplicateError != null) return;
     setState(() {
       _submitting = true;
       _submitError = null;
@@ -100,10 +174,16 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final dupCount = _appendMode
+        ? _episodes.where(_isEpisodeDuplicateInSelected).length
+        : 0;
+    final newCount = _episodes.length - dupCount;
     final canSubmit = !_submitting &&
-        _duplicateError == null &&
-        _titleController.text.trim().isNotEmpty &&
-        _episodes.isNotEmpty;
+        _episodes.isNotEmpty &&
+        (_appendMode
+            ? _selectedSeries != null
+            : (_duplicateError == null &&
+                _titleController.text.trim().isNotEmpty));
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(tokens.controlRadius),
       borderSide: tokens.subtleBorderSide,
@@ -125,7 +205,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                 Expanded(
                   child: Center(
                     child: Text(
-                      '新建剧集确认',
+                      _appendMode ? '添加到已有剧集' : '新建剧集确认',
                       style: TextStyle(
                         color: tokens.textPrimary,
                         fontSize: 15,
@@ -150,7 +230,11 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                     ),
                   ),
                   onPressed: canSubmit ? _submit : null,
-                  child: Text(_submitting ? '创建中...' : '完成导入'),
+                  child: Text(
+                    _submitting
+                        ? (_appendMode ? '追加中...' : '创建中...')
+                        : (_appendMode ? '追加分集' : '完成导入'),
+                  ),
                 ),
               ],
             ),
@@ -165,31 +249,127 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    TextField(
-                      key: const ValueKey<String>('series_title_input'),
-                      controller: _titleController,
-                      onChanged: (value) => unawaited(_validateTitle(value)),
-                      decoration: InputDecoration(
-                        labelText: '剧集名称',
-                        hintText: '输入虚拟剧集名称',
-                        filled: true,
-                        fillColor: tokens.bgSurface,
-                        border: fieldBorder,
-                        enabledBorder: fieldBorder,
-                        focusedBorder: fieldBorder.copyWith(
-                          borderSide: BorderSide(color: tokens.accentPrimary),
+                    EchoSegmentedControl<bool>(
+                      value: _appendMode,
+                      options: const <EchoSegmentOption<bool>>[
+                        EchoSegmentOption<bool>(
+                          key: ValueKey<String>('series_mode_create_btn'),
+                          value: false,
+                          label: '创建新剧集',
+                        ),
+                        EchoSegmentOption<bool>(
+                          key: ValueKey<String>('series_mode_append_btn'),
+                          value: true,
+                          label: '添加到已有剧集',
+                        ),
+                      ],
+                      onChanged: (append) => setState(() {
+                        _appendMode = append;
+                        _submitError = null;
+                      }),
+                    ),
+                    const SizedBox(height: 14),
+                    if (!_appendMode) ...<Widget>[
+                      TextField(
+                        key: const ValueKey<String>('series_title_input'),
+                        controller: _titleController,
+                        onChanged: (value) => unawaited(_validateTitle(value)),
+                        decoration: InputDecoration(
+                          labelText: '剧集名称',
+                          hintText: '输入虚拟剧集名称',
+                          filled: true,
+                          fillColor: tokens.bgSurface,
+                          border: fieldBorder,
+                          enabledBorder: fieldBorder,
+                          focusedBorder: fieldBorder.copyWith(
+                            borderSide: BorderSide(color: tokens.accentPrimary),
+                          ),
                         ),
                       ),
-                    ),
-                    if (_duplicateError != null) ...<Widget>[
-                      const SizedBox(height: 6),
+                      if (_duplicateError != null) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          _duplicateError!,
+                          key: const ValueKey<String>('series_duplicate_error'),
+                          style: TextStyle(
+                            color: tokens.danger,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ] else if (_existingSeries.isEmpty)
+                      EchoSectionCard(
+                        padding: const EdgeInsets.all(14),
+                        child: Text(
+                          '资料库中暂无已有剧集，请切换回「创建新剧集」完成导入。',
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      )
+                    else ...<Widget>[
+                      EchoSectionCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Text(
+                              '目标剧集',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  key: const ValueKey<String>(
+                                    'series_append_target_dropdown',
+                                  ),
+                                  value: _selectedSeries?.id,
+                                  isExpanded: true,
+                                  isDense: true,
+                                  dropdownColor: tokens.bgSurface,
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.controlRadius,
+                                  ),
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  items: <DropdownMenuItem<String>>[
+                                    for (final s in _existingSeries)
+                                      DropdownMenuItem<String>(
+                                        value: s.id,
+                                        child: Text(
+                                          '${s.title}（${s.episodeCount} 集）',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (nextId) => setState(
+                                    () => _selectedSeriesId = nextId,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
                       Text(
-                        _duplicateError!,
-                        key: const ValueKey<String>('series_duplicate_error'),
+                        '预计新增 $newCount 集，自动去重跳过 $dupCount 集',
+                        key: const ValueKey<String>('series_append_dedup_hint'),
                         style: TextStyle(
-                          color: tokens.danger,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+                          color: tokens.textSecondary,
+                          fontSize: 12,
                         ),
                       ),
                     ],
@@ -244,6 +424,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                               },
                               itemBuilder: (_, idx) {
                                 final ep = _episodes[idx];
+                                final isDup = _isEpisodeDuplicateInSelected(ep);
                                 final hasSub = ep.sidecarSubtitlePath != null ||
                                     ep.preloadedSubtitleBytes != null;
                                 return Container(
@@ -294,13 +475,17 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                                             ),
                                             const SizedBox(height: 3),
                                             Text(
-                                              hasSub
-                                                  ? '已匹配同目录外挂字幕'
-                                                  : '未检测到同名外挂字幕',
+                                              isDup
+                                                  ? '已存在 · 追加时自动去重跳过'
+                                                  : (hasSub
+                                                      ? '已匹配同目录外挂字幕'
+                                                      : '未检测到同名外挂字幕'),
                                               style: TextStyle(
-                                                color: hasSub
-                                                    ? tokens.accentAcoustic
-                                                    : tokens.textSecondary,
+                                                color: isDup
+                                                    ? tokens.textTertiary
+                                                    : (hasSub
+                                                        ? tokens.accentAcoustic
+                                                        : tokens.textSecondary),
                                                 fontSize: 11,
                                               ),
                                             ),

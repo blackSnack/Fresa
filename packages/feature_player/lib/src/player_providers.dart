@@ -8,6 +8,7 @@ import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
@@ -46,6 +47,93 @@ final playerAutoPauseOnWordTapProvider = StateProvider<bool>((_) => true);
 
 /// Whether media/audio continues playing when the app enters background.
 final playerBackgroundPlaybackProvider = StateProvider<bool>((_) => true);
+
+/// Backdrop presentation style for fullscreen subtitles.
+enum SubtitleBackdropStyle {
+  shadow,
+  pill,
+  band,
+}
+
+/// Vertical anchor position for fullscreen subtitles above the safe area.
+enum SubtitleVerticalPosition {
+  bottom,
+  middle,
+  high,
+}
+
+/// Persisted appearance preferences for fullscreen subtitles (shared across
+/// subtitle drawer controls and fullscreen rendering).
+@immutable
+final class SubtitleAppearancePrefs {
+  const SubtitleAppearancePrefs({
+    this.fontScale = 1.0,
+    this.verticalPosition = SubtitleVerticalPosition.bottom,
+    this.backdropStyle = SubtitleBackdropStyle.pill,
+    this.backdropOpacity = 0.62,
+    this.highlightVocab = true,
+    this.blindRevealUnfamiliar = true,
+    this.blindShowGloss = false,
+  });
+
+  final double fontScale;
+  final SubtitleVerticalPosition verticalPosition;
+  final SubtitleBackdropStyle backdropStyle;
+  final double backdropOpacity;
+  final bool highlightVocab;
+  final bool blindRevealUnfamiliar;
+  final bool blindShowGloss;
+
+  SubtitleAppearancePrefs copyWith({
+    double? fontScale,
+    SubtitleVerticalPosition? verticalPosition,
+    SubtitleBackdropStyle? backdropStyle,
+    double? backdropOpacity,
+    bool? highlightVocab,
+    bool? blindRevealUnfamiliar,
+    bool? blindShowGloss,
+  }) {
+    return SubtitleAppearancePrefs(
+      fontScale: (fontScale ?? this.fontScale).clamp(0.8, 1.5),
+      verticalPosition: verticalPosition ?? this.verticalPosition,
+      backdropStyle: backdropStyle ?? this.backdropStyle,
+      backdropOpacity: (backdropOpacity ?? this.backdropOpacity).clamp(0.0, 0.95),
+      highlightVocab: highlightVocab ?? this.highlightVocab,
+      blindRevealUnfamiliar:
+          blindRevealUnfamiliar ?? this.blindRevealUnfamiliar,
+      blindShowGloss: blindShowGloss ?? this.blindShowGloss,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SubtitleAppearancePrefs &&
+        other.fontScale == fontScale &&
+        other.verticalPosition == verticalPosition &&
+        other.backdropStyle == backdropStyle &&
+        other.backdropOpacity == backdropOpacity &&
+        other.highlightVocab == highlightVocab &&
+        other.blindRevealUnfamiliar == blindRevealUnfamiliar &&
+        other.blindShowGloss == blindShowGloss;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        fontScale,
+        verticalPosition,
+        backdropStyle,
+        backdropOpacity,
+        highlightVocab,
+        blindRevealUnfamiliar,
+        blindShowGloss,
+      );
+}
+
+/// Shared fullscreen subtitle appearance state.
+final subtitleAppearancePrefsProvider = StateProvider<SubtitleAppearancePrefs>(
+  (_) => const SubtitleAppearancePrefs(),
+);
 
 /// Maximum duration of a saved clip, in seconds.
 final playerClipMaxDurationSecProvider = StateProvider<int>((_) => 20);

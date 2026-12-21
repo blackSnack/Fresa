@@ -410,6 +410,52 @@ final class ImportRepository {
     return existing != null;
   }
 
+  /// Lists existing virtual series containers with active episode count and
+  /// `(scheme|uri)` keys for deduplication preview in the import wizard.
+  Future<
+      List<
+          ({
+            String id,
+            String title,
+            int episodeCount,
+            Set<String> sourceKeys,
+          })>> listExistingSeries() async {
+    final containers = await (db.select(db.mediaContainers)
+          ..where((t) => t.kind.equals('series'))
+          ..orderBy([(t) => OrderingTerm(expression: t.title)]))
+        .get();
+    if (containers.isEmpty) {
+      return const <({
+        String id,
+        String title,
+        int episodeCount,
+        Set<String> sourceKeys,
+      })>[];
+    }
+    final activeItems = await (db.select(db.mediaItems)
+          ..where((t) => t.isDeleted.equals(false)))
+        .get();
+    final keysByContainer = <String, Set<String>>{};
+    final countByContainer = <String, int>{};
+    for (final item in activeItems) {
+      final cid = item.containerId;
+      if (cid == null || cid.isEmpty) continue;
+      countByContainer[cid] = (countByContainer[cid] ?? 0) + 1;
+      (keysByContainer[cid] ??= <String>{})
+          .add('${item.sourceScheme}|${item.sourceUri}');
+    }
+    return containers
+        .map(
+          (c) => (
+            id: c.id,
+            title: c.title,
+            episodeCount: countByContainer[c.id] ?? 0,
+            sourceKeys: keysByContainer[c.id] ?? const <String>{},
+          ),
+        )
+        .toList(growable: false);
+  }
+
   Future<String> _resolveEpisodeUri(SeriesEpisodeDraft ep) async {
     if (ep.sourceScheme == 'local') {
       return _bookmarkService.createBookmark(ep.filePath);

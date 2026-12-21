@@ -667,18 +667,18 @@ Welcome aboard our explorer.
         find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
-      );
+      final translateBtn =
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
       await tester.pumpAndSettle();
 
       expect(translateRequests, 1);
       expect(find.text('智能翻译已完成'), findsOneWidget);
 
       // Re-tapping hits local permanent cache with 0 extra network requests!
-      await tester.tap(
-        find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
-      );
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
       await tester.pumpAndSettle();
       expect(translateRequests, 1);
       expect(find.text('已应用本地翻译缓存'), findsOneWidget);

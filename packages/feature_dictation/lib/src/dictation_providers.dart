@@ -49,6 +49,21 @@ final dictationZenModeProvider = StateProvider<bool>((ref) => false);
 /// Incrementing tick used when Settings / clips / reviews update the dictation pool.
 final dictationRefreshTickProvider = StateProvider<int>((ref) => 0);
 
+/// Persisted 6-set dictation keystroke/error SFX settings synchronized from Settings.
+final dictationSfxSettingsProvider =
+    StateProvider<DictationSfxSettings>((ref) => const DictationSfxSettings());
+
+/// Optional callback that plays a bundled WAV SFX asset path at [volume] (`0..100`).
+typedef DictationSfxPlayCallback = Future<void> Function(
+  String assetPath,
+  int volume,
+);
+
+/// Injected at app root (`apps/echo_app`) using a dedicated `CasAudioBytesPlayer`
+/// instance so short SFX never interrupt sentence audio playback.
+final dictationSfxPlayAssetProvider =
+    Provider<DictationSfxPlayCallback?>((ref) => null);
+
 /// Pure-Dart 3-source scheduler for Dictation batches & mistake persistence.
 final dictationSchedulerProvider = Provider<DictationScheduler>((ref) {
   return DictationScheduler(

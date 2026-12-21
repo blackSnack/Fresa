@@ -7,6 +7,7 @@ final class DictationDeckConfig {
     this.enableIntensiveCues = true,
     this.enableMistakePool = true,
     this.excludedMediaIds = const <String>[],
+    this.defaultInputMode = DictationInputMode.wordByWord,
   });
 
   /// `5`, `10`, `20`, or `0` for unlimited.
@@ -15,6 +16,7 @@ final class DictationDeckConfig {
   final bool enableIntensiveCues;
   final bool enableMistakePool;
   final List<String> excludedMediaIds;
+  final DictationInputMode defaultInputMode;
 
   DictationDeckConfig copyWith({
     int? batchSize,
@@ -22,6 +24,7 @@ final class DictationDeckConfig {
     bool? enableIntensiveCues,
     bool? enableMistakePool,
     List<String>? excludedMediaIds,
+    DictationInputMode? defaultInputMode,
   }) {
     return DictationDeckConfig(
       batchSize: batchSize ?? this.batchSize,
@@ -30,6 +33,7 @@ final class DictationDeckConfig {
       enableIntensiveCues: enableIntensiveCues ?? this.enableIntensiveCues,
       enableMistakePool: enableMistakePool ?? this.enableMistakePool,
       excludedMediaIds: excludedMediaIds ?? this.excludedMediaIds,
+      defaultInputMode: defaultInputMode ?? this.defaultInputMode,
     );
   }
 
@@ -39,10 +43,12 @@ final class DictationDeckConfig {
         'enableIntensiveCues': enableIntensiveCues,
         'enableMistakePool': enableMistakePool,
         'excludedMediaIds': excludedMediaIds,
+        'defaultInputMode': defaultInputMode.name,
       };
 
   factory DictationDeckConfig.fromJson(Map<String, dynamic> json) {
     final excludedRaw = json['excludedMediaIds'] as List<dynamic>? ?? const [];
+    final modeRaw = json['defaultInputMode'] as String?;
     return DictationDeckConfig(
       batchSize: (json['batchSize'] as num?)?.toInt() ?? 10,
       enableClipsAndFavorites: json['enableClipsAndFavorites'] as bool? ?? true,
@@ -50,6 +56,9 @@ final class DictationDeckConfig {
       enableMistakePool: json['enableMistakePool'] as bool? ?? true,
       excludedMediaIds:
           excludedRaw.map((e) => e.toString()).toList(growable: false),
+      defaultInputMode: modeRaw == DictationInputMode.fullSentence.name
+          ? DictationInputMode.fullSentence
+          : DictationInputMode.wordByWord,
     );
   }
 }

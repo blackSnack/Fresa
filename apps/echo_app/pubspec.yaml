@@ -68,3 +68,9 @@ flutter:
     - assets/demo/
     - assets/dict/en_core_dict.sqlite
     - assets/models/silero_vad.onnx
+    - assets/sfx/01/
+    - assets/sfx/02/
+    - assets/sfx/03/
+    - assets/sfx/04/
+    - assets/sfx/05/
+    - assets/sfx/06/

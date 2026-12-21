@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:feature_library/feature_library.dart';
@@ -43,6 +44,8 @@ Future<void> main() async {
         initialThemeMode: initial.themeMode,
         initialStyleId: initial.styleId,
         initialLocale: initial.locale,
+        initialNativeLanguageCode: initial.nativeLanguageCode,
+        initialDictationSfx: initial.dictationSfx,
         initialCefrLevel: initial.cefrLevel,
         initialVocabPrefs: initial.vocabPrefs,
         initialSubtitleGatewayBaseUrl: initial.subtitleGatewayBaseUrl,
@@ -106,6 +109,8 @@ Future<
       ThemeMode themeMode,
       String styleId,
       Locale locale,
+      String nativeLanguageCode,
+      DictationSfxSettings dictationSfx,
       CefrLevel cefrLevel,
       VocabRecognitionPrefs vocabPrefs,
       String subtitleGatewayBaseUrl,
@@ -113,9 +118,11 @@ Future<
       StudyPlaybackSettings studyPlayback,
       bool onboardingCompleted,
     })> _hydrateStartupPrefs(EchoDatabase db) async {
-  var themeMode = ThemeMode.light;
+  var themeMode = ThemeMode.system;
   var styleId = EchoStyleRegistry.defaultStyleId;
   var locale = const Locale('zh');
+  var nativeLanguageCode = 'zh-Hans';
+  var dictationSfx = const DictationSfxSettings();
   var cefrLevel = CefrLevel.b1;
   var vocabPrefs = const VocabRecognitionPrefs.defaults();
   var subtitleGatewayBaseUrl = '';
@@ -130,8 +137,8 @@ Future<
       final name = jsonDecode(rawTheme) as String?;
       themeMode = switch (name) {
         'dark' => ThemeMode.dark,
-        'system' => ThemeMode.system,
-        _ => ThemeMode.light,
+        'light' => ThemeMode.light,
+        _ => ThemeMode.system,
       };
     }
 
@@ -148,6 +155,8 @@ Future<
       }
     }
 
+    nativeLanguageCode = await settingsRepo.loadNativeLanguageCode();
+    dictationSfx = await settingsRepo.loadDictationSfx();
     onboardingCompleted = await settingsRepo.loadOnboardingCompleted();
     subtitleGatewayBaseUrl = await settingsRepo.loadSubtitleGatewayBaseUrl();
     coverScraperSettings = await settingsRepo.loadCoverScraperSettings();
@@ -172,6 +181,8 @@ Future<
     themeMode: themeMode,
     styleId: styleId,
     locale: locale,
+    nativeLanguageCode: nativeLanguageCode,
+    dictationSfx: dictationSfx,
     cefrLevel: cefrLevel,
     vocabPrefs: vocabPrefs,
     subtitleGatewayBaseUrl: subtitleGatewayBaseUrl,

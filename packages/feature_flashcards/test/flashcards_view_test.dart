@@ -324,5 +324,19 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets(
+        'wide desktop review stage hides right-side queue panel per V7 v6',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await seedSampleCards();
+
+      await tester.pumpWidget(wrapView());
+      await tester.pumpAndSettle();
+
+      expect(find.text('今日复习队列'), findsNothing);
+      expect(find.text('全部闪卡队列'), findsNothing);
+    });
   });
 }

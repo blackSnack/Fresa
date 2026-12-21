@@ -78,42 +78,44 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       return;
     }
 
-    final choice = await showModalBottomSheet<String>(
+    final choice = await showEchoModal<String>(
       context: context,
-      clipBehavior: Clip.antiAlias,
+      maxWidth: 420,
+      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       builder: (sheetCtx) {
         final tokens = EchoStyleTokens.of(sheetCtx);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ListTile(
-                  key: const ValueKey<String>('mobile_pick_files_tile'),
-                  leading: EchoV6Icon(
-                    EchoV6IconKind.folderStack,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
-                  title: const Text('从「文件」选择'),
-                  subtitle: const Text('支持同时多选视频与同名外挂字幕文件'),
-                  onTap: () => Navigator.of(sheetCtx).pop('files'),
-                ),
-                ListTile(
-                  key: const ValueKey<String>('mobile_pick_gallery_tile'),
-                  leading: EchoV6Icon(
-                    EchoV6IconKind.film,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
-                  title: const Text('从「相册」选择'),
-                  subtitle: const Text('从系统媒体相册选取视频'),
-                  onTap: () => Navigator.of(sheetCtx).pop('gallery'),
-                ),
-              ],
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '导入视频',
+              centered: false,
+              onClose: () => Navigator.of(sheetCtx).pop(),
             ),
-          ),
+            const SizedBox(height: 6),
+            ListTile(
+              key: const ValueKey<String>('mobile_pick_files_tile'),
+              leading: EchoV6Icon(
+                EchoV6IconKind.folderStack,
+                size: 18,
+                color: tokens.textSecondary,
+              ),
+              title: const Text('从「文件」选择'),
+              subtitle: const Text('支持同时多选视频与同名外挂字幕文件'),
+              onTap: () => Navigator.of(sheetCtx).pop('files'),
+            ),
+            ListTile(
+              key: const ValueKey<String>('mobile_pick_gallery_tile'),
+              leading: EchoV6Icon(
+                EchoV6IconKind.film,
+                size: 18,
+                color: tokens.textSecondary,
+              ),
+              title: const Text('从「相册」选择'),
+              subtitle: const Text('从系统媒体相册选取视频'),
+              onTap: () => Navigator.of(sheetCtx).pop('gallery'),
+            ),
+          ],
         );
       },
     );
@@ -134,42 +136,44 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       return;
     }
 
-    final choice = await showModalBottomSheet<String>(
+    final choice = await showEchoModal<String>(
       context: context,
-      clipBehavior: Clip.antiAlias,
+      maxWidth: 420,
+      contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       builder: (ctx) {
         final tokens = EchoStyleTokens.of(ctx);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ListTile(
-                  key: const ValueKey<String>('series_pick_folder_tile'),
-                  leading: EchoV6Icon(
-                    EchoV6IconKind.folderStack,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
-                  title: const Text('选择文件夹'),
-                  subtitle: const Text('仅扫描当前文件夹内音视频，自动按数字自然排序'),
-                  onTap: () => Navigator.of(ctx).pop('folder'),
-                ),
-                ListTile(
-                  key: const ValueKey<String>('series_pick_files_tile'),
-                  leading: EchoV6Icon(
-                    EchoV6IconKind.library,
-                    size: 18,
-                    color: tokens.textSecondary,
-                  ),
-                  title: const Text('多选文件'),
-                  subtitle: const Text('直接勾选多集媒体文件与外挂字幕创建虚拟剧集'),
-                  onTap: () => Navigator.of(ctx).pop('files'),
-                ),
-              ],
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '导入剧集',
+              centered: false,
+              onClose: () => Navigator.of(ctx).pop(),
             ),
-          ),
+            const SizedBox(height: 6),
+            ListTile(
+              key: const ValueKey<String>('series_pick_folder_tile'),
+              leading: EchoV6Icon(
+                EchoV6IconKind.folderStack,
+                size: 18,
+                color: tokens.textSecondary,
+              ),
+              title: const Text('选择文件夹'),
+              subtitle: const Text('仅扫描当前文件夹内音视频，自动按数字自然排序'),
+              onTap: () => Navigator.of(ctx).pop('folder'),
+            ),
+            ListTile(
+              key: const ValueKey<String>('series_pick_files_tile'),
+              leading: EchoV6Icon(
+                EchoV6IconKind.library,
+                size: 18,
+                color: tokens.textSecondary,
+              ),
+              title: const Text('多选文件'),
+              subtitle: const Text('直接勾选多集媒体文件与外挂字幕创建或追加剧集'),
+              onTap: () => Navigator.of(ctx).pop('files'),
+            ),
+          ],
         );
       },
     );
@@ -303,6 +307,18 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
           });
           _showStatus('已创建剧集「$title」（共 $count 集）');
         },
+        onAppended: (_, title, result) {
+          setState(() {
+            _pendingSeriesEpisodes = null;
+            _pendingSeriesTitle = null;
+            _pendingSeriesDir = null;
+            _browsingConnection = null;
+            _activeRemoteManagerProtocol = null;
+          });
+          _showStatus(
+            '已向「$title」新增 ${result.addedCount} 集，去重跳过 ${result.skippedDuplicateCount} 集',
+          );
+        },
       );
     }
 
@@ -325,6 +341,15 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       return RemoteBrowserView(
         connection: browsingConn,
         onBack: () => setState(() => _browsingConnection = null),
+        onSwitchConnection: (nextConn) async {
+          final fresh = (await ref
+                      .read(remoteConnectionRepositoryProvider)
+                      .getConnection(nextConn.id))
+                  .valueOrNull ??
+              nextConn;
+          if (!mounted) return;
+          setState(() => _browsingConnection = fresh);
+        },
         onSingleImported: (_) => _showStatus('已从远程目录导入媒体至资料库'),
         onCreateSeries: ({
           required suggestedTitle,

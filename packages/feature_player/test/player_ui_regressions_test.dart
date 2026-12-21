@@ -115,7 +115,13 @@ void main() {
       await tester.tap(find.text('1.5x').last);
       await tester.pumpAndSettle();
       expect(fakeEngine.currentState.rate, closeTo(1.5, 0.001));
-      expect(find.text('1.5x'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('player_rate_menu')),
+          matching: find.text('1.5x'),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byKey(const ValueKey<String>('player_rate_menu')));
       await tester.pumpAndSettle();

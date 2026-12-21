@@ -55,6 +55,7 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
     this.sourceUri = '',
     this.gatewayClient,
     this.translationService,
+    this.embeddedInDrawer = false,
   });
 
   final String mediaId;
@@ -67,6 +68,7 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   final String sourceUri;
   final SubtitleGatewayClient? gatewayClient;
   final SmartTranslationService? translationService;
+  final bool embeddedInDrawer;
 
   @override
   ConsumerState<SubtitleTrackManagerSheet> createState() =>
@@ -524,6 +526,64 @@ class _SubtitleTrackManagerSheetState
     final tokens = EchoStyleTokens.of(context);
     final selectedSlot = _selectedSlot;
 
+    final pad = widget.embeddedInDrawer
+        ? const EdgeInsets.fromLTRB(12, 10, 12, 18)
+        : const EdgeInsets.fromLTRB(16, 12, 16, 20);
+    final header = (!widget.embeddedInDrawer || selectedSlot != null)
+        ? Padding(
+            padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 10),
+            child: EchoModalHeader(
+              title: selectedSlot == null
+                  ? '字幕轨道管理'
+                  : (selectedSlot == SubtitleSlot.primaryTarget
+                      ? '主轨字幕'
+                      : '副轨字幕'),
+              leadingKey: const ValueKey<String>('sub_mgr_close_btn'),
+              closeKey: const ValueKey<String>('sub_mgr_close_btn'),
+              onBack: selectedSlot != null
+                  ? () => setState(() {
+                        _selectedSlot = null;
+                        _alignStatusText = null;
+                        _alignStatusIsError = false;
+                      })
+                  : null,
+              onClose: (!widget.embeddedInDrawer && selectedSlot == null)
+                  ? () => Navigator.of(context).pop()
+                  : null,
+            ),
+          )
+        : null;
+
+    final inner = _loading
+        ? const SizedBox(
+            height: 200,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (header != null) header,
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    pad.left,
+                    header == null ? pad.top : 4,
+                    pad.right,
+                    pad.bottom,
+                  ),
+                  child: selectedSlot == null
+                      ? _buildSlotOverview(tokens)
+                      : _buildSlotDetail(context, tokens, selectedSlot),
+                ),
+              ),
+            ],
+          );
+
+    if (widget.embeddedInDrawer) {
+      return inner;
+    }
+
     return Material(
       color: tokens.bgCanvas,
       borderRadius: BorderRadius.vertical(
@@ -540,45 +600,7 @@ class _SubtitleTrackManagerSheetState
               top: Radius.circular(tokens.sheetRadius),
             ),
           ),
-          child: _loading
-              ? const SizedBox(
-                  height: 240,
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      EchoModalHeader(
-                        title: selectedSlot == null
-                            ? '字幕轨道管理'
-                            : (selectedSlot == SubtitleSlot.primaryTarget
-                                ? '主轨字幕'
-                                : '副轨字幕'),
-                        leadingKey:
-                            const ValueKey<String>('sub_mgr_close_btn'),
-                        closeKey:
-                            const ValueKey<String>('sub_mgr_close_btn'),
-                        onBack: selectedSlot != null
-                            ? () => setState(() {
-                                  _selectedSlot = null;
-                                  _alignStatusText = null;
-                                  _alignStatusIsError = false;
-                                })
-                            : null,
-                        onClose: selectedSlot == null
-                            ? () => Navigator.of(context).pop()
-                            : null,
-                      ),
-                      const SizedBox(height: 14),
-                      if (selectedSlot == null)
-                        _buildSlotOverview(tokens)
-                      else
-                        _buildSlotDetail(context, tokens, selectedSlot),
-                    ],
-                  ),
-                ),
+          child: inner,
         ),
       ),
     );

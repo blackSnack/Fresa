@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
 import 'media_kit_engine_adapter.dart';
 import 'online_subtitle_search_dialog.dart';
@@ -113,21 +114,13 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   Future<void> _openSentenceStudy(PlayerUiState uiState) async {
     final cue = uiState.activeCue;
     if (cue == null) return;
-    final tokens = EchoStyleTokens.of(context);
     final controller = ref.read(
       intensivePlayerControllerProvider(widget.request).notifier,
     );
-    await showModalBottomSheet<void>(
+    await showEchoModal<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      clipBehavior: Clip.antiAlias,
-      backgroundColor: tokens.bgCanvas,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(tokens.sheetRadius),
-        ),
-      ),
+      maxWidth: 480,
+      maxHeightFactor: 0.88,
       builder: (_) => SentenceStudySheet(
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
@@ -219,19 +212,11 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       return;
     }
     final picker = ref.read(localSubtitlePickerProvider);
-    final tokens = EchoStyleTokens.of(context);
 
-    await showModalBottomSheet<void>(
+    await showEchoModal<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      clipBehavior: Clip.antiAlias,
-      backgroundColor: tokens.bgCanvas,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(tokens.sheetRadius),
-        ),
-      ),
+      maxWidth: 480,
+      maxHeightFactor: 0.90,
       builder: (_) => SubtitleTrackManagerSheet(
         mediaId: currentRequest.mediaId,
         repository: repo,
@@ -547,6 +532,9 @@ class _DesktopPlayerLayout extends StatelessWidget {
               onSeek: (position) => unawaited(
                 controller.seekToPosition(position),
               ),
+              onRateSelected: (rate) => unawaited(
+                controller.setSpeed(rate),
+              ),
             ),
           ),
         ),
@@ -576,12 +564,12 @@ class _DesktopPlayerLayout extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Expanded(child: _leftWorkspace()),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           SizedBox(width: 1, child: ColoredBox(color: tokens.borderSubtle)),
           SizedBox(
-            width: 330,
+            width: 268,
             child: Padding(
-              padding: const EdgeInsets.only(left: 16),
+              padding: const EdgeInsets.only(left: 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -649,6 +637,9 @@ class _TabletPortraitLayout extends StatelessWidget {
                     onTogglePlay: controller.togglePlayPause,
                     onSeek: (position) => unawaited(
                       controller.seekToPosition(position),
+                    ),
+                    onRateSelected: (rate) => unawaited(
+                      controller.setSpeed(rate),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -735,26 +726,19 @@ class _TabletTranscriptFloatingButton extends StatelessWidget {
       child: InkWell(
         key: const ValueKey<String>('tablet_transcript_floating_btn'),
         borderRadius: BorderRadius.circular(14),
-        onTap: () => showModalBottomSheet<void>(
+        onTap: () => showEchoModal<void>(
           context: context,
-          useSafeArea: true,
-          isScrollControlled: true,
-          clipBehavior: Clip.antiAlias,
-          backgroundColor: tokens.bgCanvas,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(tokens.sheetRadius),
-            ),
-          ),
-          builder: (_) => SizedBox(
-            height: math.min(460, MediaQuery.sizeOf(context).height * 0.62),
+          maxWidth: 460,
+          maxHeightFactor: 0.68,
+          builder: (modalContext) => SizedBox(
+            height: math.min(460, MediaQuery.sizeOf(modalContext).height * 0.62),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
               child: _SyncedTranscriptCard(
                 cues: uiState.launchRequest.cues,
                 activeIndex: uiState.activeCueIndex,
                 onTapCue: (index) {
-                  Navigator.of(context).pop();
+                  Navigator.of(modalContext).pop();
                   controller.jumpToCue(index);
                 },
               ),
@@ -807,27 +791,19 @@ class _PhonePortraitLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    void openTranscript() => showModalBottomSheet<void>(
+    void openTranscript() => showEchoModal<void>(
           context: context,
-          useSafeArea: true,
-          isScrollControlled: true,
-          clipBehavior: Clip.antiAlias,
-          backgroundColor: tokens.bgCanvas,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(
-              top: Radius.circular(tokens.sheetRadius),
-            ),
-          ),
-          builder: (_) => SizedBox(
-            height: math.min(420, MediaQuery.sizeOf(context).height * 0.62),
+          maxWidth: 460,
+          maxHeightFactor: 0.68,
+          builder: (modalContext) => SizedBox(
+            height: math.min(420, MediaQuery.sizeOf(modalContext).height * 0.62),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
               child: _SyncedTranscriptCard(
                 cues: uiState.launchRequest.cues,
                 activeIndex: uiState.activeCueIndex,
                 onTapCue: (index) {
-                  Navigator.of(context).pop();
+                  Navigator.of(modalContext).pop();
                   controller.jumpToCue(index);
                 },
               ),
@@ -846,6 +822,9 @@ class _PhonePortraitLayout extends StatelessWidget {
             onTogglePlay: controller.togglePlayPause,
             onSeek: (position) => unawaited(
               controller.seekToPosition(position),
+            ),
+            onRateSelected: (rate) => unawaited(
+              controller.setSpeed(rate),
             ),
           ),
           const SizedBox(height: 8),
@@ -879,7 +858,7 @@ class _PhonePortraitLayout extends StatelessWidget {
 /// Fullscreen controls live in a route pushed by `media_kit_video`, so they
 /// cannot rely on the player page's gesture or hover state. This widget owns
 /// its keyboard handling, click-to-toggle behaviour and 3s auto-hide timer.
-class _FullscreenPlayerControls extends ConsumerStatefulWidget {
+class _FullscreenPlayerControls extends ConsumerWidget {
   const _FullscreenPlayerControls({
     required this.state,
     required this.request,
@@ -891,187 +870,25 @@ class _FullscreenPlayerControls extends ConsumerStatefulWidget {
   final bool desktop;
 
   @override
-  ConsumerState<_FullscreenPlayerControls> createState() =>
-      _FullscreenPlayerControlsState();
-}
-
-class _FullscreenPlayerControlsState
-    extends ConsumerState<_FullscreenPlayerControls> {
-  final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_controls');
-  Timer? _hideTimer;
-  bool _visible = true;
-
-  @override
-  void initState() {
-    super.initState();
-    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _focusNode.requestFocus();
-      _restartHideTimer();
-    });
-  }
-
-  bool _handleHardwareKey(KeyEvent event) {
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
-      unawaited(widget.state.exitFullscreen());
-      return true;
-    }
-    return false;
-  }
-
-  void _restartHideTimer() {
-    _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted) return;
-      setState(() => _visible = false);
-    });
-  }
-
-  void _reveal() {
-    if (!_visible) setState(() => _visible = true);
-    _restartHideTimer();
-  }
-
-  /// The mouse left the player: keep the current visibility instead of
-  /// hiding immediately, and stop the pending timer so it cannot flip later.
-  void _freezeVisibility() {
-    _hideTimer?.cancel();
-  }
-
-  void _togglePlay() {
-    final controller =
-        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
-    unawaited(controller.togglePlayPause());
-    _reveal();
-  }
-
-  @override
-  void dispose() {
-    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
-    _hideTimer?.cancel();
-    _focusNode.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    final uiState =
-        ref.watch(intensivePlayerControllerProvider(widget.request));
-    void exit() => unawaited(widget.state.exitFullscreen());
-    return Focus(
-      focusNode: _focusNode,
-      autofocus: true,
-      onKeyEvent: (_, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.escape) {
-          exit();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-      child: MouseRegion(
-        cursor: SystemMouseCursors.basic,
-        onHover: (_) {
-          if (widget.desktop) _reveal();
-        },
-        onEnter: (_) {
-          if (widget.desktop) _reveal();
-        },
-        onExit: (_) {
-          if (widget.desktop) _freezeVisibility();
-        },
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => _reveal(),
-              onTap: widget.desktop ? _togglePlay : null,
-              onDoubleTap: widget.desktop ? null : _togglePlay,
-            ),
-            if (!uiState.isClipperExpanded)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: IgnorePointer(
-                  ignoring: !_visible,
-                  child: AnimatedOpacity(
-                    opacity: _visible ? 1 : 0,
-                    duration: const Duration(milliseconds: 160),
-                    child: Listener(
-                      onPointerDown: (_) => _reveal(),
-                      onPointerMove: (_) => _reveal(),
-                      child: MouseRegion(
-                        onHover: (_) => _reveal(),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.bottomCenter,
-                              end: Alignment.topCenter,
-                              colors: <Color>[
-                                tokens.overlayScrim,
-                                tokens.overlayScrim.withValues(alpha: 0),
-                              ],
-                            ),
-                          ),
-                          child: SafeArea(
-                            top: false,
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.fromLTRB(18, 26, 18, 14),
-                              child: _PlayerBottomBar(
-                                uiState: uiState,
-                                onTogglePlay: () {
-                                  unawaited(ref
-                                      .read(intensivePlayerControllerProvider(
-                                              widget.request)
-                                          .notifier)
-                                      .togglePlayPause());
-                                  _reveal();
-                                },
-                                onSeek: (position) => unawaited(
-                                  ref
-                                      .read(intensivePlayerControllerProvider(
-                                              widget.request)
-                                          .notifier)
-                                      .seekToPosition(position),
-                                ),
-                                isFullscreen: true,
-                                onFullscreenToggle: exit,
-                                onInteraction: _reveal,
-                                onRateSelected: widget.desktop
-                                    ? (rate) => unawaited(ref
-                                        .read(intensivePlayerControllerProvider(
-                                                widget.request)
-                                            .notifier)
-                                        .setSpeed(rate))
-                                    : null,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (uiState.isClipperExpanded)
-              _ClipPreviewProgressBar(
-                uiState: uiState,
-                onSeek: (position) => unawaited(
-                  ref
-                      .read(intensivePlayerControllerProvider(widget.request)
-                          .notifier)
-                      .previewClipSeek(position.inMilliseconds),
-                ),
-              ),
-          ],
+  Widget build(BuildContext context, WidgetRef ref) {
+    final uiState = ref.watch(intensivePlayerControllerProvider(request));
+    if (uiState.isClipperExpanded) {
+      return Material(
+        type: MaterialType.transparency,
+        child: _ClipPreviewProgressBar(
+          uiState: uiState,
+          onSeek: (position) => unawaited(
+            ref
+                .read(intensivePlayerControllerProvider(request).notifier)
+                .previewClipSeek(position.inMilliseconds),
+          ),
         ),
-      ),
+      );
+    }
+    return FullscreenPlayerOverlay(
+      request: request,
+      desktop: desktop,
+      onExitFullscreen: () => unawaited(state.exitFullscreen()),
     );
   }
 }
@@ -1314,6 +1131,7 @@ class _LockedVideoStage extends StatefulWidget {
     required this.uiState,
     required this.onTogglePlay,
     required this.onSeek,
+    this.onRateSelected,
     this.desktop = false,
   });
 
@@ -1321,6 +1139,7 @@ class _LockedVideoStage extends StatefulWidget {
   final PlayerUiState uiState;
   final Future<void> Function() onTogglePlay;
   final ValueChanged<Duration> onSeek;
+  final ValueChanged<double>? onRateSelected;
   final bool desktop;
 
   @override
@@ -1479,6 +1298,7 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
                         isFullscreen: false,
                         onFullscreenToggle: _toggleFullscreen,
                         onInteraction: _revealControls,
+                        onRateSelected: widget.onRateSelected,
                       ),
                     ),
                   ),

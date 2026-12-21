@@ -20,6 +20,7 @@ final class DictationDeckSettings {
     this.enableIntensiveCues = true,
     this.enableMistakePool = true,
     this.excludedMediaIds = const <String>[],
+    this.defaultInputMode = 'wordByWord',
   });
 
   final int batchSize;
@@ -28,12 +29,16 @@ final class DictationDeckSettings {
   final bool enableMistakePool;
   final List<String> excludedMediaIds;
 
+  /// `'wordByWord'` (default) or `'fullSentence'`.
+  final String defaultInputMode;
+
   DictationDeckSettings copyWith({
     int? batchSize,
     bool? enableClipsAndFavorites,
     bool? enableIntensiveCues,
     bool? enableMistakePool,
     List<String>? excludedMediaIds,
+    String? defaultInputMode,
   }) {
     return DictationDeckSettings(
       batchSize: batchSize ?? this.batchSize,
@@ -42,6 +47,7 @@ final class DictationDeckSettings {
       enableIntensiveCues: enableIntensiveCues ?? this.enableIntensiveCues,
       enableMistakePool: enableMistakePool ?? this.enableMistakePool,
       excludedMediaIds: excludedMediaIds ?? this.excludedMediaIds,
+      defaultInputMode: defaultInputMode ?? this.defaultInputMode,
     );
   }
 
@@ -51,10 +57,12 @@ final class DictationDeckSettings {
         'enableIntensiveCues': enableIntensiveCues,
         'enableMistakePool': enableMistakePool,
         'excludedMediaIds': excludedMediaIds,
+        'defaultInputMode': defaultInputMode,
       };
 
   factory DictationDeckSettings.fromJson(Map<String, dynamic> json) {
     final rawExcluded = json['excludedMediaIds'] as List<dynamic>? ?? const [];
+    final modeRaw = json['defaultInputMode'] as String?;
     return DictationDeckSettings(
       batchSize: (json['batchSize'] as num?)?.toInt() ?? 10,
       enableClipsAndFavorites: json['enableClipsAndFavorites'] as bool? ?? true,
@@ -62,6 +70,8 @@ final class DictationDeckSettings {
       enableMistakePool: json['enableMistakePool'] as bool? ?? true,
       excludedMediaIds:
           rawExcluded.map((e) => e.toString()).toList(growable: false),
+      defaultInputMode:
+          modeRaw == 'fullSentence' ? 'fullSentence' : 'wordByWord',
     );
   }
 }
@@ -398,6 +408,35 @@ final class SettingsRepository {
 
   Future<void> saveLocaleCode(String code) =>
       db.setSetting(localeKey, jsonEncode(code));
+
+  static const String nativeLanguageKey = 'app.nativeLanguage';
+
+  Future<String> loadNativeLanguageCode() async {
+    final raw = _decodeString(await db.getSetting(nativeLanguageKey));
+    if (raw != null && raw.isNotEmpty) return raw;
+    final legacyLocale = _decodeString(await db.getSetting(localeKey));
+    if (legacyLocale == 'en') return 'en';
+    return 'zh-Hans';
+  }
+
+  Future<void> saveNativeLanguageCode(String code) =>
+      db.setSetting(nativeLanguageKey, jsonEncode(code));
+
+  Future<DictationSfxSettings> loadDictationSfx() async {
+    final raw = await db.getSetting(DictationSfxSettings.storageKey);
+    if (raw == null || raw.isEmpty) return const DictationSfxSettings();
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return DictationSfxSettings.fromJson(map);
+    } catch (_) {
+      return const DictationSfxSettings();
+    }
+  }
+
+  Future<void> saveDictationSfx(DictationSfxSettings settings) => db.setSetting(
+        DictationSfxSettings.storageKey,
+        jsonEncode(settings.toJson()),
+      );
 
   Future<bool> loadOnboardingCompleted() async {
     final raw = await db.getSetting(onboardingCompletedKey);

@@ -218,9 +218,10 @@ void main() {
           find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
-        );
+        final translateBtn =
+            find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
+        await tester.ensureVisible(translateBtn);
+        await tester.tap(translateBtn);
         await tester.pumpAndSettle();
         expect(translateCalls, 1);
 
@@ -249,9 +250,8 @@ void main() {
           find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('sub_smart_translate_btn')),
-        );
+        await tester.ensureVisible(translateBtn);
+        await tester.tap(translateBtn);
         await tester.pumpAndSettle();
         expect(translateCalls, 1);
         expect(find.text('已应用本地翻译缓存'), findsOneWidget);

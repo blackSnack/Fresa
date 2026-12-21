@@ -19,25 +19,28 @@ class OnboardingFlowView extends ConsumerStatefulWidget {
 }
 
 class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
-  static const Map<String, String> _cefrNames = <String, String>{
-    'A1': '入门级',
-    'A2': '初级',
-    'B1': '中级',
-    'B2': '中高级',
-    'C1': '高级',
-    'C2': '精通级',
-  };
-
-  static const Map<String, String> _cefrDescriptions = <String, String>{
-    'A1': '可以理解和使用日常基本短语与表达，能够进行简单的自我介绍与基础问答。',
-    'A2': '可以理解常用句子和日常高频表达，能在简单直接的日常任务中进行信息交流。',
-    'B1': '可以理解熟悉话题的标准清晰输入，能描述经历、事件、梦想与计划原因。',
-    'B2': '可以理解具体与抽象主题复杂文本的主旨，与母语人士自然流利互动。',
-    'C1': '可以理解广泛且要求较高的长文本及隐含含义，流利自然地表达复杂观点。',
-    'C2': '可以轻松理解几乎所有听说读内容，综合多源信息重构精准一致的表达。',
-  };
+  static const List<({String code, String label})> _nativeLanguages =
+      <({String code, String label})>[
+    (code: 'zh-Hans', label: '简体中文'),
+    (code: 'zh-Hant', label: '繁體中文'),
+    (code: 'en', label: 'English'),
+    (code: 'ja', label: '日本語'),
+    (code: 'ko', label: '한국어'),
+    (code: 'es', label: 'Español'),
+  ];
 
   int _step = 0;
+
+  Future<void> _selectNativeLanguage(String code) async {
+    ref.read(settingsNativeLanguageProvider.notifier).state = code;
+    final uiLocale =
+        code.startsWith('zh') ? const Locale('zh') : const Locale('en');
+    ref.read(settingsLocaleProvider.notifier).state = uiLocale;
+    ref.read(settingsOnLocaleChangedProvider)?.call(uiLocale);
+    final repo = ref.read(settingsRepositoryProvider);
+    await repo.saveNativeLanguageCode(code);
+    await repo.saveLocaleCode(uiLocale.languageCode);
+  }
 
   Future<void> _completeOnboarding() async {
     await ref.read(settingsRepositoryProvider).markOnboardingCompleted();
@@ -167,6 +170,10 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
   }
 
   Widget _buildStep1(EchoStyleTokens tokens, CefrLevel selected) {
+    final nativeLang = ref.watch(settingsNativeLanguageProvider);
+    final effectiveNative = _nativeLanguages.any((e) => e.code == nativeLang)
+        ? nativeLang
+        : 'zh-Hans';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -184,10 +191,57 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
           padding: EdgeInsets.zero,
           child: Column(
             children: <Widget>[
-              _OnboardingInfoRow(
-                tokens: tokens,
-                label: '母语',
-                value: '简体中文',
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '母语',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: tokens.bgElevated,
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const ValueKey<String>(
+                            'onboarding_native_lang_dropdown',
+                          ),
+                          value: effectiveNative,
+                          isDense: true,
+                          dropdownColor: tokens.bgSurface,
+                          borderRadius:
+                              BorderRadius.circular(tokens.controlRadius),
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          items: <DropdownMenuItem<String>>[
+                            for (final lang in _nativeLanguages)
+                              DropdownMenuItem<String>(
+                                value: lang.code,
+                                child: Text(lang.label),
+                              ),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) _selectNativeLanguage(next);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
               _OnboardingInfoRow(
@@ -199,16 +253,13 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
           ),
         ),
         const SizedBox(height: 14),
-        for (final level in CefrLevel.values)
-          _CefrAccordionTile(
-            key: ValueKey<String>('onboarding_cefr_${level.label}'),
-            level: level,
-            selected: selected == level,
-            tokens: tokens,
-            name: _cefrNames[level.label]!,
-            description: _cefrDescriptions[level.label]!,
-            onTap: () => _selectCefr(level),
-          ),
+        EchoCefrLadderCard(
+          languageCode: 'en',
+          languageLabel: '英语',
+          selectedLevel: selected.label,
+          levelKeyBuilder: (code) => ValueKey<String>('onboarding_cefr_$code'),
+          onLevelSelected: (code) => _selectCefr(CefrLevel.parse(code)),
+        ),
       ],
     );
   }
@@ -449,108 +500,6 @@ class _OnboardingInfoRow extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _CefrAccordionTile extends StatelessWidget {
-  const _CefrAccordionTile({
-    Key? key,
-    required this.level,
-    required this.selected,
-    required this.tokens,
-    required this.name,
-    required this.description,
-    required this.onTap,
-  }) : _renderKey = key;
-
-  final Key? _renderKey;
-  final CefrLevel level;
-  final bool selected;
-  final EchoStyleTokens tokens;
-  final String name;
-  final String description;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = EchoV6Palettes.cefrLevel(level.label);
-    return Padding(
-      key: _renderKey,
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: selected ? palette.softBg : tokens.bgCanvas,
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: palette.solid,
-                  borderRadius: BorderRadius.circular(tokens.cardRadius),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Text(
-                      level.label,
-                      style: TextStyle(
-                        color: tokens.onAccentPrimary,
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      name,
-                      style: TextStyle(
-                        color: tokens.onAccentPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (selected)
-                      Container(
-                        width: 20,
-                        height: 20,
-                        decoration: BoxDecoration(
-                          color: tokens.onAccentPrimary,
-                          shape: BoxShape.circle,
-                        ),
-                        alignment: Alignment.center,
-                        child: EchoV6Icon(
-                          EchoV6IconKind.check,
-                          size: 12,
-                          color: palette.solid,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (selected)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 11, 14, 13),
-                  child: Text(
-                    description,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 12,
-                      height: 1.5,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }

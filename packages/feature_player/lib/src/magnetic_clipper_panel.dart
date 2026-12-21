@@ -783,22 +783,13 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   Future<void> _openSaveModal() async {
-    final tokens = EchoStyleTokens.of(context);
     final cueText = (widget.activeCue?.text ?? '').trim();
     final initialName = cueText.isEmpty
         ? '精听切片'
         : (cueText.length > 28 ? '${cueText.substring(0, 28)}…' : cueText);
-    await showModalBottomSheet<void>(
+    await showEchoModal<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      clipBehavior: Clip.antiAlias,
-      backgroundColor: tokens.bgCanvas,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(tokens.sheetRadius),
-        ),
-      ),
+      maxWidth: 420,
       builder: (_) => TrimSaveModal(
         initialName: initialName,
         onSave: _saveNamedClip,
@@ -1686,6 +1677,7 @@ class _MagneticTimelinePainter extends CustomPainter {
       if (label.isEmpty || rect.width < 12) continue;
       canvas.save();
       canvas.clipRect(rect.deflate(1));
+      final padX = rect.width >= 56 ? 17.0 : 4.0;
       final textPainter = TextPainter(
         text: TextSpan(
           text: label,
@@ -1699,11 +1691,11 @@ class _MagneticTimelinePainter extends CustomPainter {
         maxLines: 1,
         ellipsis: '…',
         textDirection: TextDirection.ltr,
-      )..layout(maxWidth: math.max(0, rect.width - 8));
+      )..layout(maxWidth: math.max(0, rect.width - padX * 2));
       textPainter.paint(
         canvas,
         Offset(
-          rect.left + 4,
+          rect.left + padX,
           rect.top + math.max(0, (rect.height - textPainter.height) / 2),
         ),
       );

@@ -16,6 +16,7 @@ import 'package:feature_import/feature_import.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -260,8 +261,8 @@ final featureFlagsProvider = Provider<FeatureFlags>((ref) {
   return const FeatureFlags.stage1Defaults();
 });
 
-/// Active theme mode (defaults to Light Cobalt Paper).
-final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.light);
+/// Active theme mode (defaults to system per V7 baseline).
+final themeModeProvider = StateProvider<ThemeMode>((ref) => ThemeMode.system);
 
 /// Active style preset identifier (Stage 1 locks to Cobalt Paper).
 final styleIdProvider =
@@ -299,6 +300,39 @@ final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
     unawaited(player.dispose());
   });
   return player;
+});
+
+/// Dedicated lightweight WAV SFX player so short typing/error feedback never
+/// interrupts active dictation sentence audio playback.
+final dictationSfxBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
+  final player = CasAudioBytesPlayer(
+    storageRoot: ref.watch(appStorageRootProvider),
+  );
+  ref.onDispose(() {
+    unawaited(player.dispose());
+  });
+  return player;
+});
+
+/// In-memory cache + asset playback callback for the 6 bundled dictation SFX sets.
+final dictationSfxAssetPlayerProvider =
+    Provider<Future<void> Function(String assetPath, int volume)>((ref) {
+  final player = ref.watch(dictationSfxBytesPlayerProvider);
+  final cache = <String, Uint8List>{};
+  return (String assetPath, int volume) async {
+    if (volume <= 0 || assetPath.isEmpty) return;
+    try {
+      var bytes = cache[assetPath];
+      if (bytes == null) {
+        final data = await rootBundle.load(assetPath);
+        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        cache[assetPath] = bytes;
+      }
+      await player.playBytes(bytes, 1.0, volume: volume.toDouble());
+    } catch (_) {
+      // Safe no-op in headless widget tests or missing assets.
+    }
+  };
 });
 
 /// Persisted series cover scraper settings shared across Settings & Library.
@@ -361,6 +395,8 @@ List<Override> buildRootProviderOverrides({
   ThemeMode? initialThemeMode,
   String? initialStyleId,
   Locale? initialLocale,
+  String? initialNativeLanguageCode,
+  DictationSfxSettings? initialDictationSfx,
   CefrLevel? initialCefrLevel,
   VocabRecognitionPrefs? initialVocabPrefs,
   String? initialSubtitleGatewayBaseUrl,
@@ -407,6 +443,25 @@ List<Override> buildRootProviderOverrides({
       localeProvider.overrideWith((_) => initialLocale),
       settingsLocaleProvider.overrideWith((_) => initialLocale),
     ],
+    if (initialNativeLanguageCode != null)
+      settingsNativeLanguageProvider.overrideWith(
+        (_) => initialNativeLanguageCode,
+      ),
+    if (initialDictationSfx != null) ...<Override>[
+      settingsDictationSfxProvider.overrideWith((_) => initialDictationSfx),
+      dictationSfxSettingsProvider.overrideWith((_) => initialDictationSfx),
+    ],
+    dictationSfxPlayAssetProvider.overrideWith(
+      (ref) => ref.watch(dictationSfxAssetPlayerProvider),
+    ),
+    settingsPlaySfxAssetProvider.overrideWith(
+      (ref) => ref.watch(dictationSfxAssetPlayerProvider),
+    ),
+    settingsOnDictationSfxChangedProvider.overrideWith(
+      (ref) => (next) {
+        ref.read(dictationSfxSettingsProvider.notifier).state = next;
+      },
+    ),
     if (initialCefrLevel != null) ...<Override>[
       activeCefrLevelProvider.overrideWith((_) => initialCefrLevel),
       settingsCefrLevelProvider.overrideWith((_) => initialCefrLevel),

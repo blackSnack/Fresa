@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'echo_modal.dart';
 import 'echo_style_tokens.dart';
 import 'echo_v6_icons.dart';
 
@@ -810,60 +811,50 @@ class EchoSelectField<T> extends StatelessWidget {
   }
 
   Future<void> _openPicker(BuildContext context) async {
-    final picked = await showDialog<({T value})>(
+    final picked = await showEchoModal<({T value})>(
       context: context,
+      maxWidth: 400,
+      maxHeightFactor: 0.72,
+      contentPadding: const EdgeInsets.all(18),
       builder: (dialogContext) {
         final tokens = EchoStyleTokens.of(dialogContext);
-        return Dialog(
-          backgroundColor: tokens.bgSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 480),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  EchoModalHeader(
-                    title: dialogTitle ?? label ?? placeholder,
-                    centered: false,
-                    onClose: () => Navigator.of(dialogContext).pop(),
-                  ),
-                  const SizedBox(height: 12),
-                  Flexible(
-                    child: EchoSectionCard(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            for (var i = 0; i < options.length; i++) ...<Widget>[
-                              if (i > 0)
-                                Divider(
-                                  height: 1,
-                                  thickness: 1,
-                                  color: tokens.borderSubtle,
-                                ),
-                              _SelectDialogOptionRow(
-                                label: options[i].label,
-                                subtitle: options[i].subtitle,
-                                selected: options[i].value == value,
-                                onTap: () => Navigator.of(dialogContext)
-                                    .pop((value: options[i].value)),
-                              ),
-                            ],
-                          ],
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: dialogTitle ?? label ?? placeholder,
+              centered: false,
+              onClose: () => Navigator.of(dialogContext).pop(),
+            ),
+            const SizedBox(height: 12),
+            Flexible(
+              child: EchoSectionCard(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (var i = 0; i < options.length; i++) ...<Widget>[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: tokens.borderSubtle,
+                          ),
+                        _SelectDialogOptionRow(
+                          label: options[i].label,
+                          subtitle: options[i].subtitle,
+                          selected: options[i].value == value,
+                          onTap: () => Navigator.of(dialogContext)
+                              .pop((value: options[i].value)),
                         ),
-                      ),
-                    ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         );
       },
     );
