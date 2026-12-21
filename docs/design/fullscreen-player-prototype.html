@@ -1,0 +1,3514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Echo Speak 全屏播放器</title>
+<style>
+  /* ======================== Reset & Browser Surfaces ======================== */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --font-ui: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --font-sub: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --font-mono: "SF Mono", "Cascadia Mono", "Consolas", monospace;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --t-fast: 150ms;
+    --t-mid: 220ms;
+    --shadow-pop: 0 14px 36px -6px rgba(10, 14, 22, 0.34), 0 2px 6px rgba(10, 14, 22, 0.16);
+    --shadow-drawer: -14px 0 36px -10px rgba(0, 0, 0, 0.36);
+    --shadow-device: 0 26px 64px -18px rgba(0, 0, 0, 0.38);
+  }
+  html, body {
+    height: 100%;
+    font-family: var(--font-ui);
+    background: var(--wb-bg);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  ::selection {
+    background: var(--accent-primary-soft);
+    color: var(--accent-primary);
+  }
+  button, input, select {
+    font-family: inherit;
+    color: inherit;
+    caret-color: var(--accent-primary);
+  }
+  button:focus-visible, input:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+
+  /* ======================== Workbench Shell ======================== */
+  .wb-shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--wb-bg);
+    transition: background var(--t-mid) var(--ease-out), color var(--t-mid) var(--ease-out);
+  }
+  .wb-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 18px;
+    min-height: 52px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
+    flex-wrap: wrap;
+  }
+  .wb-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .wb-brand-mark {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--control-radius);
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .wb-brand-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .wb-brand-sep { color: var(--border-subtle); font-weight: 400; }
+  .wb-brand-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .wb-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--control-radius);
+  }
+  .seg-btn {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: calc(var(--control-radius) - 3px);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+  }
+  .seg-btn:hover { color: var(--text-primary); }
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .seg-btn.accent-active.active {
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+    box-shadow: none;
+  }
+  .skin-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: middle;
+  }
+  .icon-toggle {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--control-radius);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+  }
+  .icon-toggle:hover { background: var(--bg-elevated); }
+
+  /* ======================== Workbench Canvas ======================== */
+  .wb-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 18px 20px 14px;
+    gap: 14px;
+    min-width: 0;
+  }
+  .wb-stage-wrap {
+    width: 100%;
+    max-width: 1320px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  /* Overview grid showing all 3 devices simultaneously */
+  .overview-grid {
+    width: 100%;
+    max-width: 1220px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.38fr) minmax(244px, 286px);
+    grid-template-rows: auto auto;
+    gap: 14px 18px;
+    align-items: start;
+  }
+  .ov-pc { grid-column: 1; grid-row: 1; }
+  .ov-land { grid-column: 1; grid-row: 2; }
+  .ov-port { grid-column: 2; grid-row: 1 / span 2; justify-self: center; width: 100%; }
+  .overview-grid .device-pc { max-width: 820px; }
+  .overview-grid .device-landscape { max-width: 680px; border-radius: 26px; border-width: 5px; }
+  .overview-grid .device-portrait { width: 100%; max-width: 286px; height: 616px; border-radius: 32px; border-width: 5px; }
+  .ov-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 7px;
+    padding: 0 2px;
+  }
+  .ov-label span.meta {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-tertiary);
+  }
+
+  /* Quick State Strip */
+  .state-strip {
+    width: 100%;
+    max-width: 1240px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 6px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius);
+  }
+  .state-strip-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    padding: 0 6px 0 4px;
+    white-space: nowrap;
+  }
+  .chip-btn {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all var(--t-fast) var(--ease-out);
+  }
+  .chip-btn:hover { color: var(--text-primary); border-color: var(--text-tertiary); }
+  .chip-btn.active {
+    background: var(--accent-primary-soft);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+  .wb-hint {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    text-align: center;
+    line-height: 1.5;
+  }
+  .kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    margin: 0 1px;
+  }
+
+  /* ======================== Device Frames ======================== */
+  .device-frame {
+    position: relative;
+    overflow: hidden;
+    background: #080b10;
+    box-shadow: var(--shadow-device);
+    border: 1px solid var(--frame-border);
+    user-select: none;
+  }
+  .device-pc {
+    width: 100%;
+    max-width: 1200px;
+    aspect-ratio: 16 / 9;
+    border-radius: 14px;
+  }
+  .device-landscape {
+    width: 100%;
+    max-width: 844px;
+    aspect-ratio: 844 / 390;
+    border-radius: 36px;
+    border-width: 6px;
+    border-color: #1c1f26;
+  }
+  .device-portrait {
+    width: 390px;
+    max-width: 100%;
+    height: 760px;
+    border-radius: 40px;
+    border-width: 6px;
+    border-color: #1c1f26;
+  }
+  .overview-grid .device-portrait {
+    width: 100%;
+    max-width: 300px;
+    height: 620px;
+    border-radius: 32px;
+    border-width: 5px;
+  }
+  .overview-grid .device-landscape {
+    max-width: 100%;
+    border-radius: 26px;
+    border-width: 5px;
+  }
+
+  /* Hardware Safe-Area Fixtures (only visual chrome inside phone mock) */
+  .dynamic-island-land {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+    height: 92px;
+    border-radius: 999px;
+    background: #040507;
+    z-index: 60;
+    pointer-events: none;
+  }
+  .dynamic-island-port {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 96px;
+    height: 24px;
+    border-radius: 999px;
+    background: #040507;
+    z-index: 60;
+    pointer-events: none;
+  }
+  .home-indicator {
+    position: absolute;
+    bottom: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 118px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.48);
+    z-index: 60;
+    pointer-events: none;
+  }
+  .device-landscape .home-indicator { width: 132px; bottom: 5px; }
+  .device-pc .dynamic-island-land,
+  .device-pc .dynamic-island-port,
+  .device-pc .home-indicator,
+  .device-landscape .dynamic-island-port,
+  .device-portrait .dynamic-island-land { display: none; }
+
+  /* ======================== Player Root & Video Stage ======================== */
+  .player-root {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    overflow: hidden;
+    background: #05070c;
+  }
+  .player-stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+    transition: width var(--t-mid) var(--ease-out);
+  }
+  .video-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 34%;
+    display: block;
+    pointer-events: none;
+  }
+  /* Procedural fallback if generated PNG hasn't loaded yet */
+  .video-fallback {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .video-fallback.dark {
+    background:
+      radial-gradient(ellipse 68% 58% at 52% 28%, rgba(214, 152, 86, 0.28), transparent 62%),
+      radial-gradient(ellipse 55% 65% at 18% 35%, rgba(44, 78, 108, 0.56), transparent 68%),
+      linear-gradient(175deg, #1b2431 0%, #171d27 42%, #0e1117 100%);
+  }
+  .video-fallback.bright {
+    background:
+      radial-gradient(ellipse 70% 55% at 32% 22%, rgba(255, 255, 255, 0.96), transparent 64%),
+      radial-gradient(ellipse 65% 60% at 75% 32%, rgba(236, 232, 222, 0.92), transparent 70%),
+      linear-gradient(180deg, #ede9e0 0%, #f5f2ec 52%, #e6dfd2 100%);
+  }
+  .video-vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(0,0,0,0.44) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 58%, rgba(0,0,0,0.68) 100%);
+    opacity: 0;
+    transition: opacity var(--t-fast) var(--ease-out);
+  }
+  .player-stage.controls-on .video-vignette { opacity: 1; }
+  .device-portrait .player-stage .video-backdrop,
+  .device-portrait .player-stage .video-fallback {
+    object-position: 50% 24%;
+  }
+  .device-portrait .video-vignette {
+    background:
+      linear-gradient(180deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0) 22%, rgba(0,0,0,0) 48%, rgba(0,0,0,0.84) 100%);
+  }
+  .scene-bright-tint {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.02) 55%, rgba(0,0,0,0.08) 100%);
+  }
+  /* Invisible hit surface for click/double-click play/pause & reveal */
+  .stage-hit {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    cursor: default;
+  }
+
+  /* Temp Slow Badge (Shift or long press) */
+  .temp-slow-pill {
+    position: absolute;
+    top: 56px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-6px);
+    z-index: 28;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(12, 16, 23, 0.84);
+    border: 1px solid var(--accent-acoustic);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  }
+  .temp-slow-pill.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* Subtle in-player Toast (top center below topbar) */
+  .player-toast {
+    position: absolute;
+    top: 58px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    z-index: 55;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: calc(100% - 32px);
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(14, 18, 25, 0.90);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.16);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  }
+  .player-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .device-portrait .player-toast { top: 88px; }
+
+  /* ======================== L1 Top Bar ======================== */
+  .p-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 16;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 18px 20px;
+    background: linear-gradient(180deg, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0) 100%);
+    color: #fff;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-6px);
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  }
+  .player-stage.controls-on .p-topbar {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .device-landscape .p-topbar {
+    padding: 10px 20px 16px 46px;
+  }
+  .device-portrait .p-topbar {
+    padding: 40px 14px 18px;
+  }
+  .p-top-left, .p-top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .p-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .p-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.55);
+  }
+  .device-landscape .p-title { font-size: 12.5px; }
+  .device-portrait .p-title { font-size: 13px; max-width: 170px; }
+  .p-lang-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: #fff;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.18);
+    border: 1px solid rgba(255,255,255,0.22);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .device-portrait .p-lang-tag { display: none; }
+  .p-icon-btn {
+    position: relative;
+    height: 34px;
+    min-width: 34px;
+    padding: 0 8px;
+    border-radius: var(--control-radius);
+    border: 1px solid transparent;
+    background: transparent;
+    color: rgba(255,255,255,0.94);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+  }
+  .p-icon-btn:hover { background: rgba(255,255,255,0.14); }
+  .p-icon-btn.active {
+    background: rgba(255,255,255,0.20);
+    border-color: rgba(255,255,255,0.28);
+    color: #fff;
+  }
+  .p-icon-btn.accent-on {
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+  .p-icon-btn.acoustic-on {
+    background: var(--accent-acoustic);
+    color: #fff;
+  }
+  .p-icon-btn.danger-on {
+    background: var(--danger);
+    color: #fff;
+  }
+  .p-badge-mini {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    min-width: 13px;
+    height: 13px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 13px;
+    text-align: center;
+  }
+  .p-circle-back {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(12, 16, 23, 0.44);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background var(--t-fast) var(--ease-out);
+  }
+  .p-circle-back:hover { background: rgba(255,255,255,0.20); }
+
+  /* ======================== L0 Interactive Subtitle Stage ======================== */
+  .sub-layer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 32px;
+    pointer-events: none;
+    transition: bottom 220ms var(--ease-out), top 220ms var(--ease-out), opacity var(--t-fast) var(--ease-out);
+  }
+  .device-landscape .sub-layer { padding: 0 50px; }
+  .device-portrait .sub-layer { padding: 0 16px; }
+  .sub-box {
+    max-width: min(86%, 940px);
+    text-align: center;
+    pointer-events: auto;
+    transition: background var(--t-fast) var(--ease-out), padding var(--t-fast) var(--ease-out), border-radius var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+  }
+  /* Safe-area spacing & horizontal shift when floating speed popover opens on mobile landscape */
+  .device-landscape .player-stage.has-speed-pop .sub-layer {
+    padding-right: 296px;
+  }
+  .device-landscape .player-stage.has-speed-pop .sub-box {
+    max-width: 100%;
+  }
+  .device-portrait .sub-box { max-width: 100%; }
+  .sub-box.backdrop-pill {
+    padding: 9px 18px 9px;
+    border-radius: 14px;
+    background: rgba(10, 14, 21, var(--sub-alpha, 0.62));
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24);
+  }
+  .sub-box.backdrop-band {
+    width: 100%;
+    max-width: 100%;
+    padding: 11px 22px 10px;
+    border-radius: 0;
+    background: rgba(8, 11, 16, var(--sub-alpha, 0.68));
+  }
+  .sub-box.backdrop-shadow {
+    padding: 4px 10px;
+    background: transparent;
+  }
+  .sub-box.backdrop-shadow .cue-en,
+  .sub-box.backdrop-shadow .cue-zh {
+    text-shadow: 0 2px 6px rgba(0,0,0,0.92), 0 0 18px rgba(0,0,0,0.72), 0 1px 1px rgba(0,0,0,0.96);
+  }
+  .sub-box.sub-hidden { opacity: 0; pointer-events: none; }
+
+  .cue-en {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    column-gap: 0.26em;
+    row-gap: 0.22em;
+    font-family: var(--font-sub);
+    font-size: var(--cue-size, 22px);
+    font-weight: 600;
+    line-height: 1.44;
+    color: #ffffff;
+    letter-spacing: -0.01em;
+  }
+  .cue-en.blind-spacing { row-gap: 0.36em; }
+  .cue-zh {
+    margin-top: 5px;
+    font-size: calc(var(--cue-size, 22px) * 0.72);
+    font-weight: 400;
+    line-height: 1.4;
+    color: rgba(255, 255, 255, 0.90);
+    max-width: 58ch;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .sub-box.long-cue .cue-en { font-size: calc(var(--cue-size, 22px) * 0.84); }
+  .sub-box.long-cue .cue-zh { font-size: calc(var(--cue-size, 22px) * 0.64); }
+
+  /* Clickable Word Token + 3 Skin VocabHighlightStyles */
+  .w-tok-wrap {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    vertical-align: top;
+  }
+  .w-tok {
+    position: relative;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0 2px;
+    border-radius: 5px;
+    cursor: pointer;
+    line-height: 1.38;
+    transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), transform 100ms ease;
+  }
+  .w-tok:hover { background: rgba(255, 255, 255, 0.14); }
+  .w-tok.selected {
+    background: color-mix(in srgb, var(--accent-primary) 34%, transparent);
+    box-shadow: 0 0 0 1.5px var(--accent-primary);
+  }
+  /* Skin 1: Cobalt underline (word-only border; CEFR badge floats cleanly beside) */
+  .w-core { display: inline-block; line-height: 1.32; }
+  .w-tok.hl-underline .w-core {
+    border-bottom: 2px solid var(--accent-acoustic-media);
+    padding-bottom: 1px;
+  }
+  /* Skin 2: Kyoto brush */
+  .w-tok.hl-brush .w-core {
+    background: color-mix(in srgb, var(--accent-acoustic-media) 30%, transparent);
+    padding: 0 6px;
+    border-radius: 6px;
+  }
+  /* Skin 3: Braun bracket */
+  .w-tok.hl-bracket .w-core {
+    border: 1px solid color-mix(in srgb, var(--accent-acoustic-media) 85%, transparent);
+    background: rgba(10, 14, 18, 0.36);
+    padding: 0 4px;
+    border-radius: 3px;
+  }
+  .w-tok.hl-bracket .w-core::before {
+    content: "[";
+    color: var(--accent-acoustic-media);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    margin-right: 2px;
+    font-weight: 600;
+  }
+  .w-tok.hl-bracket .w-core::after {
+    content: "]";
+    color: var(--accent-acoustic-media);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    margin-left: 2px;
+    font-weight: 600;
+  }
+  .w-cefr-sup {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--accent-acoustic-media);
+    transform: translateY(-0.56em);
+    margin-left: 2px;
+    line-height: 1;
+    letter-spacing: 0.02em;
+  }
+  .w-gloss {
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: rgba(255,255,255,0.82);
+    margin-top: 2px;
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .w-masked-slot {
+    display: inline-block;
+    border-bottom: 2px solid rgba(255,255,255,0.62);
+    height: 1.05em;
+    vertical-align: bottom;
+    transition: border-color var(--t-fast) var(--ease-out);
+  }
+  .w-tok:hover .w-masked-slot { border-color: #fff; }
+  .w-punct { color: rgba(255,255,255,0.92); }
+
+  /* Empty Subtitle 3-Action Guide (DEC-11) */
+  .empty-sub-guide {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 18px;
+    border-radius: 16px;
+    background: rgba(10, 14, 21, 0.72);
+    border: 1px solid rgba(255,255,255,0.14);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #fff;
+  }
+  .empty-sub-title { font-size: 13px; color: rgba(255,255,255,0.88); font-weight: 500; }
+  .empty-sub-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .empty-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.24);
+    background: rgba(255,255,255,0.10);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+  }
+  .empty-pill:hover { background: rgba(255,255,255,0.20); }
+  .empty-pill.primary {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+
+  /* Hidden indicator micro-pill (subtle reminder that hide != blind) */
+  .sub-hidden-pill {
+    position: absolute;
+    z-index: 9;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(10,14,21,0.58);
+    border: 1px solid rgba(255,255,255,0.16);
+    color: rgba(255,255,255,0.82);
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-fast) var(--ease-out), bottom 220ms var(--ease-out);
+  }
+  .sub-hidden-pill.show { opacity: 1; pointer-events: auto; cursor: pointer; }
+
+  /* ======================== Subtitle-Anchored Shadowing Mic Button (floats on subtitle backdrop) ======================== */
+  .sub-box { position: relative; }
+  .sub-box.backdrop-pill { padding: 10px 60px 10px 22px; }
+  .sub-box.backdrop-band { padding: 11px 64px 10px 24px; }
+  .sub-box.backdrop-shadow { padding: 4px 52px 4px 12px; }
+  .device-landscape .sub-box.backdrop-pill,
+  .device-portrait .sub-box.backdrop-pill { padding: 9px 52px 9px 14px; }
+  .device-landscape .sub-box.backdrop-band,
+  .device-portrait .sub-box.backdrop-band { padding: 10px 54px 9px 16px; }
+  .device-landscape .sub-box.backdrop-shadow,
+  .device-portrait .sub-box.backdrop-shadow { padding: 4px 48px 4px 10px; }
+  .sub-mic-slot {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    pointer-events: auto;
+    z-index: 6;
+  }
+  .device-landscape .sub-mic-slot,
+  .device-portrait .sub-mic-slot { right: 8px; bottom: 7px; }
+  .sub-mic-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, calc(var(--sub-alpha, 0.62) * 0.28));
+    background: rgba(255, 255, 255, calc(var(--sub-alpha, 0.62) * 0.14));
+    color: rgba(255, 255, 255, 0.90);
+    opacity: calc(0.38 + var(--sub-alpha, 0.62) * 0.62);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: none;
+    outline: none;
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+  }
+  .sub-box.backdrop-shadow .sub-mic-btn.idle {
+    background: transparent;
+    border-color: rgba(255, 255, 255, 0.16);
+    opacity: 0.48;
+    filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.90));
+  }
+  .device-landscape .sub-mic-btn,
+  .device-portrait .sub-mic-btn { width: 34px; height: 34px; }
+  .sub-mic-btn:hover {
+    opacity: 1 !important;
+    background: rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.40);
+    transform: scale(1.05);
+  }
+  .sub-mic-btn.recording {
+    opacity: 1 !important;
+    background: var(--danger);
+    border-color: rgba(255, 255, 255, 0.36);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+    animation: rec-ring 1.3s ease-in-out infinite;
+  }
+  .sub-mic-btn.cmp-orig {
+    opacity: 1 !important;
+    background: var(--accent-primary);
+    border-color: rgba(255, 255, 255, 0.42);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  }
+  .sub-mic-btn.cmp-self {
+    opacity: 1 !important;
+    background: var(--danger);
+    border-color: rgba(255, 255, 255, 0.42);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  }
+  .w-tok:focus, .w-tok:focus-visible, .sub-mic-btn:focus, .sub-mic-btn:focus-visible { outline: none; }
+  @keyframes rec-ring {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.42), 0 6px 18px rgba(0,0,0,0.34); }
+    50% { box-shadow: 0 0 0 8px rgba(225, 29, 72, 0), 0 6px 18px rgba(0,0,0,0.34); }
+  }
+  /* Exact 3-bar capsule indicator matching _LiveWaveBars ([6,8,6] resting -> dynamic PCM bounce) */
+  .mic-live-bars {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3.5px;
+    height: 22px;
+  }
+  .mic-live-bars i {
+    display: block;
+    width: 3.5px;
+    border-radius: 999px;
+    background: currentColor;
+    transition: height 85ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .mic-status-pill {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    right: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(12, 16, 23, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.30);
+  }
+  .mic-status-pill.rec { border-color: var(--danger); }
+  .mic-status-pill.cmp-orig { border-color: var(--accent-primary-media); }
+  .mic-status-pill.cmp-self { border-color: var(--danger); }
+  .mic-esc-confirm {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    right: 0;
+    z-index: 34;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--control-radius);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--danger);
+    box-shadow: var(--shadow-pop);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .shadow-rec-dot {
+    width: 6px; height: 6px; border-radius: 999px; background: var(--danger);
+    animation: rec-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes rec-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.84); }
+  }
+  .sh-confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--control-radius);
+    background: var(--danger-soft);
+    border: 1px solid var(--danger);
+    font-size: 11.5px;
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .overview-grid .device-landscape .shadow-bar { padding: 8px 10px; gap: 5px; }
+  .overview-grid .device-landscape .sh-wave-box { height: 38px; }
+  .overview-grid .device-landscape .sh-foot { display: none; }
+
+  /* ======================== L1 Bottom Control Dock ======================== */
+  .p-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 16;
+    padding: 22px 18px 12px;
+    background: linear-gradient(0deg, rgba(0,0,0,0.80) 0%, rgba(0,0,0,0.34) 62%, rgba(0,0,0,0) 100%);
+    color: #fff;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  }
+  .player-stage.controls-on .p-bottom {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .device-landscape .p-bottom {
+    padding: 18px 20px 14px 46px;
+  }
+  .device-portrait .p-bottom {
+    padding: 26px 16px 26px;
+    background: linear-gradient(0deg, rgba(0,0,0,0.90) 0%, rgba(0,0,0,0.56) 66%, rgba(0,0,0,0) 100%);
+  }
+
+  /* Scrubber */
+  .scrubber-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+  .scrubber-time {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: rgba(255,255,255,0.88);
+    min-width: 36px;
+    text-align: center;
+  }
+  .scrubber-track {
+    position: relative;
+    flex: 1;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+  }
+  .scrubber-rail {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.28);
+    transition: height 120ms ease;
+  }
+  .scrubber-track:hover .scrubber-rail { height: 6px; }
+  .scrubber-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    background: var(--accent-primary-media);
+  }
+  .scrubber-cue-range {
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.34);
+    pointer-events: none;
+  }
+  .scrubber-thumb {
+    position: absolute;
+    top: 50%;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    background: var(--accent-primary-media);
+    border: 2px solid #fff;
+    transform: translate(-50%, -50%) scale(0);
+    transition: transform 120ms ease;
+    pointer-events: none;
+  }
+  .scrubber-track:hover .scrubber-thumb { transform: translate(-50%, -50%) scale(1); }
+
+  /* Control Rows */
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ctrl-left, .ctrl-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .ctrl-divider {
+    width: 1px;
+    height: 16px;
+    background: rgba(255,255,255,0.22);
+    margin: 0 4px;
+  }
+  .mode-btn {
+    padding: 0 10px;
+    height: 32px;
+    border-radius: var(--control-radius);
+    border: 1px solid rgba(255,255,255,0.22);
+    background: rgba(255,255,255,0.10);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--t-fast) var(--ease-out);
+  }
+  .mode-btn:hover { background: rgba(255,255,255,0.20); }
+  .rate-btn {
+    padding: 0 9px;
+    height: 32px;
+    border-radius: var(--control-radius);
+    border: 1px solid transparent;
+    background: transparent;
+    color: #fff;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .rate-btn:hover { background: rgba(255,255,255,0.14); }
+  .rate-btn.modified {
+    color: var(--accent-primary-media);
+    background: rgba(255,255,255,0.12);
+    border-color: color-mix(in srgb, var(--accent-primary-media) 60%, transparent);
+  }
+
+  /* Portrait Two-Row Ergonomic Thumb Deck */
+  .port-primary-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 4px 10px;
+  }
+  .port-transport {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .port-play-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.24);
+    background: rgba(255,255,255,0.16);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .port-mic-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.32);
+  }
+  .port-mic-btn.recording { background: var(--danger); }
+  .port-tool-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(255,255,255,0.14);
+  }
+  .port-tool-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 46px;
+    border-radius: var(--control-radius);
+    border: 0;
+    background: transparent;
+    color: rgba(255,255,255,0.88);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .port-tool-btn.active { color: var(--accent-acoustic-media); background: rgba(255,255,255,0.10); }
+  .port-tool-btn:hover { background: rgba(255,255,255,0.10); }
+
+  /* ======================== L3 Word Lookup Popover ======================== */
+  .word-pop {
+    position: absolute;
+    z-index: 38;
+    width: 274px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius);
+    box-shadow: var(--shadow-pop);
+    padding: 13px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    animation: pop-in var(--t-fast) var(--ease-out);
+  }
+  @keyframes pop-in {
+    from { opacity: 0; transform: translateY(6px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .word-pop-arrow {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background: var(--bg-surface);
+    border-right: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+    transform: rotate(45deg);
+    bottom: -6px;
+    pointer-events: none;
+  }
+  .word-pop.below .word-pop-arrow {
+    bottom: auto;
+    top: -6px;
+    transform: rotate(225deg);
+  }
+  .wp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .wp-lemma-wrap { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .wp-lemma { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); }
+  .wp-orig { font-size: 11px; color: var(--text-tertiary); white-space: nowrap; }
+  .wp-cefr {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .wp-pron-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .wp-pron-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color var(--t-fast) var(--ease-out);
+  }
+  .wp-pron-btn:hover { border-color: var(--accent-primary); }
+  .wp-pron-btn span.ipa { font-family: var(--font-mono); font-weight: 400; color: var(--text-secondary); font-size: 11px; }
+  .wp-meaning { font-size: 12.5px; line-height: 1.45; color: var(--text-primary); }
+  .wp-pos {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent-acoustic);
+    font-weight: 600;
+    margin-right: 4px;
+  }
+  .wp-en { font-size: 11.5px; line-height: 1.4; color: var(--text-secondary); }
+  .wp-actions { display: flex; gap: 7px; padding-top: 2px; }
+  .wp-flash-btn {
+    flex: 1;
+    height: 32px;
+    border-radius: var(--control-radius);
+    border: 0;
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .wp-flash-btn.saved {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .wp-study-btn {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  /* ======================== L4 Speed Popover ======================== */
+  .speed-pop {
+    position: absolute;
+    right: 18px;
+    bottom: 66px;
+    z-index: 36;
+    width: 286px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius);
+    box-shadow: var(--shadow-pop);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    animation: pop-in var(--t-fast) var(--ease-out);
+  }
+  .device-landscape .speed-pop {
+    right: 18px;
+    bottom: 84px;
+    width: 266px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .sp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sp-readout {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .sp-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--text-primary);
+    letter-spacing: -0.02em;
+  }
+  .sp-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--accent-acoustic-soft);
+    color: var(--accent-acoustic);
+  }
+  .sp-reset {
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 4px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sp-reset:hover { color: var(--text-primary); }
+  .sp-presets {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .sp-preset {
+    height: 30px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sp-preset.active {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+  .sp-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .stepper-sq {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .stepper-sq:hover:not(:disabled) { border-color: var(--text-tertiary); }
+  .stepper-sq:disabled { opacity: 0.4; cursor: not-allowed; }
+  input[type="range"].echo-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border-subtle);
+    outline: none;
+    cursor: pointer;
+  }
+  input[type="range"].echo-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    background: var(--accent-primary);
+    border: 2px solid var(--bg-surface);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.28);
+  }
+  .sp-note {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    line-height: 1.45;
+  }
+
+  /* ======================== L4 Subtitle Settings Drawer / Sheet ======================== */
+  /* PC: right-docked sibling panel (shifts stage left so subtitle never collides!) */
+  .dock-drawer {
+    position: relative;
+    z-index: 40;
+    width: 348px;
+    height: 100%;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    animation: slide-left var(--t-mid) var(--ease-out);
+  }
+  @keyframes slide-left {
+    from { transform: translateX(28px); opacity: 0.6; }
+    to { transform: translateX(0); opacity: 1; }
+  }
+  /* Mobile Landscape: overlay right drawer */
+  .device-landscape .dock-drawer {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    width: min(334px, 47%);
+    box-shadow: var(--shadow-drawer);
+    z-index: 42;
+  }
+  /* Mobile Portrait: bottom rounded sheet */
+  .port-sheet {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 44;
+    max-height: 68%;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border-top: 1px solid var(--border-subtle);
+    border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+    box-shadow: 0 -14px 36px rgba(0,0,0,0.38);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding-bottom: 16px;
+    animation: slide-up var(--t-mid) var(--ease-out);
+  }
+  @keyframes slide-up {
+    from { transform: translateY(34px); opacity: 0.7; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  .sheet-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 32;
+    background: rgba(0,0,0,0.36);
+  }
+  .sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border-subtle);
+    margin: 8px auto 2px;
+    flex-shrink: 0;
+  }
+  .dr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .dr-title { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+  .dr-close {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .dr-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    margin: 10px 14px 6px;
+    padding: 3px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--control-radius);
+    flex-shrink: 0;
+  }
+  .dr-tab {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 8px;
+    border-radius: calc(var(--control-radius) - 3px);
+    cursor: pointer;
+  }
+  .dr-tab.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+  }
+  .dr-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 14px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .port-sheet .dr-body { padding-bottom: 34px; }
+  .dr-sec { display: flex; flex-direction: column; gap: 7px; }
+  .dr-sec-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .dr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--control-radius);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-subtle);
+  }
+  .dr-row-lbl { font-size: 12.5px; font-weight: 500; color: var(--text-primary); }
+  .dr-row-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; line-height: 1.35; }
+  .dr-seg {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 2px;
+    padding: 3px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--control-radius);
+  }
+  .dr-seg button {
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 6px 4px;
+    border-radius: calc(var(--control-radius) - 3px);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .dr-seg button.active {
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+  /* Toggle Switch */
+  .switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: var(--text-secondary);
+    transition: transform var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out);
+  }
+  .switch.on { background: var(--accent-primary); border-color: var(--accent-primary); }
+  .switch.on::after { transform: translateX(16px); background: var(--on-accent-primary); }
+
+  /* Track slot cards */
+  .slot-block {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius);
+    background: var(--bg-canvas);
+    overflow: hidden;
+  }
+  .slot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 11px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+  }
+  .slot-badge {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+  .slot-meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-tertiary); }
+  .cand-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .cand-item:last-child { border-bottom: 0; }
+  .cand-item.disabled { opacity: 0.52; cursor: default; }
+  .cand-radio {
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid var(--text-tertiary);
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+  }
+  .cand-item.active .cand-radio { border-color: var(--accent-primary); }
+  .cand-item.active .cand-radio::after {
+    content: "";
+    width: 7px; height: 7px; border-radius: 999px; background: var(--accent-primary);
+  }
+  .sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 11px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
+  }
+  .stepper-grp { display: inline-flex; align-items: center; gap: 5px; }
+  .delay-val {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    min-width: 44px;
+    text-align: center;
+  }
+  .btn-mini {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-mini:hover { border-color: var(--text-tertiary); }
+  .btn-mini.accent {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+  .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .act-card {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 34px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .act-card:hover { background: var(--bg-elevated); }
+  .act-card.primary {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+  .progress-bar-wrap {
+    height: 5px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+  .progress-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-acoustic);
+    transition: width 140ms linear;
+  }
+  .status-line {
+    font-size: 11px;
+    color: var(--accent-acoustic);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .status-line.err { color: var(--danger); }
+
+  /* Sentence Study (i) Panel + Shortcuts Panel */
+  .shortcut-list { display: flex; flex-direction: column; gap: 7px; }
+  .shortcut-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .shortcut-row:last-child { border-bottom: 0; }
+  .ss-cue {
+    padding: 10px 12px;
+    border-radius: var(--control-radius);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-subtle);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .ss-word-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--control-radius);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+  }
+
+  /* Reduced Motion */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+  @media (max-width: 960px) {
+    .overview-grid {
+      grid-template-columns: 1fr;
+    }
+    .ov-port { grid-column: 1; grid-row: 3; }
+    .overview-grid .device-portrait { max-width: 340px; height: 640px; }
+  }
+</style>
+</head>
+<body>
+<div class="wb-shell" id="appRoot">
+  <!-- Top Workbench Bar -->
+  <header class="wb-topbar">
+    <div class="wb-brand">
+      <div class="wb-brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="6" x2="8" y2="18"/>
+          <line x1="12" y1="3" x2="12" y2="21"/><line x1="16" y1="7" x2="16" y2="17"/>
+          <line x1="20" y1="10" x2="20" y2="14"/>
+        </svg>
+      </div>
+      <span class="wb-brand-title">Echo Speak</span>
+      <span class="wb-brand-sep">/</span>
+      <span class="wb-brand-sub">全屏播放器交互原型</span>
+    </div>
+
+    <div class="wb-controls">
+      <div class="seg-group" id="deviceSwitcher" role="tablist" aria-label="设备视图"></div>
+      <div class="seg-group" id="sceneSwitcher" role="tablist" aria-label="测试画面场景"></div>
+      <div class="seg-group" id="skinSwitcher" role="tablist" aria-label="皮肤预设"></div>
+      <button class="icon-toggle" id="themeToggle" type="button" title="切换浅色/深色主题" aria-label="切换浅色或深色主题"></button>
+    </div>
+  </header>
+
+  <main class="wb-main">
+    <div class="wb-stage-wrap" id="stageWrap"></div>
+
+    <!-- Quick Review State Jump Strip -->
+    <nav class="state-strip" aria-label="评审态快捷切换">
+      <span class="state-strip-title">快捷预览</span>
+      <div id="stateStrip" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;"></div>
+    </nav>
+
+    <p class="wb-hint">
+      PC 快捷键：
+      <span class="kbd">Space</span> 播停 ·
+      <span class="kbd">←</span><span class="kbd">→</span> 切句 ·
+      <span class="kbd">R</span> 单句循环 ·
+      <span class="kbd">M</span> 盲听 ·
+      <span class="kbd">H</span> 隐藏 ·
+      <span class="kbd">V</span> 跟读 ·
+      <span class="kbd">[</span><span class="kbd">]</span> 倍速 ·
+      <span class="kbd">S</span> 字幕设置 ·
+      长按 <span class="kbd">Shift</span> 临时慢速 ·
+      <span class="kbd">Esc</span> 逐层退栈
+    </p>
+  </main>
+</div>
+
+<script>
+(() => {
+  /* ======================== Exact EchoStyleRegistry Tokens ======================== */
+  const SKINS = {
+    cobalt: {
+      name: '纸墨钴蓝', swatch: '#2B4EFF', highlight: 'underline', highlightLabel: '下划线',
+      light: {
+        wbBg: '#ECEAE4', bgCanvas: '#F8F7F4', bgSurface: '#FFFFFF', bgElevated: '#F1EFEA',
+        borderSubtle: '#E5E2DA', textPrimary: '#111827', textSecondary: '#6B7280', textTertiary: '#8D95A2',
+        accentPrimary: '#2B4EFF', onAccentPrimary: '#FFFFFF', accentPrimarySoft: 'rgba(43,78,255,0.10)',
+        accentPrimaryMedia: '#6B88FF', accentAcoustic: '#0EA58A', accentAcousticMedia: '#34D8BB',
+        accentAcousticSoft: 'rgba(14,165,138,0.13)', danger: '#E11D48', dangerSoft: 'rgba(225,29,72,0.12)',
+        cardRadius: '16px', controlRadius: '12px', sheetRadius: '24px', frameBorder: '#D5D1C8'
+      },
+      dark: {
+        wbBg: '#06080C', bgCanvas: '#0B0E14', bgSurface: '#141923', bgElevated: '#1C2331',
+        borderSubtle: '#262F41', textPrimary: '#F3F4F6', textSecondary: '#94A3B8', textTertiary: '#6B7A90',
+        accentPrimary: '#5B7CFF', onAccentPrimary: '#FFFFFF', accentPrimarySoft: 'rgba(91,124,255,0.18)',
+        accentPrimaryMedia: '#7390FF', accentAcoustic: '#2DD4BF', accentAcousticMedia: '#2DD4BF',
+        accentAcousticSoft: 'rgba(45,212,191,0.15)', danger: '#F43F5E', dangerSoft: 'rgba(244,63,94,0.18)',
+        cardRadius: '16px', controlRadius: '12px', sheetRadius: '24px', frameBorder: '#232B3B'
+      }
+    },
+    kyoto: {
+      name: '京都纸墨', swatch: '#4A6B53', highlight: 'brush', highlightLabel: '抹茶笔刷',
+      light: {
+        wbBg: '#E7E2D8', bgCanvas: '#F4F1EA', bgSurface: '#FAF8F3', bgElevated: '#ECE7DC',
+        borderSubtle: '#DFD9CC', textPrimary: '#1F2421', textSecondary: '#636964', textTertiary: '#858B86',
+        accentPrimary: '#4A6B53', onAccentPrimary: '#FFFFFF', accentPrimarySoft: 'rgba(74,107,83,0.12)',
+        accentPrimaryMedia: '#7DA88A', accentAcoustic: '#4A6B53', accentAcousticMedia: '#8AC099',
+        accentAcousticSoft: 'rgba(74,107,83,0.17)', danger: '#B85D43', dangerSoft: 'rgba(184,93,67,0.13)',
+        cardRadius: '14px', controlRadius: '12px', sheetRadius: '24px', frameBorder: '#CBC3B4'
+      },
+      dark: {
+        wbBg: '#0B0D0B', bgCanvas: '#121513', bgSurface: '#1A1E1B', bgElevated: '#222824',
+        borderSubtle: '#2D352F', textPrimary: '#EDEAE2', textSecondary: '#9BA39D', textTertiary: '#747D77',
+        accentPrimary: '#6E9A7A', onAccentPrimary: '#FFFFFF', accentPrimarySoft: 'rgba(110,154,122,0.20)',
+        accentPrimaryMedia: '#7EB08C', accentAcoustic: '#7FB08C', accentAcousticMedia: '#8FC49E',
+        accentAcousticSoft: 'rgba(127,176,140,0.20)', danger: '#D97B62', dangerSoft: 'rgba(217,123,98,0.19)',
+        cardRadius: '14px', controlRadius: '12px', sheetRadius: '24px', frameBorder: '#2A312C'
+      }
+    },
+    braun: {
+      name: '博朗声学', swatch: '#FF3B1D', highlight: 'bracket', highlightLabel: '方括号',
+      light: {
+        wbBg: '#DCDFE3', bgCanvas: '#E8EAEC', bgSurface: '#F6F7F8', bgElevated: '#DFE2E6',
+        borderSubtle: '#C9CED4', textPrimary: '#141414', textSecondary: '#5A6068', textTertiary: '#787F87',
+        accentPrimary: '#141414', onAccentPrimary: '#FFFFFF', accentPrimarySoft: 'rgba(20,20,20,0.10)',
+        accentPrimaryMedia: '#FF5A3D', accentAcoustic: '#FF3B1D', accentAcousticMedia: '#FF6347',
+        accentAcousticSoft: 'rgba(255,59,29,0.14)', danger: '#FF3B1D', dangerSoft: 'rgba(255,59,29,0.13)',
+        cardRadius: '6px', controlRadius: '6px', sheetRadius: '18px', frameBorder: '#B7BDC5'
+      },
+      dark: {
+        wbBg: '#090A0B', bgCanvas: '#111315', bgSurface: '#191C1F', bgElevated: '#22262A',
+        borderSubtle: '#30353C', textPrimary: '#F1F3F5', textSecondary: '#9AA1A9', textTertiary: '#747C85',
+        accentPrimary: '#F1F3F5', onAccentPrimary: '#111315', accentPrimarySoft: 'rgba(241,243,245,0.14)',
+        accentPrimaryMedia: '#FF644A', accentAcoustic: '#FF4F33', accentAcousticMedia: '#FF644A',
+        accentAcousticSoft: 'rgba(255,79,51,0.18)', danger: '#FF4F33', dangerSoft: 'rgba(255,79,51,0.18)',
+        cardRadius: '6px', controlRadius: '6px', sheetRadius: '18px', frameBorder: '#2C3137'
+      }
+    }
+  };
+
+  const CEFR_COLORS = {
+    A1: { solid: '#A66E6E', soft: 'rgba(166,110,110,0.16)' },
+    A2: { solid: '#C49B33', soft: 'rgba(196,155,51,0.16)' },
+    B1: { solid: '#549E3F', soft: 'rgba(84,158,63,0.16)' },
+    B2: { solid: '#C4453B', soft: 'rgba(196,69,59,0.16)' },
+    C1: { solid: '#3264C8', soft: 'rgba(50,100,200,0.16)' },
+    C2: { solid: '#8824A8', soft: 'rgba(136,36,168,0.16)' }
+  };
+
+  /* ======================== Inline Vector Icons (EchoV6Icon-style) ======================== */
+  const ICONS = {
+    back: '<path d="M15 18l-6-6 6-6"/>',
+    close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+    play: '<polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/>',
+    pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>',
+    prev: '<polygon points="19,20 9,12 19,4" fill="currentColor" stroke="none"/><line x1="6" y1="5" x2="6" y2="19" stroke-width="2.2"/>',
+    next: '<polygon points="5,4 15,12 5,20" fill="currentColor" stroke="none"/><line x1="18" y1="5" x2="18" y2="19" stroke-width="2.2"/>',
+    loop: '<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+    eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13 13 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>',
+    subtitles: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="14" y1="12" x2="18" y2="12"/><line x1="6" y1="16" x2="14" y2="16"/>',
+    mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
+    bookmark: '<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+    bookmarkOn: '<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" fill="currentColor"/>',
+    info: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="0.6" fill="currentColor"/>',
+    vol: '<polygon points="11,5 6,9 2,9 2,15 6,15 11,19" stroke-linejoin="round"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+    exitFs: '<path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>',
+    keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10" stroke-width="2.2"/><line x1="10" y1="10" x2="10.01" y2="10" stroke-width="2.2"/><line x1="14" y1="10" x2="14.01" y2="10" stroke-width="2.2"/><line x1="18" y1="10" x2="18.01" y2="10" stroke-width="2.2"/><line x1="7" y1="15" x2="17" y2="15"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    sparkle: '<path d="M12 3l1.6 4.9L18.5 9.5l-4.9 1.6L12 16l-1.6-4.9L5.5 9.5l4.9-1.6z"/><path d="M19 16l.7 2.1L21.8 19l-2.1.7L19 21.8l-.7-2.1L16.2 19l2.1-.7z"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    bt: '<polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/>',
+    slice: '<rect x="6" y="5" width="12" height="14" rx="2"/><polyline points="3,9 1,12 3,15"/><polyline points="21,9 23,12 21,15"/>',
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    warn: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/>'
+  };
+  const ic = (name, size = 16) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+  /* ======================== Bilingual Demo Media & Dictionary ======================== */
+  const DICT = {
+    architecture: { lemma: 'architecture', cefr: 'B2', ipaUk: '/ˈɑːkɪtektʃə/', ipaUs: '/ˈɑːrkɪtektʃər/', pos: 'n.', zh: '建筑结构；体系架构', en: 'the design and structure of buildings or systems' },
+    quietly: { lemma: 'quietly', cefr: 'A2', ipaUk: '/ˈkwaɪətli/', ipaUs: '/ˈkwaɪətli/', pos: 'adv.', zh: '安静地；悄悄地', en: 'without making much noise or drawing attention' },
+    shapes: { lemma: 'shape', cefr: 'B1', ipaUk: '/ʃeɪp/', ipaUs: '/ʃeɪp/', pos: 'v.', zh: '塑造；影响形成', en: 'to influence how something develops over time' },
+    resilient: { lemma: 'resilient', cefr: 'C1', ipaUk: '/rɪˈzɪliənt/', ipaUs: '/rɪˈzɪliənt/', pos: 'adj.', zh: '有韧性的；能迅速恢复的', en: 'able to recover quickly from difficulties' },
+    threshold: { lemma: 'threshold', cefr: 'C1', ipaUk: '/ˈθreʃhəʊld/', ipaUs: '/ˈθreʃhoʊld/', pos: 'n.', zh: '门槛；临界点', en: 'the level or point at which something starts' },
+    unfamiliar: { lemma: 'unfamiliar', cefr: 'B2', ipaUk: '/ˌʌnfəˈmɪliə/', ipaUs: '/ˌʌnfəˈmɪliər/', pos: 'adj.', zh: '不熟悉的；陌生的', en: 'not known or recognized from past experience' },
+    subtle: { lemma: 'subtle', cefr: 'C1', ipaUk: '/ˈsʌtl/', ipaUs: '/ˈsʌtəl/', pos: 'adj.', zh: '微妙的；细微难察的', en: 'so delicate or precise as to be hard to notice' },
+    cadence: { lemma: 'cadence', cefr: 'C2', ipaUk: '/ˈkeɪdns/', ipaUs: '/ˈkeɪdəns/', pos: 'n.', zh: '语调起伏；节奏韵律', en: 'a natural modulation or rhythm of the voice' },
+    coherent: { lemma: 'coherent', cefr: 'C1', ipaUk: '/kəʊˈhɪərənt/', ipaUs: '/koʊˈhɪrənt/', pos: 'adj.', zh: '连贯的；条理清晰的', en: 'logical and consistent as a unified whole' },
+    compromise: { lemma: 'compromise', cefr: 'B2', ipaUk: '/ˈkɒmprəmaɪz/', ipaUs: '/ˈkɑːmprəmaɪz/', pos: 'n.', zh: '妥协；折中方案', en: 'an agreement reached by making mutual concessions' },
+    unanimous: { lemma: 'unanimous', cefr: 'C1', ipaUk: '/juːˈnænɪməs/', ipaUs: '/juːˈnænɪməs/', pos: 'adj.', zh: '一致同意的', en: 'fully in agreement with everyone involved' },
+    rethinking: { lemma: 'rethink', cefr: 'B2', ipaUk: '/ˌriːˈθɪŋk/', ipaUs: '/ˌriːˈθɪŋk/', pos: 'v.', zh: '重新思考；重新审视', en: 'to reconsider a plan, idea, or system carefully' },
+    simultaneously: { lemma: 'simultaneously', cefr: 'B2', ipaUk: '/ˌsɪməlˈteɪniəsli/', ipaUs: '/ˌsaɪməlˈteɪniəsli/', pos: 'adv.', zh: '同时地', en: 'happening at the exact same moment' },
+    deliberate: { lemma: 'deliberate', cefr: 'B2', ipaUk: '/dɪˈlɪbərət/', ipaUs: '/dɪˈlɪbərət/', pos: 'adj.', zh: '刻意的；深思熟虑的', en: 'done consciously and intentionally with care' },
+    spontaneous: { lemma: 'spontaneous', cefr: 'C1', ipaUk: '/spɒnˈteɪniəs/', ipaUs: '/spɑːnˈteɪniəs/', pos: 'adj.', zh: '自发的；即兴自然的', en: 'happening naturally without advance planning' },
+    clarity: { lemma: 'clarity', cefr: 'B2', ipaUk: '/ˈklærəti/', ipaUs: '/ˈklærəti/', pos: 'n.', zh: '清晰度；明朗', en: 'the quality of being clear and easy to understand' },
+    nuance: { lemma: 'nuance', cefr: 'C2', ipaUk: '/ˈnjuːɑːns/', ipaUs: '/ˈnuːɑːns/', pos: 'n.', zh: '细微差别', en: 'a subtle distinction in meaning or tone' },
+    ephemeral: { lemma: 'ephemeral', cefr: 'C2', ipaUk: '/ɪˈfemərəl/', ipaUs: '/ɪˈfemərəl/', pos: 'adj.', zh: '转瞬即逝的', en: 'lasting for a very short span of time' }
+  };
+
+  const NORMAL_CUES = [
+    { start: 0, end: 5200, en: 'Good architecture quietly shapes how resilient a city feels at night.', zh: '优秀的建筑会在夜色中悄然塑造一座城市的韧性。', grammar: '“how resilient a city feels” 作 shapes 的宾语从句，系动词 feels 后接形容词作表语。' },
+    { start: 5200, end: 11400, en: 'Listening past the threshold of unfamiliar cadence reveals subtle nuance.', zh: '越过陌生语调的门槛去聆听，便能听出细微差别。', grammar: '动名词短语 “Listening past …” 作主语；past 表“超越某界限”。' },
+    { start: 11400, end: 17000, en: 'Every design decision is a deliberate compromise without losing clarity.', zh: '每一项设计决策都是在保持清晰度前提下的刻意权衡。', grammar: '“without losing clarity” 作伴随状语，修饰名词 compromise。' },
+    { start: 17000, end: 23200, en: 'We are rethinking how coherent tools feel in spontaneous daily practice.', zh: '我们正重新思考连贯的工具在即兴日常练习中的体验。', grammar: '进行时 “are rethinking” 强调当前持续推进的设计迭代。' },
+    { start: 23200, end: 29000, en: 'Those ephemeral spoken moments become clearer when heard simultaneously.', zh: '当同步回放比对时，那些转瞬即逝的口语瞬间会变得更清晰。', grammar: '“when heard …” 为状语从句省略结构，完整形式为 when they are heard。' }
+  ];
+  const LONG_CUE = {
+    start: 0, end: 8800,
+    en: 'When teams reach a unanimous agreement while simultaneously rethinking every unfamiliar threshold across the entire architecture, the most resilient and coherent interface emerges quietly without losing clarity.',
+    zh: '当团队在重新审视整个架构中每一个陌生门槛的同时达成一致共识，最具韧性且连贯的界面便会在不失清晰度的前提下悄然诞生。',
+    grammar: '长难句结构：When 引导时间状语从句，while simultaneously + 现在分词作伴随，主句主语为 “the most resilient and coherent interface”。'
+  };
+  const TOTAL_MS = 29000;
+  const MEDIA_TITLE = 'Architecture of Sound · Ep.04';
+
+  const UNFAMILIAR_LEVELS = new Set(['B2', 'C1', 'C2']); // Threshold = B1
+
+  /* ======================== Shared Prototype State ======================== */
+  const state = {
+    device: 'pc',             // 'pc' | 'landscape' | 'portrait' | 'overview'
+    scene: 'dark',            // 'dark' | 'bright' | 'long' | 'empty'
+    skin: 'cobalt',           // 'cobalt' | 'kyoto' | 'braun'
+    darkMode: true,
+    playing: true,
+    positionMs: 7400,
+    cueIdx: 1,
+    rate: 1.0,
+    tempSlow: false,
+    rememberRate: true,
+    cueLoop: 'off',           // 'off' | 'once' | 'infinite'
+    bookmarked: false,
+    controlsVisible: true,
+    // Subtitle Display (frozen 3 states + independent hide)
+    displayMode: 'bilingual', // 'bilingual' | 'target' | 'blind'
+    subHidden: false,
+    // Subtitle Appearance Prefs
+    fontScale: 100,           // 80..150
+    subPos: 'bottom',         // 'bottom' | 'mid' | 'high'
+    backdropStyle: 'pill',    // 'shadow' | 'pill' | 'band'
+    backdropAlpha: 64,        // 0..95
+    highlightVocab: true,
+    blindRevealUnfamiliar: true,
+    blindShowGloss: true,
+    autoPauseOnWord: true,
+    // Track & Sync State
+    primaryCandId: 'p1',
+    secondaryCandId: 's1',
+    primaryOffsetMs: 0,
+    secondaryOffsetMs: -100,
+    alignStatus: null,        // null | { text, err, progress? }
+    translating: false,
+    translatePct: 0,
+    // Overlays (unified L0-L4 coordinator)
+    activePanel: 'none',      // 'none' | 'speed' | 'subtitle' | 'shortcuts' | 'study'
+    subTab: 'appearance',     // 'appearance' | 'tracks'
+    popoverWord: null,        // { surface, key, anchorIndex }
+    savedWords: new Set(['resilient']),
+    // Shadowing Bar (L2)
+    shadowOpen: false,
+    shadowRecording: false,
+    shadowRecSec: 0,
+    shadowComparing: null,    // null | 'orig' | 'self'
+    shadowHasTake: true,
+    shadowTakeDur: 2.6,
+    shadowRepeat: 2,
+    shadowEchoPause: true,
+    shadowSkipSilence: false,
+    shadowAntiHfp: true,
+    shadowHfpWarn: false,
+    shadowWaitingEcho: false,
+    shadowEscConfirm: false,
+    toastMsg: null,
+    pronActive: null
+  };
+
+  const PRIMARY_CANDS = [
+    { id: 'p1', label: 'EN · BBC Documentary.srt', origin: '本地外挂', lang: '英语' },
+    { id: 'p2', label: 'EN · AI 生成字幕（标准）', origin: 'AI 生成', lang: '英语' },
+    { id: 'p3', label: 'ENG · BluRay PGS (.sup)', origin: '视频内嵌', lang: '英语', imageTrack: true }
+  ];
+  const SECONDARY_CANDS = [
+    { id: 's1', label: 'ZH · 简中双语精校.srt', origin: '在线检索', lang: '中文' },
+    { id: 's2', label: 'ZH · 智能翻译（端侧）', origin: '智能翻译', lang: '中文' }
+  ];
+
+  let toastTimer = null;
+  let hideTimer = null;
+  let waveAnimId = null;
+  let wavePhase = 0;
+  let alignTimer = null;
+  let translateTimer = null;
+  let recTimer = null;
+  let compareTimer = null;
+  let longPressTimer = null;
+
+  /* ======================== Helpers ======================== */
+  const fmtDur = (ms) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const fmtDelay = (ms) => {
+    if (ms === 0) return '0.0s';
+    return `${ms > 0 ? '+' : ''}${(ms / 1000).toFixed(1)}s`;
+  };
+  const activeCue = () => (state.scene === 'long' ? LONG_CUE : NORMAL_CUES[state.cueIdx]);
+  const cleanWord = (w) => w.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, '');
+  const splitPunct = (surface) => {
+    const m = surface.match(/^([A-Za-z'’-]+)([.,!?;:]*)$/);
+    return m ? { word: m[1], punct: m[2] || '' } : { word: surface, punct: '' };
+  };
+  const lookupEntry = (raw) => {
+    const k = cleanWord(raw).toLowerCase();
+    if (DICT[k]) return { key: k, ...DICT[k] };
+    // light fallback for non-curated common words
+    return {
+      key: k || raw,
+      lemma: k || raw,
+      cefr: 'A2',
+      ipaUk: '',
+      ipaUs: '',
+      pos: 'word',
+      zh: '常用词汇（离线示例词库未收录详释）',
+      en: 'tap highlighted B2–C2 words for full phonetics and gloss'
+    };
+  };
+  const showToast = (msg) => {
+    state.toastMsg = msg;
+    updateToasts();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      state.toastMsg = null;
+      updateToasts();
+    }, 2400);
+  };
+  const updateToasts = () => {
+    document.querySelectorAll('.player-toast').forEach((el) => {
+      el.textContent = state.toastMsg || '';
+      el.classList.toggle('show', !!state.toastMsg);
+    });
+  };
+  const restartHideTimer = () => {
+    clearTimeout(hideTimer);
+    if (
+      state.activePanel !== 'none' ||
+      state.popoverWord !== null ||
+      state.shadowRecording
+    ) return;
+    hideTimer = setTimeout(() => {
+      state.controlsVisible = false;
+      syncControlsVisibility();
+    }, 3000);
+  };
+  const revealControls = () => {
+    state.controlsVisible = true;
+    syncControlsVisibility();
+    restartHideTimer();
+  };
+  const syncControlsVisibility = () => {
+    document.querySelectorAll('.player-stage').forEach((st) => {
+      st.classList.toggle('controls-on', state.controlsVisible || state.shadowRecording || state.activePanel !== 'none' || state.popoverWord !== null);
+    });
+    updateSubtitleOffsets();
+  };
+  const speakWord = (lemma, accent) => {
+    state.pronActive = accent;
+    try {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(lemma);
+        u.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+        u.rate = 0.94;
+        window.speechSynthesis.speak(u);
+      }
+    } catch (_) {}
+    showToast(`正在朗读 ${lemma}（${accent.toUpperCase()}）`);
+    setTimeout(() => { state.pronActive = null; }, 500);
+  };
+
+  /* ======================== Theme Token Application ======================== */
+  function applyTokens() {
+    const sk = SKINS[state.skin];
+    const t = state.darkMode ? sk.dark : sk.light;
+    const r = document.documentElement.style;
+    r.setProperty('--wb-bg', t.wbBg);
+    r.setProperty('--bg-canvas', t.bgCanvas);
+    r.setProperty('--bg-surface', t.bgSurface);
+    r.setProperty('--bg-elevated', t.bgElevated);
+    r.setProperty('--border-subtle', t.borderSubtle);
+    r.setProperty('--text-primary', t.textPrimary);
+    r.setProperty('--text-secondary', t.textSecondary);
+    r.setProperty('--text-tertiary', t.textTertiary);
+    r.setProperty('--accent-primary', t.accentPrimary);
+    r.setProperty('--on-accent-primary', t.onAccentPrimary);
+    r.setProperty('--accent-primary-soft', t.accentPrimarySoft);
+    r.setProperty('--accent-primary-media', t.accentPrimaryMedia);
+    r.setProperty('--accent-acoustic', t.accentAcoustic);
+    r.setProperty('--accent-acoustic-media', t.accentAcousticMedia);
+    r.setProperty('--accent-acoustic-soft', t.accentAcousticSoft);
+    r.setProperty('--danger', t.danger);
+    r.setProperty('--danger-soft', t.dangerSoft);
+    r.setProperty('--card-radius', t.cardRadius);
+    r.setProperty('--control-radius', t.controlRadius);
+    r.setProperty('--sheet-radius', t.sheetRadius);
+    r.setProperty('--frame-border', t.frameBorder);
+  }
+
+  /* ======================== Workbench Chrome Rendering ======================== */
+  function renderTopbar() {
+    const devWrap = document.getElementById('deviceSwitcher');
+    devWrap.innerHTML = [
+      ['pc', 'PC 桌面端'],
+      ['landscape', '移动横屏'],
+      ['portrait', '移动竖屏'],
+      ['overview', '三端总览']
+    ].map(([id, lbl]) =>
+      `<button class="seg-btn ${state.device === id ? 'active' : ''}" data-act="setDevice" data-val="${id}">${lbl}</button>`
+    ).join('');
+
+    const sceneWrap = document.getElementById('sceneSwitcher');
+    sceneWrap.innerHTML = [
+      ['dark', '暗调室内'],
+      ['bright', '高亮日景'],
+      ['long', '超长双语'],
+      ['empty', '无字幕空态']
+    ].map(([id, lbl]) =>
+      `<button class="seg-btn ${state.scene === id ? 'active' : ''}" data-act="setScene" data-val="${id}">${lbl}</button>`
+    ).join('');
+
+    const skinWrap = document.getElementById('skinSwitcher');
+    skinWrap.innerHTML = Object.entries(SKINS).map(([id, sk]) =>
+      `<button class="seg-btn ${state.skin === id ? 'active' : ''}" data-act="setSkin" data-val="${id}"><span class="skin-dot" style="background:${sk.swatch}"></span>${sk.name}</button>`
+    ).join('');
+
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.innerHTML = state.darkMode ? ic('sun', 16) : ic('moon', 16);
+    themeBtn.title = state.darkMode ? '切换浅色模式' : '切换深色模式';
+
+    const strip = document.getElementById('stateStrip');
+    const quickStates = [
+      ['playing', '默认播放', state.activePanel === 'none' && !state.popoverWord && !state.shadowRecording && !state.shadowComparing && state.controlsVisible && state.scene !== 'empty'],
+      ['shadowRec', '跟读录音中', state.shadowRecording],
+      ['cmpOrig', '对比原声', state.shadowComparing === 'orig'],
+      ['cmpSelf', '回放自录', state.shadowComparing === 'self'],
+      ['word', '单词弹窗', !!state.popoverWord],
+      ['speed', '倍速设置', state.activePanel === 'speed'],
+      ['subAppear', '字幕·外观', state.activePanel === 'subtitle' && state.subTab === 'appearance'],
+      ['subTracks', '字幕·轨道', state.activePanel === 'subtitle' && state.subTab === 'tracks'],
+      ['study', '单句精学', state.activePanel === 'study'],
+      ['clean', '隐藏控制栏', !state.controlsVisible && state.activePanel === 'none' && !state.popoverWord && !state.shadowRecording && !state.shadowComparing]
+    ];
+    strip.innerHTML = quickStates.map(([id, lbl, active]) =>
+      `<button class="chip-btn ${active ? 'active' : ''}" data-act="presetState" data-val="${id}">${lbl}</button>`
+    ).join('');
+  }
+
+  /* ======================== Subtitle Vertical Offset Arbiter (no bulky shadow bar!) ======================== */
+  function computeSubBottom(kind) {
+    const posExtra = state.subPos === 'high' ? 88 : state.subPos === 'mid' ? 40 : 0;
+    const ctrlOn = state.controlsVisible || state.shadowRecording || state.activePanel !== 'none' || state.popoverWord !== null;
+    const overview = state.device === 'overview';
+    if (kind === 'portrait') {
+      const base = ctrlOn ? 182 : 40;
+      const sheetBump = (state.activePanel !== 'none' || !!state.popoverWord) ? (overview ? 170 : 206) : 0;
+      return Math.min(344, Math.max(base, sheetBump) + (sheetBump ? 0 : Math.round(posExtra * 0.6)));
+    }
+    if (kind === 'landscape') {
+      const base = ctrlOn ? (overview ? 64 : 74) : (overview ? 16 : 24);
+      return base + Math.round(posExtra * 0.5);
+    }
+    // pc
+    const base = ctrlOn ? 90 : 28;
+    return base + posExtra;
+  }
+
+  function updateSubtitleOffsets() {
+    document.querySelectorAll('.device-frame').forEach((dev) => {
+      const kind = dev.dataset.kind;
+      const subLayer = dev.querySelector('.sub-layer');
+      const hiddenPill = dev.querySelector('.sub-hidden-pill');
+      const bottom = computeSubBottom(kind);
+      if (subLayer) subLayer.style.bottom = `${bottom}px`;
+      if (hiddenPill) hiddenPill.style.bottom = `${bottom + 4}px`;
+    });
+  }
+
+  /* ======================== Render Subtitle HTML ======================== */
+  function renderSubtitleContent(kind) {
+    if (state.scene === 'empty') {
+      // Fullscreen without subtitles stays completely pure: no empty prompt or action pills.
+      return '';
+    }
+    const cue = activeCue();
+    const sk = SKINS[state.skin];
+    const isBlind = state.displayMode === 'blind';
+    const words = cue.en.split(/\s+/);
+    const wordsHtml = words.map((raw, idx) => {
+      const { word, punct } = splitPunct(raw);
+      const entry = lookupEntry(word);
+      const isUnfam = UNFAMILIAR_LEVELS.has(entry.cefr);
+      const isSel = state.popoverWord && state.popoverWord.anchorIndex === idx;
+      const revealInBlind = state.blindRevealUnfamiliar && isUnfam;
+      const masked = isBlind && !revealInBlind;
+      const hlClass = (state.highlightVocab && isUnfam && !masked) ? `hl-${sk.highlight}` : '';
+
+      if (masked) {
+        const wPx = Math.min(92, Math.max(20, word.length * 9));
+        return `<span class="w-tok-wrap"><button class="w-tok ${isSel ? 'selected' : ''}" data-act="tapWord" data-idx="${idx}" data-word="${word}" data-kind="${kind}" title="点击查看单词"><span class="w-masked-slot" style="width:${wPx}px"></span>${punct ? `<span class="w-punct">${punct}</span>` : ''}</button></span>`;
+      }
+      const sup = (state.highlightVocab && isUnfam && sk.highlight !== 'bracket')
+        ? `<span class="w-cefr-sup">${entry.cefr}</span>` : '';
+      const gloss = (isBlind && state.blindShowGloss && isUnfam)
+        ? `<span class="w-gloss">${entry.zh.split(/[；;，,]/)[0]}</span>` : '';
+      return `<span class="w-tok-wrap"><button class="w-tok ${hlClass} ${isSel ? 'selected' : ''}" data-act="tapWord" data-idx="${idx}" data-word="${word}" data-kind="${kind}"><span class="w-core">${word}</span>${punct ? `<span class="w-punct">${punct}</span>` : ''}${sup}</button>${gloss}</span>`;
+    }).join('');
+
+    const overview = state.device === 'overview';
+    const basePx = kind === 'pc' ? (overview ? 16 : 22) : kind === 'landscape' ? (overview ? 13 : 17) : (overview ? 14 : 17);
+    const scaled = Math.round(basePx * (state.fontScale / 100));
+    const alpha = (state.backdropAlpha / 100).toFixed(2);
+    const showZh = state.displayMode === 'bilingual';
+
+    return `
+      <div class="sub-box backdrop-${state.backdropStyle} ${state.subHidden ? 'sub-hidden' : ''} ${state.scene === 'long' ? 'long-cue' : ''}"
+           data-stop-stage="1"
+           style="--cue-size:${scaled}px;--sub-alpha:${alpha};">
+        <div class="cue-en ${isBlind ? 'blind-spacing' : ''}">${wordsHtml}</div>
+        ${showZh ? `<div class="cue-zh">${cue.zh}</div>` : ''}
+        ${renderShadowMicButton()}
+      </div>
+    `;
+  }
+
+  /* ======================== Render Word Popover (L3) ======================== */
+  function renderWordPopover(kind) {
+    if (!state.popoverWord) return '';
+    const entry = lookupEntry(state.popoverWord.word);
+    const cColor = CEFR_COLORS[entry.cefr] || CEFR_COLORS.B1;
+    const saved = state.savedWords.has(entry.lemma.toLowerCase());
+    const inflected = entry.lemma.toLowerCase() !== state.popoverWord.word.toLowerCase();
+
+    const body = `
+      <div class="wp-head">
+        <div class="wp-lemma-wrap">
+          <span class="wp-lemma">${entry.lemma}</span>
+          ${inflected ? `<span class="wp-orig">← ${state.popoverWord.word}</span>` : ''}
+          <span class="wp-cefr" style="color:${cColor.solid};background:${cColor.soft}">${entry.cefr}</span>
+        </div>
+        <button class="dr-close" data-act="closeWordPop" aria-label="关闭弹窗">${ic('close', 14)}</button>
+      </div>
+      <div class="wp-pron-row">
+        <button class="wp-pron-btn" data-act="pronounce" data-accent="uk" data-lemma="${entry.lemma}">
+          ${ic('vol', 12)} UK ${entry.ipaUk ? `<span class="ipa">${entry.ipaUk}</span>` : ''}
+        </button>
+        <button class="wp-pron-btn" data-act="pronounce" data-accent="us" data-lemma="${entry.lemma}">
+          ${ic('vol', 12)} US ${entry.ipaUs ? `<span class="ipa">${entry.ipaUs}</span>` : ''}
+        </button>
+      </div>
+      <div class="wp-meaning"><span class="wp-pos">${entry.pos}</span>${entry.zh}</div>
+      ${entry.en ? `<div class="wp-en">${entry.en}</div>` : ''}
+      <div class="wp-actions">
+        <button class="wp-flash-btn ${saved ? 'saved' : ''}" data-act="toggleSaveWord" data-lemma="${entry.lemma}">
+          ${saved ? '移出闪卡' : '+ 收入闪卡'}
+        </button>
+        <button class="wp-study-btn" data-act="openStudy">单句精学</button>
+      </div>
+    `;
+
+    if (kind === 'portrait') {
+      return `
+        <div class="sheet-scrim" data-act="closeWordPop"></div>
+        <div class="port-sheet" data-stop-stage="1" style="padding:0 16px 26px;">
+          <div class="sheet-handle"></div>
+          <div style="display:flex;flex-direction:column;gap:9px;padding-top:10px;">${body}</div>
+        </div>
+      `;
+    }
+    const bottom = computeSubBottom(kind) + (state.scene === 'long' ? 112 : 84);
+    return `
+      <div class="word-pop" data-stop-stage="1" style="left:50%;transform:translateX(-50%);bottom:${Math.min(bottom, kind === 'landscape' ? 148 : 380)}px;">
+        ${body}
+        <div class="word-pop-arrow" style="left:calc(50% - 5px);"></div>
+      </div>
+    `;
+  }
+
+  /* ======================== Render Speed Popover (L4) ======================== */
+  function renderSpeedPanel(kind) {
+    if (state.activePanel !== 'speed') return '';
+    const presets = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    const effRate = state.tempSlow ? 0.7 : state.rate;
+    const inner = `
+      <div class="sp-head">
+        <div class="sp-readout">
+          <span class="sp-val">${effRate.toFixed(2).replace(/\.00$/, '.0')}x</span>
+          <span class="sp-tag">${state.tempSlow ? '临时慢速' : '保持原声调'}</span>
+        </div>
+        <button class="sp-reset" data-act="setRate" data-val="1.0">重置 1.0x</button>
+      </div>
+      <div class="sp-presets">
+        ${presets.map(p =>
+          `<button class="sp-preset ${!state.tempSlow && Math.abs(state.rate - p) < 0.01 ? 'active' : ''}" data-act="setRate" data-val="${p}">${p.toFixed(p % 0.5 !== 0 ? 2 : 1)}x</button>`
+        ).join('')}
+      </div>
+      <div class="sp-slider-row">
+        <button class="stepper-sq" data-act="nudgeRate" data-val="-0.05" aria-label="降低倍速">−</button>
+        <input class="echo-slider" type="range" min="0.5" max="2.0" step="0.05" value="${state.rate}" data-act="slideRate" aria-label="精细播放速度" />
+        <button class="stepper-sq" data-act="nudgeRate" data-val="0.05" aria-label="提高倍速">+</button>
+      </div>
+      <div class="dr-row" style="padding:7px 10px;">
+        <div>
+          <div class="dr-row-lbl" style="font-size:12px;">记住本片倍速</div>
+        </div>
+        <button class="switch ${state.rememberRate ? 'on' : ''}" data-act="toggleBool" data-key="rememberRate" aria-label="记住本片倍速"></button>
+      </div>
+      <div class="sp-note">开启「跳过静音空白」会缩短句间停顿，提高感知语速但不改变实际播速。</div>
+    `;
+    if (kind === 'portrait') {
+      return `
+        <div class="sheet-scrim" data-act="closePanel"></div>
+        <div class="port-sheet" data-stop-stage="1" style="padding:0 16px 26px;">
+          <div class="sheet-handle"></div>
+          <div class="dr-head" style="padding:6px 0 10px;">
+            <span class="dr-title">播放速度</span>
+            <button class="dr-close" data-act="closePanel">${ic('close', 14)}</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:11px;padding-top:12px;">${inner}</div>
+        </div>
+      `;
+    }
+    return `<div class="speed-pop" data-stop-stage="1">${inner}</div>`;
+  }
+
+  /* ======================== Render Subtitle Settings Drawer/Sheet (L4) ======================== */
+  function renderSubtitleDrawer(kind) {
+    if (state.activePanel !== 'subtitle') return '';
+    const sk = SKINS[state.skin];
+    const modeBtns = [['bilingual', '双语'], ['target', '仅学习语'], ['blind', '盲听']].map(([v, l]) =>
+      `<button class="${state.displayMode === v ? 'active' : ''}" data-act="setDisplayMode" data-val="${v}">${l}</button>`
+    ).join('');
+    const posBtns = [['bottom', '贴底'], ['mid', '适中'], ['high', '偏上']].map(([v, l]) =>
+      `<button class="${state.subPos === v ? 'active' : ''}" data-act="setSubPos" data-val="${v}">${l}</button>`
+    ).join('');
+    const bgBtns = [['shadow', '无底描边'], ['pill', '半透胶囊'], ['band', '柔暗底带']].map(([v, l]) =>
+      `<button class="${state.backdropStyle === v ? 'active' : ''}" data-act="setBackdrop" data-val="${v}">${l}</button>`
+    ).join('');
+    const scalePresets = [85, 100, 118, 135];
+
+    const appearanceHtml = `
+      <div class="dr-sec">
+        <div class="dr-sec-title">显示模式</div>
+        <div class="dr-seg">${modeBtns}</div>
+        <div class="dr-row">
+          <div>
+            <div class="dr-row-lbl">隐藏字幕</div>
+            <div class="dr-row-sub">仅暂时收起文字，与盲听模式相互独立</div>
+          </div>
+          <button class="switch ${state.subHidden ? 'on' : ''}" data-act="toggleBool" data-key="subHidden" aria-label="隐藏字幕"></button>
+        </div>
+      </div>
+
+      <div class="dr-sec">
+        <div class="dr-sec-title"><span>字幕大小</span><span class="mono" style="font-size:11px;color:var(--text-primary)">${state.fontScale}%</span></div>
+        <div class="dr-seg">
+          ${scalePresets.map((sc, i) =>
+            `<button class="${Math.abs(state.fontScale - sc) <= 4 ? 'active' : ''}" data-act="setFontScale" data-val="${sc}">${['小', '标准', '大', '特大'][i]}</button>`
+          ).join('')}
+        </div>
+        <input class="echo-slider" type="range" min="80" max="150" step="2" value="${state.fontScale}" data-act="slideFontScale" aria-label="字幕字号百分比" />
+      </div>
+
+      <div class="dr-sec">
+        <div class="dr-sec-title">垂直位置与底板衬底</div>
+        <div class="dr-seg">${posBtns}</div>
+        <div class="dr-seg">${bgBtns}</div>
+        <div class="dr-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <span>背景不透明度</span><span class="mono" style="font-size:11px;">${state.backdropAlpha}%</span>
+          </div>
+          <input class="echo-slider" type="range" min="0" max="95" step="1" value="${state.backdropAlpha}" data-act="slideAlpha" aria-label="背景不透明度" />
+        </div>
+      </div>
+
+      <div class="dr-sec">
+        <div class="dr-sec-title">精听辅助</div>
+        <div class="dr-row">
+          <div>
+            <div class="dr-row-lbl">CEFR 生词高亮（当前 ${sk.highlightLabel}）</div>
+            <div class="dr-row-sub">按「英语 · B1」阈值自动标出 B2+ 生词</div>
+          </div>
+          <button class="switch ${state.highlightVocab ? 'on' : ''}" data-act="toggleBool" data-key="highlightVocab" aria-label="生词高亮"></button>
+        </div>
+        <div class="dr-row">
+          <div><div class="dr-row-lbl">盲听仅透出生词</div></div>
+          <button class="switch ${state.blindRevealUnfamiliar ? 'on' : ''}" data-act="toggleBool" data-key="blindRevealUnfamiliar" aria-label="盲听仅透出生词"></button>
+        </div>
+        <div class="dr-row">
+          <div><div class="dr-row-lbl">盲听透出极简中文释义</div></div>
+          <button class="switch ${state.blindShowGloss ? 'on' : ''}" data-act="toggleBool" data-key="blindShowGloss" aria-label="盲听生词释义"></button>
+        </div>
+        <div class="dr-row">
+          <div><div class="dr-row-lbl">点词自动暂停播放</div></div>
+          <button class="switch ${state.autoPauseOnWord ? 'on' : ''}" data-act="toggleBool" data-key="autoPauseOnWord" aria-label="点词自动暂停"></button>
+        </div>
+        <button class="btn-mini" data-act="resetAppearance" style="height:32px;">恢复默认外观</button>
+      </div>
+    `;
+
+    const tracksHtml = `
+      <div class="dr-sec">
+        <div class="dr-sec-title"><span>主轨 · 学习语字幕</span><span class="mono" style="font-size:10.5px;">自动识别为 EN</span></div>
+        <div class="slot-block">
+          <div class="slot-head">
+            <span class="slot-badge">主轨候选</span>
+            <span class="slot-meta">已自动保存</span>
+          </div>
+          ${PRIMARY_CANDS.map(c => `
+            <div class="cand-item ${state.primaryCandId === c.id ? 'active' : ''} ${c.imageTrack ? 'disabled' : ''}"
+                 ${c.imageTrack ? '' : `data-act="pickPrimary" data-val="${c.id}"`}>
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="cand-radio"></span>
+                <div style="min-width:0;">
+                  <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.label}</div>
+                  <div style="font-size:10.5px;color:var(--text-tertiary);">${c.origin} · ${c.lang}${c.imageTrack ? '（图片轨暂不支持查词）' : ''}</div>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+          <div class="sync-row">
+            <span style="font-size:11.5px;color:var(--text-secondary);">主轨延迟</span>
+            <div class="stepper-grp">
+              <button class="stepper-sq" style="width:26px;height:24px;" data-act="nudgeOffset" data-slot="primary" data-val="-100">−</button>
+              <span class="delay-val">${fmtDelay(state.primaryOffsetMs)}</span>
+              <button class="stepper-sq" style="width:26px;height:24px;" data-act="nudgeOffset" data-slot="primary" data-val="100">+</button>
+              <button class="btn-mini" data-act="autoAlign" data-slot="primary">${state.alignStatus && state.alignStatus.busy ? '取消' : '自动对齐'}</button>
+            </div>
+          </div>
+        </div>
+        ${state.alignStatus ? `
+          <div class="status-line ${state.alignStatus.err ? 'err' : ''}">
+            <span>${state.alignStatus.text}</span>
+            ${state.alignStatus.busy ? '' : `<button class="btn-mini" style="height:22px;" data-act="clearAlign">忽略</button>`}
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="dr-sec">
+        <div class="dr-sec-title"><span>副轨 · 母语字幕（可选）</span></div>
+        <div class="slot-block">
+          <div class="slot-head">
+            <span class="slot-badge">副轨候选</span>
+            <span class="slot-meta">${fmtDelay(state.secondaryOffsetMs)}</span>
+          </div>
+          ${SECONDARY_CANDS.map(c => `
+            <div class="cand-item ${state.secondaryCandId === c.id ? 'active' : ''}" data-act="pickSecondary" data-val="${c.id}">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="cand-radio"></span>
+                <div style="min-width:0;">
+                  <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.label}</div>
+                  <div style="font-size:10.5px;color:var(--text-tertiary);">${c.origin} · ${c.lang}</div>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+          <div class="sync-row">
+            <span style="font-size:11.5px;color:var(--text-secondary);">副轨延迟</span>
+            <div class="stepper-grp">
+              <button class="stepper-sq" style="width:26px;height:24px;" data-act="nudgeOffset" data-slot="secondary" data-val="-100">−</button>
+              <span class="delay-val">${fmtDelay(state.secondaryOffsetMs)}</span>
+              <button class="stepper-sq" style="width:26px;height:24px;" data-act="nudgeOffset" data-slot="secondary" data-val="100">+</button>
+              <button class="btn-mini" data-act="resetOffset" data-slot="secondary">重置</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dr-sec">
+        <div class="dr-sec-title">添加与增强</div>
+        <div class="action-grid">
+          <button class="act-card" data-act="trackAction" data-val="local">${ic('folder', 13)}导入本地字幕</button>
+          <button class="act-card" data-act="trackAction" data-val="online">${ic('search', 13)}在线检索字幕</button>
+          <button class="act-card primary" data-act="trackAction" data-val="ai">${ic('sparkle', 13)}AI 生成字幕</button>
+          <button class="act-card" data-act="trackAction" data-val="translate">${state.translating ? '取消翻译' : '智能翻译'}</button>
+        </div>
+        ${state.translating ? `
+          <div style="display:flex;flex-direction:column;gap:5px;padding-top:4px;">
+            <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width:${state.translatePct}%"></div></div>
+            <div class="status-line"><span>正在智能翻译主轨为中文 · ${state.translatePct}%</span></div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    const drawerContent = `
+      ${kind === 'portrait' ? '<div class="sheet-handle"></div>' : ''}
+      <div class="dr-head">
+        <span class="dr-title">字幕设置</span>
+        <button class="dr-close" data-act="closePanel" aria-label="关闭字幕设置">${ic('close', 14)}</button>
+      </div>
+      <div class="dr-tabs" role="tablist">
+        <button class="dr-tab ${state.subTab === 'appearance' ? 'active' : ''}" data-act="setSubTab" data-val="appearance">外观与显示</button>
+        <button class="dr-tab ${state.subTab === 'tracks' ? 'active' : ''}" data-act="setSubTab" data-val="tracks">轨道与同步</button>
+      </div>
+      <div class="dr-body">
+        ${state.subTab === 'appearance' ? appearanceHtml : tracksHtml}
+      </div>
+    `;
+
+    if (kind === 'portrait') {
+      return `
+        <div class="sheet-scrim" data-act="closePanel"></div>
+        <div class="port-sheet" data-stop-stage="1">${drawerContent}</div>
+      `;
+    }
+    return `<aside class="dock-drawer" data-stop-stage="1" aria-label="字幕设置">${drawerContent}</aside>`;
+  }
+
+  /* ======================== Render Shortcuts / Sentence Study ======================== */
+  function renderAuxPanel(kind) {
+    if (state.activePanel === 'shortcuts') {
+      const rows = [
+        ['Space', '播放 / 暂停'], ['← / →', '上一句 / 下一句'], ['R', '单句循环（关 / 1次 / ∞）'],
+        ['M', '切换盲听 / 双语'], ['H', '独立隐藏 / 显示字幕'], ['V', '展开 / 停止影子跟读'],
+        ['[ / ]', '倍速 ±0.1x'], ['Shift（长按）', '临时慢速 0.7x'], ['S', '字幕设置抽屉'], ['Esc', '逐层关闭 / 退出全屏']
+      ];
+      return `
+        <div class="speed-pop" data-stop-stage="1" style="top:54px;bottom:auto;right:18px;">
+          <div class="sp-head"><span class="dr-title">全屏快捷键</span><button class="dr-close" data-act="closePanel">${ic('close', 14)}</button></div>
+          <div class="shortcut-list">
+            ${rows.map(([k, d]) => `<div class="shortcut-row"><span class="kbd">${k}</span><span>${d}</span></div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+    if (state.activePanel === 'study') {
+      const cue = activeCue();
+      const keyWords = cue.en.split(/\s+/).map(cleanWord).filter(w => DICT[w.toLowerCase()]).slice(0, 3);
+      const body = `
+        <div class="dr-head">
+          <span class="dr-title">单句精学 · #${state.cueIdx + 1}</span>
+          <button class="dr-close" data-act="closePanel">${ic('close', 14)}</button>
+        </div>
+        <div class="dr-body">
+          <div class="ss-cue">
+            <div style="font-weight:600;margin-bottom:4px;">${cue.en}</div>
+            <div style="font-size:12px;color:var(--text-secondary);">${cue.zh}</div>
+          </div>
+          <div class="dr-sec">
+            <div class="dr-sec-title">核心生词</div>
+            ${keyWords.map(w => {
+              const e = DICT[w.toLowerCase()];
+              const c = CEFR_COLORS[e.cefr];
+              return `<div class="ss-word-row">
+                <div><span style="font-weight:700;font-size:13px;">${e.lemma}</span> <span class="wp-cefr" style="color:${c.solid};background:${c.soft}">${e.cefr}</span><div style="font-size:11px;color:var(--text-secondary);">${e.pos} ${e.zh}</div></div>
+                <button class="btn-mini" data-act="pronounce" data-accent="uk" data-lemma="${e.lemma}">${ic('vol', 12)}</button>
+              </div>`;
+            }).join('')}
+          </div>
+          <div class="dr-sec">
+            <div class="dr-sec-title">语法拆解</div>
+            <div class="ss-cue" style="font-size:12px;color:var(--text-secondary);">${cue.grammar}</div>
+          </div>
+          <button class="act-card primary" data-act="openShadowFromStudy">${ic('mic', 14)}转到影子跟读</button>
+        </div>
+      `;
+      if (kind === 'portrait') {
+        return `<div class="sheet-scrim" data-act="closePanel"></div><div class="port-sheet" data-stop-stage="1">${body}</div>`;
+      }
+      return `<aside class="dock-drawer" data-stop-stage="1">${body}</aside>`;
+    }
+    return '';
+  }
+
+  /* ======================== Render Subtitle-Bottom-Right Shadowing Mic Button ======================== */
+  function renderShadowMicButton() {
+    if (state.scene === 'empty') return '';
+    const isRec = state.shadowRecording;
+    const isOrig = state.shadowComparing === 'orig';
+    const isSelf = state.shadowComparing === 'self';
+    const active = isRec || isOrig || isSelf;
+    const btnCls = isRec ? 'recording' : isOrig ? 'cmp-orig' : isSelf ? 'cmp-self' : 'idle';
+    const pillCls = isRec ? 'rec' : isOrig ? 'cmp-orig' : isSelf ? 'cmp-self' : '';
+    const pillText = isRec
+      ? `<span class="shadow-rec-dot"></span>${state.shadowRecSec.toFixed(1)}s`
+      : isOrig
+        ? '原声'
+        : isSelf
+          ? '自录'
+          : '';
+    const barsHtml = `<span class="mic-live-bars" data-mic-bars="1" aria-hidden="true"><i style="height:6px"></i><i style="height:8px"></i><i style="height:6px"></i></span>`;
+    return `
+      <div class="sub-mic-slot" data-stop-stage="1">
+        ${state.shadowEscConfirm ? `
+          <div class="mic-esc-confirm">
+            <span>保留录音（${state.shadowRecSec.toFixed(1)}s）？</span>
+            <button class="btn-mini" data-act="confirmStopSave">保留</button>
+            <button class="btn-mini" style="color:var(--danger);border-color:var(--danger);" data-act="confirmDiscard">放弃</button>
+          </div>
+        ` : ''}
+        ${pillText ? `<span class="mic-status-pill ${pillCls}">${pillText}</span>` : ''}
+        <button class="sub-mic-btn ${btnCls}" data-act="toggleRec"
+                title="${isRec ? '停止录音并自动对比' : active ? '停止对比回放' : '跟读当前句（V）· 配置见「我的 / 设置 / 影子跟读」'}"
+                aria-label="${isRec ? '停止录音' : active ? '停止对比' : '开始影子跟读'}">
+          ${active ? barsHtml : ic('mic', 19)}
+        </button>
+      </div>
+    `;
+  }
+
+  /* ======================== Render Complete Player Instance ======================== */
+  function renderPlayerHtml(kind) {
+    const cue = activeCue();
+    const frac = Math.min(100, Math.max(0, (state.positionMs / TOTAL_MS) * 100));
+    const cueStartPct = (cue.start / TOTAL_MS) * 100;
+    const cueWidthPct = Math.max(3, ((cue.end - cue.start) / TOTAL_MS) * 100);
+    const modeLabel = state.displayMode === 'bilingual' ? '双语' : state.displayMode === 'target' ? '仅学习语' : '盲听';
+    const effRate = state.tempSlow ? 0.7 : state.rate;
+    const rateModified = state.tempSlow || Math.abs(state.rate - 1.0) > 0.01;
+    const controlsOn = state.controlsVisible || state.shadowRecording || state.activePanel !== 'none' || state.popoverWord !== null;
+    const srcImg = state.scene === 'bright' ? 'assets/bright_scene.jpg' : 'assets/dark_scene.jpg';
+    const fallbackCls = state.scene === 'bright' ? 'bright' : 'dark';
+    const loopBadge = state.cueLoop === 'once' ? '1' : state.cueLoop === 'infinite' ? '∞' : '';
+    const isPort = kind === 'portrait';
+    const isPc = kind === 'pc';
+    const overview = state.device === 'overview';
+    const dockRightInLayout = isPc && (state.activePanel === 'subtitle' || state.activePanel === 'study');
+
+    const bottomControls = isPort ? `
+      <div class="scrubber-row">
+        <span class="scrubber-time">${fmtDur(state.positionMs)}</span>
+        <div class="scrubber-track" data-act="seek">
+          <div class="scrubber-rail">
+            <div class="scrubber-cue-range" style="left:${cueStartPct}%;width:${cueWidthPct}%;"></div>
+            <div class="scrubber-fill" style="width:${frac}%;"></div>
+            <div class="scrubber-thumb" style="left:${frac}%;"></div>
+          </div>
+        </div>
+        <span class="scrubber-time">${fmtDur(TOTAL_MS)}</span>
+      </div>
+      <div class="port-primary-row" style="justify-content:center;">
+        <div class="port-transport">
+          <button class="p-icon-btn" data-act="stepCue" data-val="-1" aria-label="上一句">${ic('prev', 18)}</button>
+          <button class="port-play-btn" data-act="togglePlay" aria-label="${state.playing ? '暂停' : '播放'}">${state.playing ? ic('pause', 20) : ic('play', 20)}</button>
+          <button class="p-icon-btn" data-act="stepCue" data-val="1" aria-label="下一句">${ic('next', 18)}</button>
+        </div>
+      </div>
+      <div class="port-tool-row">
+        <button class="port-tool-btn ${state.cueLoop !== 'off' ? 'active' : ''}" data-act="cycleLoop">${ic('loop', 15)}<span>${state.cueLoop === 'off' ? '循环' : `循环 ${loopBadge}`}</span></button>
+        <button class="port-tool-btn ${state.subHidden ? 'active' : ''}" data-act="toggleSubHidden">${state.subHidden ? ic('eyeOff', 15) : ic('eye', 15)}<span>${state.subHidden ? '已隐藏' : '隐藏'}</span></button>
+        <button class="port-tool-btn" data-act="cycleMode">${ic('subtitles', 15)}<span>${modeLabel}</span></button>
+        <button class="port-tool-btn ${state.activePanel === 'speed' ? 'active' : ''}" data-act="togglePanel" data-val="speed"><span class="mono" style="font-size:12.5px;line-height:15px;">${effRate.toFixed(1)}x</span><span>倍速</span></button>
+        <button class="port-tool-btn ${state.activePanel === 'subtitle' ? 'active' : ''}" data-act="togglePanel" data-val="subtitle">${ic('slice', 15)}<span>字幕设置</span></button>
+      </div>
+    ` : `
+      <div class="scrubber-row">
+        <span class="scrubber-time">${fmtDur(state.positionMs)}</span>
+        <div class="scrubber-track" data-act="seek">
+          <div class="scrubber-rail">
+            <div class="scrubber-cue-range" style="left:${cueStartPct}%;width:${cueWidthPct}%;"></div>
+            <div class="scrubber-fill" style="width:${frac}%;"></div>
+            <div class="scrubber-thumb" style="left:${frac}%;"></div>
+          </div>
+        </div>
+        <span class="scrubber-time">${fmtDur(TOTAL_MS)}</span>
+      </div>
+      <div class="ctrl-row">
+        <div class="ctrl-left">
+          <button class="p-icon-btn" data-act="togglePlay" aria-label="${state.playing ? '暂停' : '播放'}">${state.playing ? ic('pause', 16) : ic('play', 16)}</button>
+          <button class="p-icon-btn" data-act="stepCue" data-val="-1" title="上一句 (←)" aria-label="上一句">${ic('prev', 14)}</button>
+          <button class="p-icon-btn" data-act="stepCue" data-val="1" title="下一句 (→)" aria-label="下一句">${ic('next', 14)}</button>
+          <button class="p-icon-btn ${state.cueLoop !== 'off' ? 'active' : ''}" data-act="cycleLoop" title="单句循环 (R)" aria-label="单句循环">
+            ${ic('loop', 15)}${loopBadge ? `<span class="p-badge-mini">${loopBadge}</span>` : ''}
+          </button>
+        </div>
+        <div class="ctrl-right">
+          <button class="p-icon-btn ${state.subHidden ? 'acoustic-on' : ''}" data-act="toggleSubHidden" title="独立隐藏/显示字幕 (H)" aria-label="隐藏字幕">${state.subHidden ? ic('eyeOff', 15) : ic('eye', 15)}</button>
+          <button class="mode-btn" data-act="cycleMode" title="切换显示模式 (M)">${modeLabel}</button>
+          <span class="ctrl-divider"></span>
+          <button class="p-icon-btn ${state.activePanel === 'subtitle' ? 'accent-on' : ''}" data-act="togglePanel" data-val="subtitle" title="字幕设置 (S)" aria-label="字幕设置">
+            ${ic('subtitles', 15)}${isPc && !overview ? '<span>字幕</span>' : ''}
+          </button>
+          <button class="p-icon-btn ${state.bookmarked ? 'active' : ''}" data-act="toggleBool" data-key="bookmarked" title="书签当前句 (B)" aria-label="书签">${state.bookmarked ? ic('bookmarkOn', 15) : ic('bookmark', 15)}</button>
+          <button class="p-icon-btn ${state.activePanel === 'study' ? 'accent-on' : ''}" data-act="togglePanel" data-val="study" title="单句精学 (I)" aria-label="单句精学">${ic('info', 15)}</button>
+          <span class="ctrl-divider"></span>
+          <button class="rate-btn ${rateModified ? 'modified' : ''}" data-act="togglePanel" data-val="speed" title="播放速度">${effRate.toFixed(effRate % 0.1 === 0 ? 1 : 2)}x</button>
+          <button class="p-icon-btn" data-act="exitNotice" title="退出全屏 (Esc)" aria-label="退出全屏">${ic('exitFs', 16)}</button>
+        </div>
+      </div>
+    `;
+
+    const frameCls = isPc ? 'device-pc' : kind === 'landscape' ? 'device-landscape' : 'device-portrait';
+    const subBottom = computeSubBottom(kind);
+
+    return `
+      <div class="device-frame ${frameCls}" data-kind="${kind}">
+        <div class="dynamic-island-land"></div>
+        <div class="dynamic-island-port"></div>
+        <div class="home-indicator"></div>
+
+        <div class="player-root">
+          <div class="player-stage ${controlsOn ? 'controls-on' : ''} ${state.activePanel === 'speed' ? 'has-speed-pop' : ''}" data-kind="${kind}">
+            <div class="video-fallback ${fallbackCls}"></div>
+            <img class="video-backdrop" src="${srcImg}" alt="" onerror="this.style.display='none'" />
+            ${state.scene === 'bright' ? '<div class="scene-bright-tint"></div>' : ''}
+            <div class="video-vignette"></div>
+            <div class="stage-hit" data-act="stageTap" data-kind="${kind}"></div>
+
+            <!-- Feedback Pills -->
+            <div class="temp-slow-pill ${state.tempSlow ? 'show' : ''}">临时慢速 · 0.7x</div>
+            <div class="player-toast ${state.toastMsg ? 'show' : ''}">${state.toastMsg || ''}</div>
+
+            <!-- L1 Top Bar -->
+            <div class="p-topbar" data-stop-stage="1">
+              <div class="p-top-left">
+                <button class="p-circle-back" data-act="exitNotice" aria-label="退出全屏">${ic('back', 16)}</button>
+                <div class="p-title-wrap">
+                  <span class="p-title">${MEDIA_TITLE}</span>
+                  <span class="p-lang-tag">EN · B1</span>
+                </div>
+              </div>
+              <div class="p-top-right">
+                ${isPort ? `
+                  <button class="p-icon-btn ${state.bookmarked ? 'active' : ''}" data-act="toggleBool" data-key="bookmarked" aria-label="书签">${state.bookmarked ? ic('bookmarkOn', 16) : ic('bookmark', 16)}</button>
+                  <button class="p-icon-btn ${state.activePanel === 'study' ? 'accent-on' : ''}" data-act="togglePanel" data-val="study" aria-label="单句精学">${ic('info', 16)}</button>
+                ` : `
+                  ${isPc ? `<button class="p-icon-btn ${state.activePanel === 'shortcuts' ? 'active' : ''}" data-act="togglePanel" data-val="shortcuts" title="快捷键速查" aria-label="快捷键速查">${ic('keyboard', 16)}</button>` : ''}
+                `}
+              </div>
+            </div>
+
+            <!-- L0 Subtitle Stage (mic button floats at bottom-right inside subtitle backdrop, alpha follows --sub-alpha) -->
+            <div class="sub-layer" style="bottom:${subBottom}px;">
+              ${renderSubtitleContent(kind)}
+            </div>
+            <button class="sub-hidden-pill ${state.subHidden && state.scene !== 'empty' ? 'show' : ''}"
+                    data-act="toggleSubHidden" style="bottom:${subBottom + 4}px;">
+              ${ic('eyeOff', 12)} 字幕已隐藏 · 点击恢复
+            </button>
+
+            <!-- L1 Bottom Control Dock -->
+            <div class="p-bottom" data-stop-stage="1">
+              ${bottomControls}
+            </div>
+
+            <!-- L3 Word Popover -->
+            ${renderWordPopover(kind)}
+
+            <!-- L4 Speed Popover / Sheet -->
+            ${renderSpeedPanel(kind)}
+
+            <!-- L4 Overlay Drawer (Mobile Landscape & Portrait) -->
+            ${!dockRightInLayout ? renderSubtitleDrawer(kind) : ''}
+            ${!dockRightInLayout ? renderAuxPanel(kind) : ''}
+          </div>
+
+          <!-- PC Right-Docked Drawer (no subtitle collision!) -->
+          ${dockRightInLayout ? renderSubtitleDrawer(kind) : ''}
+          ${dockRightInLayout && state.activePanel === 'study' ? renderAuxPanel(kind) : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  /* ======================== Main Render ======================== */
+  function render() {
+    applyTokens();
+    renderTopbar();
+    const wrap = document.getElementById('stageWrap');
+    if (state.device === 'overview') {
+      wrap.innerHTML = `
+        <div class="overview-grid">
+          <div class="ov-pc">
+            <div class="ov-label"><span>PC 桌面端 / iPad 横屏</span><span class="meta">16:9 · 键鼠 + 右侧停靠抽屉</span></div>
+            ${renderPlayerHtml('pc')}
+          </div>
+          <div class="ov-land">
+            <div class="ov-label"><span>移动端横屏</span><span class="meta">844×390 · 左右安全区避让</span></div>
+            ${renderPlayerHtml('landscape')}
+          </div>
+          <div class="ov-port">
+            <div class="ov-label"><span>移动端竖屏</span><span class="meta">390×760 · 单手拇指区</span></div>
+            ${renderPlayerHtml('portrait')}
+          </div>
+        </div>
+      `;
+    } else {
+      wrap.innerHTML = renderPlayerHtml(state.device);
+    }
+    updateSubtitleOffsets();
+    positionWordPopovers();
+    ensureWaveAnimation();
+  }
+
+  /* Smart collision-clamped anchor positioning for PC & Mobile Landscape word popovers */
+  function positionWordPopovers() {
+    if (!state.popoverWord) return;
+    document.querySelectorAll('.device-frame').forEach((dev) => {
+      const kind = dev.dataset.kind;
+      if (kind === 'portrait') return;
+      const pop = dev.querySelector('.word-pop');
+      const stage = dev.querySelector('.player-stage');
+      if (!pop || !stage) return;
+      const tok = stage.querySelector(`.w-tok[data-idx="${state.popoverWord.anchorIndex}"]`);
+      if (!tok) return;
+      const sRect = stage.getBoundingClientRect();
+      const tRect = tok.getBoundingClientRect();
+      const popW = pop.offsetWidth || 274;
+      const popH = pop.offsetHeight || 168;
+      const padL = kind === 'landscape' ? 42 : 16;
+      const padR = 16;
+      const tokCenterX = tRect.left - sRect.left + tRect.width / 2;
+      const left = Math.max(padL, Math.min(sRect.width - popW - padR, tokCenterX - popW / 2));
+      const arrowLeft = Math.max(16, Math.min(popW - 26, tokCenterX - left - 5));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.transform = 'none';
+      const spaceAbove = tRect.top - sRect.top;
+      if (spaceAbove >= popH + 22) {
+        pop.style.bottom = `${Math.round(sRect.bottom - tRect.top + 10)}px`;
+        pop.style.top = 'auto';
+        pop.classList.remove('below');
+      } else {
+        pop.style.top = `${Math.round(Math.max(14, tRect.bottom - sRect.top + 10))}px`;
+        pop.style.bottom = 'auto';
+        pop.classList.add('below');
+      }
+      const arrow = pop.querySelector('.word-pop-arrow');
+      if (arrow) arrow.style.left = `${Math.round(arrowLeft)}px`;
+    });
+  }
+
+  /* ======================== 3-Bar Live Mic Waveform (matches Flutter _LiveWaveBars) ======================== */
+  function drawWaveforms() {
+    const groups = document.querySelectorAll('[data-mic-bars="1"]');
+    if (!groups.length || (!state.shadowRecording && !state.shadowComparing)) {
+      waveAnimId = null;
+      return;
+    }
+    const env = 0.34 + 0.56 * (0.5 + 0.5 * Math.sin(wavePhase * 0.24));
+    const b0 = Math.max(0, Math.min(1, env * (0.72 + 0.28 * Math.sin(wavePhase * 0.41))));
+    const b1 = Math.max(0, Math.min(1, env * (0.86 + 0.14 * Math.sin(wavePhase * 0.29 + 0.5))));
+    const b2 = Math.max(0, Math.min(1, env * (0.70 + 0.30 * Math.cos(wavePhase * 0.37 + 0.8))));
+    const h0 = (6 + b0 * 10).toFixed(1);
+    const h1 = (8 + b1 * 13).toFixed(1);
+    const h2 = (6 + b2 * 10).toFixed(1);
+    groups.forEach((g) => {
+      const bars = g.querySelectorAll('i');
+      if (bars.length === 3) {
+        bars[0].style.height = `${h0}px`;
+        bars[1].style.height = `${h1}px`;
+        bars[2].style.height = `${h2}px`;
+      }
+    });
+    wavePhase += 1;
+    waveAnimId = requestAnimationFrame(drawWaveforms);
+  }
+  function ensureWaveAnimation() {
+    if (waveAnimId) { cancelAnimationFrame(waveAnimId); waveAnimId = null; }
+    if (state.shadowRecording || state.shadowComparing) {
+      drawWaveforms();
+    }
+  }
+
+  /* ======================== Action Dispatcher ======================== */
+  function startAutoAlign() {
+    if (state.alignStatus && state.alignStatus.busy) {
+      clearInterval(alignTimer);
+      state.alignStatus = { text: '已取消自动对齐', err: false, busy: false };
+      render();
+      return;
+    }
+    let pct = 18;
+    state.alignStatus = { text: `正在分析音轨语音包络… ${pct}%`, err: false, busy: true };
+    render();
+    clearInterval(alignTimer);
+    alignTimer = setInterval(() => {
+      pct += 22;
+      if (pct >= 100) {
+        clearInterval(alignTimer);
+        state.primaryOffsetMs = 100;
+        state.alignStatus = { text: '已自动对齐视频音轨（+0.1s）', err: false, busy: false };
+      } else {
+        state.alignStatus = { text: `正在分析音轨语音包络… ${pct}%`, err: false, busy: true };
+      }
+      render();
+    }, 320);
+  }
+
+  function startSmartTranslate() {
+    if (state.translating) {
+      clearInterval(translateTimer);
+      state.translating = false;
+      state.translatePct = 0;
+      showToast('已取消智能翻译');
+      render();
+      return;
+    }
+    state.translating = true;
+    state.translatePct = 12;
+    render();
+    clearInterval(translateTimer);
+    translateTimer = setInterval(() => {
+      state.translatePct += 18;
+      if (state.translatePct >= 100) {
+        clearInterval(translateTimer);
+        state.translating = false;
+        state.secondaryCandId = 's2';
+        state.translatePct = 100;
+        showToast('智能翻译完成，已自动绑定副轨');
+      }
+      render();
+    }, 280);
+  }
+
+  function toggleRecording() {
+    if (state.shadowComparing) {
+      clearTimeout(compareTimer);
+      state.shadowComparing = null;
+      showToast('已停止对比回放');
+      render();
+      restartHideTimer();
+      return;
+    }
+    if (state.shadowRecording) {
+      clearInterval(recTimer);
+      state.shadowRecording = false;
+      state.shadowEscConfirm = false;
+      state.shadowHasTake = true;
+      state.shadowTakeDur = Math.max(1.2, state.shadowRecSec);
+      // Mirror existing IntensivePlayerController: stop -> auto compare original then self inside mic button!
+      state.shadowComparing = 'orig';
+      showToast(`已保存（${state.shadowTakeDur.toFixed(1)}s），正在自动对比原声与自录`);
+      clearTimeout(compareTimer);
+      compareTimer = setTimeout(() => {
+        state.shadowComparing = 'self';
+        render();
+        compareTimer = setTimeout(() => {
+          state.shadowComparing = null;
+          render();
+          restartHideTimer();
+        }, 1600);
+      }, 1500);
+    } else {
+      state.playing = false;
+      state.shadowComparing = null;
+      state.shadowEscConfirm = false;
+      state.shadowRecording = true;
+      state.shadowRecSec = 0;
+      clearTimeout(hideTimer);
+      recTimer = setInterval(() => {
+        state.shadowRecSec += 0.1;
+        document.querySelectorAll('.mic-status-pill.rec').forEach((p) => {
+          p.innerHTML = `<span class="shadow-rec-dot"></span>${state.shadowRecSec.toFixed(1)}s`;
+        });
+      }, 100);
+    }
+    render();
+  }
+
+  function runEscPeel() {
+    if (state.popoverWord) { state.popoverWord = null; render(); return; }
+    if (state.activePanel !== 'none') { state.activePanel = 'none'; render(); restartHideTimer(); return; }
+    if (state.shadowComparing) {
+      clearTimeout(compareTimer);
+      state.shadowComparing = null;
+      render();
+      restartHideTimer();
+      return;
+    }
+    if (state.shadowRecording) {
+      state.shadowEscConfirm = true;
+      showToast('请先确认是否保留本次录音');
+      render();
+      return;
+    }
+    showToast('已触发退出全屏（exitFullscreen）');
+  }
+
+  function applyQuickPreset(p) {
+    state.shadowEscConfirm = false;
+    clearInterval(recTimer);
+    clearTimeout(compareTimer);
+    state.shadowRecording = false;
+    state.shadowComparing = null;
+    if (state.scene === 'empty' && p !== 'playing') state.scene = 'dark';
+    state.popoverWord = null;
+    state.activePanel = 'none';
+    state.controlsVisible = true;
+
+    switch (p) {
+      case 'playing':
+        state.playing = true;
+        break;
+      case 'word':
+        state.playing = false;
+        state.cueIdx = 1;
+        state.popoverWord = { word: 'threshold', anchorIndex: 3 };
+        break;
+      case 'speed':
+        state.activePanel = 'speed';
+        break;
+      case 'subAppear':
+        state.activePanel = 'subtitle';
+        state.subTab = 'appearance';
+        break;
+      case 'subTracks':
+        state.activePanel = 'subtitle';
+        state.subTab = 'tracks';
+        break;
+      case 'shadowRec':
+        state.playing = false;
+        state.shadowRecording = true;
+        state.shadowRecSec = 2.4;
+        clearInterval(recTimer);
+        recTimer = setInterval(() => {
+          state.shadowRecSec += 0.1;
+          document.querySelectorAll('.mic-status-pill.rec').forEach((pEl) => {
+            pEl.innerHTML = `<span class="shadow-rec-dot"></span>${state.shadowRecSec.toFixed(1)}s`;
+          });
+        }, 100);
+        break;
+      case 'cmpOrig':
+        state.playing = false;
+        state.shadowComparing = 'orig';
+        break;
+      case 'cmpSelf':
+        state.playing = false;
+        state.shadowComparing = 'self';
+        break;
+      case 'study':
+        state.activePanel = 'study';
+        break;
+      case 'clean':
+        state.controlsVisible = false;
+        clearTimeout(hideTimer);
+        break;
+    }
+    render();
+  }
+
+  /* ======================== Delegated Event Handling ======================== */
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    const val = el.dataset.val;
+
+    if (act === 'stageTap') {
+      if (state.popoverWord) { state.popoverWord = null; render(); return; }
+      if (state.shadowRecording) {
+        showToast('录音中已锁定单击播停，请先停止录音');
+        return;
+      }
+      if (el.dataset.kind === 'pc') {
+        state.playing = !state.playing;
+        revealControls();
+        render();
+      } else {
+        state.controlsVisible = !state.controlsVisible;
+        syncControlsVisibility();
+        if (state.controlsVisible) restartHideTimer();
+      }
+      return;
+    }
+    if (act === 'setDevice') { state.device = val; render(); return; }
+    if (act === 'setScene') {
+      state.scene = val;
+      state.popoverWord = null;
+      if (val === 'long') { state.positionMs = 2100; }
+      render();
+      return;
+    }
+    if (act === 'setSkin') { state.skin = val; render(); return; }
+    if (act === 'presetState') { applyQuickPreset(val); return; }
+    if (act === 'togglePlay') {
+      if (state.shadowRecording) { showToast('请先停止录音'); return; }
+      state.playing = !state.playing;
+      revealControls();
+      render();
+      return;
+    }
+    if (act === 'stepCue') {
+      if (state.scene === 'long') { showToast('当前为超长单句压力测试'); return; }
+      const d = Number(val);
+      state.cueIdx = (state.cueIdx + d + NORMAL_CUES.length) % NORMAL_CUES.length;
+      state.positionMs = NORMAL_CUES[state.cueIdx].start + 120;
+      state.popoverWord = null;
+      revealControls();
+      render();
+      return;
+    }
+    if (act === 'cycleLoop') {
+      state.cueLoop = state.cueLoop === 'off' ? 'once' : state.cueLoop === 'once' ? 'infinite' : 'off';
+      const lbl = state.cueLoop === 'off' ? '已关闭单句循环' : state.cueLoop === 'once' ? '单句循环 1 次' : '单句无限循环';
+      showToast(lbl);
+      render();
+      return;
+    }
+    if (act === 'toggleSubHidden') {
+      state.subHidden = !state.subHidden;
+      showToast(state.subHidden ? '字幕已隐藏（盲听状态保留）' : '已恢复显示字幕');
+      render();
+      return;
+    }
+    if (act === 'cycleMode') {
+      const next = state.displayMode === 'bilingual' ? 'target' : state.displayMode === 'target' ? 'blind' : 'bilingual';
+      state.displayMode = next;
+      state.subHidden = false;
+      state.popoverWord = null;
+      showToast(`字幕模式：${next === 'bilingual' ? '双语' : next === 'target' ? '仅学习语' : '盲听'}`);
+      render();
+      return;
+    }
+    if (act === 'setDisplayMode') { state.displayMode = val; state.subHidden = false; render(); return; }
+    if (act === 'setSubPos') { state.subPos = val; render(); return; }
+    if (act === 'setBackdrop') { state.backdropStyle = val; render(); return; }
+    if (act === 'setFontScale') { state.fontScale = Number(val); render(); return; }
+    if (act === 'resetAppearance') {
+      state.displayMode = 'bilingual'; state.subHidden = false; state.fontScale = 100;
+      state.subPos = 'bottom'; state.backdropStyle = 'pill'; state.backdropAlpha = 64;
+      state.highlightVocab = true; state.blindRevealUnfamiliar = true; state.blindShowGloss = true;
+      showToast('已恢复默认字幕外观');
+      render();
+      return;
+    }
+    if (act === 'toggleBool') {
+      const k = el.dataset.key;
+      state[k] = !state[k];
+      render();
+      return;
+    }
+    if (act === 'togglePanel') {
+      state.popoverWord = null;
+      state.activePanel = state.activePanel === val ? 'none' : val;
+      if (state.activePanel !== 'none') {
+        state.controlsVisible = true;
+        clearTimeout(hideTimer);
+      } else {
+        restartHideTimer();
+      }
+      render();
+      return;
+    }
+    if (act === 'closePanel') { state.activePanel = 'none'; render(); restartHideTimer(); return; }
+    if (act === 'setSubTab') { state.subTab = val; render(); return; }
+    if (act === 'tapWord') {
+      e.stopPropagation();
+      if (state.shadowRecording) {
+        showToast('录音中已防误触点词，停止录音后可查词');
+        return;
+      }
+      state.activePanel = 'none';
+      const w = el.dataset.word;
+      const idx = Number(el.dataset.idx);
+      state.popoverWord = { word: w, anchorIndex: idx };
+      if (state.autoPauseOnWord) state.playing = false;
+      speakWord(lookupEntry(w).lemma, 'uk');
+      render();
+      return;
+    }
+    if (act === 'closeWordPop') { state.popoverWord = null; render(); restartHideTimer(); return; }
+    if (act === 'pronounce') { speakWord(el.dataset.lemma, el.dataset.accent); return; }
+    if (act === 'toggleSaveWord') {
+      const lemma = el.dataset.lemma.toLowerCase();
+      if (state.savedWords.has(lemma)) {
+        state.savedWords.delete(lemma);
+        showToast(`已从闪卡移除：${lemma}`);
+      } else {
+        state.savedWords.add(lemma);
+        showToast(`已收入单词闪卡：${lemma}`);
+      }
+      render();
+      return;
+    }
+    if (act === 'openStudy') { state.popoverWord = null; state.activePanel = 'study'; render(); return; }
+    if (act === 'openShadowFromStudy') { state.activePanel = 'none'; state.shadowOpen = true; render(); return; }
+    if (act === 'setRate') { state.rate = Number(val); state.tempSlow = false; render(); return; }
+    if (act === 'nudgeRate') {
+      state.rate = Math.min(2.0, Math.max(0.5, Math.round((state.rate + Number(val)) * 20) / 20));
+      render();
+      return;
+    }
+    if (act === 'pickPrimary') { state.primaryCandId = val; showToast('已切换主轨字幕'); render(); return; }
+    if (act === 'pickSecondary') { state.secondaryCandId = val; showToast('已切换副轨字幕'); render(); return; }
+    if (act === 'nudgeOffset') {
+      if (el.dataset.slot === 'primary') state.primaryOffsetMs += Number(val);
+      else state.secondaryOffsetMs += Number(val);
+      render();
+      return;
+    }
+    if (act === 'resetOffset') {
+      if (el.dataset.slot === 'primary') state.primaryOffsetMs = 0;
+      else state.secondaryOffsetMs = 0;
+      render();
+      return;
+    }
+    if (act === 'autoAlign') { startAutoAlign(); return; }
+    if (act === 'clearAlign') { state.alignStatus = null; render(); return; }
+    if (act === 'trackAction') {
+      if (val === 'local') showToast('将打开本地字幕选择器（SRT / ASS / VTT / LRC）');
+      if (val === 'online') showToast('将打开在线检索字幕对话框（默认预填剧名）');
+      if (val === 'ai') showToast('请先在「设置 → 字幕 → AI 字幕模型管理」准备端侧模型');
+      if (val === 'translate') startSmartTranslate();
+      return;
+    }
+    if (act === 'emptyAction') {
+      if (val === 'local') showToast('打开本地外挂字幕导入');
+      if (val === 'online') showToast('打开在线检索字幕');
+      if (val === 'ai') showToast('启动 AI 生成字幕流程');
+      return;
+    }
+    if (act === 'toggleShadowBar') {
+      if (state.shadowOpen && state.shadowRecording) {
+        state.shadowEscConfirm = true;
+        render();
+        return;
+      }
+      state.shadowOpen = !state.shadowOpen;
+      if (state.shadowOpen) { state.controlsVisible = true; clearTimeout(hideTimer); }
+      else { restartHideTimer(); }
+      render();
+      return;
+    }
+    if (act === 'closeShadow') {
+      if (state.shadowRecording) { state.shadowEscConfirm = true; render(); return; }
+      state.shadowOpen = false;
+      render();
+      restartHideTimer();
+      return;
+    }
+    if (act === 'expandShadowCollapse') {
+      state.activePanel = 'none';
+      state.popoverWord = null;
+      render();
+      return;
+    }
+    if (act === 'toggleRec') { toggleRecording(); return; }
+    if (act === 'confirmStopSave') {
+      clearInterval(recTimer);
+      state.shadowRecording = false;
+      state.shadowEscConfirm = false;
+      state.shadowHasTake = true;
+      state.shadowTakeDur = Math.max(1.2, state.shadowRecSec);
+      showToast(`已保留录音（${state.shadowTakeDur.toFixed(1)}s）`);
+      render();
+      return;
+    }
+    if (act === 'confirmDiscard') {
+      clearInterval(recTimer);
+      state.shadowRecording = false;
+      state.shadowEscConfirm = false;
+      state.shadowRecSec = 0;
+      showToast('已放弃本次录音');
+      render();
+      return;
+    }
+    if (act === 'playOrig') {
+      clearTimeout(compareTimer);
+      state.shadowComparing = 'orig';
+      render();
+      compareTimer = setTimeout(() => { state.shadowComparing = null; render(); }, 1800);
+      return;
+    }
+    if (act === 'playSelf') {
+      clearTimeout(compareTimer);
+      state.shadowComparing = 'self';
+      render();
+      compareTimer = setTimeout(() => { state.shadowComparing = null; render(); }, 1800);
+      return;
+    }
+    if (act === 'resumeEcho') {
+      state.shadowWaitingEcho = false;
+      state.cueIdx = (state.cueIdx + 1) % NORMAL_CUES.length;
+      state.positionMs = NORMAL_CUES[state.cueIdx].start + 120;
+      state.playing = true;
+      render();
+      return;
+    }
+    if (act === 'setRepeat') { state.shadowRepeat = Number(val); render(); return; }
+    if (act === 'toggleHfpWarn') { state.shadowHfpWarn = !state.shadowHfpWarn; render(); return; }
+    if (act === 'exitNotice') { runEscPeel(); return; }
+    if (act === 'seek') {
+      const rect = el.getBoundingClientRect();
+      const f = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+      state.positionMs = Math.round(f * TOTAL_MS);
+      if (state.scene !== 'long') {
+        const hit = NORMAL_CUES.findIndex(c => state.positionMs >= c.start && state.positionMs <= c.end);
+        if (hit >= 0) state.cueIdx = hit;
+      }
+      render();
+    }
+  });
+
+  document.addEventListener('input', (e) => {
+    const act = e.target.dataset.act;
+    if (!act) return;
+    if (act === 'slideRate') {
+      state.rate = Number(e.target.value);
+      document.querySelectorAll('.sp-val').forEach(x => x.textContent = `${state.rate.toFixed(2).replace(/\.00$/, '.0')}x`);
+      document.querySelectorAll('.rate-btn').forEach(x => x.textContent = `${state.rate.toFixed(state.rate % 0.1 === 0 ? 1 : 2)}x`);
+      return;
+    }
+    if (act === 'slideFontScale') {
+      state.fontScale = Number(e.target.value);
+      render();
+      return;
+    }
+    if (act === 'slideAlpha') {
+      state.backdropAlpha = Number(e.target.value);
+      render();
+    }
+  });
+
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    state.darkMode = !state.darkMode;
+    render();
+  });
+
+  // Double-tap play/pause on mobile stage hit (disabled when recording!)
+  document.addEventListener('dblclick', (e) => {
+    const hit = e.target.closest('.stage-hit');
+    if (!hit) return;
+    if (state.shadowRecording) { showToast('录音中已禁用双击播停'); return; }
+    if (hit.dataset.kind !== 'pc') {
+      state.playing = !state.playing;
+      revealControls();
+      render();
+    }
+  });
+
+  // Long press subtitle => temporary 0.7x slow speed
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('.sub-box')) return;
+    clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(() => {
+      state.tempSlow = true;
+      render();
+    }, 460);
+  });
+  const endLongPress = () => {
+    clearTimeout(longPressTimer);
+    if (state.tempSlow) { state.tempSlow = false; render(); }
+  };
+  document.addEventListener('pointerup', endLongPress);
+  document.addEventListener('pointercancel', endLongPress);
+
+  // PC mouse hover reveal
+  document.addEventListener('mousemove', (e) => {
+    if (state.device === 'pc' && e.target.closest('.device-pc')) {
+      if (!state.controlsVisible) revealControls();
+    }
+  });
+
+  // PC Keyboard Shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.key === 'Shift' && !state.tempSlow) { state.tempSlow = true; render(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); runEscPeel(); return; }
+    if (e.key === ' ') { e.preventDefault(); if (!state.shadowRecording) { state.playing = !state.playing; revealControls(); render(); } return; }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); state.cueIdx = (state.cueIdx - 1 + NORMAL_CUES.length) % NORMAL_CUES.length; state.positionMs = NORMAL_CUES[state.cueIdx].start + 120; render(); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); state.cueIdx = (state.cueIdx + 1) % NORMAL_CUES.length; state.positionMs = NORMAL_CUES[state.cueIdx].start + 120; render(); return; }
+    const k = e.key.toLowerCase();
+    if (k === 'r') { state.cueLoop = state.cueLoop === 'off' ? 'once' : state.cueLoop === 'once' ? 'infinite' : 'off'; render(); }
+    if (k === 'm') { state.displayMode = state.displayMode === 'blind' ? 'bilingual' : 'blind'; render(); }
+    if (k === 'h') { state.subHidden = !state.subHidden; render(); }
+    if (k === 'v') { state.shadowOpen = true; toggleRecording(); }
+    if (k === 's') { state.activePanel = state.activePanel === 'subtitle' ? 'none' : 'subtitle'; render(); }
+    if (k === 'i') { state.activePanel = state.activePanel === 'study' ? 'none' : 'study'; render(); }
+    if (k === 'b') { state.bookmarked = !state.bookmarked; render(); }
+    if (e.key === '[') { state.rate = Math.max(0.5, Math.round((state.rate - 0.1) * 10) / 10); render(); }
+    if (e.key === ']') { state.rate = Math.min(2.0, Math.round((state.rate + 0.1) * 10) / 10); render(); }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Shift' && state.tempSlow) { state.tempSlow = false; render(); }
+  });
+
+  // Gentle simulated playback clock (updates only scrubber & clock text to avoid DOM jitter)
+  setInterval(() => {
+    if (!state.playing || state.scene === 'empty') return;
+    const step = 250 * (state.tempSlow ? 0.7 : state.rate);
+    const cue = activeCue();
+    let next = state.positionMs + step;
+    if (state.cueLoop !== 'off' && state.scene !== 'long' && next >= cue.end) {
+      next = cue.start + 60;
+      if (state.cueLoop === 'once') state.cueLoop = 'off';
+    } else if (next >= TOTAL_MS) {
+      next = 0;
+    }
+    state.positionMs = next;
+    if (state.scene !== 'long') {
+      const hit = NORMAL_CUES.findIndex(c => next >= c.start && next < c.end);
+      if (hit >= 0 && hit !== state.cueIdx) {
+        state.cueIdx = hit;
+        state.popoverWord = null;
+        render();
+        return;
+      }
+    }
+    const frac = Math.min(100, (state.positionMs / TOTAL_MS) * 100);
+    document.querySelectorAll('.scrubber-fill').forEach(el => el.style.width = `${frac}%`);
+    document.querySelectorAll('.scrubber-thumb').forEach(el => el.style.left = `${frac}%`);
+    document.querySelectorAll('.scrubber-row .scrubber-time:first-child').forEach(el => el.textContent = fmtDur(state.positionMs));
+  }, 250);
+
+  // Optional URL params for direct review deep-links (?device=&preset=&skin=&scene=&mode=&submode=)
+  const params = new URLSearchParams(window.location.search);
+  if (['pc', 'landscape', 'portrait', 'overview'].includes(params.get('device'))) state.device = params.get('device');
+  if (['dark', 'bright', 'long', 'empty'].includes(params.get('scene'))) state.scene = params.get('scene');
+  if (['cobalt', 'kyoto', 'braun'].includes(params.get('skin'))) state.skin = params.get('skin');
+  if (params.get('mode') === 'light') state.darkMode = false;
+  if (params.get('mode') === 'dark') state.darkMode = true;
+  if (['bilingual', 'target', 'blind'].includes(params.get('submode'))) state.displayMode = params.get('submode');
+  if (params.get('preset')) {
+    applyQuickPreset(params.get('preset'));
+  } else {
+    render();
+  }
+})();
+</script>
+</body>
+</html>
