@@ -253,6 +253,36 @@ class AppSettings extends Table {
   Set<Column<Object>> get primaryKey => {key};
 }
 
+/// Persisted modular service provider instances (row-isolated by instanceId).
+@DataClassName('ServiceProviderInstanceRow')
+class ServiceProviderInstances extends Table {
+  TextColumn get instanceId => text()();
+  TextColumn get domain => text()();
+  TextColumn get typeId => text()();
+  TextColumn get displayName => text()();
+  BoolColumn get enabled => boolean().withDefault(const Constant(false))();
+  IntColumn get priority => integer().withDefault(const Constant(100))();
+  TextColumn get configJson => text().withDefault(const Constant('{}'))();
+  IntColumn get schemaVersion => integer().withDefault(const Constant(1))();
+  TextColumn get credentialRef => text().nullable()();
+  TextColumn get syncScope => text().withDefault(const Constant('synced'))();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {instanceId};
+}
+
+/// Encrypted service credentials referenced by `credential_ref`.
+class ServiceSecrets extends Table {
+  TextColumn get secretRef => text()();
+  IntColumn get cipherVersion => integer().withDefault(const Constant(1))();
+  BlobColumn get ciphertextBlob => blob()();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {secretRef};
+}
+
 /// FTS5 match returned by [EchoDatabase.searchSubtitleFts].
 final class SubtitleFtsMatch {
   const SubtitleFtsMatch({
@@ -304,6 +334,8 @@ final class SubtitleFtsEntry {
     CustomGroupMembers,
     DictationItems,
     AppSettings,
+    ServiceProviderInstances,
+    ServiceSecrets,
   ],
 )
 class EchoDatabase extends _$EchoDatabase {
@@ -316,7 +348,7 @@ class EchoDatabase extends _$EchoDatabase {
   factory EchoDatabase.openFile(File file) => EchoDatabase(NativeDatabase(file));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -346,10 +378,24 @@ class EchoDatabase extends _$EchoDatabase {
             'ON dictation_items(language_code, source_kind, updated_at DESC);',
           );
           await customStatement(
+            'CREATE INDEX idx_service_providers_domain '
+            'ON service_provider_instances(domain, priority);',
+          );
+          await customStatement(
             'CREATE VIRTUAL TABLE subtitle_fts USING fts5('
             'media_id UNINDEXED, cue_index UNINDEXED, language_code UNINDEXED, '
             'cue_text, cue_trans);',
           );
+        },
+        onUpgrade: (Migrator m, int from, int to) async {
+          if (from < 2) {
+            await m.createTable(serviceProviderInstances);
+            await m.createTable(serviceSecrets);
+            await customStatement(
+              'CREATE INDEX IF NOT EXISTS idx_service_providers_domain '
+              'ON service_provider_instances(domain, priority);',
+            );
+          }
         },
       );
 

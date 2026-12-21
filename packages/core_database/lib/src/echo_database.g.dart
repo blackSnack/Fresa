@@ -6951,6 +6951,863 @@ class AppSettingsCompanion extends UpdateCompanion<AppSetting> {
   }
 }
 
+class $ServiceProviderInstancesTable extends ServiceProviderInstances
+    with TableInfo<$ServiceProviderInstancesTable, ServiceProviderInstanceRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ServiceProviderInstancesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _instanceIdMeta =
+      const VerificationMeta('instanceId');
+  @override
+  late final GeneratedColumn<String> instanceId = GeneratedColumn<String>(
+      'instance_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _domainMeta = const VerificationMeta('domain');
+  @override
+  late final GeneratedColumn<String> domain = GeneratedColumn<String>(
+      'domain', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _typeIdMeta = const VerificationMeta('typeId');
+  @override
+  late final GeneratedColumn<String> typeId = GeneratedColumn<String>(
+      'type_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _displayNameMeta =
+      const VerificationMeta('displayName');
+  @override
+  late final GeneratedColumn<String> displayName = GeneratedColumn<String>(
+      'display_name', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _enabledMeta =
+      const VerificationMeta('enabled');
+  @override
+  late final GeneratedColumn<bool> enabled = GeneratedColumn<bool>(
+      'enabled', aliasedName, false,
+      type: DriftSqlType.bool,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('CHECK ("enabled" IN (0, 1))'),
+      defaultValue: const Constant(false));
+  static const VerificationMeta _priorityMeta =
+      const VerificationMeta('priority');
+  @override
+  late final GeneratedColumn<int> priority = GeneratedColumn<int>(
+      'priority', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(100));
+  static const VerificationMeta _configJsonMeta =
+      const VerificationMeta('configJson');
+  @override
+  late final GeneratedColumn<String> configJson = GeneratedColumn<String>(
+      'config_json', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('{}'));
+  static const VerificationMeta _schemaVersionMeta =
+      const VerificationMeta('schemaVersion');
+  @override
+  late final GeneratedColumn<int> schemaVersion = GeneratedColumn<int>(
+      'schema_version', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1));
+  static const VerificationMeta _credentialRefMeta =
+      const VerificationMeta('credentialRef');
+  @override
+  late final GeneratedColumn<String> credentialRef = GeneratedColumn<String>(
+      'credential_ref', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _syncScopeMeta =
+      const VerificationMeta('syncScope');
+  @override
+  late final GeneratedColumn<String> syncScope = GeneratedColumn<String>(
+      'sync_scope', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('synced'));
+  static const VerificationMeta _updatedAtMeta =
+      const VerificationMeta('updatedAt');
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+      'updated_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [
+        instanceId,
+        domain,
+        typeId,
+        displayName,
+        enabled,
+        priority,
+        configJson,
+        schemaVersion,
+        credentialRef,
+        syncScope,
+        updatedAt
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'service_provider_instances';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<ServiceProviderInstanceRow> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('instance_id')) {
+      context.handle(
+          _instanceIdMeta,
+          instanceId.isAcceptableOrUnknown(
+              data['instance_id']!, _instanceIdMeta));
+    } else if (isInserting) {
+      context.missing(_instanceIdMeta);
+    }
+    if (data.containsKey('domain')) {
+      context.handle(_domainMeta,
+          domain.isAcceptableOrUnknown(data['domain']!, _domainMeta));
+    } else if (isInserting) {
+      context.missing(_domainMeta);
+    }
+    if (data.containsKey('type_id')) {
+      context.handle(_typeIdMeta,
+          typeId.isAcceptableOrUnknown(data['type_id']!, _typeIdMeta));
+    } else if (isInserting) {
+      context.missing(_typeIdMeta);
+    }
+    if (data.containsKey('display_name')) {
+      context.handle(
+          _displayNameMeta,
+          displayName.isAcceptableOrUnknown(
+              data['display_name']!, _displayNameMeta));
+    } else if (isInserting) {
+      context.missing(_displayNameMeta);
+    }
+    if (data.containsKey('enabled')) {
+      context.handle(_enabledMeta,
+          enabled.isAcceptableOrUnknown(data['enabled']!, _enabledMeta));
+    }
+    if (data.containsKey('priority')) {
+      context.handle(_priorityMeta,
+          priority.isAcceptableOrUnknown(data['priority']!, _priorityMeta));
+    }
+    if (data.containsKey('config_json')) {
+      context.handle(
+          _configJsonMeta,
+          configJson.isAcceptableOrUnknown(
+              data['config_json']!, _configJsonMeta));
+    }
+    if (data.containsKey('schema_version')) {
+      context.handle(
+          _schemaVersionMeta,
+          schemaVersion.isAcceptableOrUnknown(
+              data['schema_version']!, _schemaVersionMeta));
+    }
+    if (data.containsKey('credential_ref')) {
+      context.handle(
+          _credentialRefMeta,
+          credentialRef.isAcceptableOrUnknown(
+              data['credential_ref']!, _credentialRefMeta));
+    }
+    if (data.containsKey('sync_scope')) {
+      context.handle(_syncScopeMeta,
+          syncScope.isAcceptableOrUnknown(data['sync_scope']!, _syncScopeMeta));
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(_updatedAtMeta,
+          updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {instanceId};
+  @override
+  ServiceProviderInstanceRow map(Map<String, dynamic> data,
+      {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ServiceProviderInstanceRow(
+      instanceId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}instance_id'])!,
+      domain: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}domain'])!,
+      typeId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}type_id'])!,
+      displayName: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}display_name'])!,
+      enabled: attachedDatabase.typeMapping
+          .read(DriftSqlType.bool, data['${effectivePrefix}enabled'])!,
+      priority: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}priority'])!,
+      configJson: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}config_json'])!,
+      schemaVersion: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}schema_version'])!,
+      credentialRef: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}credential_ref']),
+      syncScope: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}sync_scope'])!,
+      updatedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}updated_at'])!,
+    );
+  }
+
+  @override
+  $ServiceProviderInstancesTable createAlias(String alias) {
+    return $ServiceProviderInstancesTable(attachedDatabase, alias);
+  }
+}
+
+class ServiceProviderInstanceRow extends DataClass
+    implements Insertable<ServiceProviderInstanceRow> {
+  final String instanceId;
+  final String domain;
+  final String typeId;
+  final String displayName;
+  final bool enabled;
+  final int priority;
+  final String configJson;
+  final int schemaVersion;
+  final String? credentialRef;
+  final String syncScope;
+  final int updatedAt;
+  const ServiceProviderInstanceRow(
+      {required this.instanceId,
+      required this.domain,
+      required this.typeId,
+      required this.displayName,
+      required this.enabled,
+      required this.priority,
+      required this.configJson,
+      required this.schemaVersion,
+      this.credentialRef,
+      required this.syncScope,
+      required this.updatedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['instance_id'] = Variable<String>(instanceId);
+    map['domain'] = Variable<String>(domain);
+    map['type_id'] = Variable<String>(typeId);
+    map['display_name'] = Variable<String>(displayName);
+    map['enabled'] = Variable<bool>(enabled);
+    map['priority'] = Variable<int>(priority);
+    map['config_json'] = Variable<String>(configJson);
+    map['schema_version'] = Variable<int>(schemaVersion);
+    if (!nullToAbsent || credentialRef != null) {
+      map['credential_ref'] = Variable<String>(credentialRef);
+    }
+    map['sync_scope'] = Variable<String>(syncScope);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  ServiceProviderInstancesCompanion toCompanion(bool nullToAbsent) {
+    return ServiceProviderInstancesCompanion(
+      instanceId: Value(instanceId),
+      domain: Value(domain),
+      typeId: Value(typeId),
+      displayName: Value(displayName),
+      enabled: Value(enabled),
+      priority: Value(priority),
+      configJson: Value(configJson),
+      schemaVersion: Value(schemaVersion),
+      credentialRef: credentialRef == null && nullToAbsent
+          ? const Value.absent()
+          : Value(credentialRef),
+      syncScope: Value(syncScope),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory ServiceProviderInstanceRow.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ServiceProviderInstanceRow(
+      instanceId: serializer.fromJson<String>(json['instanceId']),
+      domain: serializer.fromJson<String>(json['domain']),
+      typeId: serializer.fromJson<String>(json['typeId']),
+      displayName: serializer.fromJson<String>(json['displayName']),
+      enabled: serializer.fromJson<bool>(json['enabled']),
+      priority: serializer.fromJson<int>(json['priority']),
+      configJson: serializer.fromJson<String>(json['configJson']),
+      schemaVersion: serializer.fromJson<int>(json['schemaVersion']),
+      credentialRef: serializer.fromJson<String?>(json['credentialRef']),
+      syncScope: serializer.fromJson<String>(json['syncScope']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'instanceId': serializer.toJson<String>(instanceId),
+      'domain': serializer.toJson<String>(domain),
+      'typeId': serializer.toJson<String>(typeId),
+      'displayName': serializer.toJson<String>(displayName),
+      'enabled': serializer.toJson<bool>(enabled),
+      'priority': serializer.toJson<int>(priority),
+      'configJson': serializer.toJson<String>(configJson),
+      'schemaVersion': serializer.toJson<int>(schemaVersion),
+      'credentialRef': serializer.toJson<String?>(credentialRef),
+      'syncScope': serializer.toJson<String>(syncScope),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  ServiceProviderInstanceRow copyWith(
+          {String? instanceId,
+          String? domain,
+          String? typeId,
+          String? displayName,
+          bool? enabled,
+          int? priority,
+          String? configJson,
+          int? schemaVersion,
+          Value<String?> credentialRef = const Value.absent(),
+          String? syncScope,
+          int? updatedAt}) =>
+      ServiceProviderInstanceRow(
+        instanceId: instanceId ?? this.instanceId,
+        domain: domain ?? this.domain,
+        typeId: typeId ?? this.typeId,
+        displayName: displayName ?? this.displayName,
+        enabled: enabled ?? this.enabled,
+        priority: priority ?? this.priority,
+        configJson: configJson ?? this.configJson,
+        schemaVersion: schemaVersion ?? this.schemaVersion,
+        credentialRef:
+            credentialRef.present ? credentialRef.value : this.credentialRef,
+        syncScope: syncScope ?? this.syncScope,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+  ServiceProviderInstanceRow copyWithCompanion(
+      ServiceProviderInstancesCompanion data) {
+    return ServiceProviderInstanceRow(
+      instanceId:
+          data.instanceId.present ? data.instanceId.value : this.instanceId,
+      domain: data.domain.present ? data.domain.value : this.domain,
+      typeId: data.typeId.present ? data.typeId.value : this.typeId,
+      displayName:
+          data.displayName.present ? data.displayName.value : this.displayName,
+      enabled: data.enabled.present ? data.enabled.value : this.enabled,
+      priority: data.priority.present ? data.priority.value : this.priority,
+      configJson:
+          data.configJson.present ? data.configJson.value : this.configJson,
+      schemaVersion: data.schemaVersion.present
+          ? data.schemaVersion.value
+          : this.schemaVersion,
+      credentialRef: data.credentialRef.present
+          ? data.credentialRef.value
+          : this.credentialRef,
+      syncScope: data.syncScope.present ? data.syncScope.value : this.syncScope,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ServiceProviderInstanceRow(')
+          ..write('instanceId: $instanceId, ')
+          ..write('domain: $domain, ')
+          ..write('typeId: $typeId, ')
+          ..write('displayName: $displayName, ')
+          ..write('enabled: $enabled, ')
+          ..write('priority: $priority, ')
+          ..write('configJson: $configJson, ')
+          ..write('schemaVersion: $schemaVersion, ')
+          ..write('credentialRef: $credentialRef, ')
+          ..write('syncScope: $syncScope, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+      instanceId,
+      domain,
+      typeId,
+      displayName,
+      enabled,
+      priority,
+      configJson,
+      schemaVersion,
+      credentialRef,
+      syncScope,
+      updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ServiceProviderInstanceRow &&
+          other.instanceId == this.instanceId &&
+          other.domain == this.domain &&
+          other.typeId == this.typeId &&
+          other.displayName == this.displayName &&
+          other.enabled == this.enabled &&
+          other.priority == this.priority &&
+          other.configJson == this.configJson &&
+          other.schemaVersion == this.schemaVersion &&
+          other.credentialRef == this.credentialRef &&
+          other.syncScope == this.syncScope &&
+          other.updatedAt == this.updatedAt);
+}
+
+class ServiceProviderInstancesCompanion
+    extends UpdateCompanion<ServiceProviderInstanceRow> {
+  final Value<String> instanceId;
+  final Value<String> domain;
+  final Value<String> typeId;
+  final Value<String> displayName;
+  final Value<bool> enabled;
+  final Value<int> priority;
+  final Value<String> configJson;
+  final Value<int> schemaVersion;
+  final Value<String?> credentialRef;
+  final Value<String> syncScope;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const ServiceProviderInstancesCompanion({
+    this.instanceId = const Value.absent(),
+    this.domain = const Value.absent(),
+    this.typeId = const Value.absent(),
+    this.displayName = const Value.absent(),
+    this.enabled = const Value.absent(),
+    this.priority = const Value.absent(),
+    this.configJson = const Value.absent(),
+    this.schemaVersion = const Value.absent(),
+    this.credentialRef = const Value.absent(),
+    this.syncScope = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ServiceProviderInstancesCompanion.insert({
+    required String instanceId,
+    required String domain,
+    required String typeId,
+    required String displayName,
+    this.enabled = const Value.absent(),
+    this.priority = const Value.absent(),
+    this.configJson = const Value.absent(),
+    this.schemaVersion = const Value.absent(),
+    this.credentialRef = const Value.absent(),
+    this.syncScope = const Value.absent(),
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  })  : instanceId = Value(instanceId),
+        domain = Value(domain),
+        typeId = Value(typeId),
+        displayName = Value(displayName),
+        updatedAt = Value(updatedAt);
+  static Insertable<ServiceProviderInstanceRow> custom({
+    Expression<String>? instanceId,
+    Expression<String>? domain,
+    Expression<String>? typeId,
+    Expression<String>? displayName,
+    Expression<bool>? enabled,
+    Expression<int>? priority,
+    Expression<String>? configJson,
+    Expression<int>? schemaVersion,
+    Expression<String>? credentialRef,
+    Expression<String>? syncScope,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (instanceId != null) 'instance_id': instanceId,
+      if (domain != null) 'domain': domain,
+      if (typeId != null) 'type_id': typeId,
+      if (displayName != null) 'display_name': displayName,
+      if (enabled != null) 'enabled': enabled,
+      if (priority != null) 'priority': priority,
+      if (configJson != null) 'config_json': configJson,
+      if (schemaVersion != null) 'schema_version': schemaVersion,
+      if (credentialRef != null) 'credential_ref': credentialRef,
+      if (syncScope != null) 'sync_scope': syncScope,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ServiceProviderInstancesCompanion copyWith(
+      {Value<String>? instanceId,
+      Value<String>? domain,
+      Value<String>? typeId,
+      Value<String>? displayName,
+      Value<bool>? enabled,
+      Value<int>? priority,
+      Value<String>? configJson,
+      Value<int>? schemaVersion,
+      Value<String?>? credentialRef,
+      Value<String>? syncScope,
+      Value<int>? updatedAt,
+      Value<int>? rowid}) {
+    return ServiceProviderInstancesCompanion(
+      instanceId: instanceId ?? this.instanceId,
+      domain: domain ?? this.domain,
+      typeId: typeId ?? this.typeId,
+      displayName: displayName ?? this.displayName,
+      enabled: enabled ?? this.enabled,
+      priority: priority ?? this.priority,
+      configJson: configJson ?? this.configJson,
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+      credentialRef: credentialRef ?? this.credentialRef,
+      syncScope: syncScope ?? this.syncScope,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (instanceId.present) {
+      map['instance_id'] = Variable<String>(instanceId.value);
+    }
+    if (domain.present) {
+      map['domain'] = Variable<String>(domain.value);
+    }
+    if (typeId.present) {
+      map['type_id'] = Variable<String>(typeId.value);
+    }
+    if (displayName.present) {
+      map['display_name'] = Variable<String>(displayName.value);
+    }
+    if (enabled.present) {
+      map['enabled'] = Variable<bool>(enabled.value);
+    }
+    if (priority.present) {
+      map['priority'] = Variable<int>(priority.value);
+    }
+    if (configJson.present) {
+      map['config_json'] = Variable<String>(configJson.value);
+    }
+    if (schemaVersion.present) {
+      map['schema_version'] = Variable<int>(schemaVersion.value);
+    }
+    if (credentialRef.present) {
+      map['credential_ref'] = Variable<String>(credentialRef.value);
+    }
+    if (syncScope.present) {
+      map['sync_scope'] = Variable<String>(syncScope.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ServiceProviderInstancesCompanion(')
+          ..write('instanceId: $instanceId, ')
+          ..write('domain: $domain, ')
+          ..write('typeId: $typeId, ')
+          ..write('displayName: $displayName, ')
+          ..write('enabled: $enabled, ')
+          ..write('priority: $priority, ')
+          ..write('configJson: $configJson, ')
+          ..write('schemaVersion: $schemaVersion, ')
+          ..write('credentialRef: $credentialRef, ')
+          ..write('syncScope: $syncScope, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $ServiceSecretsTable extends ServiceSecrets
+    with TableInfo<$ServiceSecretsTable, ServiceSecret> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ServiceSecretsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _secretRefMeta =
+      const VerificationMeta('secretRef');
+  @override
+  late final GeneratedColumn<String> secretRef = GeneratedColumn<String>(
+      'secret_ref', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _cipherVersionMeta =
+      const VerificationMeta('cipherVersion');
+  @override
+  late final GeneratedColumn<int> cipherVersion = GeneratedColumn<int>(
+      'cipher_version', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1));
+  static const VerificationMeta _ciphertextBlobMeta =
+      const VerificationMeta('ciphertextBlob');
+  @override
+  late final GeneratedColumn<Uint8List> ciphertextBlob =
+      GeneratedColumn<Uint8List>('ciphertext_blob', aliasedName, false,
+          type: DriftSqlType.blob, requiredDuringInsert: true);
+  static const VerificationMeta _updatedAtMeta =
+      const VerificationMeta('updatedAt');
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+      'updated_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [secretRef, cipherVersion, ciphertextBlob, updatedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'service_secrets';
+  @override
+  VerificationContext validateIntegrity(Insertable<ServiceSecret> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('secret_ref')) {
+      context.handle(_secretRefMeta,
+          secretRef.isAcceptableOrUnknown(data['secret_ref']!, _secretRefMeta));
+    } else if (isInserting) {
+      context.missing(_secretRefMeta);
+    }
+    if (data.containsKey('cipher_version')) {
+      context.handle(
+          _cipherVersionMeta,
+          cipherVersion.isAcceptableOrUnknown(
+              data['cipher_version']!, _cipherVersionMeta));
+    }
+    if (data.containsKey('ciphertext_blob')) {
+      context.handle(
+          _ciphertextBlobMeta,
+          ciphertextBlob.isAcceptableOrUnknown(
+              data['ciphertext_blob']!, _ciphertextBlobMeta));
+    } else if (isInserting) {
+      context.missing(_ciphertextBlobMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(_updatedAtMeta,
+          updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {secretRef};
+  @override
+  ServiceSecret map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ServiceSecret(
+      secretRef: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}secret_ref'])!,
+      cipherVersion: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}cipher_version'])!,
+      ciphertextBlob: attachedDatabase.typeMapping
+          .read(DriftSqlType.blob, data['${effectivePrefix}ciphertext_blob'])!,
+      updatedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}updated_at'])!,
+    );
+  }
+
+  @override
+  $ServiceSecretsTable createAlias(String alias) {
+    return $ServiceSecretsTable(attachedDatabase, alias);
+  }
+}
+
+class ServiceSecret extends DataClass implements Insertable<ServiceSecret> {
+  final String secretRef;
+  final int cipherVersion;
+  final Uint8List ciphertextBlob;
+  final int updatedAt;
+  const ServiceSecret(
+      {required this.secretRef,
+      required this.cipherVersion,
+      required this.ciphertextBlob,
+      required this.updatedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['secret_ref'] = Variable<String>(secretRef);
+    map['cipher_version'] = Variable<int>(cipherVersion);
+    map['ciphertext_blob'] = Variable<Uint8List>(ciphertextBlob);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  ServiceSecretsCompanion toCompanion(bool nullToAbsent) {
+    return ServiceSecretsCompanion(
+      secretRef: Value(secretRef),
+      cipherVersion: Value(cipherVersion),
+      ciphertextBlob: Value(ciphertextBlob),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory ServiceSecret.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ServiceSecret(
+      secretRef: serializer.fromJson<String>(json['secretRef']),
+      cipherVersion: serializer.fromJson<int>(json['cipherVersion']),
+      ciphertextBlob: serializer.fromJson<Uint8List>(json['ciphertextBlob']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'secretRef': serializer.toJson<String>(secretRef),
+      'cipherVersion': serializer.toJson<int>(cipherVersion),
+      'ciphertextBlob': serializer.toJson<Uint8List>(ciphertextBlob),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  ServiceSecret copyWith(
+          {String? secretRef,
+          int? cipherVersion,
+          Uint8List? ciphertextBlob,
+          int? updatedAt}) =>
+      ServiceSecret(
+        secretRef: secretRef ?? this.secretRef,
+        cipherVersion: cipherVersion ?? this.cipherVersion,
+        ciphertextBlob: ciphertextBlob ?? this.ciphertextBlob,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+  ServiceSecret copyWithCompanion(ServiceSecretsCompanion data) {
+    return ServiceSecret(
+      secretRef: data.secretRef.present ? data.secretRef.value : this.secretRef,
+      cipherVersion: data.cipherVersion.present
+          ? data.cipherVersion.value
+          : this.cipherVersion,
+      ciphertextBlob: data.ciphertextBlob.present
+          ? data.ciphertextBlob.value
+          : this.ciphertextBlob,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ServiceSecret(')
+          ..write('secretRef: $secretRef, ')
+          ..write('cipherVersion: $cipherVersion, ')
+          ..write('ciphertextBlob: $ciphertextBlob, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(secretRef, cipherVersion,
+      $driftBlobEquality.hash(ciphertextBlob), updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ServiceSecret &&
+          other.secretRef == this.secretRef &&
+          other.cipherVersion == this.cipherVersion &&
+          $driftBlobEquality.equals(
+              other.ciphertextBlob, this.ciphertextBlob) &&
+          other.updatedAt == this.updatedAt);
+}
+
+class ServiceSecretsCompanion extends UpdateCompanion<ServiceSecret> {
+  final Value<String> secretRef;
+  final Value<int> cipherVersion;
+  final Value<Uint8List> ciphertextBlob;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const ServiceSecretsCompanion({
+    this.secretRef = const Value.absent(),
+    this.cipherVersion = const Value.absent(),
+    this.ciphertextBlob = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ServiceSecretsCompanion.insert({
+    required String secretRef,
+    this.cipherVersion = const Value.absent(),
+    required Uint8List ciphertextBlob,
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  })  : secretRef = Value(secretRef),
+        ciphertextBlob = Value(ciphertextBlob),
+        updatedAt = Value(updatedAt);
+  static Insertable<ServiceSecret> custom({
+    Expression<String>? secretRef,
+    Expression<int>? cipherVersion,
+    Expression<Uint8List>? ciphertextBlob,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (secretRef != null) 'secret_ref': secretRef,
+      if (cipherVersion != null) 'cipher_version': cipherVersion,
+      if (ciphertextBlob != null) 'ciphertext_blob': ciphertextBlob,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ServiceSecretsCompanion copyWith(
+      {Value<String>? secretRef,
+      Value<int>? cipherVersion,
+      Value<Uint8List>? ciphertextBlob,
+      Value<int>? updatedAt,
+      Value<int>? rowid}) {
+    return ServiceSecretsCompanion(
+      secretRef: secretRef ?? this.secretRef,
+      cipherVersion: cipherVersion ?? this.cipherVersion,
+      ciphertextBlob: ciphertextBlob ?? this.ciphertextBlob,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (secretRef.present) {
+      map['secret_ref'] = Variable<String>(secretRef.value);
+    }
+    if (cipherVersion.present) {
+      map['cipher_version'] = Variable<int>(cipherVersion.value);
+    }
+    if (ciphertextBlob.present) {
+      map['ciphertext_blob'] = Variable<Uint8List>(ciphertextBlob.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ServiceSecretsCompanion(')
+          ..write('secretRef: $secretRef, ')
+          ..write('cipherVersion: $cipherVersion, ')
+          ..write('ciphertextBlob: $ciphertextBlob, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$EchoDatabase extends GeneratedDatabase {
   _$EchoDatabase(QueryExecutor e) : super(e);
   $EchoDatabaseManager get managers => $EchoDatabaseManager(this);
@@ -6975,6 +7832,9 @@ abstract class _$EchoDatabase extends GeneratedDatabase {
       $CustomGroupMembersTable(this);
   late final $DictationItemsTable dictationItems = $DictationItemsTable(this);
   late final $AppSettingsTable appSettings = $AppSettingsTable(this);
+  late final $ServiceProviderInstancesTable serviceProviderInstances =
+      $ServiceProviderInstancesTable(this);
+  late final $ServiceSecretsTable serviceSecrets = $ServiceSecretsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6994,7 +7854,9 @@ abstract class _$EchoDatabase extends GeneratedDatabase {
         customGroups,
         customGroupMembers,
         dictationItems,
-        appSettings
+        appSettings,
+        serviceProviderInstances,
+        serviceSecrets
       ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
@@ -11720,6 +12582,451 @@ typedef $$AppSettingsTableProcessedTableManager = ProcessedTableManager<
     (AppSetting, BaseReferences<_$EchoDatabase, $AppSettingsTable, AppSetting>),
     AppSetting,
     PrefetchHooks Function()>;
+typedef $$ServiceProviderInstancesTableCreateCompanionBuilder
+    = ServiceProviderInstancesCompanion Function({
+  required String instanceId,
+  required String domain,
+  required String typeId,
+  required String displayName,
+  Value<bool> enabled,
+  Value<int> priority,
+  Value<String> configJson,
+  Value<int> schemaVersion,
+  Value<String?> credentialRef,
+  Value<String> syncScope,
+  required int updatedAt,
+  Value<int> rowid,
+});
+typedef $$ServiceProviderInstancesTableUpdateCompanionBuilder
+    = ServiceProviderInstancesCompanion Function({
+  Value<String> instanceId,
+  Value<String> domain,
+  Value<String> typeId,
+  Value<String> displayName,
+  Value<bool> enabled,
+  Value<int> priority,
+  Value<String> configJson,
+  Value<int> schemaVersion,
+  Value<String?> credentialRef,
+  Value<String> syncScope,
+  Value<int> updatedAt,
+  Value<int> rowid,
+});
+
+class $$ServiceProviderInstancesTableFilterComposer
+    extends Composer<_$EchoDatabase, $ServiceProviderInstancesTable> {
+  $$ServiceProviderInstancesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get instanceId => $composableBuilder(
+      column: $table.instanceId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get domain => $composableBuilder(
+      column: $table.domain, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get typeId => $composableBuilder(
+      column: $table.typeId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get displayName => $composableBuilder(
+      column: $table.displayName, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<bool> get enabled => $composableBuilder(
+      column: $table.enabled, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get priority => $composableBuilder(
+      column: $table.priority, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get configJson => $composableBuilder(
+      column: $table.configJson, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get schemaVersion => $composableBuilder(
+      column: $table.schemaVersion, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get credentialRef => $composableBuilder(
+      column: $table.credentialRef, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get syncScope => $composableBuilder(
+      column: $table.syncScope, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$ServiceProviderInstancesTableOrderingComposer
+    extends Composer<_$EchoDatabase, $ServiceProviderInstancesTable> {
+  $$ServiceProviderInstancesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get instanceId => $composableBuilder(
+      column: $table.instanceId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get domain => $composableBuilder(
+      column: $table.domain, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get typeId => $composableBuilder(
+      column: $table.typeId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get displayName => $composableBuilder(
+      column: $table.displayName, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<bool> get enabled => $composableBuilder(
+      column: $table.enabled, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get priority => $composableBuilder(
+      column: $table.priority, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get configJson => $composableBuilder(
+      column: $table.configJson, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get schemaVersion => $composableBuilder(
+      column: $table.schemaVersion,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get credentialRef => $composableBuilder(
+      column: $table.credentialRef,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get syncScope => $composableBuilder(
+      column: $table.syncScope, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$ServiceProviderInstancesTableAnnotationComposer
+    extends Composer<_$EchoDatabase, $ServiceProviderInstancesTable> {
+  $$ServiceProviderInstancesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get instanceId => $composableBuilder(
+      column: $table.instanceId, builder: (column) => column);
+
+  GeneratedColumn<String> get domain =>
+      $composableBuilder(column: $table.domain, builder: (column) => column);
+
+  GeneratedColumn<String> get typeId =>
+      $composableBuilder(column: $table.typeId, builder: (column) => column);
+
+  GeneratedColumn<String> get displayName => $composableBuilder(
+      column: $table.displayName, builder: (column) => column);
+
+  GeneratedColumn<bool> get enabled =>
+      $composableBuilder(column: $table.enabled, builder: (column) => column);
+
+  GeneratedColumn<int> get priority =>
+      $composableBuilder(column: $table.priority, builder: (column) => column);
+
+  GeneratedColumn<String> get configJson => $composableBuilder(
+      column: $table.configJson, builder: (column) => column);
+
+  GeneratedColumn<int> get schemaVersion => $composableBuilder(
+      column: $table.schemaVersion, builder: (column) => column);
+
+  GeneratedColumn<String> get credentialRef => $composableBuilder(
+      column: $table.credentialRef, builder: (column) => column);
+
+  GeneratedColumn<String> get syncScope =>
+      $composableBuilder(column: $table.syncScope, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$ServiceProviderInstancesTableTableManager extends RootTableManager<
+    _$EchoDatabase,
+    $ServiceProviderInstancesTable,
+    ServiceProviderInstanceRow,
+    $$ServiceProviderInstancesTableFilterComposer,
+    $$ServiceProviderInstancesTableOrderingComposer,
+    $$ServiceProviderInstancesTableAnnotationComposer,
+    $$ServiceProviderInstancesTableCreateCompanionBuilder,
+    $$ServiceProviderInstancesTableUpdateCompanionBuilder,
+    (
+      ServiceProviderInstanceRow,
+      BaseReferences<_$EchoDatabase, $ServiceProviderInstancesTable,
+          ServiceProviderInstanceRow>
+    ),
+    ServiceProviderInstanceRow,
+    PrefetchHooks Function()> {
+  $$ServiceProviderInstancesTableTableManager(
+      _$EchoDatabase db, $ServiceProviderInstancesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ServiceProviderInstancesTableFilterComposer(
+                  $db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ServiceProviderInstancesTableOrderingComposer(
+                  $db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ServiceProviderInstancesTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> instanceId = const Value.absent(),
+            Value<String> domain = const Value.absent(),
+            Value<String> typeId = const Value.absent(),
+            Value<String> displayName = const Value.absent(),
+            Value<bool> enabled = const Value.absent(),
+            Value<int> priority = const Value.absent(),
+            Value<String> configJson = const Value.absent(),
+            Value<int> schemaVersion = const Value.absent(),
+            Value<String?> credentialRef = const Value.absent(),
+            Value<String> syncScope = const Value.absent(),
+            Value<int> updatedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              ServiceProviderInstancesCompanion(
+            instanceId: instanceId,
+            domain: domain,
+            typeId: typeId,
+            displayName: displayName,
+            enabled: enabled,
+            priority: priority,
+            configJson: configJson,
+            schemaVersion: schemaVersion,
+            credentialRef: credentialRef,
+            syncScope: syncScope,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String instanceId,
+            required String domain,
+            required String typeId,
+            required String displayName,
+            Value<bool> enabled = const Value.absent(),
+            Value<int> priority = const Value.absent(),
+            Value<String> configJson = const Value.absent(),
+            Value<int> schemaVersion = const Value.absent(),
+            Value<String?> credentialRef = const Value.absent(),
+            Value<String> syncScope = const Value.absent(),
+            required int updatedAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              ServiceProviderInstancesCompanion.insert(
+            instanceId: instanceId,
+            domain: domain,
+            typeId: typeId,
+            displayName: displayName,
+            enabled: enabled,
+            priority: priority,
+            configJson: configJson,
+            schemaVersion: schemaVersion,
+            credentialRef: credentialRef,
+            syncScope: syncScope,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$ServiceProviderInstancesTable,
+                        ServiceProviderInstanceRow>(table),
+                    BaseReferences<
+                        _$EchoDatabase,
+                        $ServiceProviderInstancesTable,
+                        ServiceProviderInstanceRow>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$ServiceProviderInstancesTableProcessedTableManager
+    = ProcessedTableManager<
+        _$EchoDatabase,
+        $ServiceProviderInstancesTable,
+        ServiceProviderInstanceRow,
+        $$ServiceProviderInstancesTableFilterComposer,
+        $$ServiceProviderInstancesTableOrderingComposer,
+        $$ServiceProviderInstancesTableAnnotationComposer,
+        $$ServiceProviderInstancesTableCreateCompanionBuilder,
+        $$ServiceProviderInstancesTableUpdateCompanionBuilder,
+        (
+          ServiceProviderInstanceRow,
+          BaseReferences<_$EchoDatabase, $ServiceProviderInstancesTable,
+              ServiceProviderInstanceRow>
+        ),
+        ServiceProviderInstanceRow,
+        PrefetchHooks Function()>;
+typedef $$ServiceSecretsTableCreateCompanionBuilder = ServiceSecretsCompanion
+    Function({
+  required String secretRef,
+  Value<int> cipherVersion,
+  required Uint8List ciphertextBlob,
+  required int updatedAt,
+  Value<int> rowid,
+});
+typedef $$ServiceSecretsTableUpdateCompanionBuilder = ServiceSecretsCompanion
+    Function({
+  Value<String> secretRef,
+  Value<int> cipherVersion,
+  Value<Uint8List> ciphertextBlob,
+  Value<int> updatedAt,
+  Value<int> rowid,
+});
+
+class $$ServiceSecretsTableFilterComposer
+    extends Composer<_$EchoDatabase, $ServiceSecretsTable> {
+  $$ServiceSecretsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get secretRef => $composableBuilder(
+      column: $table.secretRef, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get cipherVersion => $composableBuilder(
+      column: $table.cipherVersion, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<Uint8List> get ciphertextBlob => $composableBuilder(
+      column: $table.ciphertextBlob,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$ServiceSecretsTableOrderingComposer
+    extends Composer<_$EchoDatabase, $ServiceSecretsTable> {
+  $$ServiceSecretsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get secretRef => $composableBuilder(
+      column: $table.secretRef, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get cipherVersion => $composableBuilder(
+      column: $table.cipherVersion,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<Uint8List> get ciphertextBlob => $composableBuilder(
+      column: $table.ciphertextBlob,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$ServiceSecretsTableAnnotationComposer
+    extends Composer<_$EchoDatabase, $ServiceSecretsTable> {
+  $$ServiceSecretsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get secretRef =>
+      $composableBuilder(column: $table.secretRef, builder: (column) => column);
+
+  GeneratedColumn<int> get cipherVersion => $composableBuilder(
+      column: $table.cipherVersion, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get ciphertextBlob => $composableBuilder(
+      column: $table.ciphertextBlob, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$ServiceSecretsTableTableManager extends RootTableManager<
+    _$EchoDatabase,
+    $ServiceSecretsTable,
+    ServiceSecret,
+    $$ServiceSecretsTableFilterComposer,
+    $$ServiceSecretsTableOrderingComposer,
+    $$ServiceSecretsTableAnnotationComposer,
+    $$ServiceSecretsTableCreateCompanionBuilder,
+    $$ServiceSecretsTableUpdateCompanionBuilder,
+    (
+      ServiceSecret,
+      BaseReferences<_$EchoDatabase, $ServiceSecretsTable, ServiceSecret>
+    ),
+    ServiceSecret,
+    PrefetchHooks Function()> {
+  $$ServiceSecretsTableTableManager(
+      _$EchoDatabase db, $ServiceSecretsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ServiceSecretsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ServiceSecretsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ServiceSecretsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> secretRef = const Value.absent(),
+            Value<int> cipherVersion = const Value.absent(),
+            Value<Uint8List> ciphertextBlob = const Value.absent(),
+            Value<int> updatedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              ServiceSecretsCompanion(
+            secretRef: secretRef,
+            cipherVersion: cipherVersion,
+            ciphertextBlob: ciphertextBlob,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String secretRef,
+            Value<int> cipherVersion = const Value.absent(),
+            required Uint8List ciphertextBlob,
+            required int updatedAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              ServiceSecretsCompanion.insert(
+            secretRef: secretRef,
+            cipherVersion: cipherVersion,
+            ciphertextBlob: ciphertextBlob,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$ServiceSecretsTable, ServiceSecret>(table),
+                    BaseReferences<_$EchoDatabase, $ServiceSecretsTable,
+                        ServiceSecret>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$ServiceSecretsTableProcessedTableManager = ProcessedTableManager<
+    _$EchoDatabase,
+    $ServiceSecretsTable,
+    ServiceSecret,
+    $$ServiceSecretsTableFilterComposer,
+    $$ServiceSecretsTableOrderingComposer,
+    $$ServiceSecretsTableAnnotationComposer,
+    $$ServiceSecretsTableCreateCompanionBuilder,
+    $$ServiceSecretsTableUpdateCompanionBuilder,
+    (
+      ServiceSecret,
+      BaseReferences<_$EchoDatabase, $ServiceSecretsTable, ServiceSecret>
+    ),
+    ServiceSecret,
+    PrefetchHooks Function()>;
 
 class $EchoDatabaseManager {
   final _$EchoDatabase _db;
@@ -11754,4 +13061,9 @@ class $EchoDatabaseManager {
       $$DictationItemsTableTableManager(_db, _db.dictationItems);
   $$AppSettingsTableTableManager get appSettings =>
       $$AppSettingsTableTableManager(_db, _db.appSettings);
+  $$ServiceProviderInstancesTableTableManager get serviceProviderInstances =>
+      $$ServiceProviderInstancesTableTableManager(
+          _db, _db.serviceProviderInstances);
+  $$ServiceSecretsTableTableManager get serviceSecrets =>
+      $$ServiceSecretsTableTableManager(_db, _db.serviceSecrets);
 }
