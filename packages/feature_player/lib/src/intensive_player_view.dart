@@ -811,46 +811,69 @@ class _PhonePortraitLayout extends StatelessWidget {
           ),
         );
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _LockedVideoStage(
-            engine: engine,
-            uiState: uiState,
-            onTogglePlay: controller.togglePlayPause,
-            onSeek: (position) => unawaited(
-              controller.seekToPosition(position),
-            ),
-            onRateSelected: (rate) => unawaited(
-              controller.setSpeed(rate),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Tall windows pin the shadowing row and the bottom dock against the
+        // bottom edge and let the video stage absorb the remaining vertical
+        // space, instead of stacking everything from the top and leaving a
+        // blank gap between the dock and the bottom navigation bar. Short
+        // windows keep the scrollable stack so nothing ever overflows.
+        final canPinBottom =
+            constraints.maxHeight.isFinite && constraints.maxHeight >= 460;
+        final videoStage = _LockedVideoStage(
+          engine: engine,
+          uiState: uiState,
+          fillHeight: canPinBottom,
+          onTogglePlay: controller.togglePlayPause,
+          onSeek: (position) => unawaited(
+            controller.seekToPosition(position),
           ),
-          const SizedBox(height: 8),
-          _SubtitleStageCard(
-            uiState: uiState,
-            controller: controller,
-            player: player,
-            isPhone: true,
-            onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-            onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-            onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
-            onOpenTrackManager: onOpenTrackManager,
+          onRateSelected: (rate) => unawaited(
+            controller.setSpeed(rate),
           ),
-          const SizedBox(height: 10),
-          if (uiState.isClipperExpanded)
-            clipperPanel
-          else
-            _PlayerBottomArea(
+        );
+        final body = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            if (canPinBottom)
+              Expanded(child: videoStage)
+            else
+              videoStage,
+            const SizedBox(height: 8),
+            _SubtitleStageCard(
               uiState: uiState,
               controller: controller,
+              player: player,
+              isPhone: true,
+              onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+              onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+              onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
               onOpenTrackManager: onOpenTrackManager,
-              onOpenSentenceStudy: onOpenSentenceStudy,
-              onOpenTranscript: openTranscript,
             ),
-        ],
-      ),
+            const SizedBox(height: 10),
+            if (uiState.isClipperExpanded)
+              clipperPanel
+            else
+              _PlayerBottomArea(
+                uiState: uiState,
+                controller: controller,
+                onOpenTrackManager: onOpenTrackManager,
+                onOpenSentenceStudy: onOpenSentenceStudy,
+                onOpenTranscript: openTranscript,
+              ),
+          ],
+        );
+        if (!canPinBottom) {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: body,
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.all(12),
+          child: body,
+        );
+      },
     );
   }
 }
@@ -1132,6 +1155,7 @@ class _LockedVideoStage extends StatefulWidget {
     required this.onTogglePlay,
     required this.onSeek,
     this.onRateSelected,
+    this.fillHeight = false,
     this.desktop = false,
   });
 
@@ -1140,6 +1164,10 @@ class _LockedVideoStage extends StatefulWidget {
   final Future<void> Function() onTogglePlay;
   final ValueChanged<Duration> onSeek;
   final ValueChanged<double>? onRateSelected;
+
+  /// Tall phone windows: the stage fills all leftover vertical height so the
+  /// player surface grows instead of leaving blank space above the bottom dock.
+  final bool fillHeight;
   final bool desktop;
 
   @override
@@ -1203,6 +1231,7 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
     final engine = widget.engine;
     final uiState = widget.uiState;
     final desktop = widget.desktop;
+    final fillHeight = widget.fillHeight;
     final stage = DecoratedBox(
       decoration: BoxDecoration(
         gradient: EchoV6Palettes.coverGradient(0),
@@ -1350,10 +1379,12 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
               constraints: const BoxConstraints(minHeight: 140),
               child: interactive,
             )
-          : ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 210),
-              child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
-            ),
+          : fillHeight
+              ? interactive
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 210),
+                  child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
+                ),
     );
     return clipped;
   }

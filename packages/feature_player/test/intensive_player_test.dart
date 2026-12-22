@@ -227,6 +227,19 @@ void main() {
           .dy;
       expect((transcriptCenterY - micCenterY).abs(), lessThanOrEqualTo(1.0));
 
+      // Tall phone viewport: the bottom dock is pinned near the bottom edge and
+      // the video stage absorbs the leftover vertical space instead of leaving
+      // an empty gap below the dock.
+      final videoRect = tester.getRect(
+        find.byKey(const ValueKey<String>('player_video_stage')),
+      );
+      final dockRect = tester.getRect(
+        find.byKey(const ValueKey<String>('player_control_dock')),
+      );
+      expect(videoRect.height, greaterThan(260));
+      expect(844 - dockRect.bottom, lessThanOrEqualTo(24));
+      expect(dockRect.top, greaterThan(videoRect.bottom));
+
       // Tapping a word shows the popover via OverlayPortal with 0px shift on subtitle stage.
       final stageBeforeTop = tester
           .getTopLeft(find.byKey(const ValueKey<String>('player_subtitle_stage')))

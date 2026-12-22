@@ -559,6 +559,43 @@ void main() {
     });
 
     testWidgets(
+        'word slot width fits the measured glyphs so long words are never clipped',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.dictationItems).insert(
+            DictationItemsCompanion.insert(
+              id: 'd-slot-width',
+              languageCode: 'en',
+              sourceKind: 'intensive',
+              sentenceText: 'home extraordinary',
+              updatedAt: now,
+            ),
+          );
+
+      await tester.pumpWidget(wrapDictation());
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('dictation_start_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      final activeField =
+          find.byKey(const ValueKey<String>('dictation_word_input_field'));
+      // 4-char "home" in 18px monospace needs more than 48px once caret room
+      // and padding are accounted for.
+      final slotWidth = tester.getSize(activeField).width;
+      expect(slotWidth, greaterThanOrEqualTo(62.0));
+
+      // Accept "home" and advance to the 13-char current active slot.
+      await tester.enterText(activeField, 'home ');
+      await tester.pumpAndSettle();
+      final nextWidth = tester.getSize(activeField).width;
+      expect(nextWidth, greaterThanOrEqualTo(150.0));
+    });
+
+    testWidgets(
         'entry view never overflows on short windows or during dynamic resize',
         (tester) async {
       final errors = <FlutterErrorDetails>[];

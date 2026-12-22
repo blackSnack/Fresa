@@ -1167,16 +1167,47 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     );
   }
 
+  /// Measures [text] with the word-slot typography so slot widths follow the
+  /// real monospace metrics instead of a characters-times-constant guess.
+  double _measureSlotTextWidth(EchoStyleTokens tokens, String text) {
+    if (text.isEmpty) return 0;
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: tokens.monoFontFamily,
+          fontFamilyFallback: tokens.monoFontFamilyFallback,
+          fontSize: 18,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    );
+    try {
+      painter.layout();
+      return painter.width;
+    } finally {
+      painter.dispose();
+    }
+  }
+
   Widget _buildWordSlot(EchoStyleTokens tokens, int index) {
     final slot = _slots[index];
     final status = _wordStatuses.length > index
         ? _wordStatuses[index]
         : _WordSlotStatus.idle;
     final isActive = index == _slotIndex;
-    final fieldWidth =
-        math.max(48.0, slot.word.length * 10.0 + 14.0).toDouble();
     final controller = _wordControllers[index];
     final focusNode = _wordFocusNodes[index];
+    // Measure both the target word and the live typed text so the field never
+    // clips the first/last glyph (e.g. the leading "h" of "home") while the
+    // learner is typing a longer attempt.
+    final textWidth = math.max(
+      _measureSlotTextWidth(tokens, slot.word),
+      _measureSlotTextWidth(tokens, controller.text),
+    );
+    // Extra room on both sides for the caret and tap slop.
+    final fieldWidth = math.max(56.0, textWidth + 30);
     final fieldKey = isActive
         ? const ValueKey<String>('dictation_word_input_field')
         : ValueKey<String>('dictation_word_input_$index');

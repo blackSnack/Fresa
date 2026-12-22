@@ -127,7 +127,7 @@ final class DictationSfxPlayer {
     DictationSfxBackend? backend,
     this.fallbackPlayBytes,
     this.onError,
-  }) : _backend = backend ?? _createPlatformBackend();
+  }) : _backend = backend ?? _createPlatformBackend(onError);
 
   final DictationSfxBackend? _backend;
   final Future<void> Function(Uint8List bytes, int volume)? fallbackPlayBytes;
@@ -135,11 +135,14 @@ final class DictationSfxPlayer {
   final Map<String, Pcm16WavData?> _parsedCache = <String, Pcm16WavData?>{};
   bool _disposed = false;
 
-  static DictationSfxBackend? _createPlatformBackend() {
+  static DictationSfxBackend? _createPlatformBackend(
+    DictationSfxErrorCallback? onError,
+  ) {
     if (!Platform.isWindows) return null;
     try {
-      return _WinMmWaveOutPoolBackend();
-    } catch (_) {
+      return _WinMmWaveOutPoolBackend(onError: onError);
+    } catch (err, st) {
+      onError?.call(err, st);
       return null;
     }
   }
@@ -299,7 +302,7 @@ typedef _HeapFreeDart = int Function(
 /// Persistent 4-voice `winmm.dll` `waveOut` pool (zero callbacks, zero disk I/O).
 /// Keeping handles open avoids WASAPI cold-start clipping of 22–48 ms clicks.
 final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
-  _WinMmWaveOutPoolBackend() {
+  _WinMmWaveOutPoolBackend({this.onError}) {
     final winmm = DynamicLibrary.open('winmm.dll');
     final kernel32 = DynamicLibrary.open('kernel32.dll');
     _waveOutOpen =
@@ -335,6 +338,7 @@ final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
     _processHeap = _getProcessHeap();
   }
 
+  final DictationSfxErrorCallback? onError;
   static const int _waveMapper = 0xFFFFFFFF;
   static const int _waveFormatPcm = 1;
   static const int _callbackNull = 0;
@@ -396,7 +400,12 @@ final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
         0,
         _callbackNull,
       );
-      if (rc != 0 || phwo.value == 0) return null;
+      if (rc != 0 || phwo.value == 0) {
+        if (rc != 0) {
+          onError?.call(StateError('waveOutOpen failed (rc=$rc)'), StackTrace.current);
+        }
+        return null;
+      }
 
       final header = _alloc<_WaveHdr>(sizeOf<_WaveHdr>());
       if (header == nullptr) {
@@ -494,7 +503,13 @@ final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
       hdr,
       sizeOf<_WaveHdr>(),
     );
-    if (prepRc != 0) return false;
+    if (prepRc != 0) {
+      onError?.call(
+        StateError('waveOutPrepareHeader failed (rc=$prepRc)'),
+        StackTrace.current,
+      );
+      return false;
+    }
 
     final writeRc = _waveOutWrite(
       voice.hWaveOut,
@@ -502,6 +517,10 @@ final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
       sizeOf<_WaveHdr>(),
     );
     if (writeRc != 0) {
+      onError?.call(
+        StateError('waveOutWrite failed (rc=$writeRc)'),
+        StackTrace.current,
+      );
       _waveOutUnprepareHeader(voice.hWaveOut, hdr, sizeOf<_WaveHdr>());
       return false;
     }
