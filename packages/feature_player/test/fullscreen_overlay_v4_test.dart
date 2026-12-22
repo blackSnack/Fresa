@@ -234,4 +234,48 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
   });
+
+  testWidgets(
+      'fullscreen blind mode masks common words while revealing unfamiliar words with CEFR badge',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const req = PlayerLaunchRequest(
+      mediaId: 'fs-blind-1',
+      title: 'Blind Hint Test',
+      sourceScheme: 'asset',
+      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 5000,
+          text: 'We are resilient.',
+          translation: '我们很坚韧。',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      buildOverlay(
+        request: req,
+        onExit: () {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch bilingual -> targetOnly -> blind
+    final modeBtn = find.byKey(const ValueKey<String>('fullscreen_sub_mode_btn'));
+    await tester.tap(modeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(modeBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('盲听'), findsOneWidget);
+
+    // Common word `We` is masked (no Text('We') rendered in blind mode).
+    expect(find.text('We'), findsNothing);
+    // Unfamiliar word `resilient.` IS revealed as a blind-mode hint.
+    expect(find.text('resilient.'), findsOneWidget);
+  });
 }

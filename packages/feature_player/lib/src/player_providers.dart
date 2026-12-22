@@ -73,7 +73,7 @@ final class SubtitleAppearancePrefs {
     this.backdropOpacity = 0.62,
     this.highlightVocab = true,
     this.blindRevealUnfamiliar = true,
-    this.blindShowGloss = false,
+    this.blindShowGloss = true,
   });
 
   final double fontScale;

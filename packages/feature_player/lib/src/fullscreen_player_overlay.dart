@@ -939,6 +939,7 @@ class _FullscreenPlayerOverlayState
 
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final activeLevel = ref.watch(activeCefrLevelProvider);
+    final vocabPrefs = ref.watch(vocabRecognitionPrefsProvider);
     final isRecording = uiState.shadowingState.isRecording;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
@@ -949,11 +950,7 @@ class _FullscreenPlayerOverlayState
     final analyzed = analyzer.analyzeCue(
       cue.text,
       userLevel: activeLevel,
-      prefs: VocabRecognitionPrefs(
-        highlightUnfamiliar: prefs.highlightVocab,
-        blindRevealUnfamiliarOnly: prefs.blindRevealUnfamiliar,
-        autoAddToFlashcards: false,
-      ),
+      prefs: vocabPrefs,
     );
     final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
     final showTranslation =
@@ -1005,14 +1002,16 @@ class _FullscreenPlayerOverlayState
           children: <Widget>[
             Wrap(
               alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.start,
               runAlignment: WrapAlignment.center,
               spacing: 4,
-              runSpacing: 4,
+              runSpacing: isBlind ? 8 : 4,
               children: <Widget>[
                 for (final tok in analyzed)
                   _buildSubtitleToken(
                     tokens: tokens,
                     token: tok,
+                    vocabPrefs: vocabPrefs,
                     meaningZh: (isBlind &&
                             tok.isUnfamiliar &&
                             prefs.blindShowGloss)
@@ -1062,9 +1061,22 @@ class _FullscreenPlayerOverlayState
     );
   }
 
+  static ({String word, String punctuation}) _splitTrailingPunctuation(
+    String surface,
+  ) {
+    final match = RegExp(r'^([^\.,!?;:\u2014\u2026"\x27\)\]]+)(.*)$')
+        .firstMatch(surface);
+    if (match == null) return (word: surface, punctuation: '');
+    return (
+      word: match.group(1) ?? surface,
+      punctuation: match.group(2) ?? '',
+    );
+  }
+
   Widget _buildSubtitleToken({
     required EchoStyleTokens tokens,
     required AnalyzedToken token,
+    required VocabRecognitionPrefs vocabPrefs,
     String? meaningZh,
     required bool isBlind,
     required SubtitleAppearancePrefs prefs,
@@ -1073,81 +1085,128 @@ class _FullscreenPlayerOverlayState
     required bool isSelected,
     required VoidCallback? onTap,
   }) {
-    final isUnfamiliar = token.isWord && token.isUnfamiliar && prefs.highlightVocab;
-    final hideWord = isBlind && token.isWord && !(prefs.blindRevealUnfamiliar && token.isUnfamiliar);
+    final revealInBlind =
+        vocabPrefs.blindRevealUnfamiliarOnly && token.isUnfamiliar;
+    final hideWord = isBlind && token.isWord && !revealInBlind;
+    final isUnfamiliar =
+        !hideWord && token.isWord && token.isUnfamiliar && vocabPrefs.highlightUnfamiliar;
+    final cefrLabel = token.cefr?.label ?? '';
+    final parts = _splitTrailingPunctuation(token.surface);
 
     final baseStyle = TextStyle(
-      color: hideWord
-          ? Colors.transparent
-          : tokens.mediaOverlayForeground,
+      color: tokens.mediaOverlayForeground,
       fontFamily: tokens.subtitleFontFamily,
       fontFamilyFallback: tokens.subtitleFontFamilyFallback,
       fontSize: fontSize,
       fontWeight: isUnfamiliar ? FontWeight.w600 : FontWeight.w500,
       height: 1.32,
-      shadows: hideWord ? const <Shadow>[] : shadows,
+      shadows: shadows,
     );
 
     Widget child;
     if (hideWord) {
-      child = Container(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: tokens.mediaOverlayForeground.withValues(alpha: 0.55),
-              width: 1.5,
-            ),
-          ),
-        ),
-        child: Text(token.surface, style: baseStyle),
-      );
-    } else if (isUnfamiliar) {
-      child = switch (tokens.vocabHighlightStyle) {
-        VocabHighlightStyle.underline => Container(
-            padding: const EdgeInsets.only(bottom: 1),
+      final slotWidth = (parts.word.length * fontSize * 0.52).clamp(20.0, 140.0);
+      child = Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          Container(
+            width: slotWidth,
+            height: fontSize * 1.32,
             decoration: BoxDecoration(
               border: Border(
                 bottom: BorderSide(
-                  color: tokens.accentAcoustic,
+                  color: tokens.mediaOverlayForeground.withValues(alpha: 0.62),
                   width: 2,
                 ),
               ),
             ),
-            child: Text(token.surface, style: baseStyle),
           ),
-        VocabHighlightStyle.brush => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-            decoration: BoxDecoration(
-              color: tokens.accentAcousticSoft.withValues(alpha: 0.42),
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Text(token.surface, style: baseStyle),
-          ),
-        VocabHighlightStyle.bracket => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 3),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(color: tokens.accentAcoustic, width: 2),
-                right: BorderSide(color: tokens.accentAcoustic, width: 2),
+          if (parts.punctuation.isNotEmpty)
+            Text(parts.punctuation, style: baseStyle),
+        ],
+      );
+    } else {
+      final wordWithCefr = Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(token.surface, style: baseStyle),
+          if (isUnfamiliar && cefrLabel.isNotEmpty)
+            Transform.translate(
+              offset: const Offset(0, -3),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 2),
+                child: Text(
+                  cefrLabel,
+                  style: TextStyle(
+                    color: tokens.accentAcoustic,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1,
+                    shadows: shadows,
+                  ),
+                ),
               ),
             ),
-            child: Text(token.surface, style: baseStyle),
-          ),
-      };
-    } else {
-      child = Text(token.surface, style: baseStyle);
+        ],
+      );
+
+      if (isUnfamiliar) {
+        child = switch (tokens.vocabHighlightStyle) {
+          VocabHighlightStyle.underline => Container(
+              padding: const EdgeInsets.only(bottom: 1),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: tokens.accentAcoustic,
+                    width: 2,
+                  ),
+                ),
+              ),
+              child: wordWithCefr,
+            ),
+          VocabHighlightStyle.brush => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color: tokens.accentAcousticSoft.withValues(alpha: 0.48),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: wordWithCefr,
+            ),
+          VocabHighlightStyle.bracket => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(color: tokens.accentAcoustic, width: 2),
+                  right: BorderSide(color: tokens.accentAcoustic, width: 2),
+                ),
+              ),
+              child: wordWithCefr,
+            ),
+        };
+      } else {
+        child = wordWithCefr;
+      }
     }
 
-    if (isBlind && isUnfamiliar && prefs.blindShowGloss && meaningZh != null && meaningZh.isNotEmpty) {
+    if (isBlind &&
+        isUnfamiliar &&
+        prefs.blindShowGloss &&
+        meaningZh != null &&
+        meaningZh.isNotEmpty) {
       child = Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           child,
+          const SizedBox(height: 2),
           Text(
             meaningZh,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: tokens.mediaOverlayForeground.withValues(alpha: 0.72),
+              color: tokens.mediaOverlayForeground.withValues(alpha: 0.80),
               fontSize: 10.5,
               height: 1.15,
               shadows: shadows,
@@ -2080,18 +2139,35 @@ class _FullscreenPlayerOverlayState
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('CEFR 生词高亮'),
-                        value: prefs.highlightVocab,
-                        onChanged: (v) =>
-                            updatePrefs(prefs.copyWith(highlightVocab: v)),
+                        value: ref
+                            .watch(vocabRecognitionPrefsProvider)
+                            .highlightUnfamiliar,
+                        onChanged: (v) {
+                          final current =
+                              ref.read(vocabRecognitionPrefsProvider);
+                          ref
+                              .read(vocabRecognitionPrefsProvider.notifier)
+                              .state = current.copyWith(highlightUnfamiliar: v);
+                          updatePrefs(prefs.copyWith(highlightVocab: v));
+                        },
                       ),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('盲听仅透出生词'),
-                        value: prefs.blindRevealUnfamiliar,
-                        onChanged: (v) => updatePrefs(
-                          prefs.copyWith(blindRevealUnfamiliar: v),
-                        ),
+                        value: ref
+                            .watch(vocabRecognitionPrefsProvider)
+                            .blindRevealUnfamiliarOnly,
+                        onChanged: (v) {
+                          final current =
+                              ref.read(vocabRecognitionPrefsProvider);
+                          ref
+                              .read(vocabRecognitionPrefsProvider.notifier)
+                              .state = current.copyWith(
+                            blindRevealUnfamiliarOnly: v,
+                          );
+                          updatePrefs(prefs.copyWith(blindRevealUnfamiliar: v));
+                        },
                       ),
                       SwitchListTile(
                         dense: true,
