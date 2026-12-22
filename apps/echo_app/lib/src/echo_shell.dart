@@ -870,46 +870,70 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     } else if (detail.sourceScheme == 'smb') {
       final smbRes = validateSmbUrl(detail.sourceUri);
       final injectedTransport = ref.read(smbTransportProvider);
-      if (smbRes.isOk &&
+      final canUseProxy = smbRes.isOk &&
           detail.sourceConnId != null &&
-          injectedTransport == null) {
+          (!Platform.isWindows || injectedTransport == null);
+      var smbPlayable = false;
+      if (smbRes.isOk) {
         final ep = smbRes.valueOrNull!;
-        final connRepo = ref.read(remoteConnectionRepositoryProvider);
-        final connsRes = await connRepo.listConnections(protocol: VfsProtocol.smb);
-        final credsRes = await connRepo.loadCredentials(detail.sourceConnId!);
-        if (!mounted) return;
-        VfsConnectionConfig? conn;
-        for (final c in connsRes.valueOrNull ?? const <VfsConnectionConfig>[]) {
-          if (c.id == detail.sourceConnId) {
-            conn = c;
-            break;
-          }
-        }
-        if (conn != null) {
-          final adapter = ref.read(vfsAdapterFactoryProvider)(
-            conn,
-            credsRes.valueOrNull,
-          );
-          final connEpRes = validateSmbUrl(conn.endpointUrl);
-          var relPath = ep.basePath;
-          if (connEpRes.isOk) {
-            final basePrefix = normalizeRemotePath(connEpRes.valueOrNull!.basePath);
-            if (basePrefix != '/' && relPath.startsWith(basePrefix)) {
-              relPath = relPath.substring(basePrefix.length);
+        if (canUseProxy) {
+          final connRepo = ref.read(remoteConnectionRepositoryProvider);
+          final connsRes =
+              await connRepo.listConnections(protocol: VfsProtocol.smb);
+          final credsRes = await connRepo.loadCredentials(detail.sourceConnId!);
+          if (!mounted) return;
+          VfsConnectionConfig? conn;
+          for (final c
+              in connsRes.valueOrNull ?? const <VfsConnectionConfig>[]) {
+            if (c.id == detail.sourceConnId) {
+              conn = c;
+              break;
             }
           }
-          final normRel = normalizeRemotePath(relPath);
-          final proxyUri = await ref.read(localVfsStreamProxyProvider).register(
-                adapter,
-                normRel,
-                fileName: detail.title,
-              );
-          effectiveUri = proxyUri.toString();
+          if (conn != null) {
+            final adapter = ref.read(vfsAdapterFactoryProvider)(
+              conn,
+              credsRes.valueOrNull,
+            );
+            final connEpRes = validateSmbUrl(conn.endpointUrl);
+            var relPath = ep.basePath;
+            if (connEpRes.isOk) {
+              final basePrefix =
+                  normalizeRemotePath(connEpRes.valueOrNull!.basePath);
+              if (basePrefix != '/' && relPath.startsWith(basePrefix)) {
+                relPath = relPath.substring(basePrefix.length);
+              }
+            }
+            final normRel = normalizeRemotePath(relPath);
+            final nameSegments = normRel
+                .split('/')
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false);
+            final proxyFileName =
+                nameSegments.isNotEmpty ? nameSegments.last : detail.title;
+            final proxyUri =
+                await ref.read(localVfsStreamProxyProvider).register(
+                      adapter,
+                      normRel,
+                      fileName: proxyFileName,
+                    );
+            effectiveUri = proxyUri.toString();
+            smbPlayable = true;
+          } else if (Platform.isWindows) {
+            effectiveUri = ep.toUncPath('/');
+            smbPlayable = true;
+          }
         } else if (Platform.isWindows) {
           effectiveUri = ep.toUncPath('/');
+          smbPlayable = true;
         }
-      } else if (smbRes.isOk && Platform.isWindows) {
-        effectiveUri = smbRes.valueOrNull!.toUncPath('/');
+      }
+      if (!smbPlayable) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('SMB 连接不存在或不可用，无法播放该媒体')),
+        );
+        return;
       }
     }
 

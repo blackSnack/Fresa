@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:echo_app/src/platform_file_pickers.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -76,5 +78,188 @@ void main() {
     final dir = await invokeWindowsPickDirectory(channel: channel);
     expect(dir.handled, isFalse);
     expect(dir.path, isNull);
+  });
+
+  group('iOS native picker channel', () {
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, null);
+    });
+
+    test('platformMediaPicker picks zero-copy files and filters extensions',
+        () async {
+      MethodCall? captured;
+      const pickedPaths = <String>[
+        '/private/var/mobile/Shows/Lesson1.mp4',
+        '/private/var/mobile/Shows/Lesson1.en.srt',
+        '/private/var/mobile/Shows/notes.txt',
+      ];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (call) async {
+        captured = call;
+        return pickedPaths;
+      });
+
+      final picked = await platformMediaPicker(
+        mediaType: 'video',
+        allowMultiple: true,
+        iosChannel: iosSecurityBookmarkChannel,
+        isIOSOverride: true,
+      );
+
+      expect(captured?.method, 'pickFiles');
+      expect(captured?.arguments, <String, Object?>{
+        'utis': <String>['public.data'],
+        'allowMultiple': true,
+      });
+      expect(
+        picked?.filePaths,
+        <String>[
+          pickedPaths[0],
+          pickedPaths[1],
+        ],
+      );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        return <String>[
+          '/private/var/mobile/Music/song.mp3',
+          '/private/var/mobile/Shows/Lesson1.mp4',
+        ];
+      });
+      final audio = await platformMediaPicker(
+        mediaType: 'audio',
+        allowMultiple: false,
+        iosChannel: iosSecurityBookmarkChannel,
+        isIOSOverride: true,
+      );
+      expect(audio?.filePaths, <String>['/private/var/mobile/Music/song.mp3']);
+    });
+
+    test('platformMediaPicker returns null on iOS cancel or missing plugin',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        return <String>[];
+      });
+      expect(
+        await platformMediaPicker(
+          mediaType: 'video',
+          allowMultiple: true,
+          iosChannel: iosSecurityBookmarkChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        throw MissingPluginException('missing');
+      });
+      expect(
+        await platformMediaPicker(
+          mediaType: 'video',
+          allowMultiple: true,
+          iosChannel: iosSecurityBookmarkChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+    });
+
+    test('platformSubtitlePicker reads iOS-picked allowed subtitle bytes',
+        () async {
+      final tempDir = Directory.systemTemp.createTempSync('echo_picker_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final subtitleFile = File(
+        '${tempDir.path}${Platform.pathSeparator}lesson.en.srt',
+      );
+      const subtitleText = '1\n00:00:00,000 --> 00:00:01,000\nHello\n';
+      subtitleFile.writeAsStringSync(subtitleText);
+      final otherFile =
+          File('${tempDir.path}${Platform.pathSeparator}notes.txt');
+      otherFile.writeAsStringSync('not a subtitle');
+
+      MethodCall? captured;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (call) async {
+        captured = call;
+        return <String>[subtitleFile.path];
+      });
+
+      final pick = await platformSubtitlePicker(
+        iosChannel: iosSecurityBookmarkChannel,
+        isIOSOverride: true,
+      );
+      expect(captured?.method, 'pickFiles');
+      expect(captured?.arguments, <String, Object?>{
+        'utis': <String>['public.data'],
+        'allowMultiple': false,
+      });
+      expect(pick?.fileName, 'lesson.en.srt');
+      expect(pick?.bytes, subtitleFile.readAsBytesSync());
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        return <String>[otherFile.path];
+      });
+      expect(
+        await platformSubtitlePicker(
+          iosChannel: iosSecurityBookmarkChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('platformFolderPicker iOS channel', () {
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, null);
+    });
+
+    test('uses native iOS pickDirectory channel and returns chosen path',
+        () async {
+      MethodCall? captured;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (call) async {
+        captured = call;
+        return '/private/var/mobile/Containers/On My iPhone/Shows';
+      });
+
+      final path = await platformFolderPicker(
+        iosChannel: iosSecurityBookmarkChannel,
+        isIOSOverride: true,
+      );
+
+      expect(captured?.method, 'pickDirectory');
+      expect(path, '/private/var/mobile/Containers/On My iPhone/Shows');
+    });
+
+    test('returns null on iOS cancellation or missing plugin', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              iosSecurityBookmarkChannel, (_) async => null);
+      expect(
+        await platformFolderPicker(
+          iosChannel: iosSecurityBookmarkChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        throw MissingPluginException('missing');
+      });
+      expect(
+        await platformFolderPicker(
+          iosChannel: iosSecurityBookmarkChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+    });
   });
 }

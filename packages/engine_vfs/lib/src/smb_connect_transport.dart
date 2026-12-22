@@ -19,9 +19,12 @@ import 'vfs_models.dart';
 final class SmbConnectTransport implements SmbTransport {
   const SmbConnectTransport({
     this.connectTimeout = const Duration(seconds: 6),
-  });
+    Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)? connectOverride,
+  }) : _connectOverride = connectOverride;
 
   final Duration connectTimeout;
+  final Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)?
+      _connectOverride;
 
   static ({String domain, String username, String password}) _splitCredentials(
     VfsCredentials? credentials,
@@ -50,11 +53,13 @@ final class SmbConnectTransport implements SmbTransport {
     VfsCredentials? credentials,
   ) {
     final creds = _splitCredentials(credentials);
-    final anonymous =
-        creds.domain.isEmpty && creds.username.isEmpty && creds.password.isEmpty;
+    final anonymous = creds.domain.isEmpty &&
+        creds.username.isEmpty &&
+        creds.password.isEmpty;
     return BaseConfiguration(
       credentials: NtlmPasswordAuthenticator(
-        type: anonymous ? AuthenticationType.ANONYMOUS : AuthenticationType.USER,
+        type:
+            anonymous ? AuthenticationType.ANONYMOUS : AuthenticationType.USER,
         domain: creds.domain,
         username: creds.username,
         password: creds.password,
@@ -70,6 +75,10 @@ final class SmbConnectTransport implements SmbTransport {
     SmbEndpoint endpoint,
     VfsCredentials? credentials,
   ) async {
+    final override = _connectOverride;
+    if (override != null) {
+      return override(endpoint, credentials).timeout(connectTimeout);
+    }
     final config = buildConnectConfiguration(credentials);
     return SmbConnect.connect(config, endpoint.host).timeout(connectTimeout);
   }
@@ -164,7 +173,8 @@ final class SmbConnectTransport implements SmbTransport {
     }
     if (endpoint.share.isEmpty) {
       return const Err<List<VfsEntry>, EchoError>(
-        EchoError(code: EchoErrorCode.invalidInput, message: '请先在 SMB 地址中指定共享名'),
+        EchoError(
+            code: EchoErrorCode.invalidInput, message: '请先在 SMB 地址中指定共享名'),
       );
     }
     SmbConnect? conn;
@@ -186,7 +196,8 @@ final class SmbConnectTransport implements SmbTransport {
             EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
           );
         }
-        if (file.name.isEmpty || file.name == '.' || file.name == '..') continue;
+        if (file.name.isEmpty || file.name == '.' || file.name == '..')
+          continue;
         final isDir = file.isDirectory();
         final childPath = joinRemotePath(normDir, file.name);
         entries.add(
@@ -208,6 +219,25 @@ final class SmbConnectTransport implements SmbTransport {
     } finally {
       await conn?.close().catchError((_) {});
     }
+  }
+
+  static Future<Uint8List> _readHandleRange(
+    RandomAccessFile raf, {
+    required int offset,
+    required int length,
+    CancelToken? cancelToken,
+  }) async {
+    if (length <= 0) return Uint8List(0);
+    await raf.setPosition(offset);
+    final buffer = Uint8List(length);
+    var read = 0;
+    while (read < length) {
+      if (cancelToken?.isCancelled ?? false) break;
+      final n = await raf.readInto(buffer, read, length);
+      if (n <= 0) break;
+      read += n;
+    }
+    return read == length ? buffer : Uint8List.sublistView(buffer, 0, read);
   }
 
   @override
@@ -245,23 +275,31 @@ final class SmbConnectTransport implements SmbTransport {
         );
       }
       final end = (offset + length) > total ? total : (offset + length);
-      final stream = await conn.openRead(file, offset, end);
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in stream) {
+      final toRead = end - offset;
+      if (toRead <= 0) {
+        return Ok<VfsByteSlice, EchoError>(
+          VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: total),
+        );
+      }
+      final raf = await conn.open(file, mode: FileMode.read);
+      try {
+        final bytes = await _readHandleRange(
+          raf,
+          offset: offset,
+          length: toRead,
+          cancelToken: cancelToken,
+        );
         if (cancelToken?.isCancelled ?? false) {
           return const Err<VfsByteSlice, EchoError>(
             EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
           );
         }
-        builder.add(chunk);
+        return Ok<VfsByteSlice, EchoError>(
+          VfsByteSlice(offset: offset, bytes: bytes, totalSize: total),
+        );
+      } finally {
+        await raf.close().catchError((_) {});
       }
-      return Ok<VfsByteSlice, EchoError>(
-        VfsByteSlice(
-          offset: offset,
-          bytes: builder.takeBytes(),
-          totalSize: total,
-        ),
-      );
     } catch (e) {
       return Err<VfsByteSlice, EchoError>(_mapError(e, '读取 SMB 分片失败'));
     } finally {
@@ -304,16 +342,23 @@ final class SmbConnectTransport implements SmbTransport {
           ),
         );
       }
-      final stream = await conn.openRead(file, 0, file.size);
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in stream) {
+      if (file.size == 0) {
+        return Ok<Uint8List, EchoError>(Uint8List(0));
+      }
+      final raf = await conn.open(file, mode: FileMode.read);
+      try {
+        final bytes = await _readHandleRange(
+          raf,
+          offset: 0,
+          length: file.size,
+          cancelToken: cancelToken,
+        );
         if (cancelToken?.isCancelled ?? false) {
           return const Err<Uint8List, EchoError>(
             EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
           );
         }
-        builder.add(chunk);
-        if (builder.length > maxBytes) {
+        if (bytes.length > maxBytes) {
           return Err<Uint8List, EchoError>(
             EchoError(
               code: EchoErrorCode.invalidInput,
@@ -321,8 +366,10 @@ final class SmbConnectTransport implements SmbTransport {
             ),
           );
         }
+        return Ok<Uint8List, EchoError>(bytes);
+      } finally {
+        await raf.close().catchError((_) {});
       }
-      return Ok<Uint8List, EchoError>(builder.takeBytes());
     } catch (e) {
       return Err<Uint8List, EchoError>(_mapError(e, '读取 SMB 文件失败'));
     } finally {

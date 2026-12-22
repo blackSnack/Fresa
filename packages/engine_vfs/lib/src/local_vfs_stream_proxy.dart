@@ -5,7 +5,7 @@ import 'dart:math';
 import 'vfs_models.dart';
 
 final class _RegisteredStreamEntry {
-  const _RegisteredStreamEntry({
+  _RegisteredStreamEntry({
     required this.adapter,
     required this.remotePath,
     required this.fileName,
@@ -15,7 +15,7 @@ final class _RegisteredStreamEntry {
   final VfsAdapter adapter;
   final String remotePath;
   final String fileName;
-  final int? totalSize;
+  int? totalSize;
 }
 
 /// Loopback HTTP Range streaming proxy bridging any [VfsAdapter] (SMB / WebDAV)
@@ -24,7 +24,9 @@ final class _RegisteredStreamEntry {
 /// Serves `HEAD` and `GET` requests with `Accept-Ranges: bytes` and RFC 7233
 /// `206 Partial Content` responses using a per-instance random secret token.
 final class LocalVfsStreamProxy {
-  LocalVfsStreamProxy({this.chunkSizeBytes = 256 * 1024});
+  /// Larger chunks cut SMB session/handle setup overhead during streaming
+  /// while keeping per-request memory bounded.
+  LocalVfsStreamProxy({this.chunkSizeBytes = 2 * 1024 * 1024});
 
   final int chunkSizeBytes;
   final Map<String, _RegisteredStreamEntry> _entries =
@@ -113,7 +115,7 @@ final class LocalVfsStreamProxy {
       req.response.headers.contentType = _contentTypeFor(entry.fileName);
 
       var totalSize = entry.totalSize;
-      if (totalSize == null || totalSize <= 0) {
+      if (totalSize == null) {
         final probeRes = await entry.adapter.readRange(
           entry.remotePath,
           offset: 0,
@@ -125,9 +127,15 @@ final class LocalVfsStreamProxy {
           return;
         }
         totalSize = probeRes.valueOrNull!.totalSize;
+        if (totalSize == null) {
+          req.response.statusCode = HttpStatus.badGateway;
+          await req.response.close();
+          return;
+        }
+        entry.totalSize = totalSize;
       }
 
-      if (totalSize == null || totalSize < 0) {
+      if (totalSize < 0) {
         req.response.statusCode = HttpStatus.badGateway;
         await req.response.close();
         return;
@@ -237,6 +245,7 @@ final class LocalVfsStreamProxy {
     if (lower.endsWith('.mov')) return ContentType('video', 'quicktime');
     if (lower.endsWith('.mp3')) return ContentType('audio', 'mpeg');
     if (lower.endsWith('.m4a')) return ContentType('audio', 'mp4');
+    if (lower.endsWith('.aac')) return ContentType('audio', 'aac');
     if (lower.endsWith('.wav')) return ContentType('audio', 'wav');
     if (lower.endsWith('.flac')) return ContentType('audio', 'flac');
     if (lower.endsWith('.ogg')) return ContentType('audio', 'ogg');

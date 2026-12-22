@@ -17,6 +17,11 @@ String _basename(String path) {
 const MethodChannel nativeFileDialogChannel =
     MethodChannel('app.echospeak/native_file_dialog');
 
+/// iOS security-scoped bookmark and document picker channel handled by
+/// `SecurityBookmarkPlugin.swift`.
+const MethodChannel iosSecurityBookmarkChannel =
+    MethodChannel('app.echospeak/security_bookmark');
+
 /// Picks file paths via [nativeFileDialogChannel] on Windows (returning `null`
 /// on `MissingPluginException` so callers can fall back to `file_selector`).
 @visibleForTesting
@@ -27,8 +32,8 @@ Future<List<String>?> invokeWindowsPickFiles({
   MethodChannel? channel,
 }) async {
   try {
-    final raw = await (channel ?? nativeFileDialogChannel)
-        .invokeListMethod<String>(
+    final raw =
+        await (channel ?? nativeFileDialogChannel).invokeListMethod<String>(
       'pickFiles',
       <String, Object?>{
         'label': label,
@@ -56,11 +61,54 @@ Future<({bool handled, String? path})> invokeWindowsPickDirectory({
   }
 }
 
-/// Platform native subtitle picker using STA native dialog on Windows and
-/// `file_selector` on other platforms.
-Future<LocalSubtitlePick?> platformSubtitlePicker() async {
+/// Picks zero-copy security-scoped file paths on iOS through the native
+/// `UIDocumentPickerViewController` (`asCopy: false`).
+@visibleForTesting
+Future<List<String>?> invokeIosPickFiles({
+  required bool allowMultiple,
+  MethodChannel? channel,
+}) async {
+  try {
+    final raw =
+        await (channel ?? iosSecurityBookmarkChannel).invokeListMethod<String>(
+      'pickFiles',
+      <String, Object?>{
+        'utis': const <String>['public.data'],
+        'allowMultiple': allowMultiple,
+      },
+    );
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
+    return null;
+  }
+}
+
+bool _hasAllowedExtension(String path, List<String> extensions) {
+  final lower = path.toLowerCase();
+  return extensions.any((ext) => lower.endsWith('.$ext'));
+}
+
+/// Platform native subtitle picker using STA native dialog on Windows, a
+/// zero-copy document picker on iOS, and `file_selector` on other platforms.
+Future<LocalSubtitlePick?> platformSubtitlePicker({
+  MethodChannel? iosChannel,
+  bool? isIOSOverride,
+}) async {
   const label = 'Subtitles';
   const extensions = <String>['srt', 'vtt', 'ass', 'ssa', 'lrc', 'smi'];
+  if (isIOSOverride ?? Platform.isIOS) {
+    final paths = await invokeIosPickFiles(
+      allowMultiple: false,
+      channel: iosChannel,
+    );
+    final path = (paths != null && paths.isNotEmpty) ? paths.first : null;
+    if (path == null || !_hasAllowedExtension(path, extensions)) return null;
+    final bytes = await File(path).readAsBytes();
+    return LocalSubtitlePick(fileName: _basename(path), bytes: bytes);
+  }
   if (Platform.isWindows) {
     final paths = await invokeWindowsPickFiles(
       label: label,
@@ -74,20 +122,20 @@ Future<LocalSubtitlePick?> platformSubtitlePicker() async {
       return LocalSubtitlePick(fileName: _basename(path), bytes: bytes);
     }
   }
-  const group = XTypeGroup(
-    label: label,
-    extensions: extensions,
-  );
+  const group = XTypeGroup(label: label, extensions: extensions);
   final file = await openFile(acceptedTypeGroups: const <XTypeGroup>[group]);
   if (file == null) return null;
   final bytes = await file.readAsBytes();
   return LocalSubtitlePick(fileName: file.name, bytes: bytes);
 }
 
-/// Platform native local media picker supporting paired video + subtitle selection.
+/// Platform native local media picker supporting paired video + subtitle
+/// selection without copying large iOS files into the app sandbox.
 Future<PickedLocalFiles?> platformMediaPicker({
   required String mediaType,
   required bool allowMultiple,
+  MethodChannel? iosChannel,
+  bool? isIOSOverride,
 }) async {
   final extensions = mediaType == 'audio'
       ? const <String>[
@@ -115,6 +163,21 @@ Future<PickedLocalFiles?> platformMediaPicker({
         ];
   final label =
       mediaType == 'audio' ? 'Audio & Subtitles' : 'Video & Subtitles';
+
+  if (isIOSOverride ?? Platform.isIOS) {
+    final paths = await invokeIosPickFiles(
+      allowMultiple: allowMultiple,
+      channel: iosChannel,
+    );
+    if (paths == null || paths.isEmpty) return null;
+    final filtered = paths
+        .where((path) => _hasAllowedExtension(path, extensions))
+        .toList(growable: false);
+    if (filtered.isEmpty) return null;
+    return PickedLocalFiles(
+      filePaths: allowMultiple ? filtered : <String>[filtered.first],
+    );
+  }
 
   if (Platform.isWindows) {
     final paths = await invokeWindowsPickFiles(
@@ -145,7 +208,24 @@ Future<PickedLocalFiles?> platformMediaPicker({
 }
 
 /// Platform native directory picker for non-recursive series folder scan.
-Future<String?> platformFolderPicker() async {
+///
+/// iOS uses `UIDocumentPickerViewController` via `SecurityBookmarkPlugin`
+/// because `file_selector_ios` does not implement `getDirectoryPath`.
+Future<String?> platformFolderPicker({
+  MethodChannel? iosChannel,
+  bool? isIOSOverride,
+}) async {
+  final isIOS = isIOSOverride ?? Platform.isIOS;
+  if (isIOS) {
+    try {
+      return await (iosChannel ?? iosSecurityBookmarkChannel)
+          .invokeMethod<String>('pickDirectory');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
   if (Platform.isWindows) {
     final res = await invokeWindowsPickDirectory();
     if (res.handled) return res.path;
