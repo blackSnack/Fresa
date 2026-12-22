@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cas_audio_player.dart';
 import 'cover_scraper_service.dart';
+import 'dictation_sfx_player.dart';
 import 'platform_audio_extractor.dart';
 import 'platform_audio_session.dart';
 import 'platform_bookmarks.dart';
@@ -314,24 +315,71 @@ final dictationSfxBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
   return player;
 });
 
-/// In-memory cache + asset playback callback for the 6 bundled dictation SFX sets.
+/// Low-latency dictation SFX player (`winmm.dll` persistent `waveOut` pool on
+/// Windows, with [dictationSfxBytesPlayerProvider] fallback elsewhere).
+final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
+  final fallback = ref.watch(dictationSfxBytesPlayerProvider);
+  final logger = ref.watch(echoLoggerProvider);
+  final player = DictationSfxPlayer(
+    fallbackPlayBytes: (bytes, volume) =>
+        fallback.playBytes(bytes, 1.0, volume: volume.toDouble()),
+    onError: (err, st) {
+      unawaited(
+        logger.error(
+          'Low-latency dictation SFX playback failed',
+          err,
+        ),
+      );
+    },
+  );
+  ref.onDispose(player.dispose);
+  return player;
+});
+
+/// In-memory cache + low-latency asset playback callback for the 6 bundled dictation SFX sets.
 final dictationSfxAssetPlayerProvider =
     Provider<Future<void> Function(String assetPath, int volume)>((ref) {
-  final player = ref.watch(dictationSfxBytesPlayerProvider);
+  final sfxPlayer = ref.watch(dictationSfxPlayerProvider);
+  final logger = ref.watch(echoLoggerProvider);
   final cache = <String, Uint8List>{};
-  return (String assetPath, int volume) async {
-    if (volume <= 0 || assetPath.isEmpty) return;
-    try {
-      var bytes = cache[assetPath];
-      if (bytes == null) {
+  final loading = <String, Future<Uint8List?>>{};
+
+  Future<Uint8List?> loadAsset(String assetPath) {
+    final existing = loading[assetPath];
+    if (existing != null) return existing;
+    final future = () async {
+      try {
         final data = await rootBundle.load(assetPath);
-        bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        final bytes =
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
         cache[assetPath] = bytes;
+        return bytes;
+      } catch (err) {
+        unawaited(
+          logger.error(
+            'Failed to load SFX asset "$assetPath"',
+            err,
+          ),
+        );
+        return null;
+      } finally {
+        loading.remove(assetPath)?.ignore();
       }
-      await player.playBytes(bytes, 1.0, volume: volume.toDouble());
-    } catch (_) {
-      // Safe no-op in headless widget tests or missing assets.
+    }();
+    loading[assetPath] = future;
+    return future;
+  }
+
+  return (String assetPath, int volume) {
+    if (volume <= 0 || assetPath.isEmpty) return Future<void>.value();
+    final cached = cache[assetPath];
+    if (cached != null) {
+      return sfxPlayer.playWavBytes(cached, volume, cacheKey: assetPath);
     }
+    return loadAsset(assetPath).then((bytes) {
+      if (bytes == null) return null;
+      return sfxPlayer.playWavBytes(bytes, volume, cacheKey: assetPath);
+    });
   };
 });
 

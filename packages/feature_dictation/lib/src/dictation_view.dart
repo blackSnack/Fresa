@@ -96,7 +96,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   int _cleanFirstTryCount = 0;
   int _completedCount = 0;
   bool _exitedEarly = false;
-  final List<int> _lastSlotTextLengths = <int>[];
+  final List<String> _lastSlotTexts = <String>[];
+  String _lastSentenceText = '';
   final Set<String> _missedWords = <String>{};
   List<WordDiffSegment>? _fullDiffSegments;
   String? _hintTemplate;
@@ -252,9 +253,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _slots.length,
       _WordSlotStatus.idle,
     );
-    _lastSlotTextLengths
+    _lastSlotTexts
       ..clear()
-      ..addAll(List<int>.filled(_slots.length, 0));
+      ..addAll(List<String>.filled(_slots.length, ''));
+    _lastSentenceText = '';
     _slotIndex = 0;
     _hintLevel = 0;
     _errorSlotIndex = null;
@@ -368,6 +370,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final controller = _wordControllers[_slotIndex];
     _hintTemplate = hint;
     _hintSlotIndex = _slotIndex;
+    if (_slotIndex < _lastSlotTexts.length) {
+      _lastSlotTexts[_slotIndex] = hint;
+    }
     setState(() {
       _hintLevel = nextLevel;
       _currentSentenceHadError = true;
@@ -384,10 +389,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _onWordInputChangedAt(int index, String raw) {
     if (index >= _wordStatuses.length) return;
-    if (_wordStatuses[index] == _WordSlotStatus.error) {
-      if (index < _lastSlotTextLengths.length) {
-        _lastSlotTextLengths[index] = 0;
-      }
+    final wasError = _wordStatuses[index] == _WordSlotStatus.error;
+    if (wasError) {
       // The field already owns the keyboard when the learner starts correcting
       // the word. Re-requesting focus from inside onChanged races the platform
       // text-input connection and was the reason the next character was lost.
@@ -411,10 +414,16 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _scheduleWordInputConnectionRestart(index);
     }
     if (index != _slotIndex) return;
-    if (index < _lastSlotTextLengths.length) {
-      final prevLen = _lastSlotTextLengths[index];
-      _lastSlotTextLengths[index] = raw.length;
-      if (raw.length > prevLen && !raw.endsWith(' ')) {
+    if (index < _lastSlotTexts.length) {
+      final prevText = _lastSlotTexts[index];
+      _lastSlotTexts[index] = raw;
+      if (DictationGrader.shouldPlayKeySfx(
+        prevText,
+        raw,
+        allowTrailingSpace: false,
+        wasError: wasError,
+        isHintActive: _hintSlotIndex == index && _hintTemplate != null,
+      )) {
         _playKeySfx();
       }
     }
@@ -424,6 +433,18 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     }
     if (_hintSlotIndex == index && _hintTemplate != null) {
       _selectNextHintPlaceholder(_wordControllers[index]);
+    }
+  }
+
+  void _onSentenceInputChanged(String raw) {
+    final prevText = _lastSentenceText;
+    _lastSentenceText = raw;
+    if (DictationGrader.shouldPlayKeySfx(
+      prevText,
+      raw,
+      allowTrailingSpace: true,
+    )) {
+      _playKeySfx();
     }
   }
 
@@ -492,6 +513,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
           text: candidate,
           selection: TextSelection.collapsed(offset: candidate.length),
         );
+        if (index < _lastSlotTexts.length) {
+          _lastSlotTexts[index] = candidate;
+        }
       }
     });
     unawaited(_shakeController.forward(from: 0));
@@ -1300,6 +1324,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                 ),
               ),
             ),
+            onChanged: _onSentenceInputChanged,
             onSubmitted: (_) => _submitFullSentenceDiff(),
           ),
           if (_fullDiffSegments != null) ...<Widget>[

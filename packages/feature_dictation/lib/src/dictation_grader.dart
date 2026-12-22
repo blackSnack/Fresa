@@ -112,6 +112,39 @@ final class DictationGrader {
     return '$first$rest';
   }
 
+  /// Decides whether transitioning from [previous] to [next] represents a valid
+  /// character insertion that should trigger the typing keystroke SFX.
+  static bool shouldPlayKeySfx(
+    String previous,
+    String next, {
+    bool allowTrailingSpace = false,
+    bool wasError = false,
+    bool isHintActive = false,
+  }) {
+    if (next.isEmpty) return false;
+    if (!allowTrailingSpace && next.endsWith(' ')) return false;
+    if (isHintActive) {
+      final prevBlanks = _countChar(previous, 0x5F); // '_'
+      final nextBlanks = _countChar(next, 0x5F);
+      if (nextBlanks < prevBlanks) return true;
+    }
+    if (next.length > previous.length) return true;
+    if (wasError) {
+      final isPureBackspace =
+          next.length < previous.length && previous.startsWith(next);
+      return !isPureBackspace && next != previous;
+    }
+    return false;
+  }
+
+  static int _countChar(String text, int codeUnit) {
+    var count = 0;
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == codeUnit) count++;
+    }
+    return count;
+  }
+
   /// Aligns [typedSentence] against [expectedSentence] using normalized LCS diff.
   static List<WordDiffSegment> diffFullSentence(
     String typedSentence,
