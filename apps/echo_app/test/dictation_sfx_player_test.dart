@@ -1,8 +1,27 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:echo_app/src/dictation_sfx_player.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+typedef _WaveOutGetNumDevsNative = Uint32 Function();
+typedef _WaveOutGetNumDevsDart = int Function();
+
+/// Hosted CI runners expose no audio endpoint, so `waveOutOpen` returns rc=2.
+/// Probe the mapper before asserting real-device behavior instead of failing.
+bool _hasWaveOutAudioDevice() {
+  if (!Platform.isWindows) return false;
+  try {
+    final winmm = DynamicLibrary.open('winmm.dll');
+    final getNumDevs =
+        winmm.lookupFunction<_WaveOutGetNumDevsNative, _WaveOutGetNumDevsDart>(
+            'waveOutGetNumDevs');
+    return getNumDevs() > 0;
+  } catch (_) {
+    return false;
+  }
+}
 
 Uint8List _buildTestWav({
   required List<int> samples,
@@ -100,7 +119,8 @@ final class _FakeLowLatencyBackend implements DictationSfxBackend {
 void main() {
   group('Pcm16WavData.tryParse', () {
     test('parses standard 48kHz 16-bit mono PCM WAV', () {
-      final wavBytes = _buildTestWav(samples: const <int>[0, 1000, -1000, 3276]);
+      final wavBytes =
+          _buildTestWav(samples: const <int>[0, 1000, -1000, 3276]);
       final parsed = Pcm16WavData.tryParse(wavBytes);
       expect(parsed, isNotNull);
       expect(parsed!.channels, 1);
@@ -164,7 +184,8 @@ void main() {
   });
 
   group('DictationSfxPlayer', () {
-    test('uses low-latency backend and caches parsed WAV without fallback', () async {
+    test('uses low-latency backend and caches parsed WAV without fallback',
+        () async {
       final backend = _FakeLowLatencyBackend();
       var fallbackCalls = 0;
       final player = DictationSfxPlayer(
@@ -176,22 +197,27 @@ void main() {
       addTearDown(player.dispose);
 
       final wav = _buildTestWav(samples: const <int>[1000, -2000]);
-      await player.playWavBytes(wav, 50, cacheKey: 'assets/sfx/01/Key_01_Soft.wav');
-      await player.playWavBytes(wav, 100, cacheKey: 'assets/sfx/01/Key_01_Soft.wav');
+      await player.playWavBytes(wav, 50,
+          cacheKey: 'assets/sfx/01/Key_01_Soft.wav');
+      await player.playWavBytes(wav, 100,
+          cacheKey: 'assets/sfx/01/Key_01_Soft.wav');
 
       expect(backend.plays, hasLength(2));
       expect(fallbackCalls, 0);
       expect(
-        ByteData.sublistView(backend.plays[0].scaledPcm).getInt16(0, Endian.little),
+        ByteData.sublistView(backend.plays[0].scaledPcm)
+            .getInt16(0, Endian.little),
         500,
       );
       expect(
-        ByteData.sublistView(backend.plays[1].scaledPcm).getInt16(0, Endian.little),
+        ByteData.sublistView(backend.plays[1].scaledPcm)
+            .getInt16(0, Endian.little),
         1000,
       );
     });
 
-    test('falls back and logs error when native backend fails or throws', () async {
+    test('falls back and logs error when native backend fails or throws',
+        () async {
       final backend = _FakeLowLatencyBackend()..shouldSucceed = false;
       final fallbackVolumes = <int>[];
       final errors = <Object>[];
@@ -230,9 +256,17 @@ void main() {
       expect(fallbackCalls, 0);
     });
 
-    test('real Windows winmm waveOut pool handles rapid silent writes and voice stealing',
+    test(
+        'real Windows winmm waveOut pool handles rapid silent writes and voice stealing',
         () async {
       if (!Platform.isWindows) return;
+      if (!_hasWaveOutAudioDevice()) {
+        markTestSkipped(
+          'No Windows waveOut audio device on this runner; '
+          'real-device pool coverage requires an audio endpoint.',
+        );
+        return;
+      }
       var fallbackCalls = 0;
       final errors = <Object>[];
       final player = DictationSfxPlayer(
