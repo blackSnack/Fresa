@@ -94,7 +94,9 @@ jobs:
 
   package-ios:
     needs: [verify, verify-backend]
-    runs-on: macos-latest
+    # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
+    # acquire a hosted runner, cancelling the job before it can start.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
