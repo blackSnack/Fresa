@@ -69,6 +69,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   _DragHandleMode _dragMode = _DragHandleMode.none;
   ClipSelection? _dragOriginSelection;
   int _dragAccumulatedMs = 0;
+  int? _snapLineMs;
+  String? _snapLabel;
   StreamSubscription<MediaPlaybackState>? _auditionSub;
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
@@ -827,6 +829,12 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _dragMode = _DragHandleMode.none;
     _dragOriginSelection = null;
     _dragAccumulatedMs = 0;
+    if (_snapLineMs != null || _snapLabel != null) {
+      setState(() {
+        _snapLineMs = null;
+        _snapLabel = null;
+      });
+    }
     if (hadDrag && mounted) {
       _syncClipRangeToController();
       _dragSeekClock.reset();
@@ -933,8 +941,27 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         next.startMs != previous.startMs || next.endMs != previous.endMs;
     if (!changed && _dragMode == _DragHandleMode.none) return;
     if (changed) _selectionEdited = true;
+    int? detectedSnapMs;
+    String? detectedSnapLabel;
+    if (_dragMode == _DragHandleMode.start || _dragMode == _DragHandleMode.end) {
+      final edgeMs = _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
+      for (final cue in _cueSpans) {
+        if ((edgeMs - cue.startMs).abs() <= 2) {
+          detectedSnapMs = cue.startMs;
+          detectedSnapLabel = '已吸附句首';
+          break;
+        }
+        if ((edgeMs - cue.endMs).abs() <= 2) {
+          detectedSnapMs = cue.endMs;
+          detectedSnapLabel = '已吸附句尾';
+          break;
+        }
+      }
+    }
     setState(() {
       _selection = next;
+      _snapLineMs = detectedSnapMs;
+      _snapLabel = detectedSnapLabel;
       if (!suppressAutoPan) {
         _autoPanForPointer(pointerX, viewportWidth, deltaX);
       }
@@ -1076,10 +1103,18 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           LayoutBuilder(
             builder: (context, constraints) {
               final viewportWidth = constraints.maxWidth;
+              final playheadMs = ref.watch(
+                intensivePlayerControllerProvider(widget.request)
+                    .select((s) => s.playback.position.inMilliseconds),
+              );
               final selectionLeft = _timeToX(_selection.startMs, viewportWidth);
               final selectionRight = _timeToX(_selection.endMs, viewportWidth);
               final maxHandleLeft =
                   math.max(0.0, viewportWidth - 14).toDouble();
+              const rulerHeight = 18.0;
+              const timelineHeight = 112.0;
+              const trackTop = rulerHeight;
+              const trackHeight = timelineHeight - rulerHeight;
               return Listener(
                 onPointerDown: (event) {
                   if (event.kind == PointerDeviceKind.mouse &&
@@ -1225,10 +1260,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                     key: const ValueKey<String>('clipper_timeline_semantics'),
                     label: '时间线',
                     value: '$_viewStartMs-$_viewEndMs',
-                    child: SizedBox(
+                    child: Container(
                       key: const ValueKey<String>('clipper_timeline'),
                       width: viewportWidth,
-                      height: 108,
+                      height: timelineHeight,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(tokens.controlRadius),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      ),
+                      clipBehavior: Clip.antiAlias,
                       child: Stack(
                         children: <Widget>[
                           Positioned.fill(
@@ -1241,17 +1281,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                               ),
                             ),
                           ),
-                          // Contact-sheet frames cover the whole visible time
-                          // window, rather than only the active cue.
+                          // Contact-sheet frames sit directly under the 18px ruler.
                           for (final entry in _visibleThumbnails(viewportWidth))
                             Positioned(
                               left: entry.left + 1,
-                              top: 4,
+                              top: trackTop + 1,
                               width: math.max(0, entry.right - entry.left - 2),
-                              height: 58,
+                              height: 48,
                               child: IgnorePointer(
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(3),
+                                child: Opacity(
+                                  opacity: 0.88,
                                   child: ColoredBox(
                                     color: tokens.mediaOverlayTrack,
                                     child: Image.memory(
@@ -1259,8 +1298,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                                       key: ValueKey<String>(
                                         'clipper_thumb_${entry.sampleMs}',
                                       ),
-                                      // Show the complete frame in every tile;
-                                      // never crop the speaker's face to fill it.
                                       fit: BoxFit.contain,
                                       gaplessPlayback: true,
                                       errorBuilder: (_, __, ___) =>
@@ -1270,6 +1307,20 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                                 ),
                               ),
                             ),
+                          // Subtle acoustic waveform bar overlay at bottom of filmstrip.
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: trackTop + 31,
+                            height: 18,
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _ClipperWaveOverlayPainter(
+                                  color: tokens.mediaOverlayForeground,
+                                ),
+                              ),
+                            ),
+                          ),
                           Positioned.fill(
                             child: IgnorePointer(
                               child: CustomPaint(
@@ -1278,6 +1329,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                                   viewStartMs: _viewStartMs,
                                   viewEndMs: _viewEndMs,
                                   selection: _selection,
+                                  playheadMs: playheadMs,
+                                  snapLineMs: _snapLineMs,
                                 ),
                               ),
                             ),
@@ -1287,12 +1340,13 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                             left: (selectionLeft - 7)
                                 .clamp(0.0, maxHandleLeft)
                                 .toDouble(),
-                            top: 32,
+                            top: trackTop,
                             child: IgnorePointer(
                               child: _SelectionHandle(
-                                label: '‹',
-                                color: tokens.accentPrimary,
-                                foreground: tokens.onAccentPrimary,
+                                isStart: true,
+                                height: trackHeight,
+                                color: tokens.accentAcoustic,
+                                foreground: tokens.onAccentAcoustic,
                               ),
                             ),
                           ),
@@ -1301,12 +1355,13 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                             left: (selectionRight - 7)
                                 .clamp(0.0, maxHandleLeft)
                                 .toDouble(),
-                            top: 32,
+                            top: trackTop,
                             child: IgnorePointer(
                               child: _SelectionHandle(
-                                label: '›',
-                                color: tokens.accentPrimary,
-                                foreground: tokens.onAccentPrimary,
+                                isStart: false,
+                                height: trackHeight,
+                                color: tokens.accentAcoustic,
+                                foreground: tokens.onAccentAcoustic,
                               ),
                             ),
                           ),
@@ -1315,7 +1370,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                           if (_selection.durationMs >= configuredMaxDurationMs)
                             Positioned(
                               left: 6,
-                              top: 6,
+                              top: trackTop + 4,
                               child: IgnorePointer(
                                 child: DecoratedBox(
                                   decoration: BoxDecoration(
@@ -1352,6 +1407,48 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                 ),
               );
             },
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '时长 ${(_selection.durationMs / 1000).toStringAsFixed(2)}s · 可拖动手柄或整体平移选区',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textTertiary,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (_snapLabel != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: tokens.accentAcousticSoft,
+                    borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  ),
+                  child: Text(
+                    _snapLabel!,
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                Text(
+                  '靠近字幕边界自动磁吸',
+                  style: TextStyle(
+                    color: tokens.textTertiary,
+                    fontSize: 11,
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
           Row(
@@ -1554,12 +1651,14 @@ class _ClipperIconTextButton extends StatelessWidget {
 
 class _SelectionHandle extends StatelessWidget {
   const _SelectionHandle({
-    required this.label,
+    required this.isStart,
+    required this.height,
     required this.color,
     required this.foreground,
   });
 
-  final String label;
+  final bool isStart;
+  final double height;
   final Color color;
   final Color foreground;
 
@@ -1568,25 +1667,58 @@ class _SelectionHandle extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(99),
-        border: Border.all(color: foreground, width: 1),
+        borderRadius: isStart
+            ? const BorderRadius.horizontal(left: Radius.circular(5))
+            : const BorderRadius.horizontal(right: Radius.circular(5)),
       ),
       child: SizedBox(
         width: 14,
-        height: 44,
+        height: height,
         child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
+          child: Container(
+            width: 2,
+            height: 20,
+            decoration: BoxDecoration(
               color: foreground,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
+              borderRadius: BorderRadius.circular(99),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class _ClipperWaveOverlayPainter extends CustomPainter {
+  const _ClipperWaveOverlayPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const barCount = 42;
+    final paint = Paint()..color = color.withValues(alpha: 0.72);
+    const gap = 2.0;
+    final barWidth = math.max(1.5, (size.width - gap * (barCount - 1)) / barCount);
+    for (var i = 0; i < barCount; i++) {
+      final norm =
+          0.24 + 0.68 * (math.sin(i * 0.55 + 0.8) * math.cos(i * 0.21)).abs();
+      final h = math.max(2.0, size.height * norm);
+      final left = i * (barWidth + gap);
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(left, size.height - h, barWidth, h),
+          topLeft: const Radius.circular(2),
+          topRight: const Radius.circular(2),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ClipperWaveOverlayPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 class _MagneticTimelinePainter extends CustomPainter {
@@ -1607,31 +1739,89 @@ class _MagneticTimelinePainter extends CustomPainter {
     return ((timeMs - viewStartMs) / span * width).clamp(0.0, width).toDouble();
   }
 
+  static int _pickTickStepMs(int spanMs) {
+    if (spanMs <= 8000) return 1000;
+    if (spanMs <= 20000) return 2000;
+    if (spanMs <= 45000) return 5000;
+    if (spanMs <= 120000) return 10000;
+    if (spanMs <= 360000) return 30000;
+    return 60000;
+  }
+
+  static String _fmtRuler(int ms) {
+    final totalSec = math.max(0, ms ~/ 1000);
+    final m = (totalSec ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
+    const rulerHeight = 18.0;
+    const videoStripBottom = 68.0;
+
     final border = tokens.subtleBorderSide;
     final borderPaint = Paint()
       ..color = border.color
       ..style = PaintingStyle.stroke
       ..strokeWidth = border.width;
-    final trackRect = Rect.fromLTWH(0, 0, size.width, size.height);
-    final outerRRect = RRect.fromRectAndRadius(
-      trackRect,
-      Radius.circular(tokens.cardRadius),
-    );
-    canvas.drawRRect(outerRRect, Paint()..color = tokens.bgElevated);
 
-    // Video contact strip occupies the top 62px; subtitle lane sits below.
-    const videoStripBottom = 64.0;
+    // 1. Filmstrip background
+    canvas.drawRect(
+      Rect.fromLTWH(0, rulerHeight, size.width, videoStripBottom - rulerHeight),
+      Paint()..color = tokens.bgElevated,
+    );
+
+    // 2. Top time ruler strip (`bgCanvas`, `11px` mono labels)
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, size.width, rulerHeight),
+      Paint()..color = tokens.bgCanvas,
+    );
+    final spanMs = math.max(1, viewEndMs - viewStartMs);
+    final stepMs = _pickTickStepMs(spanMs);
+    final firstTick = (viewStartMs / stepMs).ceil() * stepMs;
+    for (var t = firstTick; t <= viewEndMs; t += stepMs) {
+      final x = _mapTime(t, size.width);
+      if (x > size.width - 36) continue;
+      canvas.drawLine(Offset(x, 0), Offset(x, rulerHeight), borderPaint);
+      final tp = TextPainter(
+        text: TextSpan(
+          text: _fmtRuler(t),
+          style: TextStyle(
+            color: tokens.textTertiary,
+            fontFamily: tokens.monoFontFamily,
+            fontSize: 10.5,
+            height: 1.1,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(x + 3, (rulerHeight - tp.height) / 2));
+    }
     canvas.drawLine(
-      const Offset(0, videoStripBottom + 2),
-      Offset(size.width, videoStripBottom + 2),
+      const Offset(0, rulerHeight),
+      Offset(size.width, rulerHeight),
       borderPaint,
     );
 
-    final cuePaint = Paint()..color = tokens.bgSurface;
-    // Lay out visible cues in up to two collision-free lanes so overlapping
-    // subtitle timestamps never stack text on top of each other.
+    // 3. Cue track strip (`bgSurface` + top border)
+    canvas.drawRect(
+      Rect.fromLTWH(0, videoStripBottom, size.width, size.height - videoStripBottom),
+      Paint()..color = tokens.bgSurface,
+    );
+    canvas.drawLine(
+      const Offset(0, videoStripBottom),
+      Offset(size.width, videoStripBottom),
+      borderPaint,
+    );
+
+    // V7 v6 cue block palette: `accentPrimarySoft` fill + 50% `accentPrimary` border
+    final cuePaint = Paint()..color = tokens.accentPrimarySoft;
+    final cueBorderPaint = Paint()
+      ..color = tokens.accentPrimary.withValues(alpha: 0.50)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+
     final sortedCues = cues.toList()
       ..sort((a, b) => a.startMs.compareTo(b.startMs));
     final laneEndMs = <int>[viewStartMs, viewStartMs];
@@ -1661,7 +1851,7 @@ class _MagneticTimelinePainter extends CustomPainter {
     final laneGap = twoLanes ? 2.0 : 0.0;
     final laneHeight =
         twoLanes ? (laneTotalHeight - laneGap) / 2 : laneTotalHeight;
-    final fontSize = twoLanes ? 11.5 : 12.5;
+    final fontSize = twoLanes ? 10.5 : 11.0;
     for (final entry in placed) {
       final top = laneTop + entry.lane * (laneHeight + laneGap);
       final rect =
@@ -1672,7 +1862,7 @@ class _MagneticTimelinePainter extends CustomPainter {
         const Radius.circular(4),
       );
       canvas.drawRRect(cueRRect, cuePaint);
-      canvas.drawRRect(cueRRect, borderPaint);
+      canvas.drawRRect(cueRRect, cueBorderPaint);
       final label = entry.cue.label.trim();
       if (label.isEmpty || rect.width < 12) continue;
       canvas.save();
@@ -1682,9 +1872,9 @@ class _MagneticTimelinePainter extends CustomPainter {
         text: TextSpan(
           text: label,
           style: TextStyle(
-            color: tokens.textPrimary,
+            color: tokens.accentPrimary,
             fontSize: fontSize,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w600,
             height: 1.1,
           ),
         ),
@@ -1701,8 +1891,6 @@ class _MagneticTimelinePainter extends CustomPainter {
       );
       canvas.restore();
     }
-
-    canvas.drawRRect(outerRRect, borderPaint);
   }
 
   @override
@@ -1730,12 +1918,16 @@ class _TimelineSelectionOverlayPainter extends CustomPainter {
     required this.viewStartMs,
     required this.viewEndMs,
     required this.selection,
+    required this.playheadMs,
+    this.snapLineMs,
   });
 
   final EchoStyleTokens tokens;
   final int viewStartMs;
   final int viewEndMs;
   final ClipSelection selection;
+  final int playheadMs;
+  final int? snapLineMs;
 
   double _mapTime(int timeMs, double width) {
     final span = math.max(1, viewEndMs - viewStartMs);
@@ -1744,26 +1936,77 @@ class _TimelineSelectionOverlayPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    const trackTop = 18.0;
     final selectionLeft = _mapTime(selection.startMs, size.width);
     final selectionRight = _mapTime(selection.endMs, size.width);
     final left = math.min(selectionLeft, selectionRight);
     final right = math.max(selectionLeft, selectionRight);
-    final selectionRect = Rect.fromLTRB(left, 0, right, size.height);
-    final selectionRRect = RRect.fromRectAndRadius(
-      selectionRect,
-      Radius.circular(tokens.cardRadius),
+
+    // 1. Dim masks strictly outside the selected window (`.clip-dim-left/right`)
+    final dimPaint = Paint()..color = tokens.overlayScrim.withValues(alpha: 0.44);
+    if (left > 0) {
+      canvas.drawRect(
+        Rect.fromLTRB(0, trackTop, left, size.height),
+        dimPaint,
+      );
+    }
+    if (right < size.width) {
+      canvas.drawRect(
+        Rect.fromLTRB(right, trackTop, size.width, size.height),
+        dimPaint,
+      );
+    }
+
+    // 2. Acoustic selection window fill + top/bottom 2px bars (`.clip-window`)
+    canvas.drawRect(
+      Rect.fromLTRB(left, trackTop, right, size.height),
+      Paint()..color = tokens.accentAcoustic.withValues(alpha: 0.14),
     );
-    canvas.drawRRect(
-      selectionRRect,
-      Paint()..color = tokens.accentPrimary.withValues(alpha: 0.14),
+    final barPaint = Paint()
+      ..color = tokens.accentAcoustic
+      ..strokeWidth = 2.0;
+    canvas.drawLine(
+      Offset(left, trackTop + 1),
+      Offset(right, trackTop + 1),
+      barPaint,
     );
-    canvas.drawRRect(
-      selectionRRect,
-      Paint()
-        ..color = tokens.accentPrimary
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+    canvas.drawLine(
+      Offset(left, size.height - 1),
+      Offset(right, size.height - 1),
+      barPaint,
     );
+
+    // 3. Playhead indicator (`.clip-playhead`)
+    if (playheadMs >= viewStartMs && playheadMs <= viewEndMs) {
+      final px = _mapTime(playheadMs, size.width);
+      canvas.drawLine(
+        Offset(px, trackTop),
+        Offset(px, size.height),
+        Paint()
+          ..color = tokens.overlayScrim.withValues(alpha: 0.55)
+          ..strokeWidth = 4.0,
+      );
+      canvas.drawLine(
+        Offset(px, trackTop),
+        Offset(px, size.height),
+        Paint()
+          ..color = tokens.mediaOverlayForeground
+          ..strokeWidth = 2.0,
+      );
+    }
+
+    // 4. Magnetic snap vertical guide (`.clip-snap-line`)
+    final snap = snapLineMs;
+    if (snap != null && snap >= viewStartMs && snap <= viewEndMs) {
+      final sx = _mapTime(snap, size.width);
+      canvas.drawLine(
+        Offset(sx, trackTop),
+        Offset(sx, size.height),
+        Paint()
+          ..color = tokens.accentPrimary
+          ..strokeWidth = 1.5,
+      );
+    }
   }
 
   @override
@@ -1771,6 +2014,8 @@ class _TimelineSelectionOverlayPainter extends CustomPainter {
     return oldDelegate.selection != selection ||
         oldDelegate.viewStartMs != viewStartMs ||
         oldDelegate.viewEndMs != viewEndMs ||
+        oldDelegate.playheadMs != playheadMs ||
+        oldDelegate.snapLineMs != snapLineMs ||
         oldDelegate.tokens != tokens;
   }
 }

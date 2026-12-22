@@ -658,6 +658,24 @@ class _FullscreenPlayerOverlayState
                 ),
               ),
 
+              // Fixed-position shadowing mic button (placed above L1 bottom
+              // controls so transparent gradients never intercept taps, and
+              // anchored independently of subtitle height/visibility).
+              if (hasCues)
+                Positioned(
+                  right: math.max(20.0, safePadding.right + 16.0) +
+                      rightDrawerWidth,
+                  bottom: isPhonePortrait
+                      ? math.max(132.0, safePadding.bottom + 124.0)
+                      : math.max(88.0, safePadding.bottom + 78.0),
+                  child: _buildFixedShadowMicButton(
+                    tokens: tokens,
+                    uiState: uiState,
+                    controller: controller,
+                    prefs: prefs,
+                  ),
+                ),
+
               // L3: Word Lookup Popover (silent lookup, zero toast!)
               if (uiState.popoverWord != null && uiState.activeCue != null)
                 _buildWordPopover(
@@ -786,18 +804,12 @@ class _FullscreenPlayerOverlayState
     );
   }
 
-  Widget _buildSubtitleStage({
+  Widget _buildFixedShadowMicButton({
     required EchoStyleTokens tokens,
     required PlayerUiState uiState,
     required IntensivePlayerController controller,
     required SubtitleAppearancePrefs prefs,
-    required bool isPhonePortrait,
   }) {
-    final cue = uiState.activeCue;
-    if (cue == null) return const SizedBox.shrink();
-
-    final analyzer = ref.watch(cefrAnalyzerProvider);
-    final activeLevel = ref.watch(activeCefrLevelProvider);
     final shadow = uiState.shadowingState;
     final isRecording = shadow.isRecording;
     final isComparingOriginal =
@@ -806,41 +818,10 @@ class _FullscreenPlayerOverlayState
         shadow.comparisonTarget == ShadowComparisonTarget.selfRecording;
     final isComparing = isComparingOriginal || isComparingSelf;
     final micActive = isRecording || isComparing;
-    final micSize = widget.desktop ? 38.0 : 34.0;
+    final micSize = widget.desktop ? 44.0 : 40.0;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
         : prefs.backdropOpacity;
-
-    final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
-    final secondaryTextSize = primaryTextSize * 0.74;
-    final analyzed = analyzer.analyzeCue(
-      cue.text,
-      userLevel: activeLevel,
-      prefs: VocabRecognitionPrefs(
-        highlightUnfamiliar: prefs.highlightVocab,
-        blindRevealUnfamiliarOnly: prefs.blindRevealUnfamiliar,
-        autoAddToFlashcards: false,
-      ),
-    );
-    final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
-    final showTranslation =
-        uiState.displayMode == PlayerSubtitleDisplayMode.bilingual &&
-            cue.translation.trim().isNotEmpty;
-
-    final textShadows = prefs.backdropStyle == SubtitleBackdropStyle.shadow
-        ? <Shadow>[
-            Shadow(
-              color: tokens.overlayScrim.withValues(alpha: 0.92),
-              blurRadius: 8,
-              offset: const Offset(0, 1.5),
-            ),
-            Shadow(
-              color: tokens.overlayScrim.withValues(alpha: 0.78),
-              blurRadius: 16,
-              offset: const Offset(0, 3),
-            ),
-          ]
-        : const <Shadow>[];
 
     // Idle mic strictly follows subtitle backdrop opacity (`shadow` => transparent fill)
     final Color micBg = isRecording
@@ -855,10 +836,10 @@ class _FullscreenPlayerOverlayState
     final double micOpacity = (micActive || _micHovered)
         ? 1.0
         : (prefs.backdropStyle == SubtitleBackdropStyle.shadow
-            ? 0.75
-            : math.max(0.28, subAlpha));
+            ? 0.80
+            : math.max(0.32, subAlpha));
 
-    final micButton = MouseRegion(
+    return MouseRegion(
       onEnter: (_) => setState(() => _micHovered = true),
       onExit: (_) => setState(() => _micHovered = false),
       child: Stack(
@@ -916,7 +897,7 @@ class _FullscreenPlayerOverlayState
                       color: micActive
                           ? Colors.transparent
                           : tokens.mediaOverlayForeground
-                              .withValues(alpha: 0.42),
+                              .withValues(alpha: 0.45),
                       width: 1,
                     ),
                   ),
@@ -934,7 +915,7 @@ class _FullscreenPlayerOverlayState
                         )
                       : EchoV6Icon(
                           EchoV6IconKind.mic,
-                          size: widget.desktop ? 17 : 15,
+                          size: widget.desktop ? 19 : 17,
                           color: tokens.mediaOverlayForeground,
                         ),
                 ),
@@ -944,6 +925,55 @@ class _FullscreenPlayerOverlayState
         ],
       ),
     );
+  }
+
+  Widget _buildSubtitleStage({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required SubtitleAppearancePrefs prefs,
+    required bool isPhonePortrait,
+  }) {
+    final cue = uiState.activeCue;
+    if (cue == null) return const SizedBox.shrink();
+
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final activeLevel = ref.watch(activeCefrLevelProvider);
+    final isRecording = uiState.shadowingState.isRecording;
+    final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
+        ? 0.0
+        : prefs.backdropOpacity;
+
+    final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
+    final secondaryTextSize = primaryTextSize * 0.74;
+    final analyzed = analyzer.analyzeCue(
+      cue.text,
+      userLevel: activeLevel,
+      prefs: VocabRecognitionPrefs(
+        highlightUnfamiliar: prefs.highlightVocab,
+        blindRevealUnfamiliarOnly: prefs.blindRevealUnfamiliar,
+        autoAddToFlashcards: false,
+      ),
+    );
+    final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
+    final showTranslation =
+        uiState.displayMode == PlayerSubtitleDisplayMode.bilingual &&
+            cue.translation.trim().isNotEmpty;
+
+    final textShadows = prefs.backdropStyle == SubtitleBackdropStyle.shadow
+        ? <Shadow>[
+            Shadow(
+              color: tokens.overlayScrim.withValues(alpha: 0.92),
+              blurRadius: 8,
+              offset: const Offset(0, 1.5),
+            ),
+            Shadow(
+              color: tokens.overlayScrim.withValues(alpha: 0.78),
+              blurRadius: 16,
+              offset: const Offset(0, 3),
+            ),
+          ]
+        : const <Shadow>[];
 
     final subtitleBackdrop = GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -960,12 +990,7 @@ class _FullscreenPlayerOverlayState
         constraints: prefs.backdropStyle == SubtitleBackdropStyle.band
             ? null
             : const BoxConstraints(maxWidth: 760),
-        padding: EdgeInsets.fromLTRB(
-          16,
-          10,
-          micSize + 24,
-          10,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         decoration: BoxDecoration(
           color: prefs.backdropStyle == SubtitleBackdropStyle.shadow
               ? Colors.transparent
@@ -974,66 +999,58 @@ class _FullscreenPlayerOverlayState
               ? BorderRadius.circular(tokens.cardRadius)
               : null,
         ),
-        child: Stack(
-          clipBehavior: Clip.none,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: <Widget>[
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
+            Wrap(
+              alignment: WrapAlignment.center,
+              runAlignment: WrapAlignment.center,
+              spacing: 4,
+              runSpacing: 4,
               children: <Widget>[
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  runAlignment: WrapAlignment.center,
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: <Widget>[
-                    for (final tok in analyzed)
-                      _buildSubtitleToken(
-                        tokens: tokens,
-                        token: tok,
-                        meaningZh: (isBlind && tok.isUnfamiliar && prefs.blindShowGloss)
-                            ? analyzer.lookup(tok.surface)?.meaningZh
-                            : null,
-                        isBlind: isBlind,
-                        prefs: prefs,
-                        fontSize: primaryTextSize,
-                        shadows: textShadows,
-                        isSelected: uiState.popoverWord?.toLowerCase() ==
-                            tok.surface.toLowerCase(),
-                        onTap: isRecording || !tok.isWord
-                            ? null
-                            : () {
-                                // Silent lookup — zero toast/snackbar!
-                                unawaited(controller.selectWord(tok.surface));
-                                _hideTimer?.cancel();
-                              },
-                      ),
-                  ],
-                ),
-                if (showTranslation) ...<Widget>[
-                  const SizedBox(height: 5),
-                  Text(
-                    cue.translation,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: tokens.mediaOverlayForeground
-                          .withValues(alpha: 0.88),
-                      fontSize: secondaryTextSize,
-                      fontWeight: FontWeight.w400,
-                      height: 1.35,
-                      shadows: textShadows,
-                    ),
+                for (final tok in analyzed)
+                  _buildSubtitleToken(
+                    tokens: tokens,
+                    token: tok,
+                    meaningZh: (isBlind &&
+                            tok.isUnfamiliar &&
+                            prefs.blindShowGloss)
+                        ? analyzer.lookup(tok.surface)?.meaningZh
+                        : null,
+                    isBlind: isBlind,
+                    prefs: prefs,
+                    fontSize: primaryTextSize,
+                    shadows: textShadows,
+                    isSelected: uiState.popoverWord?.toLowerCase() ==
+                        tok.surface.toLowerCase(),
+                    onTap: isRecording || !tok.isWord
+                        ? null
+                        : () {
+                            // Silent lookup — zero toast/snackbar!
+                            unawaited(controller.selectWord(tok.surface));
+                            _hideTimer?.cancel();
+                          },
                   ),
-                ],
               ],
             ),
-            Positioned(
-              right: -(micSize + 12),
-              bottom: 0,
-              child: micButton,
-            ),
+            if (showTranslation) ...<Widget>[
+              const SizedBox(height: 5),
+              Text(
+                cue.translation,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: tokens.mediaOverlayForeground
+                      .withValues(alpha: 0.88),
+                  fontSize: secondaryTextSize,
+                  fontWeight: FontWeight.w400,
+                  height: 1.35,
+                  shadows: textShadows,
+                ),
+              ),
+            ],
           ],
         ),
       ),

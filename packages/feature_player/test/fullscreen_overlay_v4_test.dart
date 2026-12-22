@@ -145,4 +145,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(exited, isTrue);
   });
+
+  testWidgets(
+      'fixed fullscreen mic button receives taps to enter shadowing recording and stays stationary across subtitle changes',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const req = PlayerLaunchRequest(
+      mediaId: 'fs-mic-1',
+      title: 'Mic Fixed Test',
+      sourceScheme: 'asset',
+      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 5000,
+          text: 'Hi',
+        ),
+        PlayerCueItem(
+          index: 1,
+          startMs: 5500,
+          endMs: 12000,
+          text: 'This is a much longer subtitle sentence that wraps across multiple lines in fullscreen playback.',
+          translation: '这是一句非常长并且会换行的双语字幕测试内容。',
+        ),
+      ],
+    );
+
+    late ProviderContainer container;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          playerMediaEngineProvider.overrideWithValue(fakeEngine),
+        ],
+        child: Builder(
+          builder: (ctx) {
+            container = ProviderScope.containerOf(ctx);
+            final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+            return MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: FullscreenPlayerOverlay(
+                request: req,
+                desktop: true,
+                onExitFullscreen: () {},
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final micFinder = find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn'));
+    final rectShort = tester.getRect(micFinder);
+
+    // Jump to long multi-line cue -> mic rect must stay completely stationary.
+    await container
+        .read(intensivePlayerControllerProvider(req).notifier)
+        .jumpToCue(1);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(micFinder), rectShort);
+
+    // Hide subtitles -> mic rect still stays completely stationary.
+    await tester.tap(find.byKey(const ValueKey<String>('fullscreen_sub_hide_btn')));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(micFinder), rectShort);
+
+    // Tapping mic button MUST enter shadowing recording mode (previously broken by negative stack offset!).
+    await tester.tap(micFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(
+      container
+          .read(intensivePlayerControllerProvider(req))
+          .shadowingState
+          .isRecording,
+      isTrue,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('fullscreen_mic_status_pill')),
+      findsOneWidget,
+    );
+
+    // Cleanly stop recording before tearDown so timers cancel.
+    await tester.tap(micFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+  });
 }
