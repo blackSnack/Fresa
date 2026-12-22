@@ -217,7 +217,12 @@ final class TcpAndUncSmbTransport implements SmbTransport {
     }
     if (credentials == null ||
         (credentials.username.trim().isEmpty && credentials.password.isEmpty)) {
-      return const Ok<void, EchoError>(null);
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.authFailed,
+          message: 'Windows UNC 不支持匿名 SMB 会话，请使用认证账号',
+        ),
+      );
     }
     final uncShareRoot = '\\\\${endpoint.host}\\${endpoint.share}';
     try {
@@ -264,7 +269,12 @@ final class TcpAndUncSmbTransport implements SmbTransport {
           ),
         );
       }
-      return const Ok<void, EchoError>(null);
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'Windows UNC 认证失败',
+        ),
+      );
     } on TimeoutException {
       return const Err<void, EchoError>(
         EchoError(
@@ -272,8 +282,14 @@ final class TcpAndUncSmbTransport implements SmbTransport {
           message: 'SMB 认证请求超时，请检查地址与网络',
         ),
       );
-    } catch (_) {
-      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: '无法执行 Windows UNC 认证',
+          cause: e.runtimeType.toString(),
+        ),
+      );
     }
   }
 

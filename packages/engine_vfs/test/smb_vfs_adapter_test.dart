@@ -224,13 +224,44 @@ void main() {
       share: 'EchoTest',
     );
 
-    test('anonymous Windows connection prefers UNC transport before SMB2 NTLM', () async {
+    test('anonymous connection uses pure-Dart primary and never routes to Windows UNC', () async {
       final calls = <String>[];
       final primary = _RecordingSmbTransport(
         label: 'primary',
         calls: calls,
         probeResult: const Err<void, EchoError>(
-          EchoError(code: EchoErrorCode.authFailed, message: 'blank ntlm rejected'),
+          EchoError(code: EchoErrorCode.authFailed, message: 'Access is denied'),
+        ),
+      );
+      final unc = _RecordingSmbTransport(
+        label: 'unc',
+        calls: calls,
+        probeResult: const Ok<void, EchoError>(null),
+      );
+      final composite = CompositeSmbTransport(
+        primary: primary,
+        windowsUncFallback: unc,
+      );
+
+      for (final creds in <VfsCredentials?>[
+        null,
+        const VfsCredentials(username: '', password: ''),
+      ]) {
+        calls.clear();
+        final res = await composite.probe(endpoint, credentials: creds);
+        expect(res.isErr, isTrue);
+        expect(res.errorOrNull?.code, EchoErrorCode.authFailed);
+        expect(calls, <String>['primary:probe']);
+      }
+    });
+
+    test('anonymous connection does not fall back to Windows UNC on transport error', () async {
+      final calls = <String>[];
+      final primary = _RecordingSmbTransport(
+        label: 'primary',
+        calls: calls,
+        probeResult: const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.networkError, message: 'smb2.1 rejected'),
         ),
       );
       final unc = _RecordingSmbTransport(
@@ -244,8 +275,9 @@ void main() {
       );
 
       final res = await composite.probe(endpoint);
-      expect(res.isOk, isTrue);
-      expect(calls, <String>['unc:probe']);
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull?.code, EchoErrorCode.networkError);
+      expect(calls, <String>['primary:probe']);
     });
 
     test('authenticated connection falls back from primary networkError to UNC', () async {

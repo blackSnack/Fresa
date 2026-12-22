@@ -4,6 +4,12 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:smb_connect/smb_connect.dart';
+// ignore: implementation_imports
+import 'package:smb_connect/src/connect/impl/base_configuration.dart';
+// ignore: implementation_imports
+import 'package:smb_connect/src/smb/authentication_type.dart';
+// ignore: implementation_imports
+import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
 
 import 'smb_vfs_adapter.dart';
 import 'vfs_models.dart';
@@ -17,7 +23,7 @@ final class SmbConnectTransport implements SmbTransport {
 
   final Duration connectTimeout;
 
-  ({String domain, String username, String password}) _splitCredentials(
+  static ({String domain, String username, String password}) _splitCredentials(
     VfsCredentials? credentials,
   ) {
     final rawUser = credentials?.username.trim() ?? '';
@@ -33,19 +39,39 @@ final class SmbConnectTransport implements SmbTransport {
     return (domain: '', username: rawUser, password: password);
   }
 
+  /// Builds an explicit `smb_connect` configuration for [credentials].
+  ///
+  /// `SmbConnect.connectAuth` always constructs `AuthenticationType.USER`,
+  /// which sends non-anonymous NTLMv2 for empty accounts. Blank credentials
+  /// here select [AuthenticationType.ANONYMOUS] (NULL session), while named
+  /// accounts (including explicit `Guest`) use [AuthenticationType.USER] so
+  /// `smb_connect`'s null-domain `GUEST` crash path is never entered.
+  static BaseConfiguration buildConnectConfiguration(
+    VfsCredentials? credentials,
+  ) {
+    final creds = _splitCredentials(credentials);
+    final anonymous =
+        creds.domain.isEmpty && creds.username.isEmpty && creds.password.isEmpty;
+    return BaseConfiguration(
+      credentials: NtlmPasswordAuthenticator(
+        type: anonymous ? AuthenticationType.ANONYMOUS : AuthenticationType.USER,
+        domain: creds.domain,
+        username: creds.username,
+        password: creds.password,
+      ),
+      username: creds.username,
+      password: creds.password,
+      domain: creds.domain,
+      bufferCacheSize: 0x1FFF,
+    );
+  }
+
   Future<SmbConnect> _connect(
     SmbEndpoint endpoint,
     VfsCredentials? credentials,
   ) async {
-    final creds = _splitCredentials(credentials);
-    return SmbConnect.connectAuth(
-      host: endpoint.host,
-      domain: creds.domain,
-      username: creds.username,
-      password: creds.password,
-      debugPrint: false,
-      debugPrintLowLevel: false,
-    ).timeout(connectTimeout);
+    final config = buildConnectConfiguration(credentials);
+    return SmbConnect.connect(config, endpoint.host).timeout(connectTimeout);
   }
 
   String _shareRelativePath(SmbEndpoint endpoint, String remotePath) {
@@ -305,11 +331,12 @@ final class SmbConnectTransport implements SmbTransport {
   }
 }
 
-/// Composite SMB transport: on Windows port 445 anonymous shares prefer native
-/// Windows SSPI/UNC access (`TcpAndUncSmbTransport`) so local shares that reject
-/// blank-password NTLM work seamlessly; authenticated and non-Windows connections
-/// prefer pure-Dart cross-platform `SmbConnectTransport`, falling back to
-/// Windows UNC (`net use` / SMB3) when needed.
+/// Composite SMB transport: always tries pure-Dart [SmbConnectTransport]
+/// first, including explicit anonymous/NULL sessions. On Windows port 445,
+/// authenticated connections may fall back to native Windows UNC
+/// (`TcpAndUncSmbTransport`) when the primary fails with a non-auth transport
+/// error. Anonymous sessions never use Windows UNC because UNC inherits the
+/// logged-in Windows account and would mask anonymous failures.
 final class CompositeSmbTransport implements SmbTransport {
   const CompositeSmbTransport({
     SmbTransport? primary,
@@ -333,26 +360,20 @@ final class CompositeSmbTransport implements SmbTransport {
     VfsCredentials? credentials,
     Future<Result<T, EchoError>> Function(SmbTransport transport) operation,
   ) async {
-    final canFallback = _canUseWindowsFallback(endpoint);
-    final preferUnc = canFallback && _isAnonymous(credentials);
-    final first = preferUnc ? _windowsUncFallback : _primary;
-    final second = preferUnc ? _primary : _windowsUncFallback;
+    final canFallback =
+        _canUseWindowsFallback(endpoint) && !_isAnonymous(credentials);
 
-    final firstRes = await operation(first);
+    final firstRes = await operation(_primary);
     final firstErr = firstRes.errorOrNull;
     if (firstRes.isOk ||
         !canFallback ||
         firstErr!.code == EchoErrorCode.cancelled ||
-        (!preferUnc && firstErr.code == EchoErrorCode.authFailed)) {
+        firstErr.code == EchoErrorCode.authFailed) {
       return firstRes;
     }
 
-    final secondRes = await operation(second);
-    if (secondRes.isOk ||
-        secondRes.errorOrNull!.code == EchoErrorCode.cancelled) {
-      return secondRes;
-    }
-    return preferUnc ? firstRes : secondRes;
+    final secondRes = await operation(_windowsUncFallback);
+    return secondRes;
   }
 
   @override
