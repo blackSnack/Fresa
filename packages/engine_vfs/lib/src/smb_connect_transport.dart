@@ -196,8 +196,9 @@ final class SmbConnectTransport implements SmbTransport {
             EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
           );
         }
-        if (file.name.isEmpty || file.name == '.' || file.name == '..')
+        if (file.name.isEmpty || file.name == '.' || file.name == '..') {
           continue;
+        }
         final isDir = file.isDirectory();
         final childPath = joinRemotePath(normDir, file.name);
         entries.add(
