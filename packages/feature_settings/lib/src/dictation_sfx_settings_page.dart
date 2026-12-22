@@ -8,7 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'settings_providers.dart';
 
 /// Dedicated Settings subpage for the 6 bundled 48 kHz PCM WAV dictation SFX sets.
-/// Supports master toggle, volume slider, pair preview, individual sound audition,
+/// Supports master toggle, volume slider, combination preview, individual sound audition,
 /// and free mix-and-match dropdowns including Mute (`none`).
 class DictationSfxSettingsPage extends ConsumerStatefulWidget {
   const DictationSfxSettingsPage({super.key});
@@ -22,16 +22,17 @@ class _DictationSfxSettingsPageState
     extends ConsumerState<DictationSfxSettingsPage> {
   String? _playingTag;
   Timer? _tagTimer;
-  Timer? _pairTimer;
+  Timer? _previewTimer;
 
   @override
   void dispose() {
     _tagTimer?.cancel();
-    _pairTimer?.cancel();
+    _previewTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _save(DictationSfxSettings next) async {
+    _previewTimer?.cancel();
     ref.read(settingsDictationSfxProvider.notifier).state = next;
     ref.read(settingsOnDictationSfxChangedProvider)?.call(next);
     await ref.read(settingsRepositoryProvider).saveDictationSfx(next);
@@ -54,21 +55,32 @@ class _DictationSfxSettingsPageState
     }
   }
 
-  void _previewPair(DictationSfxSettings sfx, {String? keyId, String? errId}) {
-    final effKey = keyId ?? sfx.keySfxId;
-    final effErr = errId ?? sfx.errorSfxId;
-    final keySet = DictationSfxSettings.findSet(effKey);
-    final errSet = DictationSfxSettings.findSet(effErr);
-    _pairTimer?.cancel();
-    if (keySet != null) {
-      _playAsset(keySet.keyAssetPath, sfx.volume, 'k-${keySet.id}');
+  void _previewSingle(String? path, int volume, String tag) {
+    _previewTimer?.cancel();
+    _playAsset(path, volume, tag);
+  }
+
+  void _previewCombination(DictationSfxSettings sfx) {
+    _previewTimer?.cancel();
+    final sounds = [
+      (sfx.keyAssetPath, 'k-${sfx.keySfxId}'),
+      (sfx.errorAssetPath, 'e-${sfx.errorSfxId}'),
+      (sfx.correctAssetPath, 'c-${sfx.correctSfxId}'),
+      (sfx.deleteAssetPath, 'd-${sfx.deleteSfxId}'),
+    ].where((sound) => sound.$1 != null).iterator;
+    void playNext() {
+      if (!mounted ||
+          !ref.read(settingsDictationSfxProvider).enabled ||
+          !sounds.moveNext()) {
+        return;
+      }
+      final (path, tag) = sounds.current;
+      _playAsset(path, sfx.volume, tag);
+      _previewTimer = Timer(
+          Duration(milliseconds: tag.startsWith('c-') ? 550 : 240), playNext);
     }
-    if (errSet != null) {
-      _pairTimer = Timer(const Duration(milliseconds: 220), () {
-        if (!mounted) return;
-        _playAsset(errSet.errorAssetPath, sfx.volume, 'e-${errSet.id}');
-      });
-    }
+
+    playNext();
   }
 
   @override
@@ -143,7 +155,8 @@ class _DictationSfxSettingsPageState
                       max: 100,
                       divisions: 20,
                       onChanged: controlsEnabled
-                          ? (value) => _save(sfx.copyWith(volume: value.round()))
+                          ? (value) =>
+                              _save(sfx.copyWith(volume: value.round()))
                           : null,
                     ),
                   ],
@@ -151,7 +164,8 @@ class _DictationSfxSettingsPageState
               ),
               Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(
                   children: <Widget>[
                     Expanded(
@@ -165,12 +179,15 @@ class _DictationSfxSettingsPageState
                     ),
                     const SizedBox(width: 8),
                     EchoPillButton(
-                      key: const ValueKey<String>('settings_sfx_preview_pair_btn'),
+                      key: const ValueKey<String>(
+                          'settings_sfx_preview_pair_btn'),
                       label: '试听当前组合',
                       primary: controlsEnabled,
                       compact: true,
                       icon: EchoV6IconKind.play,
-                      onTap: controlsEnabled ? () => _previewPair(sfx) : null,
+                      onTap: controlsEnabled
+                          ? () => _previewCombination(sfx)
+                          : null,
                     ),
                   ],
                 ),
@@ -195,28 +212,45 @@ class _DictationSfxSettingsPageState
                     child: _SfxSetCard(
                       key: ValueKey<String>('settings_sfx_card_${set.id}'),
                       set: set,
-                      selected: sfx.keySfxId == set.id && sfx.errorSfxId == set.id,
+                      selected: sfx.keySfxId == set.id &&
+                          sfx.errorSfxId == set.id &&
+                          sfx.correctSfxId == set.id &&
+                          sfx.deleteSfxId == set.id,
                       enabled: controlsEnabled,
                       playingKey: _playingTag == 'k-${set.id}',
                       playingError: _playingTag == 'e-${set.id}',
-                      onSelectPair: () {
+                      playingCorrect: _playingTag == 'c-${set.id}',
+                      playingDelete: _playingTag == 'd-${set.id}',
+                      onSelectSet: () {
                         final next = sfx.copyWith(
                           enabled: true,
                           keySfxId: set.id,
                           errorSfxId: set.id,
+                          correctSfxId: set.id,
+                          deleteSfxId: set.id,
                         );
                         _save(next);
-                        _previewPair(next, keyId: set.id, errId: set.id);
+                        _previewCombination(next);
                       },
-                      onPlayKey: () => _playAsset(
+                      onPlayKey: () => _previewSingle(
                         set.keyAssetPath,
                         sfx.volume,
                         'k-${set.id}',
                       ),
-                      onPlayError: () => _playAsset(
+                      onPlayError: () => _previewSingle(
                         set.errorAssetPath,
                         sfx.volume,
                         'e-${set.id}',
+                      ),
+                      onPlayCorrect: () => _previewSingle(
+                        set.correctAssetPath,
+                        sfx.volume,
+                        'c-${set.id}',
+                      ),
+                      onPlayDelete: () => _previewSingle(
+                        set.deleteAssetPath,
+                        sfx.volume,
+                        'd-${set.id}',
                       ),
                     ),
                   ),
@@ -256,8 +290,35 @@ class _DictationSfxSettingsPageState
                   _save(next);
                   final found = DictationSfxSettings.findSet(nextId);
                   if (found != null) {
-                    _playAsset(found.errorAssetPath, sfx.volume, 'e-${found.id}');
+                    _playAsset(
+                        found.errorAssetPath, sfx.volume, 'e-${found.id}');
                   }
+                },
+              ),
+              Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
+              _SfxMixDropdownRow(
+                key: const ValueKey<String>('settings_sfx_correct_dropdown'),
+                label: '正确音',
+                value: sfx.correctSfxId,
+                enabled: controlsEnabled,
+                onChanged: (id) {
+                  if (id == null) return;
+                  final next = sfx.copyWith(correctSfxId: id);
+                  _save(next);
+                  _playAsset(next.correctAssetPath, next.volume, 'c-$id');
+                },
+              ),
+              Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
+              _SfxMixDropdownRow(
+                key: const ValueKey<String>('settings_sfx_delete_dropdown'),
+                label: '删除音',
+                value: sfx.deleteSfxId,
+                enabled: controlsEnabled,
+                onChanged: (id) {
+                  if (id == null) return;
+                  final next = sfx.copyWith(deleteSfxId: id);
+                  _save(next);
+                  _playAsset(next.deleteAssetPath, next.volume, 'd-$id');
                 },
               ),
             ],
@@ -276,9 +337,13 @@ class _SfxSetCard extends StatelessWidget {
     required this.enabled,
     required this.playingKey,
     required this.playingError,
-    required this.onSelectPair,
+    required this.playingCorrect,
+    required this.playingDelete,
+    required this.onSelectSet,
     required this.onPlayKey,
     required this.onPlayError,
+    required this.onPlayCorrect,
+    required this.onPlayDelete,
   });
 
   final DictationSfxSet set;
@@ -286,9 +351,13 @@ class _SfxSetCard extends StatelessWidget {
   final bool enabled;
   final bool playingKey;
   final bool playingError;
-  final VoidCallback onSelectPair;
+  final bool playingCorrect;
+  final bool playingDelete;
+  final VoidCallback onSelectSet;
   final VoidCallback onPlayKey;
   final VoidCallback onPlayError;
+  final VoidCallback onPlayCorrect;
+  final VoidCallback onPlayDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -299,7 +368,7 @@ class _SfxSetCard extends StatelessWidget {
       borderRadius: radius,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: onSelectPair,
+        onTap: enabled ? onSelectSet : null,
         borderRadius: radius,
         child: Container(
           padding: const EdgeInsets.all(12),
@@ -370,6 +439,26 @@ class _SfxSetCard extends StatelessWidget {
                   fontSize: 11,
                 ),
               ),
+              const SizedBox(height: 2),
+              Text(
+                '正确：${set.correctDescription} (${set.correctDurationMs}ms)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '删除：${set.deleteDescription} (${set.deleteDurationMs}ms)',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
               const SizedBox(height: 10),
               Row(
                 children: <Widget>[
@@ -379,7 +468,7 @@ class _SfxSetCard extends StatelessWidget {
                       label: '按键',
                       playing: playingKey,
                       isError: false,
-                      onTap: onPlayKey,
+                      onTap: enabled ? onPlayKey : null,
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -389,7 +478,33 @@ class _SfxSetCard extends StatelessWidget {
                       label: '错误',
                       playing: playingError,
                       isError: true,
-                      onTap: onPlayError,
+                      onTap: enabled ? onPlayError : null,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _SfxMiniPlayButton(
+                      key: ValueKey<String>(
+                          'settings_sfx_play_correct_${set.id}'),
+                      label: '正确',
+                      playing: playingCorrect,
+                      isError: false,
+                      onTap: enabled ? onPlayCorrect : null,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _SfxMiniPlayButton(
+                      key: ValueKey<String>(
+                          'settings_sfx_play_delete_${set.id}'),
+                      label: '删除',
+                      playing: playingDelete,
+                      isError: false,
+                      onTap: enabled ? onPlayDelete : null,
                     ),
                   ),
                 ],
@@ -414,7 +529,7 @@ class _SfxMiniPlayButton extends StatelessWidget {
   final String label;
   final bool playing;
   final bool isError;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {

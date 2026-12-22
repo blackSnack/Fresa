@@ -2,6 +2,7 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:feature_dictation/feature_dictation.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -74,7 +75,8 @@ void main() {
     expect(played, contains(kDictationSfxDeleteAssetPath));
   });
 
-  testWidgets('a correct sentence plays the success chime then advances after a short pause',
+  testWidgets(
+      'a correct sentence plays the success chime then advances after a short pause',
       (tester) async {
     final db = EchoDatabase.inMemory();
     addTearDown(db.close);
@@ -95,7 +97,8 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('wrong word Enter cycle: error -> select all -> clear -> retype validates',
+  testWidgets(
+      'wrong word Enter cycle: error -> select all -> clear -> retype validates',
       (tester) async {
     final db = EchoDatabase.inMemory();
     addTearDown(db.close);
@@ -131,7 +134,8 @@ void main() {
     expect(played, isNot(contains('assets/sfx/01/Error_01_Soft_Fall.wav')));
   });
 
-  testWidgets('space after Ctrl+H hint validates instead of replacing the placeholder',
+  testWidgets(
+      'space after Ctrl+H hint validates instead of replacing the placeholder',
       (tester) async {
     final db = EchoDatabase.inMemory();
     addTearDown(db.close);
@@ -159,10 +163,48 @@ void main() {
     final played = <String>[];
     await pumpDictation(tester, db: db, played: played, sentence: 'home');
 
-    await tester.enterText(activeField(), ' ');
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.pump();
 
     expect(fieldWidget(tester).controller!.text, '');
+    expect(fieldWidget(tester).focusNode!.hasFocus, isTrue);
     expect(played, contains('assets/sfx/01/Error_01_Soft_Fall.wav'));
+
+    // The next character must arrive through the same connection without a
+    // second tap after the empty-space validation.
+    tester.testTextInput.enterText('h');
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, 'h');
+  });
+
+  testWidgets('hint space validation keeps focus for the next correction edit',
+      (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'bright day');
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+
+    expect(fieldWidget(tester).controller!.text, 'b_____');
+    expect(fieldWidget(tester).focusNode!.hasFocus, isTrue);
+    tester.testTextInput.enterText('br');
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, 'br');
+
+    tester.testTextInput.enterText('bright');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(fieldWidget(tester).controller!.text, isEmpty);
+    expect(fieldWidget(tester).focusNode!.hasFocus, isTrue);
+    tester.testTextInput.enterText('d');
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, 'd');
   });
 }

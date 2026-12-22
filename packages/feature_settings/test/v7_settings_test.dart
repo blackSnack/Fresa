@@ -83,10 +83,12 @@ void main() {
     await tester.ensureVisible(
       find.byKey(const ValueKey<String>('settings_clean_cache_btn')),
     );
-    await tester.tap(find.byKey(const ValueKey<String>('settings_clean_cache_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_clean_cache_btn')));
     await tester.pumpAndSettle();
     expect(find.text('清理本地缓存'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey<String>('settings_clean_cache_cancel')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_clean_cache_cancel')));
     await tester.pumpAndSettle();
     expect(cacheFile.existsSync(), isTrue);
 
@@ -94,32 +96,48 @@ void main() {
     await tester.ensureVisible(
       find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
     );
-    await tester.tap(find.byKey(const ValueKey<String>('settings_nav_langs_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_nav_langs_btn')));
     await tester.pumpAndSettle();
     expect(find.byType(EchoCefrLadderCard), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey<String>('settings_lang_row_ja')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_lang_row_ja')));
     await tester.pumpAndSettle();
     expect(find.text('N5'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
     await tester.pumpAndSettle();
 
     // Navigate to Dictation -> SFX Config (6 sets).
-    await tester.tap(find.byKey(const ValueKey<String>('settings_nav_dictation_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_nav_dictation_btn')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey<String>('settings_nav_dictation_sfx_btn')));
+    await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_dictation_sfx_btn')));
     await tester.pumpAndSettle();
 
     for (final id in const <String>['01', '02', '03', '04', '05', '06']) {
-      expect(find.byKey(ValueKey<String>('settings_sfx_card_$id')), findsOneWidget);
+      expect(find.byKey(ValueKey<String>('settings_sfx_card_$id')),
+          findsOneWidget);
     }
-    await tester.tap(find.byKey(const ValueKey<String>('settings_sfx_card_02')));
+    expect(
+      find.byKey(const ValueKey<String>('settings_sfx_correct_dropdown')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings_sfx_delete_dropdown')),
+      findsOneWidget,
+    );
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_sfx_card_02')));
     await tester.pump(const Duration(milliseconds: 260));
     expect(container.read(settingsDictationSfxProvider).keySfxId, '02');
     expect(container.read(settingsDictationSfxProvider).errorSfxId, '02');
+    expect(container.read(settingsDictationSfxProvider).correctSfxId, '02');
+    expect(container.read(settingsDictationSfxProvider).deleteSfxId, '02');
     expect(
       playedSfx.any((e) => e.assetPath == 'assets/sfx/02/Key_02_Wood.wav'),
       isTrue,
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -71,7 +71,9 @@ void main() {
     );
     await tester.pump();
     expect(
-      played.any((e) => e.assetPath == 'assets/sfx/05/Error_05_Mellow_Chime.wav' && e.volume == 70),
+      played.any((e) =>
+          e.assetPath == 'assets/sfx/05/Error_05_Mellow_Chime.wav' &&
+          e.volume == 70),
       isTrue,
     );
 
@@ -82,26 +84,32 @@ void main() {
     );
     await tester.pump();
     expect(
-      played.any((e) => e.assetPath == 'assets/sfx/02/Key_02_Wood.wav' && e.volume == 70),
+      played.any((e) =>
+          e.assetPath == 'assets/sfx/02/Key_02_Wood.wav' && e.volume == 70),
       isTrue,
     );
 
     // Mid-session exit -> shows early-exit summary instead of jumping straight to entry.
-    await tester.tap(find.byKey(const ValueKey<String>('dictation_exit_zen_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('dictation_exit_zen_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey<String>('dictation_summary_view')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('dictation_summary_view')),
+        findsOneWidget);
     expect(find.text('本轮已提前结束'), findsOneWidget);
     expect(find.text('0 / 1'), findsOneWidget);
     expect(container.read(dictationZenModeProvider), isFalse);
 
     // Returning from summary goes back to entry screen.
-    await tester.tap(find.byKey(const ValueKey<String>('dictation_finish_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('dictation_finish_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey<String>('dictation_start_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('dictation_start_btn')),
+        findsOneWidget);
   });
 
   group('DictationGrader.shouldPlayKeySfx', () {
-    test('covers normal typing, space, backspace, error overwrite, and hints', () {
+    test('covers normal typing, space, backspace, error overwrite, and hints',
+        () {
       expect(
         DictationGrader.shouldPlayKeySfx('', 'h'),
         isTrue,
@@ -111,11 +119,13 @@ void main() {
         isTrue,
       );
       expect(
-        DictationGrader.shouldPlayKeySfx('he', 'he ', allowTrailingSpace: false),
+        DictationGrader.shouldPlayKeySfx('he', 'he ',
+            allowTrailingSpace: false),
         isFalse,
       );
       expect(
-        DictationGrader.shouldPlayKeySfx('hello', 'hello ', allowTrailingSpace: true),
+        DictationGrader.shouldPlayKeySfx('hello', 'hello ',
+            allowTrailingSpace: true),
         isTrue,
       );
       expect(
@@ -145,7 +155,8 @@ void main() {
     });
   });
 
-  testWidgets('full-sentence blind mode and hint mode fire key SFX on each typed char',
+  testWidgets(
+      'full-sentence blind mode and hint mode fire key SFX on each typed char',
       (tester) async {
     final db = EchoDatabase.inMemory();
     addTearDown(db.close);
@@ -199,7 +210,8 @@ void main() {
     await tester.pump();
     played.clear();
 
-    final wordField = find.byKey(const ValueKey<String>('dictation_word_input_field'));
+    final wordField =
+        find.byKey(const ValueKey<String>('dictation_word_input_field'));
     await tester.enterText(wordField, 'He___');
     await tester.pump();
     await tester.enterText(wordField, 'Hel__');
@@ -209,14 +221,16 @@ void main() {
       'assets/sfx/01/Key_01_Soft.wav',
     ]);
 
-    // Switch to full-sentence blind mode via popover and verify typing + space trigger SFX, backspace does not.
-    await tester.tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
+    // Switch to full-sentence blind mode via popover and verify typing, space, and backspace play their configured cues.
+    await tester
+        .tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('整句盲打'));
     await tester.pumpAndSettle();
     played.clear();
 
-    final fullField = find.byKey(const ValueKey<String>('dictation_full_sentence_field'));
+    final fullField =
+        find.byKey(const ValueKey<String>('dictation_full_sentence_field'));
     await tester.enterText(fullField, 'H');
     await tester.pump();
     await tester.enterText(fullField, 'He');
@@ -229,6 +243,7 @@ void main() {
       'assets/sfx/01/Key_01_Soft.wav',
       'assets/sfx/01/Key_01_Soft.wav',
       'assets/sfx/01/Key_01_Soft.wav',
+      kDictationSfxDeleteAssetPath,
     ]);
   });
 }

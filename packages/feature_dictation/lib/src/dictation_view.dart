@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -103,7 +102,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   List<WordDiffSegment>? _fullDiffSegments;
   String? _hintTemplate;
   int? _hintSlotIndex;
-  bool _wordInputRestartPending = false;
+  bool _normalizingWordInput = false;
 
   /// Enter key stage on a wrong word: 0 = none, 1 = error shown, 2 = selected.
   int _errorEnterStage = 0;
@@ -209,7 +208,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _beginZenWithItems(List<DictationQueueItem> items) {
     final config = ref.read(dictationConfigProvider).valueOrNull;
-    final defaultMode = config?.defaultInputMode ?? DictationInputMode.wordByWord;
+    final defaultMode =
+        config?.defaultInputMode ?? DictationInputMode.wordByWord;
     ref.read(dictationZenModeProvider.notifier).state = true;
     setState(() {
       _stage = _DictationStage.zen;
@@ -246,9 +246,15 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (path != null) _playAssetSfx(path);
   }
 
-  void _playCorrectSfx() => _playAssetSfx(kDictationSfxCorrectAssetPath);
+  void _playCorrectSfx() {
+    final path = ref.read(dictationSfxSettingsProvider).correctAssetPath;
+    if (path != null) _playAssetSfx(path);
+  }
 
-  void _playDeleteSfx() => _playAssetSfx(kDictationSfxDeleteAssetPath);
+  void _playDeleteSfx() {
+    final path = ref.read(dictationSfxSettingsProvider).deleteAssetPath;
+    if (path != null) _playAssetSfx(path);
+  }
 
   void _prepareCurrentSentence() {
     final item = _batch[_itemIndex];
@@ -292,20 +298,6 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _clearHintState() {
     _hintTemplate = null;
     _hintSlotIndex = null;
-  }
-
-  void _scheduleWordInputConnectionRestart(int index) {
-    if (_wordInputRestartPending ||
-        index != _slotIndex ||
-        index >= _wordFocusNodes.length) {
-      return;
-    }
-    _wordInputRestartPending = true;
-    _wordFocusNodes[index].unfocus();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _wordInputRestartPending = false;
-      if (mounted && index == _slotIndex) _focusActiveWord();
-    });
   }
 
   void _selectNextHintPlaceholder(TextEditingController controller) {
@@ -405,21 +397,39 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _onWordInputChangedAt(int index, String raw) {
-    if (index >= _wordStatuses.length) return;
+    if (index >= _wordStatuses.length || _normalizingWordInput) return;
     if (_advancePending) return;
     final wasError = _wordStatuses[index] == _WordSlotStatus.error;
     if (wasError) {
-      // The field already owns the keyboard when the learner starts correcting
-      // the word. Keep the existing focus and only clear the visual error state.
       setState(() {
         _wordStatuses[index] = _WordSlotStatus.idle;
         _errorEnterStage = 0;
-        if (_errorSlotIndex == index) {
-          _errorSlotIndex = null;
-        }
+        if (_errorSlotIndex == index) _errorSlotIndex = null;
       });
-      _scheduleWordInputConnectionRestart(index);
     }
+    if (index != _slotIndex) return;
+
+    // Space is a submit action, never a character. Normalize the controller
+    // under a re-entry guard so the callback cannot recursively enter the
+    // empty-input branch and tear down the platform TextInputConnection.
+    if (raw.contains(' ')) {
+      final candidate = raw.substring(0, raw.indexOf(' ')).trim();
+      final controller = _wordControllers[index];
+      _normalizingWordInput = true;
+      controller.value = TextEditingValue(
+        text: candidate,
+        selection: TextSelection.collapsed(offset: candidate.length),
+      );
+      _normalizingWordInput = false;
+      if (index < _lastSlotTexts.length) _lastSlotTexts[index] = candidate;
+      if (candidate.isEmpty) {
+        _failEmptySubmission(index);
+      } else {
+        _evaluateWordInput(index, candidate, submittedWithSpace: true);
+      }
+      return;
+    }
+
     if (raw.isEmpty) {
       _clearHintState();
       if (index < _lastSlotTexts.length) {
@@ -427,34 +437,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         _lastSlotTexts[index] = '';
         if (prev.isNotEmpty) _playDeleteSfx();
       }
-      _scheduleWordInputConnectionRestart(index);
+      // Do not unfocus/reconnect here. Backspace-to-empty is a normal edit and
+      // must preserve the current FocusNode for the very next character.
       return;
     }
-    if (index != _slotIndex) return;
-
-    // Space anywhere submits the current attempt. This covers the hint case
-    // where space would otherwise replace the selected '_' placeholder, and
-    // the empty-field case where space must validate instead of being typed.
-    if (raw.contains(' ')) {
-      final beforeSpace = raw.substring(0, raw.indexOf(' '));
-      final controller = _wordControllers[index];
-      if (controller.text != beforeSpace) {
-        controller.value = TextEditingValue(
-          text: beforeSpace,
-          selection: TextSelection.collapsed(offset: beforeSpace.length),
-        );
-      }
-      if (index < _lastSlotTexts.length) {
-        _lastSlotTexts[index] = beforeSpace;
-      }
-      if (beforeSpace.trim().isEmpty) {
-        _failEmptySubmission(index);
-      } else {
-        _evaluateWordInput(index, beforeSpace.trim(), submittedWithSpace: true);
-      }
-      return;
-    }
-
     if (index < _lastSlotTexts.length) {
       final prevText = _lastSlotTexts[index];
       _lastSlotTexts[index] = raw;
@@ -479,7 +465,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   void _onSentenceInputChanged(String raw) {
     final prevText = _lastSentenceText;
     _lastSentenceText = raw;
-    if (DictationGrader.shouldPlayKeySfx(
+    if (raw.length < prevText.length) {
+      _playDeleteSfx();
+    } else if (DictationGrader.shouldPlayKeySfx(
       prevText,
       raw,
       allowTrailingSpace: true,
@@ -533,7 +521,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (_advancePending) return;
     final candidate = raw.trim();
     if (candidate.isEmpty) {
-      if (submittedWithSpace) _failEmptySubmission(index);
+      _failEmptySubmission(index);
       return;
     }
 
@@ -590,7 +578,6 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     });
     unawaited(_shakeController.forward(from: 0));
     if (submittedWithSpace) {
-      _wordFocusNodes[index].unfocus();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && index == _slotIndex) _focusActiveWord();
       });
@@ -1325,77 +1312,80 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         );
         return SizedBox(
           width: math.max(56.0, textWidth + 32),
-          child: TextField(
-            key: fieldKey,
-            controller: controller,
-            focusNode: focusNode,
-            autofocus: isActive,
-            textAlign: TextAlign.center,
-            textInputAction: TextInputAction.next,
-            style: TextStyle(
-              color: status == _WordSlotStatus.correct
-                  ? tokens.accentAcoustic
-                  : status == _WordSlotStatus.error
-                      ? tokens.danger
-                      : tokens.textPrimary,
-              fontFamily: tokens.monoFontFamily,
-              fontSize: 18,
-              fontWeight: FontWeight.w500,
+          child: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.space,
+                      includeRepeats: false):
+                  () => _evaluateWordInput(index, controller.text),
+            },
+            child: TextField(
+              key: fieldKey,
+              controller: controller,
+              focusNode: focusNode,
+              autofocus: isActive,
+              textAlign: TextAlign.center,
+              textInputAction: TextInputAction.next,
+              style: TextStyle(
+                color: status == _WordSlotStatus.correct
+                    ? tokens.accentAcoustic
+                    : status == _WordSlotStatus.error
+                        ? tokens.danger
+                        : tokens.textPrimary,
+                fontFamily: tokens.monoFontFamily,
+                fontSize: 18,
+                fontWeight: FontWeight.w500,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: tokens.bgCanvas.withValues(alpha: 0),
+                contentPadding: const EdgeInsets.only(bottom: 5),
+                border: UnderlineInputBorder(
+                  borderSide: BorderSide(
+                    color: status == _WordSlotStatus.correct
+                        ? tokens.accentAcoustic
+                        : status == _WordSlotStatus.error
+                            ? tokens.danger
+                            : tokens.borderSubtle,
+                    width: 2,
+                  ),
+                ),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(
+                    color: status == _WordSlotStatus.correct
+                        ? tokens.accentAcoustic
+                        : status == _WordSlotStatus.error
+                            ? tokens.danger
+                            : tokens.borderSubtle,
+                    width: 2,
+                  ),
+                ),
+                focusedBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(
+                    color: tokens.accentPrimary,
+                    width: 2,
+                  ),
+                ),
+              ),
+              onChanged: (value) => _onWordInputChangedAt(index, value),
+              onEditingComplete: () {},
+              onSubmitted: (value) => _handleWordSubmitted(index, value),
             ),
-            decoration: InputDecoration(
-              isDense: true,
-              filled: true,
-              fillColor: tokens.bgCanvas.withValues(alpha: 0),
-              contentPadding: const EdgeInsets.only(bottom: 5),
-              border: UnderlineInputBorder(
-                borderSide: BorderSide(
-                  color: status == _WordSlotStatus.correct
-                      ? tokens.accentAcoustic
-                      : status == _WordSlotStatus.error
-                          ? tokens.danger
-                          : tokens.borderSubtle,
-                  width: 2,
-                ),
-              ),
-              enabledBorder: UnderlineInputBorder(
-                borderSide: BorderSide(
-                  color: status == _WordSlotStatus.correct
-                      ? tokens.accentAcoustic
-                      : status == _WordSlotStatus.error
-                          ? tokens.danger
-                          : tokens.borderSubtle,
-                  width: 2,
-                ),
-              ),
-              focusedBorder: UnderlineInputBorder(
-                borderSide: BorderSide(
-                  color: tokens.accentPrimary,
-                  width: 2,
-                ),
-              ),
-            ),
-            onChanged: (value) => _onWordInputChangedAt(index, value),
-            onSubmitted: (value) => _handleWordSubmitted(index, value),
           ),
         );
       },
     );
 
-    final animatedField =
-        status == _WordSlotStatus.error && _errorSlotIndex == index
-            ? AnimatedBuilder(
-                animation: _shakeController,
-                builder: (context, child) {
-                  final offset =
-                      math.sin(_shakeController.value * math.pi * 4) * 5;
-                  return Transform.translate(
-                    offset: Offset(offset, 0),
-                    child: child,
-                  );
-                },
-                child: field,
-              )
-            : field;
+    final animatedField = AnimatedBuilder(
+      animation: _shakeController,
+      builder: (context, child) {
+        final offset = _errorSlotIndex == index
+            ? math.sin(_shakeController.value * math.pi * 4) * 5
+            : 0.0;
+        return Transform.translate(offset: Offset(offset, 0), child: child);
+      },
+      child: field,
+    );
 
     return Row(
       mainAxisSize: MainAxisSize.min,
