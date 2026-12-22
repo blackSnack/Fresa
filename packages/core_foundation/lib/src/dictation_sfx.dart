@@ -1,6 +1,15 @@
 /// Identifier representing a muted dictation sound channel.
 const String kDictationSfxNoneId = 'none';
 
+/// Built-in "sentence correct" chime played when a whole sentence is typed
+/// correctly, before the short pause that advances to the next question.
+const String kDictationSfxCorrectAssetPath =
+    'assets/sfx/system/Correct_Chime.wav';
+
+/// Built-in soft tick played when a character is deleted from a word slot.
+const String kDictationSfxDeleteAssetPath =
+    'assets/sfx/system/Delete_Tick.wav';
+
 /// Metadata descriptor for one of the 6 bundled 48 kHz PCM WAV dictation SFX sets.
 final class DictationSfxSet {
   const DictationSfxSet({

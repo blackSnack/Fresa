@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -104,6 +105,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   int? _hintSlotIndex;
   bool _wordInputRestartPending = false;
 
+  /// Enter key stage on a wrong word: 0 = none, 1 = error shown, 2 = selected.
+  int _errorEnterStage = 0;
+
+  /// Short "correct" pause before auto-advancing to the next sentence.
+  Timer? _pendingAdvanceTimer;
+  bool _advancePending = false;
+
   @override
   void initState() {
     super.initState();
@@ -154,6 +162,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   @override
   void dispose() {
+    _pendingAdvanceTimer?.cancel();
+    _pendingAdvanceTimer = null;
     _breathController.stop();
     _breathController.dispose();
     _shakeController.dispose();
@@ -217,25 +227,28 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     unawaited(_playCurrentSentenceAudio());
   }
 
-  void _playKeySfx() {
+  void _playAssetSfx(String path) {
     final sfx = ref.read(dictationSfxSettingsProvider);
-    final path = sfx.keyAssetPath;
-    if (path == null) return;
+    if (!sfx.enabled || sfx.volume <= 0) return;
     final play = ref.read(dictationSfxPlayAssetProvider);
     if (play != null) {
       unawaited(play(path, sfx.volume));
     }
   }
 
-  void _playErrorSfx() {
-    final sfx = ref.read(dictationSfxSettingsProvider);
-    final path = sfx.errorAssetPath;
-    if (path == null) return;
-    final play = ref.read(dictationSfxPlayAssetProvider);
-    if (play != null) {
-      unawaited(play(path, sfx.volume));
-    }
+  void _playKeySfx() {
+    final path = ref.read(dictationSfxSettingsProvider).keyAssetPath;
+    if (path != null) _playAssetSfx(path);
   }
+
+  void _playErrorSfx() {
+    final path = ref.read(dictationSfxSettingsProvider).errorAssetPath;
+    if (path != null) _playAssetSfx(path);
+  }
+
+  void _playCorrectSfx() => _playAssetSfx(kDictationSfxCorrectAssetPath);
+
+  void _playDeleteSfx() => _playAssetSfx(kDictationSfxDeleteAssetPath);
 
   void _prepareCurrentSentence() {
     final item = _batch[_itemIndex];
@@ -260,6 +273,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _slotIndex = 0;
     _hintLevel = 0;
     _errorSlotIndex = null;
+    _errorEnterStage = 0;
+    _advancePending = false;
+    _pendingAdvanceTimer?.cancel();
+    _pendingAdvanceTimer = null;
     _clearHintState();
     _currentSentenceHadError = false;
     _fullDiffSegments = null;
@@ -389,34 +406,59 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _onWordInputChangedAt(int index, String raw) {
     if (index >= _wordStatuses.length) return;
+    if (_advancePending) return;
     final wasError = _wordStatuses[index] == _WordSlotStatus.error;
     if (wasError) {
       // The field already owns the keyboard when the learner starts correcting
-      // the word. Re-requesting focus from inside onChanged races the platform
-      // text-input connection and was the reason the next character was lost.
-      // Keep the existing focus and only clear the visual error state.
+      // the word. Keep the existing focus and only clear the visual error state.
       setState(() {
         _wordStatuses[index] = _WordSlotStatus.idle;
+        _errorEnterStage = 0;
         if (_errorSlotIndex == index) {
           _errorSlotIndex = null;
         }
       });
-      // The first correction edit can arrive through the stale connection
-      // left by the Space submission. Rebind immediately so subsequent
-      // Backspace/character events continue to reach this field.
       _scheduleWordInputConnectionRestart(index);
     }
     if (raw.isEmpty) {
-      // Emptying the field is a second connection boundary on Windows: after
-      // the last Backspace the next character could still be swallowed even
-      // though the field appeared focused. Rebind once, after this frame.
       _clearHintState();
+      if (index < _lastSlotTexts.length) {
+        final prev = _lastSlotTexts[index];
+        _lastSlotTexts[index] = '';
+        if (prev.isNotEmpty) _playDeleteSfx();
+      }
       _scheduleWordInputConnectionRestart(index);
+      return;
     }
     if (index != _slotIndex) return;
+
+    // Space anywhere submits the current attempt. This covers the hint case
+    // where space would otherwise replace the selected '_' placeholder, and
+    // the empty-field case where space must validate instead of being typed.
+    if (raw.contains(' ')) {
+      final beforeSpace = raw.substring(0, raw.indexOf(' '));
+      final controller = _wordControllers[index];
+      if (controller.text != beforeSpace) {
+        controller.value = TextEditingValue(
+          text: beforeSpace,
+          selection: TextSelection.collapsed(offset: beforeSpace.length),
+        );
+      }
+      if (index < _lastSlotTexts.length) {
+        _lastSlotTexts[index] = beforeSpace;
+      }
+      if (beforeSpace.trim().isEmpty) {
+        _failEmptySubmission(index);
+      } else {
+        _evaluateWordInput(index, beforeSpace.trim(), submittedWithSpace: true);
+      }
+      return;
+    }
+
     if (index < _lastSlotTexts.length) {
       final prevText = _lastSlotTexts[index];
       _lastSlotTexts[index] = raw;
+      final isDeletion = raw.length < prevText.length;
       if (DictationGrader.shouldPlayKeySfx(
         prevText,
         raw,
@@ -425,11 +467,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         isHintActive: _hintSlotIndex == index && _hintTemplate != null,
       )) {
         _playKeySfx();
+      } else if (isDeletion && prevText.isNotEmpty) {
+        _playDeleteSfx();
       }
-    }
-    if (raw.endsWith(' ')) {
-      _evaluateWordInput(index, raw.trim(), submittedWithSpace: true);
-      return;
     }
     if (_hintSlotIndex == index && _hintTemplate != null) {
       _selectNextHintPlaceholder(_wordControllers[index]);
@@ -450,18 +490,37 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _handleWordSubmitted(int index, String value) {
     if (index != _slotIndex) return;
-    final candidate = value.trim();
-    if (candidate.isEmpty) {
-      // Nothing typed yet — keep real keyboard focus in place so the learner
-      // can keep typing without being moved on.
+    if (_advancePending) return;
+    final controller = _wordControllers[index];
+    if (_wordStatuses[index] == _WordSlotStatus.error) {
+      // Enter-cycle on a wrong word: the first Enter already showed the error;
+      // the second selects the whole word; the third clears it.
+      if (_errorEnterStage <= 1) {
+        controller.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: controller.text.length,
+        );
+        _errorEnterStage = 2;
+        return;
+      }
+      controller.value = const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+      if (index < _lastSlotTexts.length) _lastSlotTexts[index] = '';
+      setState(() {
+        _wordStatuses[index] = _WordSlotStatus.idle;
+        _errorSlotIndex = null;
+        _errorEnterStage = 0;
+      });
       _focusActiveWord();
       return;
     }
-    // Enter *validates in place* using the same loose rule as Space. It never
-    // abandons/skips the sentence: the learner only advances to the next
-    // sentence once every slot is complete and correct, which is handled by
-    // [_evaluateWordInput] -> [_completeCurrentSentence] when the final word is
-    // accepted. A wrong entry flashes an inline error and keeps focus instead.
+    final candidate = value.trim();
+    if (candidate.isEmpty) {
+      _failEmptySubmission(index);
+      return;
+    }
     _evaluateWordInput(index, candidate, submittedWithSpace: true);
   }
 
@@ -471,8 +530,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     bool submittedWithSpace = false,
   }) {
     if (index != _slotIndex || _slotIndex >= _slots.length) return;
+    if (_advancePending) return;
     final candidate = raw.trim();
-    if (candidate.isEmpty) return;
+    if (candidate.isEmpty) {
+      if (submittedWithSpace) _failEmptySubmission(index);
+      return;
+    }
 
     final expectedSlot = _slots[_slotIndex];
     if (DictationGrader.isWordMatchLoose(candidate, expectedSlot.word)) {
@@ -482,16 +545,22 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         text: candidate,
         selection: TextSelection.collapsed(offset: candidate.length),
       );
+      if (_slotIndex < _lastSlotTexts.length) {
+        _lastSlotTexts[_slotIndex] = candidate;
+      }
+      final completedSentence = _slotIndex + 1 >= _slots.length;
       setState(() {
         _errorSlotIndex = null;
+        _errorEnterStage = 0;
         _hintLevel = 0;
         _wordStatuses[_slotIndex] = _WordSlotStatus.correct;
         _slotIndex++;
       });
-      if (_slotIndex >= _slots.length) {
-        unawaited(
-          _completeCurrentSentence(wasCorrect: !_currentSentenceHadError),
-        );
+      if (completedSentence) {
+        // Whole sentence typed correctly: play the success chime and let the
+        // learner briefly see the green result before advancing automatically.
+        _playCorrectSfx();
+        _scheduleAdvance(wasCorrect: !_currentSentenceHadError);
       } else {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _focusActiveWord();
@@ -503,6 +572,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _clearHintState();
     _playErrorSfx();
     setState(() {
+      _errorEnterStage = 1;
       _errorSlotIndex = index;
       _wordStatuses[index] = _WordSlotStatus.error;
       _currentSentenceHadError = true;
@@ -520,14 +590,50 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     });
     unawaited(_shakeController.forward(from: 0));
     if (submittedWithSpace) {
-      // Recreate the platform TextInputConnection after rewriting the value
-      // during the Space transaction. This is the same connection reset that
-      // a click used to provide, but it happens automatically.
       _wordFocusNodes[index].unfocus();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && index == _slotIndex) _focusActiveWord();
       });
     }
+  }
+
+  /// Handles Space / Enter on an empty slot: validate (and flag an error)
+  /// instead of letting the raw space character be inserted into the field.
+  void _failEmptySubmission(int index) {
+    if (index != _slotIndex || _advancePending) return;
+    final controller = _wordControllers[index];
+    if (controller.text.isNotEmpty) {
+      controller.value = const TextEditingValue(
+        text: '',
+        selection: TextSelection.collapsed(offset: 0),
+      );
+    }
+    if (index < _lastSlotTexts.length) _lastSlotTexts[index] = '';
+    _clearHintState();
+    _playErrorSfx();
+    setState(() {
+      _errorEnterStage = 1;
+      _errorSlotIndex = index;
+      _wordStatuses[index] = _WordSlotStatus.error;
+      _currentSentenceHadError = true;
+      if (index < _slots.length) {
+        _missedWords.add(_slots[index].word.toLowerCase());
+      }
+    });
+    unawaited(_shakeController.forward(from: 0));
+    _focusActiveWord();
+  }
+
+  /// Plays the success chime, then holds the finished sentence on screen for a
+  /// short beat before moving on to the next question.
+  void _scheduleAdvance({required bool wasCorrect}) {
+    _advancePending = true;
+    _pendingAdvanceTimer?.cancel();
+    _pendingAdvanceTimer = Timer(const Duration(milliseconds: 720), () {
+      _advancePending = false;
+      if (!mounted) return;
+      unawaited(_completeCurrentSentence(wasCorrect: wasCorrect));
+    });
   }
 
   void _submitFullSentenceDiff() {
@@ -541,7 +647,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (anyError) {
       _playErrorSfx();
     } else {
-      _playKeySfx();
+      _playCorrectSfx();
     }
     for (final segment in segments) {
       if (segment.status != WordDiffStatus.correct &&
@@ -627,6 +733,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _exitZenMode() {
+    _pendingAdvanceTimer?.cancel();
+    _pendingAdvanceTimer = null;
+    _advancePending = false;
     unawaited(_stopCurrentAudio());
     _waveController.stop();
     if (_stage == _DictationStage.zen && _batch.isNotEmpty) {
@@ -644,6 +753,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _returnToEntry() {
+    _pendingAdvanceTimer?.cancel();
+    _pendingAdvanceTimer = null;
+    _advancePending = false;
     unawaited(_stopCurrentAudio());
     _waveController.stop();
     ref.read(dictationZenModeProvider.notifier).state = false;
@@ -1199,72 +1311,74 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final isActive = index == _slotIndex;
     final controller = _wordControllers[index];
     final focusNode = _wordFocusNodes[index];
-    // Measure both the target word and the live typed text so the field never
-    // clips the first/last glyph (e.g. the leading "h" of "home") while the
-    // learner is typing a longer attempt.
-    final textWidth = math.max(
-      _measureSlotTextWidth(tokens, slot.word),
-      _measureSlotTextWidth(tokens, controller.text),
-    );
-    // Extra room on both sides for the caret and tap slop.
-    final fieldWidth = math.max(56.0, textWidth + 30);
     final fieldKey = isActive
         ? const ValueKey<String>('dictation_word_input_field')
         : ValueKey<String>('dictation_word_input_$index');
-    final field = SizedBox(
-      width: fieldWidth,
-      child: TextField(
-        key: fieldKey,
-        controller: controller,
-        focusNode: focusNode,
-        autofocus: isActive,
-        textAlign: TextAlign.center,
-        textInputAction: TextInputAction.next,
-        style: TextStyle(
-          color: status == _WordSlotStatus.correct
-              ? tokens.accentAcoustic
-              : status == _WordSlotStatus.error
-                  ? tokens.danger
-                  : tokens.textPrimary,
-          fontFamily: tokens.monoFontFamily,
-          fontSize: 18,
-          fontWeight: FontWeight.w500,
-        ),
-        decoration: InputDecoration(
-          isDense: true,
-          filled: true,
-          fillColor: tokens.bgCanvas.withValues(alpha: 0),
-          contentPadding: const EdgeInsets.only(bottom: 5),
-          border: UnderlineInputBorder(
-            borderSide: BorderSide(
+    // Rebuild on every text change so the slot grows with the live input and
+    // never clips the first/last glyph (e.g. the leading "h" of "home").
+    final field = ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final textWidth = math.max(
+          _measureSlotTextWidth(tokens, slot.word),
+          _measureSlotTextWidth(tokens, controller.text),
+        );
+        return SizedBox(
+          width: math.max(56.0, textWidth + 32),
+          child: TextField(
+            key: fieldKey,
+            controller: controller,
+            focusNode: focusNode,
+            autofocus: isActive,
+            textAlign: TextAlign.center,
+            textInputAction: TextInputAction.next,
+            style: TextStyle(
               color: status == _WordSlotStatus.correct
                   ? tokens.accentAcoustic
                   : status == _WordSlotStatus.error
                       ? tokens.danger
-                      : tokens.borderSubtle,
-              width: 2,
+                      : tokens.textPrimary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 18,
+              fontWeight: FontWeight.w500,
             ),
-          ),
-          enabledBorder: UnderlineInputBorder(
-            borderSide: BorderSide(
-              color: status == _WordSlotStatus.correct
-                  ? tokens.accentAcoustic
-                  : status == _WordSlotStatus.error
-                      ? tokens.danger
-                      : tokens.borderSubtle,
-              width: 2,
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: tokens.bgCanvas.withValues(alpha: 0),
+              contentPadding: const EdgeInsets.only(bottom: 5),
+              border: UnderlineInputBorder(
+                borderSide: BorderSide(
+                  color: status == _WordSlotStatus.correct
+                      ? tokens.accentAcoustic
+                      : status == _WordSlotStatus.error
+                          ? tokens.danger
+                          : tokens.borderSubtle,
+                  width: 2,
+                ),
+              ),
+              enabledBorder: UnderlineInputBorder(
+                borderSide: BorderSide(
+                  color: status == _WordSlotStatus.correct
+                      ? tokens.accentAcoustic
+                      : status == _WordSlotStatus.error
+                          ? tokens.danger
+                          : tokens.borderSubtle,
+                  width: 2,
+                ),
+              ),
+              focusedBorder: UnderlineInputBorder(
+                borderSide: BorderSide(
+                  color: tokens.accentPrimary,
+                  width: 2,
+                ),
+              ),
             ),
+            onChanged: (value) => _onWordInputChangedAt(index, value),
+            onSubmitted: (value) => _handleWordSubmitted(index, value),
           ),
-          focusedBorder: UnderlineInputBorder(
-            borderSide: BorderSide(
-              color: tokens.accentPrimary,
-              width: 2,
-            ),
-          ),
-        ),
-        onChanged: (value) => _onWordInputChangedAt(index, value),
-        onSubmitted: (value) => _handleWordSubmitted(index, value),
-      ),
+        );
+      },
     );
 
     final animatedField =

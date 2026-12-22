@@ -1,0 +1,168 @@
+import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+
+  Future<void> pumpDictation(
+    WidgetTester tester, {
+    required EchoDatabase db,
+    required List<String> played,
+    required String sentence,
+  }) async {
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    await db.into(db.dictationItems).insert(
+          DictationItemsCompanion.insert(
+            id: 'beh-${sentence.hashCode}',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: sentence,
+            updatedAt: now,
+          ),
+        );
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictationDatabaseProvider.overrideWithValue(db),
+          dictationSfxSettingsProvider.overrideWith(
+            (_) => const DictationSfxSettings(
+              enabled: true,
+              volume: 80,
+              keySfxId: '01',
+              errorSfxId: '01',
+            ),
+          ),
+          dictationSfxPlayAssetProvider.overrideWithValue(
+            (assetPath, volume) async => played.add(assetPath),
+          ),
+        ],
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: const Scaffold(body: DictationTabView(animateBreathing: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+    await tester.pumpAndSettle();
+  }
+
+  Finder activeField() =>
+      find.byKey(const ValueKey<String>('dictation_word_input_field'));
+  TextField fieldWidget(WidgetTester tester) =>
+      tester.widget<TextField>(activeField());
+
+  testWidgets('deleting a character plays the delete tick', (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+
+    await tester.enterText(activeField(), 'home');
+    await tester.pump();
+    played.clear();
+    await tester.enterText(activeField(), 'hom');
+    await tester.pump();
+
+    expect(played, contains(kDictationSfxDeleteAssetPath));
+  });
+
+  testWidgets('a correct sentence plays the success chime then advances after a short pause',
+      (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+
+    await tester.enterText(activeField(), 'home ');
+    await tester.pump();
+
+    expect(played, contains(kDictationSfxCorrectAssetPath));
+    // Still on the Zen screen during the pause.
+    expect(find.byKey(const ValueKey<String>('dictation_summary_view')),
+        findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey<String>('dictation_summary_view')),
+        findsOneWidget);
+  });
+
+  testWidgets('wrong word Enter cycle: error -> select all -> clear -> retype validates',
+      (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+
+    await tester.enterText(activeField(), 'wrong');
+    await tester.pump();
+
+    // First Enter -> shows error.
+    fieldWidget(tester).onSubmitted!('wrong');
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, 'wrong');
+    expect(played, contains('assets/sfx/01/Error_01_Soft_Fall.wav'));
+
+    // Second Enter -> selects the whole word.
+    fieldWidget(tester).onSubmitted!('wrong');
+    await tester.pump();
+    final sel = fieldWidget(tester).controller!.selection;
+    expect(sel.baseOffset, 0);
+    expect(sel.extentOffset, 5);
+
+    // Third Enter -> clears the field.
+    fieldWidget(tester).onSubmitted!('wrong');
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, '');
+
+    // Retype the correct word and submit with Space -> validates and advances.
+    played.clear();
+    await tester.enterText(activeField(), 'home ');
+    await tester.pump();
+    expect(played, contains(kDictationSfxCorrectAssetPath));
+    expect(played, isNot(contains('assets/sfx/01/Error_01_Soft_Fall.wav')));
+  });
+
+  testWidgets('space after Ctrl+H hint validates instead of replacing the placeholder',
+      (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'bright');
+
+    await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_hint')));
+    await tester.pump();
+    expect(fieldWidget(tester).controller!.text, 'b_____');
+    played.clear();
+
+    // Typing a space replaces the selected '_' with ' '; must submit + error,
+    // not leave a stray space inside the word.
+    await tester.enterText(activeField(), 'b ____');
+    await tester.pump();
+
+    expect(fieldWidget(tester).controller!.text, 'b');
+    expect(played, contains('assets/sfx/01/Error_01_Soft_Fall.wav'));
+  });
+
+  testWidgets('space on an empty slot validates and never inserts a space',
+      (tester) async {
+    final db = EchoDatabase.inMemory();
+    addTearDown(db.close);
+    final played = <String>[];
+    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+
+    await tester.enterText(activeField(), ' ');
+    await tester.pump();
+
+    expect(fieldWidget(tester).controller!.text, '');
+    expect(played, contains('assets/sfx/01/Error_01_Soft_Fall.wav'));
+  });
+}
