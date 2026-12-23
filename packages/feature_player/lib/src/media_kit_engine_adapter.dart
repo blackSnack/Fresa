@@ -21,8 +21,16 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         _emitState(_state.copyWith(isPlaying: playing));
       }),
       _player.stream.duration.listen((dur) {
-        if (dur > Duration.zero) _loadWatchdog?.cancel();
-        _emitState(_state.copyWith(duration: dur));
+        if (dur > Duration.zero) {
+          _loadWatchdog?.cancel();
+          _lastErrorText = null;
+        }
+        _emitState(
+          _state.copyWith(
+            duration: dur,
+            clearErrorMessage: dur > Duration.zero,
+          ),
+        );
       }),
       _player.stream.rate.listen((rate) {
         _emitState(_state.copyWith(rate: rate));
@@ -84,9 +92,24 @@ final class MediaKitEngineAdapter implements IMediaEngine {
 
   void _reportError(String text) {
     if (text.isEmpty || text == _lastErrorText) return;
+    // mpv keeps logging recoverable errors after a stream is already loaded
+    // (e.g. "Failed to create file cache."). Once duration is known the media
+    // is playable, so those must never stick to the UI.
+    if (_state.duration > Duration.zero) return;
     _lastErrorText = text;
     _loadWatchdog?.cancel();
     _emitState(_state.copyWith(errorMessage: text));
+  }
+
+  /// media_kit hard-codes `cache-on-disk=yes`, which cannot create its spill
+  /// file inside the iOS app sandbox ("Failed to create file cache."). The
+  /// 32 MB in-memory demuxer cache is sufficient for our loopback proxy.
+  Future<void> _configureNativePlayback() async {
+    try {
+      await (_player.platform as dynamic).setProperty('cache-on-disk', 'no');
+    } catch (_) {
+      // Platforms without a native property bridge (tests/web): nothing to do.
+    }
   }
 
   /// Network sources can stay at duration 0 when mpv gives up quietly. Report
@@ -229,6 +252,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   }) async {
     _loadWatchdog?.cancel();
     try {
+      await _configureNativePlayback();
       await _player.open(
         Media(
           uri,
@@ -525,6 +549,10 @@ final class MediaKitEngineAdapter implements IMediaEngine {
   }
 
   void _onRawPosition(Duration pos) {
+    if (pos > Duration.zero && _state.errorMessage != null) {
+      _lastErrorText = null;
+      _emitState(_state.copyWith(clearErrorMessage: true));
+    }
     final rewindTarget = _loopController.evaluatePosition(pos);
     if (rewindTarget != null && !_isRewindingLoop) {
       _isRewindingLoop = true;
@@ -604,6 +632,12 @@ final class _ThumbnailWorker {
           durationReady.complete();
         }
       });
+      try {
+        // Same sandbox constraint as the main player: no disk cache file.
+        await (player.platform as dynamic).setProperty('cache-on-disk', 'no');
+      } catch (_) {
+        // The web/fake platform has no native property bridge.
+      }
       try {
         // Open paused; capture() briefly plays so mpv renders frames into the
         // video output (a paused vo makes `screenshot-raw` block ~1.2 s per
