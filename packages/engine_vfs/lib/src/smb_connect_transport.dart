@@ -44,22 +44,22 @@ final class SmbConnectTransport implements SmbTransport {
 
   /// Builds an explicit `smb_connect` configuration for [credentials].
   ///
-  /// `SmbConnect.connectAuth` always constructs `AuthenticationType.USER`,
-  /// which sends non-anonymous NTLMv2 for empty accounts. Blank credentials
-  /// here select [AuthenticationType.ANONYMOUS] (NULL session), while named
-  /// accounts (including explicit `Guest`) use [AuthenticationType.USER] so
-  /// `smb_connect`'s null-domain `GUEST` crash path is never entered.
+  /// Blank credentials always use [AuthenticationType.USER] with an empty
+  /// account instead of [AuthenticationType.ANONYMOUS]. Windows SMB servers
+  /// map an empty USER logon to the Guest account (honoring
+  /// `NullSessionShares`), while an explicit ANONYMOUS/NULL session is
+  /// rejected with `STATUS_ACCESS_DENIED` because signing is negotiated.
+  /// This matches what the iOS Files app does for "anonymous" access.
+  /// Named accounts (including explicit `Guest`) also use
+  /// [AuthenticationType.USER] so `smb_connect`'s null-domain `GUEST` crash
+  /// path is never entered.
   static BaseConfiguration buildConnectConfiguration(
     VfsCredentials? credentials,
   ) {
     final creds = _splitCredentials(credentials);
-    final anonymous = creds.domain.isEmpty &&
-        creds.username.isEmpty &&
-        creds.password.isEmpty;
     return BaseConfiguration(
       credentials: NtlmPasswordAuthenticator(
-        type:
-            anonymous ? AuthenticationType.ANONYMOUS : AuthenticationType.USER,
+        type: AuthenticationType.USER,
         domain: creds.domain,
         username: creds.username,
         password: creds.password,

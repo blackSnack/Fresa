@@ -9,7 +9,7 @@ import 'package:test/test.dart';
 void main() {
   group('SmbConnectTransport.buildConnectConfiguration', () {
     test(
-        'blank or null credentials select explicit ANONYMOUS auth instead of USER',
+        'blank or null credentials use empty USER logon so the server maps them to Guest',
         () {
       for (final creds in <VfsCredentials?>[
         null,
@@ -17,7 +17,9 @@ void main() {
         const VfsCredentials(username: '   ', password: ''),
       ]) {
         final config = SmbConnectTransport.buildConnectConfiguration(creds);
-        expect(config.credentials.isAnonymous(), isTrue);
+        // Explicit ANONYMOUS/NULL sessions are rejected by Windows servers that
+        // negotiate signing; an empty USER logon is mapped to Guest instead.
+        expect(config.credentials.isAnonymous(), isFalse);
         expect(config.credentials.isGuest(), isFalse);
         expect(config.credentials.getUserDomain(), '');
         expect(config.username, '');
