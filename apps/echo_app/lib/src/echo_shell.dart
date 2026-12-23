@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -829,6 +829,29 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     );
   }
 
+  /// Verifies that the loopback stream proxy answers a HEAD request before
+  /// the URL is handed to libmpv. A failure isolates proxy/SMB problems from
+  /// native decoder problems when a media never leaves 00:00.
+  Future<String?> _probeStreamProxy(Uri uri) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5)
+      ..findProxy = ((_) => 'DIRECT');
+    try {
+      final req = await client.headUrl(uri).timeout(const Duration(seconds: 6));
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      await res.drain<void>().timeout(const Duration(seconds: 6));
+      if (res.statusCode != HttpStatus.ok) {
+        return 'HTTP ${res.statusCode}';
+      }
+      if (res.contentLength <= 0) return 'length=0';
+      return null;
+    } catch (e) {
+      return '$e';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> _openMediaInPlayer(
     String mediaId, {
     int initialPositionMs = 0,
@@ -918,6 +941,16 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
                       fileName: proxyFileName,
                     );
             effectiveUri = proxyUri.toString();
+            final probeFailure = await _probeStreamProxy(proxyUri);
+            if (!mounted) return;
+            if (probeFailure != null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  duration: const Duration(seconds: 10),
+                  content: Text('SMB 串流代理自检失败：$probeFailure'),
+                ),
+              );
+            }
             smbPlayable = true;
           } else if (Platform.isWindows) {
             effectiveUri = ep.toUncPath('/');

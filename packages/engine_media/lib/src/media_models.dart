@@ -35,6 +35,7 @@ final class MediaPlaybackState {
     this.audioTracks = const <AudioTrackInfo>[],
     this.activeAudioTrackId,
     this.abLoop,
+    this.errorMessage,
   });
 
   final String? sourceUri;
@@ -46,6 +47,11 @@ final class MediaPlaybackState {
   final String? activeAudioTrackId;
   final AbLoopRange? abLoop;
 
+  /// Last failure reported by the native backend (mpv/ffmpeg) for the current
+  /// source, e.g. a network or demuxer error. Player surfaces render it so a
+  /// stalled 00:00 transport is never silent.
+  final String? errorMessage;
+
   MediaPlaybackState copyWith({
     String? sourceUri,
     bool? isPlaying,
@@ -56,6 +62,8 @@ final class MediaPlaybackState {
     String? activeAudioTrackId,
     AbLoopRange? abLoop,
     bool clearAbLoop = false,
+    String? errorMessage,
+    bool clearErrorMessage = false,
   }) {
     return MediaPlaybackState(
       sourceUri: sourceUri ?? this.sourceUri,
@@ -66,6 +74,8 @@ final class MediaPlaybackState {
       audioTracks: audioTracks ?? this.audioTracks,
       activeAudioTrackId: activeAudioTrackId ?? this.activeAudioTrackId,
       abLoop: clearAbLoop ? null : (abLoop ?? this.abLoop),
+      errorMessage:
+          clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
     );
   }
 }

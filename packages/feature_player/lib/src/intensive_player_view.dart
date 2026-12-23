@@ -191,8 +191,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         initialQuery: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
         sourceUri: currentRequest.sourceUri,
-        onRequestAiSubtitles: () =>
-            _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始'),
+        onRequestAiSubtitles: () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始'),
         onBound: (aligned) => _applyAlignedTrack(
           controller,
           currentRequest,
@@ -245,6 +244,16 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     ref.listen<String?>(
       intensivePlayerControllerProvider(widget.request)
           .select((s) => s.shadowingState.lastErrorMessage),
+      (prev, next) {
+        if (next != null && next.isNotEmpty && next != prev) {
+          _showSnack(next);
+        }
+      },
+    );
+
+    ref.listen<String?>(
+      intensivePlayerControllerProvider(widget.request)
+          .select((s) => s.playback.errorMessage),
       (prev, next) {
         if (next != null && next.isNotEmpty && next != prev) {
           _showSnack(next);
@@ -731,7 +740,8 @@ class _TabletTranscriptFloatingButton extends StatelessWidget {
           maxWidth: 460,
           maxHeightFactor: 0.68,
           builder: (modalContext) => SizedBox(
-            height: math.min(460, MediaQuery.sizeOf(modalContext).height * 0.62),
+            height:
+                math.min(460, MediaQuery.sizeOf(modalContext).height * 0.62),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
               child: _SyncedTranscriptCard(
@@ -796,7 +806,8 @@ class _PhonePortraitLayout extends StatelessWidget {
           maxWidth: 460,
           maxHeightFactor: 0.68,
           builder: (modalContext) => SizedBox(
-            height: math.min(420, MediaQuery.sizeOf(modalContext).height * 0.62),
+            height:
+                math.min(420, MediaQuery.sizeOf(modalContext).height * 0.62),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
               child: _SyncedTranscriptCard(
@@ -835,10 +846,7 @@ class _PhonePortraitLayout extends StatelessWidget {
         final body = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            if (canPinBottom)
-              Expanded(child: videoStage)
-            else
-              videoStage,
+            if (canPinBottom) Expanded(child: videoStage) else videoStage,
             const SizedBox(height: 8),
             _SubtitleStageCard(
               uiState: uiState,
@@ -1262,6 +1270,38 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
                   color: tokens.mediaOverlayForeground,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          if ((uiState.playback.errorMessage ?? '').isNotEmpty)
+            Positioned(
+              key: const ValueKey<String>('player_media_error_banner'),
+              left: 12,
+              right: 12,
+              top: 12,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.overlayScrim,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: tokens.mediaOverlayForeground),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      uiState.playback.errorMessage!,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.mediaOverlayForeground,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -2335,9 +2375,8 @@ class _PhoneWordPopover extends ConsumerWidget {
                   ),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: savedFlashcard
-                      ? tokens.dangerSoft
-                      : tokens.accentPrimary,
+                  backgroundColor:
+                      savedFlashcard ? tokens.dangerSoft : tokens.accentPrimary,
                   foregroundColor:
                       savedFlashcard ? tokens.danger : tokens.onAccentPrimary,
                   shape: RoundedRectangleBorder(

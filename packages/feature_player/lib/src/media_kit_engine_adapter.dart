@@ -21,6 +21,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         _emitState(_state.copyWith(isPlaying: playing));
       }),
       _player.stream.duration.listen((dur) {
+        if (dur > Duration.zero) _loadWatchdog?.cancel();
         _emitState(_state.copyWith(duration: dur));
       }),
       _player.stream.rate.listen((rate) {
@@ -49,6 +50,10 @@ final class MediaKitEngineAdapter implements IMediaEngine {
         );
       }),
       _player.stream.position.listen(_onRawPosition),
+      // `Player.open` resolves as soon as mpv accepts the loadlist command, so
+      // an unreachable URL or a rejected codec only shows up on the log stream.
+      // Without this the transport silently froze at 00:00 with no diagnostics.
+      _player.stream.log.listen(_onPlayerLog),
     ]);
   }
 
@@ -66,6 +71,40 @@ final class MediaKitEngineAdapter implements IMediaEngine {
 
   MediaPlaybackState _state = const MediaPlaybackState();
   bool _isRewindingLoop = false;
+  String? _lastErrorText;
+  Timer? _loadWatchdog;
+
+  static const Duration _loadWatchdogDelay = Duration(seconds: 10);
+
+  /// Surfaces libmpv errors (tcp/file/demuxer/decoder/video-output) to the UI.
+  void _onPlayerLog(PlayerLog log) {
+    if (log.level != 'error') return;
+    _reportError(log.text.trim());
+  }
+
+  void _reportError(String text) {
+    if (text.isEmpty || text == _lastErrorText) return;
+    _lastErrorText = text;
+    _loadWatchdog?.cancel();
+    _emitState(_state.copyWith(errorMessage: text));
+  }
+
+  /// Network sources can stay at duration 0 when mpv gives up quietly. Report
+  /// that state instead of leaving the user on a frozen 00:00 transport.
+  void _armLoadWatchdog(String uri) {
+    _loadWatchdog?.cancel();
+    if (!uri.startsWith('http://') && !uri.startsWith('https://')) return;
+    _loadWatchdog = Timer(_loadWatchdogDelay, () {
+      if (_state.duration > Duration.zero || _state.errorMessage != null) {
+        return;
+      }
+      _emitState(
+        _state.copyWith(
+          errorMessage: '媒体加载超时：已连接串流地址但未能读取到视频数据',
+        ),
+      );
+    });
+  }
 
   // Dedicated muted, headless worker pool used only to grab timeline
   // thumbnails at arbitrary timestamps without seeking or pausing the live
@@ -188,6 +227,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
     Duration initialPosition = Duration.zero,
     Map<String, String>? httpHeaders,
   }) async {
+    _loadWatchdog?.cancel();
     try {
       await _player.open(
         Media(
@@ -199,17 +239,21 @@ final class MediaKitEngineAdapter implements IMediaEngine {
       );
       await _disableEmbeddedSubtitles();
       _throttler.shouldEmit(force: true);
+      _lastErrorText = null;
       _emitState(
         _state.copyWith(
           sourceUri: uri,
           position: initialPosition,
           duration: _player.state.duration,
           isPlaying: false,
+          clearErrorMessage: true,
         ),
         emitPosition: true,
       );
+      _armLoadWatchdog(uri);
       return const Ok<void, EchoError>(null);
     } catch (e) {
+      _reportError('打开媒体失败：$e');
       return Err<void, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
@@ -507,6 +551,7 @@ final class MediaKitEngineAdapter implements IMediaEngine {
 
   @override
   Future<void> dispose() async {
+    _loadWatchdog?.cancel();
     for (final s in _subs) {
       await s.cancel();
     }

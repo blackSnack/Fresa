@@ -97,7 +97,8 @@ final class SubtitleAppearancePrefs {
       fontScale: (fontScale ?? this.fontScale).clamp(0.8, 1.5),
       verticalPosition: verticalPosition ?? this.verticalPosition,
       backdropStyle: backdropStyle ?? this.backdropStyle,
-      backdropOpacity: (backdropOpacity ?? this.backdropOpacity).clamp(0.0, 0.95),
+      backdropOpacity:
+          (backdropOpacity ?? this.backdropOpacity).clamp(0.0, 0.95),
       highlightVocab: highlightVocab ?? this.highlightVocab,
       blindRevealUnfamiliar:
           blindRevealUnfamiliar ?? this.blindRevealUnfamiliar,
@@ -241,7 +242,8 @@ final subtitleGatewayClientProvider = Provider<SubtitleGatewayClient>((ref) {
 });
 
 /// Modular service provider store derived from [playerDatabaseProvider].
-final playerServiceProviderStoreProvider = Provider<ServiceProviderStore?>((ref) {
+final playerServiceProviderStoreProvider =
+    Provider<ServiceProviderStore?>((ref) {
   final db = ref.watch(playerDatabaseProvider);
   if (db == null) return null;
   return ServiceProviderStore(db: db);
@@ -283,7 +285,8 @@ typedef OsdbHashComputer = Future<({String? hash, int? fileSize})> Function(
   String sourceUri,
 );
 
-final playerComputeOsdbHashProvider = Provider<OsdbHashComputer?>((ref) => null);
+final playerComputeOsdbHashProvider =
+    Provider<OsdbHashComputer?>((ref) => null);
 
 final class _DynamicRegistryTranslationProvider
     implements SubtitleTranslationProvider {
@@ -321,7 +324,8 @@ final class _DynamicRegistryTranslationProvider
     if (s != null) {
       await s.ensureSeededAndMigrated();
       final listRes = await s.listByDomain(ServiceDomains.subtitleTranslation);
-      final instances = listRes.valueOrNull ?? const <ServiceProviderInstance>[];
+      final instances =
+          listRes.valueOrNull ?? const <ServiceProviderInstance>[];
       final providers = registry.buildForDomain<SubtitleTranslationProvider>(
         ServiceDomains.subtitleTranslation,
         instances,
@@ -627,12 +631,24 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     _shadowSub = _shadowingEngine?.stateStream.listen((nextShadow) {
       state = state.copyWith(shadowingState: nextShadow);
     });
-    unawaited(
-      engine.open(
-        request.playableUri,
-        initialPosition: Duration(milliseconds: request.initialPositionMs),
-        httpHeaders: request.httpHeaders,
-      ),
+    unawaited(_openInitialMedia());
+  }
+
+  /// Opens the launch media and forwards a hard failure into the UI state.
+  /// Previously the result was dropped by `unawaited`, so a failed open looked
+  /// exactly like a stalled 00:00 transport.
+  Future<void> _openInitialMedia() async {
+    final request = state.launchRequest;
+    final res = await engine.open(
+      request.playableUri,
+      initialPosition: Duration(milliseconds: request.initialPositionMs),
+      httpHeaders: request.httpHeaders,
+    );
+    if (_disposed) return;
+    final failure = res.errorOrNull;
+    if (failure == null) return;
+    state = state.copyWith(
+      playback: state.playback.copyWith(errorMessage: failure.message),
     );
   }
 
@@ -734,11 +750,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final isShadowActive = shadow != null &&
         (shadow.state.isRecording ||
             shadow.state.comparisonTarget != ShadowComparisonTarget.none);
-    final lockedIdx = isShadowActive &&
-            _shadowLockedCueIndex != null &&
-            cues.isNotEmpty
-        ? _shadowLockedCueIndex!.clamp(0, cues.length - 1)
-        : null;
+    final lockedIdx =
+        isShadowActive && _shadowLockedCueIndex != null && cues.isNotEmpty
+            ? _shadowLockedCueIndex!.clamp(0, cues.length - 1)
+            : null;
     var resolvedIdx = lockedIdx ??
         ((holdingFinishedCue && (shadow?.state.isWaitingForEcho ?? false))
             ? prevIdx
