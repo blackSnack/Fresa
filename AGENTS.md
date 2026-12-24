@@ -6,17 +6,30 @@
 - **Stack**:
   - Client: Flutter 3.x + Riverpod + Drift (SQLite + FTS5) + media_kit (libmpv) + libsodium (sodium_libs).
   - Backend: Cloudflare Workers (TypeScript + Hono + Zod) + KV + Durable Objects (Hibernation WS) + R2.
-- **Architecture**: Melos Modular Monolith (`apps/echo_app`, `apps/echo_backend`, `packages/core_*`, `packages/engine_*`, `packages/feature_*`).
+- **Architecture**: Melos Modular Monolith (`apps/echo_app`, `apps/echo_backend`, `packages/core_*`, `packages/engine_*`, `packages/adapter_*`, `packages/feature_*`).
 
 ## 2. Non-Negotiable Architecture Rules
-1. **Strict Dependency Direction**:
-   - `feature_*` -> may depend on `engine_*`, `core_*`. Never import another `feature_*` directly (use `DomainEventBus` or router).
-   - `engine_*` -> may depend ONLY on `core_foundation` / `core_database`. **FORBIDDEN**: importing `flutter/material.dart` or `flutter/cupertino.dart`.
+1. **Four-Layer Dependency Direction & Composition Root (ADR-0007)**:
+   - **UI layer** (`feature_*/lib/src/ui/`) -> may depend ONLY on its own `application/`, `core_foundation`, and `core_style`. **FORBIDDEN**: importing `engine_*`, `adapter_*`, `core_database`, Drift, any media/network SDK, or another `feature_*` directly (use `DomainEventBus` or router).
+   - **Application use-case layer** (`feature_*/lib/src/application/`) -> pure Dart orchestration (confirmations, ordering, cancellation, rollback, late-write ownership). May depend ONLY on domain ports (`engine_*`), `core_foundation` domain models, and `Result`/`CancelToken`. **FORBIDDEN**: importing `package:flutter/`, `dart:ui`, Drift, `adapter_*`, or sibling `feature_*`.
+   - **Port layer** (`engine_*`) -> may depend ONLY on `core_foundation`, Dart-only `package:riverpod` (for port placeholders), and pure Dart utilities. **FORBIDDEN**: importing `core_database`, Drift, `sqlite3`, `media_kit*`, `smb_connect`, native plugins, `core_style`, Flutter UI (`flutter/*`, `dart:ui`), or other `engine_*` packages (cross-domain value types belong in `core_foundation`).
+   - **Adapter layer** (`adapter_*` and platform glue in `apps/echo_app/lib/src/adapters/`) -> may depend on domain ports (`engine_*`), `core_foundation`, `core_database`, and concrete SDKs. **FORBIDDEN**: importing other `adapter_*` packages, `feature_*`, or `apps/echo_app`.
+   - **Core contract package** (`core_foundation`) -> pure Dart contracts and immutable domain models only (`meta` and pure Dart stdlib). **FORBIDDEN**: Flutter, `dart:ui`, Drift, SQLite, concrete SDKs, or reverse dependencies on `engine_*`, `feature_*`, or `adapter_*`.
+   - **Composition Root** (`apps/echo_app`) -> the SOLE place allowed to construct concrete adapters and override port placeholders via `ProviderScope`. Do NOT introduce a global service locator; `DomainEventBus` is for notifications only, not command invocation.
+   - **Concrete Implementations** (`EchoDatabase`, `MediaKit*`, `Smb*Adapter`, `Platform*`) -> allowed ONLY inside `adapter_*`, `apps/echo_app/lib/src/adapters/`, and composition-root wiring files.
    - `core_style` -> pure 4-dimension design tokens (`EchoStyleTokens` via `ThemeExtension`): colors, radii/borders, subtitle font family, vocab highlight variant. **FORBIDDEN**: hardcoding hex colors, border widths, or `if (styleId == ...)` inside any `feature_*` widget.
-2. **Error & Async Contract**:
+2. **Table Write Ownership, Port Placeholders & Zero-Waiver Guard (ADR-0007)**:
+   - **Table Write Ownership**: ONLY `adapter_storage` may perform database table writes (`insert`/`update`/`delete`/`into`/raw SQL). Drift generated row classes and database objects MUST remain confined to `adapter_storage` and `core_database`; storage port methods MUST explicitly carry `StudyLibraryId` instead of reading a global current library.
+   - **Port Placeholders**: Every port `Provider` placeholder is declared alongside its port interface and MUST throw an explicit error when not overridden in `apps/echo_app`. Usable default or fallback implementations are **FORBIDDEN**.
+   - **Zero-Waiver Guard**: Architecture rules are enforced with zero waivers, no baseline files, and no ignore comments; each rule turns into a hard failure in the same PR that clears its violations, backed by positive and negative fixtures.
+3. **Device Identity & Platform Capability Boundary (ADR-0005)**:
+   - **Device Identity**: `DeviceClass` (real OS, `DeviceFormFactor`, orientation) is a pure Dart value object in `core_foundation` produced solely by the single signal source in `apps/echo_app`. Window width MUST NEVER masquerade as device identity (allowed only for refinement tiers such as column counts, panel clamps, and sidebar full/icon-rail width variants).
+   - **Platform Capabilities**: Each capability port declares its own support and returns `Result<T, EchoError>`. Device identity carries NO capability flags and no centralized capability table.
+   - **Platform Check Allowlist**: `Platform.is*` / `defaultTargetPlatform` are allowed ONLY in `apps/echo_app/lib/src/platform_*.dart` and the single device-identity signal source. **FORBIDDEN** in `engine_*` and `feature_*`.
+4. **Error & Async Contract**:
    - All cross-package methods return `Result<T, EchoError>` (never throw uncaught exceptions across package boundaries).
    - Long-running tasks (>300ms) MUST accept `CancelToken` and emit `Stream<TaskProgress>`.
-3. **TDD Gate for Pure Logic**:
+5. **TDD Gate for Pure Logic**:
    - Before implementing parsers (SRT/ASS/VTT/encoding), CEFR lemmatization, FSRS scheduling, loose dictation grading, or Smart Delete reference counting, write failing unit tests FIRST and verify green before finishing.
 
 ## 3. Frozen Product Invariants (NEVER Regress)

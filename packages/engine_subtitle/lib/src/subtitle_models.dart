@@ -1,11 +1,6 @@
-/// Database slot names for the dual-track subtitle model.
-enum SubtitleSlot {
-  primaryTarget('primary_target'),
-  secondaryNative('secondary_native');
+import 'package:core_foundation/core_foundation.dart' show SubtitleSlot;
 
-  const SubtitleSlot(this.dbValue);
-  final String dbValue;
-}
+export 'package:core_foundation/core_foundation.dart' show SubtitleSlot;
 
 /// Subtitle source provenance stored in `subtitle_bindings.origin_type`.
 enum SubtitleOriginType {

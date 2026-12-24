@@ -6,12 +6,18 @@ environment:
 
 workspace:
   - apps/echo_app
+  - packages/adapter_media
+  - packages/adapter_providers
+  - packages/adapter_sources
+  - packages/adapter_storage
   - packages/core_foundation
   - packages/core_database
   - packages/core_style
   - packages/engine_audio_shadow
   - packages/engine_language
+  - packages/engine_library
   - packages/engine_media
+  - packages/engine_playback
   - packages/engine_srs
   - packages/engine_subtitle
   - packages/engine_sync

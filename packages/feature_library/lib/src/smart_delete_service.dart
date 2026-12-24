@@ -2,16 +2,7 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
-/// User selection when removing media that has associated learning records.
-enum SmartDeleteMode {
-  /// Default safe option: soft-delete original source reference while keeping
-  /// clips (`is_source_detached = 1`), flashcards, dictation items, and ~80KB CAS M4A assets.
-  keepLearningRecords,
-
-  /// Destructive option: purge clips, flashcards, review logs, dictation items,
-  /// and release CAS blob references (disk source media file is STILL never deleted).
-  deleteWithRecords,
-}
+export 'package:core_foundation/core_foundation.dart' show SmartDeleteMode;
 
 /// Counts of learning records attached to a target media item or series.
 final class SmartDeleteImpact {

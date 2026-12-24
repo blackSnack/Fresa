@@ -1,17 +1,5 @@
-/// Filter capsules displayed on the Unified Media Library home screen.
-enum MediaFilter {
-  all,
-  series,
-  video,
-  audio,
-}
-
-/// Sort modes available in the library overflow menu.
-enum LibrarySort {
-  recent,
-  added,
-  title,
-}
+export 'package:core_foundation/core_foundation.dart'
+    show LibrarySort, MediaFilter;
 
 /// Availability status of a media item's underlying source.
 enum MediaSourceStatus {
