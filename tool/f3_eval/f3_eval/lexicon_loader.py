@@ -81,6 +81,7 @@ class SynsetRecord:
     en_gloss: str
     en_lemmas: tuple[str, ...]
     objective_level: None = None  # Frozen invariant: Layer 0 CEFR is never sense-level.
+    lex_filenum: int | None = None
 
 
 @dataclass(frozen=True)
@@ -271,6 +272,7 @@ def _parse_pwn_archive(pwn_tar: Path) -> tuple[dict[str, SynsetRecord], dict[tup
                 if len(parts) < 5:
                     continue
                 offset = parts[0]
+                lex_filenum = int(parts[1])
                 ss_type = parts[2]
                 w_cnt = int(parts[3], 16)
                 words: list[str] = []
@@ -287,6 +289,7 @@ def _parse_pwn_archive(pwn_tar: Path) -> tuple[dict[str, SynsetRecord], dict[tup
                     raw_ss_type=ss_type,
                     en_gloss=gloss.strip(),
                     en_lemmas=tuple(words),
+                    lex_filenum=lex_filenum,
                 )
 
             idx_member = tf.extractfile(index_name)

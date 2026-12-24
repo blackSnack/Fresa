@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "phase": "F3 Phase B-1 (Issue #162 / Spec #140)",
+  "status": "UNREVIEWED_PRESCREEN_DO_NOT_SHIP",
+  "shipping_approved": false,
+  "human_sign_off_completed": false,
+  "rule_version": "cs-v1",
+  "coarse_sense_rules_sha256": "7ab15b6ad9e3f4d2af8395e5ca664f4d6b77bbf4d6ad0379426699a28e7e8bf6",
+  "dev_corpora_used_only": [
+    {
+      "path": "phase_a_corpus.jsonl",
+      "sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4"
+    },
+    {
+      "path": "phase_b_tuning_corpus.jsonl",
+      "sha256": "d5a2be45b4aabebbb6b777b46668c18439a583e17e5e75b52095daeee56d6ef4"
+    }
+  ],
+  "golden_set_touched": false,
+  "dev_corpus_summary": {
+    "total_input_cues": 6271,
+    "excluded_french_mojibake_cues": 6,
+    "excluded_french_mojibake_cue_ids": [
+      "charade_1963:0005",
+      "charade_1963:0110",
+      "charade_1963:0336",
+      "charade_1963:0337",
+      "charade_1963:0339",
+      "charade_1963:0341"
+    ],
+    "excluded_non_dialogue_credit_cues": 1,
+    "excluded_non_dialogue_credit_cue_ids": [
+      "hubblecast_109:0020"
+    ],
+    "english_raw_word_tokens": 59930,
+    "contraction_tokens_expanded": 2108,
+    "filler_tokens_skipped": 401,
+    "function_or_clitic_tokens_skipped": 33481,
+    "proper_noun_candidate_tokens_skipped": 1674,
+    "content_tokens_evaluated": 26476
+  },
+  "pack_path": "pareto_candidates.jsonl",
+  "pack_sha256": "3b2b0b2bb126a532a5000b5cfe96e4d3e6a3e158def10ab93d6ba43ff38c0864",
+  "pack_bytes": 5066214,
+  "total_candidate_pool_coarse_senses": 9018,
+  "selected_count": 4800,
+  "target_range": {
+    "min": 3000,
+    "max": 5000
+  },
+  "selected_unique_lemmas": 1319,
+  "a2_unknown_tokens_total": 7629,
+  "a2_unknown_tokens_covered_by_selected_lemmas": 6148,
+  "a2_unknown_token_coverage_rate": 0.805872,
+  "lemmas_needed_for_80pct_a2_unknown": 1253,
+  "bucket_counts": {
+    "polysemous_cow_covered": 2272,
+    "tier1_coarse_merged": 27,
+    "tier1_strict_monosemy": 304,
+    "uncovered_needs_authoring": 2197
+  },
+  "risk_flag_counts": {
+    "cross_pos_homograph": 2422,
+    "high_risk_review": 2312,
+    "known_homograph_high_risk": 61,
+    "needs_first_party_authoring": 2197,
+    "rescued_add_excluded": 31,
+    "secondary_gloss_check": 884,
+    "sibling_uncovered_gap": 1949
+  },
+  "pool_split_reason_counts": {
+    "lex_filenum_mismatch": 2470,
+    "no_shared_core_gloss": 1420,
+    "sibling_uncovered_synset": 3010,
+    "stopword_only_overlap": 12,
+    "transitive_chain_blocked": 30,
+    "uncovered_synset": 4190
+  },
+  "compliance_invariants": {
+    "pronunciations_stripped": 82506,
+    "pronunciations_retained": 0,
+    "rescued_add_rows_excluded": 1078,
+    "rescued_add_included_count": 0,
+    "sense_level_objective_level_populated": false,
+    "non_permissive_sources_included": false
+  }
+}

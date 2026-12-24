@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.0",
+  "rule_version": "cs-v1",
+  "scope": "(lemma, pos) strictly isolated; never merge across POS",
+  "quarantine_policy": {
+    "exclude_rescued_add_senses": true,
+    "strip_cc_cedict_pronunciations": true,
+    "allow_layer0_objective_level": false,
+    "allow_octanove_in_gloss_db": false
+  },
+  "normalization": {
+    "unicode_form": "NFKC",
+    "strip_whitespace": true,
+    "strip_trailing_de_for_pos": ["a", "r"],
+    "never_strip_trailing_le": true,
+    "lexicalized_exceptions": [
+      "目的",
+      "标的",
+      "的确",
+      "打的",
+      "天地",
+      "质地",
+      "余地",
+      "场地",
+      "当地",
+      "实地",
+      "落地",
+      "基地",
+      "阵地",
+      "领地",
+      "草地",
+      "土地",
+      "耕地",
+      "高地",
+      "洼地",
+      "绝地",
+      "圣地",
+      "境地",
+      "内地",
+      "外地",
+      "各地",
+      "异地",
+      "原地",
+      "本地",
+      "暗地",
+      "明地",
+      "私地",
+      "特地",
+      "故意",
+      "了不起",
+      "明了",
+      "算了",
+      "罢了",
+      "为了",
+      "除了",
+      "到了",
+      "忘了"
+    ]
+  },
+  "generic_single_char_stopwords": [
+    "打", "搞", "弄", "做", "干", "走", "来", "去", "给", "放", "拿", "带",
+    "开", "关", "出", "进", "上", "下", "过", "起", "落", "变", "成", "为",
+    "有", "无", "是", "好", "坏", "大", "小", "多", "少", "长", "短", "高",
+    "低", "看", "听", "说", "想", "要", "能", "会", "得", "到", "让", "使",
+    "把", "被", "对", "向", "用", "以", "和", "跟", "与", "及", "或", "但",
+    "而", "中", "内", "外", "前", "后", "左", "右", "老", "新", "快", "慢",
+    "头", "手", "口", "心", "面", "点", "线", "道", "件", "个", "次", "种",
+    "样", "边", "处", "法", "气", "力", "物", "事", "人", "的", "地", "了",
+    "营", "行", "跑"
+  ],
+  "generic_multi_char_blocklist": [
+    "意思", "样子", "方式", "东西", "事情", "问题", "地方", "时候",
+    "状态", "过程", "关系", "作用", "感觉", "表现", "进行", "发生",
+    "存在", "出现", "产生", "形成", "变化", "情况", "方面", "部分",
+    "东西方", "东西向", "东西部", "东西侧", "某种"
+  ],
+  "merge_guards": {
+    "fail_closed_on_any_uncovered_synset": true,
+    "require_same_lex_filenum_domain": true,
+    "prohibit_transitive_chaining": true,
+    "require_shared_anchor_gloss_across_cluster": true,
+    "comment": "Two synsets may only merge into one CoarseSense when BOTH are COW-covered (quarantine_clean), share the same (lemma, pos), share the same PWN lex_filenum domain, share at least one non-stopword normalized core Chinese gloss, AND every member in the resulting cluster shares that common anchor gloss (zero transitive chain drift)."
+  },
+  "forbidden_merge_pairs": [
+    {
+      "lemma": "bank",
+      "pos": "n",
+      "synset_a": "08420278-n",
+      "synset_b": "09213565-n",
+      "reason": "financial institution (银行) vs sloping land beside water (河岸)"
+    },
+    {
+      "lemma": "bank",
+      "pos": "n",
+      "synset_a": "08420278-n",
+      "synset_b": "08462066-n",
+      "reason": "financial institution (银行) vs row/tier arrangement (排/列)"
+    },
+    {
+      "lemma": "run",
+      "pos": "v",
+      "synset_a": "01926311-v",
+      "synset_b": "02443849-v",
+      "reason": "move fast on foot (跑步) vs direct/manage business (经营/管理)"
+    },
+    {
+      "lemma": "run",
+      "pos": "v",
+      "synset_a": "01926311-v",
+      "synset_b": "02075049-v",
+      "reason": "run/jog (跑步) vs flee (逃脱/逃走); blocked by generic single-char '跑'"
+    },
+    {
+      "lemma": "run",
+      "pos": "v",
+      "synset_a": "01926311-v",
+      "synset_b": "02685951-v",
+      "reason": "move fast on foot (跑步) vs extend over distance/time (延伸)"
+    },
+    {
+      "lemma": "light",
+      "pos": "n",
+      "synset_a": "11473954-n",
+      "synset_b": "03665366-n",
+      "reason": "electromagnetic radiation (光) vs illumination device (光源)"
+    },
+    {
+      "lemma": "light",
+      "pos": "a",
+      "synset_a": "01186408-a",
+      "synset_b": "00408660-a",
+      "reason": "little weight (轻) vs pale color (浅色)"
+    },
+    {
+      "lemma": "light",
+      "pos": "v",
+      "synset_a": "00291873-v",
+      "synset_b": "01978700-v",
+      "reason": "illuminate (照明) vs come to rest/alight (降落)"
+    },
+    {
+      "lemma": "charge",
+      "pos": "n",
+      "synset_a": "13306870-n",
+      "synset_b": "11435028-n",
+      "reason": "price/fee (费用) vs electric charge (电荷)"
+    },
+    {
+      "lemma": "spring",
+      "pos": "n",
+      "synset_a": "15237044-n",
+      "synset_b": "04288272-n",
+      "reason": "season (春天) vs metal elastic coil (弹簧)"
+    },
+    {
+      "lemma": "plant",
+      "pos": "n",
+      "synset_a": "00017222-n",
+      "synset_b": "03956922-n",
+      "reason": "living organism (植物) vs industrial factory (工厂)"
+    },
+    {
+      "lemma": "bat",
+      "pos": "n",
+      "synset_a": "02139199-n",
+      "synset_b": "02806379-n",
+      "reason": "flying mammal (蝙蝠) vs club for hitting ball (球棒)"
+    },
+    {
+      "lemma": "bear",
+      "pos": "v",
+      "synset_a": "00056930-v",
+      "synset_b": "00668099-v",
+      "reason": "give birth (生下) vs tolerate/endure (忍受)"
+    },
+    {
+      "lemma": "well",
+      "pos": "a",
+      "synset_a": "02540578-a",
+      "synset_b": "00067638-a",
+      "reason": "good health (健康) vs advisable/wise (明智)"
+    }
+  ],
+  "homograph_high_risk_lemmas": [
+    "bank", "bark", "bat", "bear", "bow", "charge", "close", "court", "date",
+    "draft", "drop", "fair", "fall", "fan", "fine", "flat", "fly", "issue",
+    "jam", "kind", "lead", "left", "lie", "light", "live", "match", "mean",
+    "minute", "mole", "object", "park", "pen", "plant", "plain", "point",
+    "present", "record", "right", "ring", "rock", "row", "run", "scale",
+    "seal", "set", "sink", "spring", "suit", "tear", "tie", "watch", "wave",
+    "well", "wind"
+  ]
+}
