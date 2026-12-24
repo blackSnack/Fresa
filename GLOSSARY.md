@@ -45,3 +45,10 @@ Canonical vocabulary for Echo Speak specs, issues, code identifiers, UI copy, an
 | **盲听语境短释** (In-context Blind Hint) | `blindShowGloss` + shared gloss renderer | One short sense of a word as used in the current cue, shown identically in normal playback, fullscreen and single-sentence study. Withheld entirely when no reliable gloss exists. | 词典首义, 机器翻译释义, 缩写展开 |
 | **设备身份** (Device Identity) | `DeviceClass` (`core_foundation`) | 集中识别的三要素：真实操作系统（Windows / macOS / iOS）、设备形态（桌面 / 平板 / 手机）与朝向；由组合根的单一信号源生产，供布局骨架、弹层容器与播放器外观读取，不随窗口宽度改变。 | 平台策略（PlatformPolicy）, 窗口宽度判定, 屏幕断点 |
 | **设备形态** (Device Form Factor) | `DeviceFormFactor` | 桌面 / 平板 / 手机三档；iOS 由系统 idiom 判定，桌面恒为桌面。窗口宽度不是形态，只用于呈现细化分档（列数、面板尺寸、侧栏宽度变体）。 | 手机/PC 断点, 分辨率分类 |
+| **端口** (Port) | `*Port` 接口（`engine_*` / `core_foundation`） | 业务可依赖的稳定抽象：只描述能力与结果，不暴露具体 SDK、数据库表、算法或供应商。实现由适配层提供，注入由组合根完成。 | 接口（泛指）, 服务（作端口同义词） |
+| **适配器** (Adapter) | `adapter_*` 包、`apps/echo_app/lib/src/adapters/` | 端口的具体实现，持有 SDK、数据库或系统能力；可整包替换，替换时其它层零改动。 | 驱动, 插件, 底层库 |
+| **组合根** (Composition Root) | `apps/echo_app` | 唯一构造适配器并注入端口的位置；其它任何模块不得构造具体实现。 | 启动器, 依赖注入容器 |
+| **应用用例** (Application Use Case) | `feature_*/lib/src/application/` | 一个用户动作的编排：确认、顺序、取消、回滚与迟到写归属；无 Flutter、无数据库，只调用端口。 | 业务逻辑（泛指）, service（作用例同义词） |
+| **领域模型** (Domain Model) | `core_foundation` 纯 Dart 类 | 跨端口传递的不可变值对象，不带数据库注解与表语义。 | 数据类（Drift 生成类）, 实体 |
+| **端口占位** (Port Placeholder) | 端口模块内的占位 provider | 端口模块声明的默认可注入点；未在组合根覆盖时必须抛错，绝不提供可用默认实现。 | 默认实现, 兜底实现 |
+| **表写所有权** (Table Write Ownership) | `adapter_storage` 与 `core_database` | 只有存储适配器可写表；其它模块只能经端口表达意图，不得出现插入、更新、删除或原生 SQL。 | 仓储直接写库, 就地更新 |
