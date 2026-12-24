@@ -8,7 +8,7 @@
 
 1. **四层落位**：界面层（`feature_*/lib/src/ui/`）→ 用例层（`feature_*/lib/src/application/`，无 Flutter）→ 端口层（`engine_*` 接口与纯逻辑，只依赖 `core_foundation`）→ 适配层（`adapter_*` 与 app 内平台胶水）。`apps/echo_app` 是唯一装配点。
 2. **端口按域归属**：RS（来源、资料库与资产、切片与采样策略）、MS（播放与渲染、抽帧、字幕快照、音效录音）、LS（语言包、词典、语境释义、学习证据与调度）、PS（供应商注册与选择、凭据引用、设备身份、结果与取消契约）。领域端口留在领域模块，不集中成一个大契约包，也不新建与 RS/MS/LS/PS 一一对应的包。
-3. **领域模型与表分离**：跨端口只出现 `core_foundation` 的纯 Dart 模型；Drift 生成的行类与库对象只存在于 `adapter_storage` 与 `core_database`。
+3. **领域模型与表分离**：跨端口只出现 `core_foundation` 的纯 Dart 模型；Drift 生成的行类与库对象只存在于 `adapter_storage` 与 `core_database`。所有跨端口类型（筛选排序、字幕显示模式、分词与难度、学习库标识、资产引用、删除模式）统一归 `core_foundation`，因为界面层不依赖端口层、端口层之间也不互相 import，跨域值没有第二个可落之处。存储端口显式携带学习库标识，不读全局"当前库"。
 4. **新增与瘦身**：新增 `engine_library`（今天在界面层内）、`engine_playback`（今天在界面层内）与四个适配器包；`engine_vfs`/`engine_media`/`engine_subtitle`/`engine_language`/`engine_srs` 保留原名，移出具体实现与表访问。
 5. **注入方式**：端口与其占位 `Provider` 一同在端口模块声明，默认抛错；只在 `apps/echo_app` 的 `ProviderScope` 覆盖。不引入全局 service locator；事件总线只作通知，不作命令调用。
 6. **守卫**：语法树检查、规则零豁免、无 waiver 文件、无 baseline；每条规则随清零它的修复同一 PR 转硬失败，每条配负例与正例夹具。

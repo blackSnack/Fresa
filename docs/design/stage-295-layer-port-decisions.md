@@ -89,13 +89,30 @@ flowchart TB
 | LS | 学习证据、复习调度 | `engine_srs` |
 | PS | 供应商注册/选择、凭据引用、设备身份、结果与取消契约 | `core_foundation` |
 
+### 1.3 共享领域词汇的归属
+
+界面层不得依赖端口层，因此**所有跨端口出现的类型必须落在 `core_foundation`**，否则两条规则会互相要求。本票固定以下归属：
+
+| 类型 | 归属 | 依据 |
+|---|---|---|
+| 筛选与排序（`MediaFilter`、`LibrarySort`） | `core_foundation` | 今天在 `feature_library/lib/src/library_models.dart`，端口签名需要它 |
+| 字幕显示模式、主副轨槽位、语种标识 | `core_foundation` | 播放与字幕端口共用 |
+| 分词结果、词形与词性、CEFR 等级与难度 | `core_foundation` | 端口层之间不得互相 import，跨领域值只能经此处 |
+| 学习库标识、资产引用、删除模式（保留记录 / 连记录一起删） | `core_foundation` | 存储端口与资料库端口共用 |
+| 设备身份（`DeviceClass`） | `core_foundation` | 见 ADR-0005 |
+| 页面状态、控件属性、布局参数 | 各自 `feature_*` | 不是领域词汇，不进契约包 |
+
+### 1.4 存储端口的库标识
+
+每个存储端口方法**显式携带学习库标识**，不读全局“当前库”。`adapter_storage` 按标识打开对应物理库，用完释放临时连接；这使切库中途或迟到的任务不会写到新库（与 ADR-0005 的归属规则一致）。具体连接池与装配顺序留给 [#124](https://github.com/blackSnack/Fresa/issues/124) 与实施票。
+
 ## 2. 依赖方向硬规则
 
 | # | 规则 | 允许 | 禁止 |
 |---|---|---|---|
 | 1 | 界面层依赖 | `application/`、`core_foundation`、`core_style` | `engine_*`、`adapter_*`、`core_database`、Drift、任何 SDK |
 | 2 | 用例层依赖 | 端口、`core_foundation` 领域模型、`Result`/`CancelToken` | `package:flutter/`、`dart:ui`、Drift、`adapter_*`、兄弟 feature |
-| 3 | 端口层依赖 | `core_foundation`、纯 Dart 工具库 | `core_database`、Drift、`sqlite3`、`media_kit*`、`smb_connect`、原生插件、Flutter UI、`core_style` |
+| 3 | 端口层依赖 | `core_foundation`、`package:riverpod`（Dart-only，用于端口占位）、纯 Dart 工具库 | `core_database`、Drift、`sqlite3`、`media_kit*`、`smb_connect`、原生插件、Flutter UI、`core_style` |
 | 4 | 端口层之间 | 不互相 import | `engine_a` → `engine_b`（跨领域只能经 `core_foundation` 契约） |
 | 5 | 适配层依赖 | 端口、`core_foundation`、`core_database`、具体 SDK | 其它适配层、`feature_*`、`apps/echo_app` |
 | 6 | 表写所有权 | 只有 `adapter_storage` 可写表 | 任何其它位置出现 `insert`/`update`/`delete`/`into`/raw SQL |
@@ -105,6 +122,8 @@ flowchart TB
 | 10 | 平台身份 | `Platform.is*`/`defaultTargetPlatform` 只在平台适配器与设备身份信号源（ADR-0005） | 用例、端口、页面里的平台判断；窗口宽度充当设备身份 |
 | 11 | 端口占位 | 端口 `Provider` 默认实现必须抛错 | 任何"能用就行"的默认实现或兜底 |
 | 12 | 呈现令牌 | `EchoStyleTokens` | 硬编码色值、`styleId` 分支（沿用现有两条） |
+| 13 | 契约包自守 | `core_foundation` 依赖 `meta` 与纯 Dart 库 | `core_foundation` 出现 Flutter、Drift、SDK 或反向依赖任何 `engine_*`/`feature_*` |
+| 14 | 跨领域值禁止旁路 | 跨 engine 共享的值对象定义在 `core_foundation` | `engine_a` 的公开类型出现在 `engine_b` 的签名里；或经第三个 engine 中转 |
 
 补充：`feature_*` 不得互相 import（现有规则保留）；事件总线只用于通知，不用于代替命令调用；不引入全局 service locator。
 
@@ -165,6 +184,6 @@ flowchart TB
 ## 9. 本票不覆盖、留给后续票
 
 - `main.dart` 的主机装配细节（全局库 + 每学习语物理库 + 共享字节）→ [#124](https://github.com/blackSnack/Fresa/issues/124) 之后的拆解。
-- 端口粒度与命名的最终定稿 → 实施票按本表落地，命名冲突在实现时收敛。
+- 端口**方法签名**与命名细则 → 本票只定归属、职责与数据归属；签名由 [#124](https://github.com/blackSnack/Fresa/issues/124) 与实施票定稿。
 - 平台策略内部判定与调试预览 → [#122](https://github.com/blackSnack/Fresa/issues/122)。
 - 验收矩阵与 iOS 统一验收门 → [#126](https://github.com/blackSnack/Fresa/issues/126)。
