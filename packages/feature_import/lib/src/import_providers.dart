@@ -59,6 +59,10 @@ final importRepositoryProvider = Provider<ImportRepository>((ref) {
 /// `InMemorySmbTransport` in tests).
 final smbTransportProvider = Provider<SmbTransport?>((ref) => null);
 
+/// Whether the composition root runs on Windows and permits UNC SMB fallback.
+/// Overridden in `apps/echo_app` from the single `DeviceClass` signal source.
+final smbEnableWindowsUncProvider = Provider<bool>((_) => false);
+
 /// Injectable HTTP client seam shared across VFS, RSS, and Stream validation.
 final vfsHttpClientProvider = Provider<http.Client>((ref) {
   final client = http.Client();
@@ -89,12 +93,14 @@ final remoteConnectionsProvider =
 final vfsAdapterFactoryProvider = Provider<VfsAdapterFactory>((ref) {
   final client = ref.watch(vfsHttpClientProvider);
   final smbTransport = ref.watch(smbTransportProvider);
+  final isWindows = ref.watch(smbEnableWindowsUncProvider);
   return (config, credentials) {
     if (config.protocol == VfsProtocol.smb) {
       return SmbVfsAdapter(
         config: config,
         credentials: credentials,
         transport: smbTransport,
+        isWindows: isWindows,
       );
     }
     return WebDavVfsAdapter(

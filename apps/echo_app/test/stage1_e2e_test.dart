@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
@@ -31,6 +32,8 @@ void main() {
   Widget pumpApp({
     FakeMediaEngine? engine,
     Future<void> Function(Uint8List, double)? onPlayCasAudioBytes,
+    HostOperatingSystem hostOs = HostOperatingSystem.windows,
+    DeviceFormFactor hostFormFactor = DeviceFormFactor.desktop,
   }) {
     return ProviderScope(
       overrides: buildRootProviderOverrides(
@@ -40,6 +43,8 @@ void main() {
         mediaEngine: engine ?? FakeMediaEngine(),
         onPlayCasAudioBytes: onPlayCasAudioBytes,
         animateDictationBreathing: false,
+        hostOs: hostOs,
+        hostFormFactor: hostFormFactor,
       ),
       child: const EchoApp(),
     );
@@ -67,6 +72,8 @@ void main() {
 
         await tester.pumpWidget(
           pumpApp(
+            hostOs: HostOperatingSystem.ios,
+            hostFormFactor: DeviceFormFactor.phone,
             onPlayCasAudioBytes: (bytes, speed) async {
               playedAudio.add(bytes);
             },
@@ -110,8 +117,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Desktop surface (1280x800)
+        // Desktop identity (1280x800)
         await tester.binding.setSurfaceSize(const Size(1280, 800));
+        await tester.pumpWidget(
+          pumpApp(
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+            onPlayCasAudioBytes: (bytes, speed) async {
+              playedAudio.add(bytes);
+            },
+          ),
+        );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('echo_desktop_sidebar')),

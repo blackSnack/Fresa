@@ -395,36 +395,24 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     BuildContext context,
     LibraryEntry entry,
   ) async {
-    final action = await showModalBottomSheet<String>(
+    final action = await showEchoModal<String>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) {
-        final tokens = EchoStyleTokens.of(sheetContext);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: tokens.bgSurface,
-                borderRadius: BorderRadius.circular(tokens.sheetRadius),
-                border: Border.fromBorderSide(tokens.subtleBorderSide),
-                boxShadow: tokens.popupShadows,
-              ),
-              child: ListTile(
-                key: ValueKey<String>('library_rename_action_${entry.id}'),
-                leading: EchoV6Icon(
-                  EchoV6IconKind.more,
-                  size: 18,
-                  color: tokens.textSecondary,
-                ),
-                title: Text(
-                  '重命名',
-                  style: TextStyle(color: tokens.textPrimary),
-                ),
-                onTap: () => Navigator.of(sheetContext).pop('rename'),
-              ),
-            ),
+      maxWidth: 320,
+      contentPadding: const EdgeInsets.all(8),
+      builder: (modalContext) {
+        final tokens = EchoStyleTokens.of(modalContext);
+        return ListTile(
+          key: ValueKey<String>('library_rename_action_${entry.id}'),
+          leading: EchoV6Icon(
+            EchoV6IconKind.more,
+            size: 18,
+            color: tokens.textSecondary,
           ),
+          title: Text(
+            '重命名',
+            style: TextStyle(color: tokens.textPrimary),
+          ),
+          onTap: () => Navigator.of(modalContext).pop('rename'),
         );
       },
     );

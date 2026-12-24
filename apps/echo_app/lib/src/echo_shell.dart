@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -20,15 +21,17 @@ import '../l10n/app_localizations.dart';
 import 'providers.dart';
 import 'series_cover_scraper_dialog.dart';
 
-/// Responsive primary navigation shell enforcing Frozen Invariants:
-/// - `width <= 1024` (iPhone & iPad Portrait): bottom 5-Tab bar
-/// - `width > 1024` (Windows Desktop & iPad Landscape): fixed left sidebar
-/// - Dictation Zen Mode: hides BOTH bottom bar and desktop sidebar.
+/// Device-identity-driven primary navigation shell enforcing ADR-0005 & Frozen Invariants:
+/// - Desktop & Tablet Landscape: fixed left sidebar (collapses to compact icon rail below
+///   [sidebarRailBreakpoint], never downgrades to bottom tabs)
+/// - Phone & Tablet Portrait (including iPad Slide Over): bottom 5-Tab bar
+/// - Dictation Zen Mode: hides BOTH bottom bar and sidebar.
 class EchoShell extends ConsumerStatefulWidget {
   const EchoShell({super.key});
 
-  static const double desktopBreakpoint = 1024.0;
+  static const double sidebarRailBreakpoint = 960.0;
   static const double sidebarWidth = 208.0;
+  static const double sidebarRailWidth = 64.0;
 
   @override
   ConsumerState<EchoShell> createState() => _EchoShellState();
@@ -200,14 +203,23 @@ class _EchoShellState extends ConsumerState<EchoShell>
       ],
     );
 
+    final deviceClass = EchoDeviceClassScope.of(context);
+    final useSidebar = deviceClass.formFactor == DeviceFormFactor.desktop ||
+        (deviceClass.formFactor == DeviceFormFactor.tablet &&
+            deviceClass.orientation == ScreenOrientation.landscape);
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isWideDesktop =
-            constraints.maxWidth > EchoShell.desktopBreakpoint;
+        final compactRail =
+            useSidebar && constraints.maxWidth < EchoShell.sidebarRailBreakpoint;
+        final miniPlayerMaxWidth = math.min(
+          360.0,
+          math.max(180.0, constraints.maxWidth - 32.0),
+        );
 
-        // Keep one stable Scaffold/Row/SafeArea slot topology across the
-        // desktop <-> mobile breakpoint so resizing never remounts the active
-        // tab (e.g. the intensive player) and loses its open state.
+        // Keep one stable Scaffold/Row/SafeArea slot topology across layout
+        // refinements so resizing never remounts the active tab (e.g. the
+        // intensive player) and loses its open state.
         return Scaffold(
           backgroundColor: tokens.bgCanvas,
           body: Stack(
@@ -215,12 +227,13 @@ class _EchoShellState extends ConsumerState<EchoShell>
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  if (isWideDesktop && !isZenMode)
+                  if (useSidebar && !isZenMode)
                     _DesktopSidebar(
                       key: const ValueKey<String>('echo_desktop_sidebar'),
                       destinations: destinations,
                       activeTab: activeTab,
                       activeCefr: activeCefr,
+                      compactRail: compactRail,
                       onSelectTab: (tab) => _selectTab(ref, tab),
                       onTapLanguageBadge: () => _openLanguageSettings(ref),
                     )
@@ -234,10 +247,11 @@ class _EchoShellState extends ConsumerState<EchoShell>
               if (_miniPlayerRequest != null)
                 Positioned(
                   right: 16,
-                  bottom: isWideDesktop ? 16 : 68,
+                  bottom: useSidebar ? 16 : 68,
                   child: _EchoMiniPlayerBar(
                     request: _miniPlayerRequest!,
                     isPlaying: _miniPlaybackState.isPlaying,
+                    maxWidth: miniPlayerMaxWidth,
                     onTogglePlayback: _toggleMiniPlayback,
                     onReopen: _reopenMiniPlayer,
                     onClose: _closeMiniPlayer,
@@ -245,7 +259,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
                 ),
             ],
           ),
-          bottomNavigationBar: !isZenMode && !isWideDesktop
+          bottomNavigationBar: !isZenMode && !useSidebar
               ? _EchoBottomNav(
                   key: const ValueKey<String>('echo_bottom_nav'),
                   destinations: destinations,
@@ -317,6 +331,7 @@ class _EchoMiniPlayerBar extends StatelessWidget {
   const _EchoMiniPlayerBar({
     required this.request,
     required this.isPlaying,
+    required this.maxWidth,
     required this.onTogglePlayback,
     required this.onReopen,
     required this.onClose,
@@ -324,6 +339,7 @@ class _EchoMiniPlayerBar extends StatelessWidget {
 
   final PlayerLaunchRequest request;
   final bool isPlaying;
+  final double maxWidth;
   final VoidCallback onTogglePlayback;
   final VoidCallback onReopen;
   final VoidCallback onClose;
@@ -332,7 +348,7 @@ class _EchoMiniPlayerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360),
+      constraints: BoxConstraints(maxWidth: maxWidth),
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(tokens.cardRadius),
@@ -450,6 +466,7 @@ class _DesktopSidebar extends StatelessWidget {
     required this.destinations,
     required this.activeTab,
     required this.activeCefr,
+    required this.compactRail,
     required this.onSelectTab,
     required this.onTapLanguageBadge,
   });
@@ -457,6 +474,7 @@ class _DesktopSidebar extends StatelessWidget {
   final List<_NavDestination> destinations;
   final EchoNavTab activeTab;
   final CefrLevel activeCefr;
+  final bool compactRail;
   final ValueChanged<EchoNavTab> onSelectTab;
   final VoidCallback onTapLanguageBadge;
 
@@ -465,67 +483,86 @@ class _DesktopSidebar extends StatelessWidget {
     final tokens = EchoStyleTokens.of(context);
 
     return Container(
-      width: EchoShell.sidebarWidth,
+      width: compactRail ? EchoShell.sidebarRailWidth : EchoShell.sidebarWidth,
       decoration: BoxDecoration(
         color: tokens.bgSurface,
         border: Border(
           right: tokens.subtleBorderSide,
         ),
       ),
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(compactRail ? 8 : 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Material(
-            key: const ValueKey<String>('sidebar_lang_badge'),
-            color: tokens.bgElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(tokens.controlRadius),
-            ),
-            child: InkWell(
-              onTap: onTapLanguageBadge,
-              borderRadius: BorderRadius.circular(tokens.controlRadius),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            '英语',
+          Tooltip(
+            message: '英语 · ${activeCefr.label} ${activeCefr.descriptorZh}',
+            child: Material(
+              key: const ValueKey<String>('sidebar_lang_badge'),
+              color: tokens.bgElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+              ),
+              child: InkWell(
+                onTap: onTapLanguageBadge,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compactRail ? 4 : 12,
+                    vertical: 8,
+                  ),
+                  child: compactRail
+                      ? Center(
+                          child: Text(
+                            activeCefr.label,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: tokens.textPrimary,
-                              fontSize: 12,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: 11,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          Text(
-                            '${activeCefr.label} ${activeCefr.descriptorZh}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontFamily: tokens.monoFontFamily,
-                              fontSize: 10,
+                        )
+                      : Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    '英语',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: tokens.textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${activeCefr.label} ${activeCefr.descriptorZh}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: tokens.textSecondary,
+                                      fontFamily: tokens.monoFontFamily,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      '›',
-                      style: TextStyle(
-                        color: tokens.textTertiary,
-                        fontSize: 18,
-                        height: 1,
-                      ),
-                    ),
-                  ],
+                            Text(
+                              '›',
+                              style: TextStyle(
+                                color: tokens.textTertiary,
+                                fontSize: 18,
+                                height: 1,
+                              ),
+                            ),
+                          ],
+                        ),
                 ),
               ),
             ),
@@ -535,6 +572,7 @@ class _DesktopSidebar extends StatelessWidget {
             _SidebarItem(
               destination: item,
               selected: item.tab == activeTab,
+              compactRail: compactRail,
               onTap: () => onSelectTab(item.tab),
             ),
         ],
@@ -647,11 +685,13 @@ class _SidebarItem extends StatelessWidget {
   const _SidebarItem({
     required this.destination,
     required this.selected,
+    required this.compactRail,
     required this.onTap,
   });
 
   final _NavDestination destination;
   final bool selected;
+  final bool compactRail;
   final VoidCallback onTap;
 
   @override
@@ -660,34 +700,53 @@ class _SidebarItem extends StatelessWidget {
     final color = selected ? tokens.accentPrimary : tokens.textSecondary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: Material(
-        color: selected ? tokens.accentPrimarySoft : tokens.bgSurface,
-        borderRadius: BorderRadius.circular(tokens.controlRadius),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(tokens.controlRadius),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: <Widget>[
-                EchoV6Icon(
-                  destination.icon,
-                  size: 17,
-                  color: color,
+      child: Tooltip(
+        message: compactRail ? destination.label : '',
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label: destination.label,
+          child: Material(
+            color: selected ? tokens.accentPrimarySoft : tokens.bgSurface,
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: compactRail ? 0 : 12,
+                  vertical: compactRail ? 10 : 8,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    destination.label,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: color,
-                      fontWeight: FontWeight.w500,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              ],
+                child: compactRail
+                    ? Center(
+                        child: EchoV6Icon(
+                          destination.icon,
+                          size: 18,
+                          color: color,
+                        ),
+                      )
+                    : Row(
+                        children: <Widget>[
+                          EchoV6Icon(
+                            destination.icon,
+                            size: 17,
+                            color: color,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              destination.label,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.w500,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
             ),
           ),
         ),
@@ -856,6 +915,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     String mediaId, {
     int initialPositionMs = 0,
   }) async {
+    final isWindowsHost = ref.read(smbEnableWindowsUncProvider);
     final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
     if (!mounted) return;
     if (detailRes.isErr) {
@@ -895,7 +955,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       final injectedTransport = ref.read(smbTransportProvider);
       final canUseProxy = smbRes.isOk &&
           detail.sourceConnId != null &&
-          (!Platform.isWindows || injectedTransport == null);
+          (!isWindowsHost || injectedTransport == null);
       var smbPlayable = false;
       if (smbRes.isOk) {
         final ep = smbRes.valueOrNull!;
@@ -952,11 +1012,11 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
               );
             }
             smbPlayable = true;
-          } else if (Platform.isWindows) {
+          } else if (isWindowsHost) {
             effectiveUri = ep.toUncPath('/');
             smbPlayable = true;
           }
-        } else if (Platform.isWindows) {
+        } else if (isWindowsHost) {
           effectiveUri = ep.toUncPath('/');
           smbPlayable = true;
         }

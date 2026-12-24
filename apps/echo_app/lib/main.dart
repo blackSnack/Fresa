@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
 import 'src/providers.dart';
 
@@ -21,6 +22,10 @@ const String _kCoreEnDictAssetPath = 'assets/dict/en_core_dict.sqlite';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
+
+  final hostOs = detectHostOperatingSystem();
+  final hostFormFactor = await resolveHostDeviceFormFactor(osOverride: hostOs);
+  final debugDeviceOverride = initialDebugDeviceOverrideFromEnvironment();
 
   final supportDir = await getApplicationSupportDirectory();
   if (!supportDir.existsSync()) {
@@ -41,6 +46,9 @@ Future<void> main() async {
         database: db,
         storageRoot: supportDir,
         coreEnDictionary: coreDict,
+        hostOs: hostOs,
+        hostFormFactor: hostFormFactor,
+        initialDebugDeviceOverride: debugDeviceOverride,
         initialThemeMode: initial.themeMode,
         initialStyleId: initial.styleId,
         initialLocale: initial.locale,

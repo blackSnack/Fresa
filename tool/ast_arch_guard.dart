@@ -295,10 +295,11 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: '#10',
     id: 'platform-identity-allowlist',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-03',
     description:
         'Platform.is* and defaultTargetPlatform are allowed only in platform_*.dart adapters and the single DeviceClass signal source.',
+    evaluator: _checkPlatformIdentityAllowlist,
   ),
   ArchRuleSpec(
     catalogId: '#11',
@@ -338,10 +339,11 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: '#15',
     id: 'no-width-as-device-identity',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-03',
     description:
         'Window width breakpoints must never masquerade as device identity (ADR-0005).',
+    evaluator: _checkNoWidthAsDeviceIdentity,
   ),
   ArchRuleSpec(
     catalogId: '#16',
@@ -363,10 +365,11 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: 'T2',
     id: 'feature-test-no-surface-size-device-mock',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-03',
     description:
         'packages/feature_*/test/ skeleton tests must inject fake DeviceClass rather than relying on setSurfaceSize.',
+    evaluator: _checkFeatureTestNoSurfaceSizeDeviceMock,
   ),
   ArchRuleSpec(
     catalogId: 'legacy-engine-dep',
@@ -1662,4 +1665,535 @@ List<ArchViolation> _checkFeatureNoSiblingImport(RepoSnapshot snapshot) {
     }
   }
   return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #10: platform-identity-allowlist (ADR-0005)
+// ---------------------------------------------------------------------------
+
+final RegExp _platformAdapterAllowlistPattern =
+    RegExp(r'^apps/echo_app/lib/src/platform_[^/]+\.dart$');
+const String _deviceIdentitySourcePath =
+    'apps/echo_app/lib/src/device_identity_source.dart';
+const Set<String> _forbiddenPlatformMembers = <String>{
+  'isWindows',
+  'isMacOS',
+  'isIOS',
+  'isLinux',
+  'isAndroid',
+  'isFuchsia',
+  'operatingSystem',
+  'operatingSystemVersion',
+};
+
+bool _isPlatformIdentityAllowedPath(String relPath) =>
+    relPath == _deviceIdentitySourcePath ||
+    _platformAdapterAllowlistPattern.hasMatch(relPath);
+
+List<ArchViolation> _checkPlatformIdentityAllowlist(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    if (_isPlatformIdentityAllowedPath(file.relPath)) continue;
+
+    final ioPrefixes = <String>{
+      for (final ref in file.directives)
+        if (ref.kind == DirectiveKind.importDirective &&
+            ref.uri == 'dart:io' &&
+            ref.prefix != null)
+          ref.prefix!,
+    };
+    final visitor = _PlatformIdentityVisitor(
+      file: file,
+      ioPrefixes: ioPrefixes,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _PlatformIdentityVisitor extends RecursiveAstVisitor<void> {
+  _PlatformIdentityVisitor({
+    required this.file,
+    required this.ioPrefixes,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> ioPrefixes;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<int> _reportedOffsets = <int>{};
+
+  void _report(int offset, String detail) {
+    if (!_reportedOffsets.add(offset)) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'platform-identity-allowlist',
+        path: file.relPath,
+        line: file.lineOf(offset),
+        detail: detail,
+      ),
+    );
+  }
+
+  bool _isPlatformTarget(AstNode? target) {
+    if (target is SimpleIdentifier) return target.name == 'Platform';
+    if (target is PrefixedIdentifier) {
+      return ioPrefixes.contains(target.prefix.name) &&
+          target.identifier.name == 'Platform';
+    }
+    return false;
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    if (node.prefix.name == 'Platform' &&
+        _forbiddenPlatformMembers.contains(node.identifier.name)) {
+      _report(
+        node.offset,
+        'Platform.${node.identifier.name} is forbidden outside platform_*.dart and device_identity_source.dart.',
+      );
+    } else if (node.identifier.name == 'defaultTargetPlatform') {
+      _report(
+        node.offset,
+        'defaultTargetPlatform is forbidden outside platform_*.dart and device_identity_source.dart.',
+      );
+    }
+    super.visitPrefixedIdentifier(node);
+  }
+
+  @override
+  void visitPropertyAccess(PropertyAccess node) {
+    final target = node.target;
+    final member = node.propertyName.name;
+    if (_isPlatformTarget(target) &&
+        _forbiddenPlatformMembers.contains(member)) {
+      _report(
+        node.offset,
+        'Platform.$member is forbidden outside platform_*.dart and device_identity_source.dart.',
+      );
+    } else if (member == 'defaultTargetPlatform') {
+      _report(
+        node.offset,
+        'defaultTargetPlatform is forbidden outside platform_*.dart and device_identity_source.dart.',
+      );
+    }
+    super.visitPropertyAccess(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    if (node.name != 'defaultTargetPlatform') return;
+    final parent = node.parent;
+    if (parent is PrefixedIdentifier ||
+        parent is PropertyAccess ||
+        parent is FormalParameter ||
+        parent is Label ||
+        parent is ShowCombinator ||
+        parent is HideCombinator) {
+      return;
+    }
+    _report(
+      node.offset,
+      'defaultTargetPlatform is forbidden outside platform_*.dart and device_identity_source.dart.',
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #15: no-width-as-device-identity (ADR-0005)
+// ---------------------------------------------------------------------------
+
+final RegExp _deviceIdentityNamePattern = RegExp(
+  r'^(?:k|_?is|_?use)?(?:(?:wide|narrow|small|compact)?'
+  r'(?:phone|mobile|tablet|desktop|ipad|iphone|handset)'
+  r'(?:portrait|landscape|mode|layout|screen|device|platform|wide|narrow|os|ui|view)*'
+  r'|(?:compact|small)(?:screen|nav|layout))$',
+  caseSensitive: false,
+);
+
+const Set<String> _exactDeviceIdentityNames = <String>{
+  'formFactor',
+  'deviceClass',
+  'deviceType',
+};
+
+const Set<String> _forbiddenDeviceBreakpointNames = <String>{
+  'desktopBreakpoint',
+  'mobileBreakpoint',
+  'phoneBreakpoint',
+  'tabletBreakpoint',
+  'kEchoModalSheetBreakpoint',
+  'kDesktopBreakpoint',
+  'kPhoneBreakpoint',
+  'kTabletBreakpoint',
+  'kMobileBreakpoint',
+};
+
+const Set<String> _comparisonOperators = <String>{'<', '<=', '>', '>='};
+
+bool _isDeviceIdentityName(String name) =>
+    _exactDeviceIdentityNames.contains(name) ||
+    _deviceIdentityNamePattern.hasMatch(name);
+
+List<ArchViolation> _checkNoWidthAsDeviceIdentity(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.isL10n) continue;
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    final visitor = _WidthAsDeviceIdentityVisitor(file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _WidthAsDeviceIdentityVisitor extends RecursiveAstVisitor<void> {
+  _WidthAsDeviceIdentityVisitor(this.file);
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  bool _isModalHelperFile() =>
+      file.relPath == 'packages/core_style/lib/src/echo_modal.dart';
+
+  void _report(int offset, String detail) {
+    violations.add(
+      ArchViolation(
+        ruleId: 'no-width-as-device-identity',
+        path: file.relPath,
+        line: file.lineOf(offset),
+        detail: detail,
+      ),
+    );
+  }
+
+  bool _containsWidthComparison(AstNode? node) {
+    if (node == null) return false;
+    final finder = _WidthComparisonFinder();
+    node.accept(finder);
+    return finder.found;
+  }
+
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    final name = node.name.lexeme;
+    if (_forbiddenDeviceBreakpointNames.contains(name)) {
+      _report(
+        node.offset,
+        'Device-identity breakpoint constant "$name" is forbidden (ADR-0005).',
+      );
+    } else if (_isDeviceIdentityName(name) &&
+        _containsWidthComparison(node.initializer)) {
+      _report(
+        node.offset,
+        'Variable "$name" must not derive device identity from a width comparison (ADR-0005).',
+      );
+    }
+    super.visitVariableDeclaration(node);
+  }
+
+  @override
+  void visitAssignmentExpression(AssignmentExpression node) {
+    final lhs = node.leftHandSide;
+    final name = switch (lhs) {
+      SimpleIdentifier() => lhs.name,
+      PrefixedIdentifier() => lhs.identifier.name,
+      PropertyAccess() => lhs.propertyName.name,
+      _ => null,
+    };
+    if (name != null &&
+        _isDeviceIdentityName(name) &&
+        _containsWidthComparison(node.rightHandSide)) {
+      _report(
+        node.offset,
+        'Assignment to "$name" must not derive device identity from a width comparison (ADR-0005).',
+      );
+    }
+    super.visitAssignmentExpression(node);
+  }
+
+  @override
+  void visitNamedArgument(NamedArgument node) {
+    final name = node.name.lexeme;
+    if (_isDeviceIdentityName(name) &&
+        _containsWidthComparison(node.argumentExpression)) {
+      _report(
+        node.offset,
+        'Named argument "$name:" must not derive device identity from a width comparison (ADR-0005).',
+      );
+    }
+    super.visitNamedArgument(node);
+  }
+
+  @override
+  void visitMethodDeclaration(MethodDeclaration node) {
+    final name = node.name.lexeme;
+    if (_isDeviceIdentityName(name) && _containsWidthComparison(node.body)) {
+      _report(
+        node.offset,
+        'Member "$name" must not derive device identity from a width comparison (ADR-0005).',
+      );
+    }
+    super.visitMethodDeclaration(node);
+  }
+
+  @override
+  void visitFunctionDeclaration(FunctionDeclaration node) {
+    final name = node.name.lexeme;
+    if (_isDeviceIdentityName(name) &&
+        _containsWidthComparison(node.functionExpression.body)) {
+      _report(
+        node.offset,
+        'Function "$name" must not derive device identity from a width comparison (ADR-0005).',
+      );
+    }
+    super.visitFunctionDeclaration(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final callName = node.methodName.name;
+    if ((callName == 'showModalBottomSheet' ||
+            callName == 'showCupertinoModalPopup') &&
+        !_isModalHelperFile()) {
+      _report(
+        node.offset,
+        'Direct $callName call is forbidden; use showEchoModal driven by DeviceClass (ADR-0005).',
+      );
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    if (_forbiddenDeviceBreakpointNames.contains(node.identifier.name)) {
+      _report(
+        node.offset,
+        'Reference to forbidden device-identity breakpoint "${node.identifier.name}" (ADR-0005).',
+      );
+    }
+    super.visitPrefixedIdentifier(node);
+  }
+}
+
+final class _WidthComparisonFinder extends RecursiveAstVisitor<void> {
+  bool found = false;
+
+  bool _containsWidthToken(AstNode node) {
+    final detector = _WidthTokenDetector();
+    node.accept(detector);
+    return detector.found;
+  }
+
+  @override
+  void visitBinaryExpression(BinaryExpression node) {
+    if (found) return;
+    if (_comparisonOperators.contains(node.operator.lexeme) &&
+        (_containsWidthToken(node.leftOperand) ||
+            _containsWidthToken(node.rightOperand))) {
+      found = true;
+      return;
+    }
+    super.visitBinaryExpression(node);
+  }
+}
+
+final class _WidthTokenDetector extends RecursiveAstVisitor<void> {
+  bool found = false;
+
+  static const Set<String> _widthNames = <String>{
+    'width',
+    'maxWidth',
+    'minWidth',
+    'shortestSide',
+    'screenWidth',
+    'viewportWidth',
+  };
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    if (found) return;
+    if (_widthNames.contains(node.name)) {
+      found = true;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule T2: feature-test-no-surface-size-device-mock (ADR-0005)
+// ---------------------------------------------------------------------------
+
+List<ArchViolation> _checkFeatureTestNoSurfaceSizeDeviceMock(
+  RepoSnapshot snapshot,
+) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.featureTest) continue;
+    final helperNames = _collectDeviceClassHelperNames(file.unit);
+    final visitor = _FeatureTestSurfaceSizeVisitor(
+      file: file,
+      deviceClassHelpers: helperNames,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+Set<String> _collectDeviceClassHelperNames(CompilationUnit unit) {
+  final direct = <String>{};
+  final callGraph = <String, Set<String>>{};
+
+  void record(String name, AstNode body) {
+    final scanner = _DeviceClassSignalScanner();
+    body.accept(scanner);
+    if (scanner.usesDeviceClass) {
+      direct.add(name);
+    }
+    callGraph[name] = scanner.invokedNames;
+  }
+
+  for (final decl in unit.declarations) {
+    if (decl is FunctionDeclaration) {
+      record(decl.name.lexeme, decl.functionExpression.body);
+    }
+  }
+
+  final mainDecl = unit.declarations
+      .whereType<FunctionDeclaration>()
+      .where((d) => d.name.lexeme == 'main');
+  for (final mainFn in mainDecl) {
+    final localCollector = _LocalFunctionCollector();
+    mainFn.functionExpression.body.accept(localCollector);
+    for (final entry in localCollector.locals.entries) {
+      record(entry.key, entry.value);
+    }
+  }
+
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (final entry in callGraph.entries) {
+      if (direct.contains(entry.key)) continue;
+      if (entry.value.any(direct.contains)) {
+        direct.add(entry.key);
+        changed = true;
+      }
+    }
+  }
+  return direct;
+}
+
+final class _LocalFunctionCollector extends RecursiveAstVisitor<void> {
+  final Map<String, AstNode> locals = <String, AstNode>{};
+
+  @override
+  void visitFunctionDeclarationStatement(FunctionDeclarationStatement node) {
+    locals[node.functionDeclaration.name.lexeme] =
+        node.functionDeclaration.functionExpression.body;
+    super.visitFunctionDeclarationStatement(node);
+  }
+}
+
+final class _DeviceClassSignalScanner extends RecursiveAstVisitor<void> {
+  bool usesDeviceClass = false;
+  final Set<String> invokedNames = <String>{};
+
+  static const Set<String> _deviceTokens = <String>{
+    'EchoDeviceClassScope',
+    'DeviceClass',
+    'DeviceFormFactor',
+  };
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    if (_deviceTokens.contains(node.name)) {
+      usesDeviceClass = true;
+    }
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    invokedNames.add(node.methodName.name);
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _FeatureTestSurfaceSizeVisitor extends RecursiveAstVisitor<void> {
+  _FeatureTestSurfaceSizeVisitor({
+    required this.file,
+    required this.deviceClassHelpers,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> deviceClassHelpers;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final List<bool> _hasDeviceClassInScope = <bool>[];
+
+  bool _scopeHasDeviceClass(AstNode node) {
+    final scanner = _DeviceClassSignalScanner();
+    node.accept(scanner);
+    return scanner.usesDeviceClass ||
+        scanner.invokedNames.any(deviceClassHelpers.contains);
+  }
+
+  @override
+  void visitFunctionDeclaration(FunctionDeclaration node) {
+    final body = node.functionExpression.body;
+    final hasDeviceClass = node.name.lexeme != 'main' &&
+        _scopeHasDeviceClass(body);
+    if (hasDeviceClass) {
+      _hasDeviceClassInScope.add(true);
+      try {
+        body.accept(this);
+      } finally {
+        _hasDeviceClassInScope.removeLast();
+      }
+      return;
+    }
+    super.visitFunctionDeclaration(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'testWidgets' && node.argumentList.arguments.length >= 2) {
+      final callback = node.argumentList.arguments[1];
+      _hasDeviceClassInScope.add(_scopeHasDeviceClass(callback));
+      try {
+        callback.accept(this);
+      } finally {
+        _hasDeviceClassInScope.removeLast();
+      }
+      return;
+    }
+
+    if (name == 'setSurfaceSize' && node.argumentList.arguments.isNotEmpty) {
+      final rawFirst = node.argumentList.arguments.first;
+      final firstArg = _unwrapExpression(
+        rawFirst is Expression ? rawFirst : rawFirst.argumentExpression,
+      );
+      if (firstArg is! NullLiteral) {
+        final ok = _hasDeviceClassInScope.isNotEmpty &&
+            _hasDeviceClassInScope.last;
+        if (!ok) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'feature-test-no-surface-size-device-mock',
+              path: file.relPath,
+              line: file.lineOf(node.offset),
+              detail:
+                  'setSurfaceSize must be paired with explicit fake DeviceClass injection (EchoDeviceClassScope) in feature_*/test/ (ADR-0005).',
+            ),
+          );
+        }
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
 }

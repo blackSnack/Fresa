@@ -1,15 +1,14 @@
+import 'dart:math' as math;
+
+import 'package:core_foundation/core_foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'echo_device_class_scope.dart';
 import 'echo_style_tokens.dart';
 
-/// Width below which modals present as bottom-aligned rounded sheets (iPhone),
-/// matching the finalized Echo Speak V7 `导入剧集弹窗` rule.
-const double kEchoModalSheetBreakpoint = 600.0;
-
-/// Displays a unified responsive modal matching the finalized V7 `导入剧集弹窗`
-/// geometry across all platforms:
-/// - Width < 600 (iPhone): bottom-aligned rounded sheet with safe bottom inset.
-/// - Width >= 600 (PC / iPad): centered dialog with `sheetRadius` & subtle border.
+/// Displays a unified responsive modal matching ADR-0005 device identity:
+/// - Phone ([DeviceFormFactor.phone]): bottom-aligned rounded sheet with safe bottom inset.
+/// - Tablet & Desktop: centered dialog clamped to available width with `sheetRadius` & subtle border.
 Future<T?> showEchoModal<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -21,11 +20,11 @@ Future<T?> showEchoModal<T>({
   EdgeInsetsGeometry? contentPadding,
   bool clipScrollContent = false,
 }) {
-  final screenSize = MediaQuery.sizeOf(context);
-  final isPhone = screenSize.width < kEchoModalSheetBreakpoint;
+  final deviceClass = EchoDeviceClassScope.of(context);
+  final useBottomSheet = deviceClass.formFactor == DeviceFormFactor.phone;
   final tokens = EchoStyleTokens.of(context);
 
-  if (isPhone) {
+  if (useBottomSheet) {
     return showModalBottomSheet<T>(
       context: context,
       useRootNavigator: useRootNavigator,
@@ -82,6 +81,10 @@ Future<T?> showEchoModal<T>({
       final dialogTokens = EchoStyleTokens.of(dialogContext);
       final media = MediaQuery.of(dialogContext);
       final maxHeight = media.size.height * maxHeightFactor;
+      final clampedMaxWidth = math.min(
+        maxWidth,
+        math.max(220.0, media.size.width - 36.0),
+      );
 
       return Dialog(
         backgroundColor: dialogTokens.bgSurface,
@@ -94,7 +97,7 @@ Future<T?> showEchoModal<T>({
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: maxWidth,
+            maxWidth: clampedMaxWidth,
             maxHeight: maxHeight,
           ),
           child: contentPadding == null

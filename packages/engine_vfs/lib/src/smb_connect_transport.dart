@@ -389,15 +389,17 @@ final class CompositeSmbTransport implements SmbTransport {
   const CompositeSmbTransport({
     SmbTransport? primary,
     SmbTransport? windowsUncFallback,
+    this.enableWindowsUnc = false,
   })  : _primary = primary ?? const SmbConnectTransport(),
         _windowsUncFallback =
             windowsUncFallback ?? const TcpAndUncSmbTransport();
 
   final SmbTransport _primary;
   final SmbTransport _windowsUncFallback;
+  final bool enableWindowsUnc;
 
   bool _canUseWindowsFallback(SmbEndpoint endpoint) =>
-      Platform.isWindows && endpoint.port == 445 && endpoint.share.isNotEmpty;
+      enableWindowsUnc && endpoint.port == 445 && endpoint.share.isNotEmpty;
 
   bool _isAnonymous(VfsCredentials? credentials) =>
       credentials == null ||

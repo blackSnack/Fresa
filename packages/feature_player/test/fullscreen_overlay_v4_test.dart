@@ -1,3 +1,4 @@
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
@@ -20,6 +21,12 @@ void main() {
   Widget buildOverlay({
     required PlayerLaunchRequest request,
     required VoidCallback onExit,
+    bool desktop = true,
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
     List<Override> overrides = const <Override>[],
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
@@ -28,12 +35,15 @@ void main() {
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         ...overrides,
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: FullscreenPlayerOverlay(
-          request: request,
-          desktop: true,
-          onExitFullscreen: onExit,
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: FullscreenPlayerOverlay(
+            request: request,
+            desktop: desktop,
+            onExitFullscreen: onExit,
+          ),
         ),
       ),
     );
@@ -184,12 +194,19 @@ void main() {
           builder: (ctx) {
             container = ProviderScope.containerOf(ctx);
             final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
-            return MaterialApp(
-              theme: buildEchoTheme(tokens, Brightness.light),
-              home: FullscreenPlayerOverlay(
-                request: req,
-                desktop: true,
-                onExitFullscreen: () {},
+            return EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: FullscreenPlayerOverlay(
+                  request: req,
+                  desktop: true,
+                  onExitFullscreen: () {},
+                ),
               ),
             );
           },
@@ -277,5 +294,166 @@ void main() {
     expect(find.text('We'), findsNothing);
     // Unfamiliar word `resilient.` IS revealed as a blind-mode hint.
     expect(find.text('resilient.'), findsOneWidget);
+  });
+
+  testWidgets(
+      'fullscreen appearance follows DeviceClass (desktop stays desktop at 640x480; phone portrait stays phone on wide surface)',
+      (tester) async {
+    const req = PlayerLaunchRequest(
+      mediaId: 'fs-device-class',
+      title: 'DeviceClass Fullscreen Test',
+      sourceScheme: 'asset',
+      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 5000,
+          text: 'Hello cartographer world.',
+        ),
+      ],
+    );
+
+    // Narrow Windows desktop (640x480) -> desktop fullscreen appearance (44px mic, floating speed card).
+    await tester.binding.setSurfaceSize(const Size(640, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      buildOverlay(
+        request: req,
+        desktop: true,
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+        onExit: () {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')))
+          .width,
+      44.0,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('fullscreen_rate_menu')));
+    await tester.pumpAndSettle();
+    final desktopSpeedRect = tester.getRect(
+      find.byKey(const ValueKey<String>('fullscreen_speed_panel')),
+    );
+    expect(desktopSpeedRect.width, lessThan(400.0));
+    expect(tester.takeException(), isNull);
+
+    // Phone portrait even on wide viewport (1024x768) -> phone fullscreen sheet appearance.
+    await tester.binding.setSurfaceSize(const Size(1024, 768));
+    await tester.pumpWidget(
+      buildOverlay(
+        request: req,
+        desktop: false,
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.phone,
+          orientation: ScreenOrientation.portrait,
+        ),
+        onExit: () {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')))
+          .width,
+      40.0,
+    );
+    await tester.tap(find.byKey(const ValueKey<String>('fullscreen_rate_menu')));
+    await tester.pumpAndSettle();
+    final phoneSpeedRect = tester.getRect(
+      find.byKey(const ValueKey<String>('fullscreen_speed_panel')),
+    );
+    expect(phoneSpeedRect.width, 1024.0);
+    expect(tester.takeException(), isNull);
+
+    // Remaining skeleton matrix (iPhone 390x844, iPad portrait 768x1024,
+    // iPad landscape 1024x768, iPad Slide Over 375x1024, desktop 1280x800).
+    for (final s in const <({
+      Size size,
+      DeviceClass device,
+      bool desktop,
+      double expectedMic,
+    })>[
+      (
+        size: Size(390, 844),
+        device: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.phone,
+          orientation: ScreenOrientation.portrait,
+        ),
+        desktop: false,
+        expectedMic: 40.0,
+      ),
+      (
+        size: Size(768, 1024),
+        device: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.portrait,
+        ),
+        desktop: false,
+        expectedMic: 44.0,
+      ),
+      (
+        size: Size(1024, 768),
+        device: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.landscape,
+        ),
+        desktop: false,
+        expectedMic: 44.0,
+      ),
+      (
+        size: Size(375, 1024),
+        device: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.portrait,
+        ),
+        desktop: false,
+        expectedMic: 44.0,
+      ),
+      (
+        size: Size(1280, 800),
+        device: DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+        desktop: true,
+        expectedMic: 44.0,
+      ),
+    ]) {
+      await tester.binding.setSurfaceSize(s.size);
+      await tester.pumpWidget(
+        buildOverlay(
+          request: req,
+          desktop: s.desktop,
+          deviceClass: s.device,
+          onExit: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+            )
+            .width,
+        s.expectedMic,
+        reason: '${s.device} @ ${s.size}',
+      );
+      expect(tester.takeException(), isNull, reason: '${s.device} @ ${s.size}');
+    }
   });
 }

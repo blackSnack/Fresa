@@ -121,27 +121,35 @@ void main() {
       required Size size,
       required ServiceProviderRegistry registry,
       String initialQuery = 'Friends.S01E02.1080p.mkv',
+      DeviceClass deviceClass = const DeviceClass(
+        os: HostOperatingSystem.windows,
+        formFactor: DeviceFormFactor.desktop,
+        orientation: ScreenOrientation.landscape,
+      ),
       VoidCallback? onRequestAi,
       ValueChanged<AlignedSubtitleTrack>? onBound,
     }) {
       return ProviderScope(
-        child: MaterialApp(
-          theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
-          ),
-          home: Scaffold(
-            body: SizedBox(
-              width: size.width,
-              height: size.height,
-              child: OnlineSubtitleSearchDialog(
-                mediaId: 'm1',
-                repository: subRepo,
-                initialQuery: initialQuery,
-                providerStore: store,
-                providerRegistry: registry,
-                aggregator: SubtitleSearchAggregator(),
-                onRequestAiSubtitles: onRequestAi,
-                onBound: onBound ?? (_) {},
+        child: EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: size.width,
+                height: size.height,
+                child: OnlineSubtitleSearchDialog(
+                  mediaId: 'm1',
+                  repository: subRepo,
+                  initialQuery: initialQuery,
+                  providerStore: store,
+                  providerRegistry: registry,
+                  aggregator: SubtitleSearchAggregator(),
+                  onRequestAiSubtitles: onRequestAi,
+                  onBound: onBound ?? (_) {},
+                ),
               ),
             ),
           ),
@@ -266,7 +274,17 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(390, 760));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpWidget(wrapDialog(size: const Size(390, 760), registry: registry));
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(390, 760),
+          registry: registry,
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('online_sub_narrow_layout')), findsOneWidget);
     });

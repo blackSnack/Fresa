@@ -148,6 +148,11 @@ void main() {
   group('ImportCenterView frozen 7-card structure & interactions', () {
     Widget buildHarness({
       LocalMediaPicker? mediaPicker,
+      DeviceClass deviceClass = const DeviceClass(
+        os: HostOperatingSystem.ios,
+        formFactor: DeviceFormFactor.phone,
+        orientation: ScreenOrientation.portrait,
+      ),
     }) {
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       return ProviderScope(
@@ -157,10 +162,13 @@ void main() {
           if (mediaPicker != null)
             localMediaPickerProvider.overrideWithValue(mediaPicker),
         ],
-        child: MaterialApp(
-          theme: buildEchoTheme(tokens, Brightness.light),
-          home: const Scaffold(
-            body: ImportCenterView(),
+        child: EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: buildEchoTheme(tokens, Brightness.light),
+            home: const Scaffold(
+              body: ImportCenterView(),
+            ),
           ),
         ),
       );

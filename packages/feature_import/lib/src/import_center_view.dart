@@ -1,3 +1,4 @@
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -383,11 +384,12 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     }
 
     final tokens = EchoStyleTokens.of(context);
+    final isPhoneDevice =
+        EchoDeviceClassScope.of(context).formFactor == DeviceFormFactor.phone;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final isMobile = width < 600;
         final localColumns = width > 1024 ? 3 : (width >= 600 ? 3 : 2);
         final remoteColumns = width > 1024 ? 4 : (width >= 600 ? 2 : 2);
         final smbCount = ref
@@ -469,7 +471,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                         key: const ValueKey<String>('import_video_card'),
                         kind: EchoImportTileKind.video,
                         title: '导入视频',
-                        onTap: () => _handleVideoTap(isMobile),
+                        onTap: () => _handleVideoTap(isPhoneDevice),
                       ),
                       _ImportActionCard(
                         key: const ValueKey<String>('import_audio_card'),

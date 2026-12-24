@@ -404,29 +404,36 @@ void main() {
       SmartDeleteMode? selectedMode;
 
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[
-              EchoStyleRegistry.cobaltLight,
-            ],
+        EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
           ),
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: Center(
-                child: ElevatedButton(
-                  key: const ValueKey<String>('open_dialog_btn'),
-                  onPressed: () async {
-                    selectedMode = await showSmartDeleteDialog(
-                      context,
-                      title: 'Sprite Fright',
-                      impact: const SmartDeleteImpact(
-                        clipCount: 2,
-                        flashcardCount: 3,
-                        dictationCount: 2,
-                      ),
-                    );
-                  },
-                  child: const Text('Delete'),
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[
+                EchoStyleRegistry.cobaltLight,
+              ],
+            ),
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    key: const ValueKey<String>('open_dialog_btn'),
+                    onPressed: () async {
+                      selectedMode = await showSmartDeleteDialog(
+                        context,
+                        title: 'Sprite Fright',
+                        impact: const SmartDeleteImpact(
+                          clipCount: 2,
+                          flashcardCount: 3,
+                          dictationCount: 2,
+                        ),
+                      );
+                    },
+                    child: const Text('Delete'),
+                  ),
                 ),
               ),
             ),

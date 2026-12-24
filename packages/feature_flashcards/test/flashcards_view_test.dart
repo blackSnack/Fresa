@@ -27,6 +27,11 @@ void main() {
   Widget wrapView({
     JumpToSourceCallback? onJumpToSource,
     PlayAudioBytesCallback? onPlayAudioBytes,
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
   }) {
     return ProviderScope(
       overrides: <Override>[
@@ -35,14 +40,17 @@ void main() {
         flashcardsCasAssetStoreProvider.overrideWithValue(casStore),
         flashcardCategoryProvider.overrideWith((_) => FlashcardCategory.word),
       ],
-      child: MaterialApp(
-        theme: ThemeData.light().copyWith(
-          extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
-        ),
-        home: Scaffold(
-          body: FlashcardsView(
-            onJumpToSource: onJumpToSource,
-            onPlayAudioBytes: onPlayAudioBytes,
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: ThemeData.light().copyWith(
+            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+          ),
+          home: Scaffold(
+            body: FlashcardsView(
+              onJumpToSource: onJumpToSource,
+              onPlayAudioBytes: onPlayAudioBytes,
+            ),
           ),
         ),
       ),
@@ -129,9 +137,26 @@ void main() {
         (tester) async {
       await seedSampleCards();
 
-      for (final size in const <Size>[Size(390, 844), Size(1280, 800)]) {
-        await tester.binding.setSurfaceSize(size);
-        await tester.pumpWidget(wrapView());
+      for (final scenario in const <({Size size, DeviceClass device})>[
+        (
+          size: Size(390, 844),
+          device: DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+        (
+          size: Size(1280, 800),
+          device: DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+        ),
+      ]) {
+        await tester.binding.setSurfaceSize(scenario.size);
+        await tester.pumpWidget(wrapView(deviceClass: scenario.device));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const ValueKey<String>('flashcard_action_more')),
@@ -204,7 +229,15 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await seedSampleCards(postponed: true);
-      await tester.pumpWidget(wrapView());
+      await tester.pumpWidget(
+        wrapView(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey<String>('flashcard_empty_state')),
@@ -222,7 +255,15 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await seedSampleCards();
-      await tester.pumpWidget(wrapView());
+      await tester.pumpWidget(
+        wrapView(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       await tester.tap(
@@ -230,6 +271,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.byType(Dialog), findsNothing);
       expect(find.text('闪卡设置'), findsOneWidget);
       expect(find.text('显示模式'), findsOneWidget);
       expect(find.text('卡片'), findsOneWidget);
@@ -305,6 +347,11 @@ void main() {
       Uint8List? playedBytes;
       await tester.pumpWidget(
         wrapView(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
           onPlayAudioBytes: (bytes, _) async => playedBytes = bytes,
         ),
       );

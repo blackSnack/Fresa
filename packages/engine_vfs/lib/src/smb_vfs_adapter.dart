@@ -202,9 +202,11 @@ final class InMemorySmbTransport implements SmbTransport {
 final class TcpAndUncSmbTransport implements SmbTransport {
   const TcpAndUncSmbTransport({
     this.connectTimeout = const Duration(seconds: 4),
+    this.enableWindowsUnc = false,
   });
 
   final Duration connectTimeout;
+  final bool enableWindowsUnc;
 
   /// Establishes an authenticated Windows UNC session when credentials are provided
   /// without ever surfacing passwords in error messages or logs.
@@ -212,7 +214,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
     SmbEndpoint endpoint,
     VfsCredentials? credentials,
   ) async {
-    if (!Platform.isWindows || endpoint.share.isEmpty || endpoint.port != 445) {
+    if (!enableWindowsUnc || endpoint.share.isEmpty || endpoint.port != 445) {
       return const Ok<void, EchoError>(null);
     }
     if (credentials == null ||
@@ -318,7 +320,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
       }
       final authRes = await _ensureWindowsUncAuth(endpoint, credentials);
       if (authRes.isErr) return authRes;
-      if (Platform.isWindows && endpoint.share.isNotEmpty) {
+      if (enableWindowsUnc && endpoint.share.isNotEmpty) {
         final uncRoot = endpoint.toUncPath('/');
         final dir = Directory(uncRoot);
         if (!dir.existsSync()) {
@@ -353,7 +355,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
         EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
       );
     }
-    if (!Platform.isWindows || endpoint.share.isEmpty) {
+    if (!enableWindowsUnc || endpoint.share.isEmpty) {
       return const Err<List<VfsEntry>, EchoError>(
         EchoError(
           code: EchoErrorCode.networkError,
@@ -427,7 +429,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
         EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
       );
     }
-    if (!Platform.isWindows || endpoint.share.isEmpty) {
+    if (!enableWindowsUnc || endpoint.share.isEmpty) {
       return const Err<VfsByteSlice, EchoError>(
         EchoError(
           code: EchoErrorCode.networkError,
@@ -480,7 +482,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
         EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
       );
     }
-    if (!Platform.isWindows || endpoint.share.isEmpty) {
+    if (!enableWindowsUnc || endpoint.share.isEmpty) {
       return const Err<Uint8List, EchoError>(
         EchoError(
           code: EchoErrorCode.networkError,
@@ -542,11 +544,19 @@ final class SmbVfsAdapter implements VfsAdapter {
     required this.config,
     this.credentials,
     SmbTransport? transport,
-  }) : _transport = transport ?? const CompositeSmbTransport();
+    this.isWindows = false,
+  }) : _transport = transport ??
+            CompositeSmbTransport(
+              enableWindowsUnc: isWindows,
+              windowsUncFallback: TcpAndUncSmbTransport(
+                enableWindowsUnc: isWindows,
+              ),
+            );
 
   final VfsConnectionConfig config;
   final VfsCredentials? credentials;
   final SmbTransport _transport;
+  final bool isWindows;
 
   @override
   VfsProtocol get protocol => VfsProtocol.smb;
@@ -561,7 +571,7 @@ final class SmbVfsAdapter implements VfsAdapter {
     final res = _endpoint();
     if (res.isErr) return remotePath;
     final ep = res.valueOrNull!;
-    final win = isWindows ?? Platform.isWindows;
+    final win = isWindows ?? this.isWindows;
     return win ? ep.toUncPath(remotePath) : ep.toSmbUri(remotePath);
   }
 

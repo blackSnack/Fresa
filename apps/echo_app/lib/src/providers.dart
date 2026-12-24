@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'cas_audio_player.dart';
 import 'cover_scraper_service.dart';
+import 'device_identity_source.dart';
 import 'dictation_sfx_player.dart';
 import 'platform_audio_extractor.dart';
 import 'platform_audio_session.dart';
@@ -320,7 +321,10 @@ final dictationSfxBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
 final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
   final fallback = ref.watch(dictationSfxBytesPlayerProvider);
   final logger = ref.watch(echoLoggerProvider);
+  final isWindows =
+      ref.watch(hostOperatingSystemProvider) == HostOperatingSystem.windows;
   final player = DictationSfxPlayer(
+    isWindows: isWindows,
     fallbackPlayBytes: (bytes, volume) =>
         fallback.playBytes(bytes, 1.0, volume: volume.toDouble()),
     onError: (err, st) {
@@ -452,6 +456,9 @@ List<Override> buildRootProviderOverrides({
   StudyPlaybackSettings? initialStudyPlayback,
   bool onboardingCompleted = true,
   bool seedBundledDemo = true,
+  HostOperatingSystem? hostOs,
+  DeviceFormFactor? hostFormFactor,
+  DevicePreviewOverride? initialDebugDeviceOverride,
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
@@ -465,6 +472,19 @@ List<Override> buildRootProviderOverrides({
           : const UnavailableMediaMetadataProbe());
 
   return <Override>[
+    if (hostOs != null) hostOperatingSystemProvider.overrideWithValue(hostOs),
+    if (hostFormFactor != null)
+      hostDeviceFormFactorProvider.overrideWithValue(hostFormFactor),
+    if (initialDebugDeviceOverride != null)
+      settingsDebugDevicePreviewProvider
+          .overrideWith((_) => initialDebugDeviceOverride),
+    smbEnableWindowsUncProvider.overrideWith(
+      (ref) =>
+          ref.watch(hostOperatingSystemProvider) == HostOperatingSystem.windows,
+    ),
+    settingsIsDesktopPlatformProvider.overrideWith(
+      (ref) => ref.watch(hostOperatingSystemProvider) != HostOperatingSystem.ios,
+    ),
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)

@@ -42,6 +42,7 @@ void main() {
               settingsDatabaseProvider.overrideWithValue(db),
               settingsEventBusProvider.overrideWithValue(bus),
               settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+              settingsIsDesktopPlatformProvider.overrideWithValue(true),
               settingsOnAudioDevicesChangedProvider.overrideWithValue(
                 (inId, outId) {
                   syncedIn = inId;
@@ -49,9 +50,16 @@ void main() {
                 },
               ),
             ],
-            child: MaterialApp(
-              theme: buildEchoTheme(tokens, Brightness.light),
-              home: const Scaffold(body: SettingsView()),
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: const Scaffold(body: SettingsView()),
+              ),
             ),
           ),
         );
@@ -117,9 +125,16 @@ void main() {
               settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
               settingsIsDesktopPlatformProvider.overrideWithValue(false),
             ],
-            child: MaterialApp(
-              theme: buildEchoTheme(tokens, Brightness.light),
-              home: const Scaffold(body: SettingsView()),
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.ios,
+                formFactor: DeviceFormFactor.phone,
+                orientation: ScreenOrientation.portrait,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: const Scaffold(body: SettingsView()),
+              ),
             ),
           ),
         );
@@ -163,6 +178,7 @@ void main() {
               settingsDatabaseProvider.overrideWithValue(db),
               settingsEventBusProvider.overrideWithValue(bus),
               settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+              settingsIsDesktopPlatformProvider.overrideWithValue(true),
               settingsShadowAudioRecorderProvider.overrideWithValue(recorder),
               settingsPlayTestAudioProvider.overrideWithValue((bytes) async {
                 playedWavs.add(bytes);
@@ -171,9 +187,16 @@ void main() {
                 (prefs) => syncedStudy = prefs,
               ),
             ],
-            child: MaterialApp(
-              theme: buildEchoTheme(tokens, Brightness.light),
-              home: const Scaffold(body: SettingsView()),
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: const Scaffold(body: SettingsView()),
+              ),
             ),
           ),
         );

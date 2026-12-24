@@ -65,12 +65,19 @@ void main() {
           playerServiceProviderStoreProvider.overrideWithValue(null),
         ],
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: Scaffold(
-          body: IntensivePlayerView(
-            request: request,
-            onBack: () {},
+      child: EchoDeviceClassScope(
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: Scaffold(
+            body: IntensivePlayerView(
+              request: request,
+              onBack: () {},
+            ),
           ),
         ),
       ),

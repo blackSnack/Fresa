@@ -28,6 +28,11 @@ void main() {
   Widget buildHarness({
     required http.Client client,
     required Widget child,
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -36,9 +41,12 @@ void main() {
         importEventBusProvider.overrideWithValue(bus),
         vfsHttpClientProvider.overrideWithValue(client),
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: Scaffold(body: child),
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: Scaffold(body: child),
+        ),
       ),
     );
   }

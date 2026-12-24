@@ -487,6 +487,7 @@ final class PlatformAudioEnvelopeExtractor
           final env = await runSileroVadOnPcm16File(
             pcmPath: tempPcm.path,
             modelPath: modelFile.path,
+            isWindows: Platform.isWindows,
             sampleRate: 16000,
             frameMs: frameMs,
           );

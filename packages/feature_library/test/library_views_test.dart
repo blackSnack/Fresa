@@ -45,6 +45,11 @@ To take on board our new dark matter cartographer.
   Widget buildHarness({
     required Widget child,
     SourceExistsCheck? existsCheck,
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -59,9 +64,12 @@ To take on board our new dark matter cartographer.
           return '';
         }),
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: Scaffold(body: child),
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: Scaffold(body: child),
+        ),
       ),
     );
   }

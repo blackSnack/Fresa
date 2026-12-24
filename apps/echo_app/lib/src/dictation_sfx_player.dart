@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:typed_data';
 
 /// Parsed uncompressed 16-bit PCM RIFF/WAVE payload.
@@ -125,9 +124,10 @@ typedef DictationSfxErrorCallback = void Function(
 final class DictationSfxPlayer {
   DictationSfxPlayer({
     DictationSfxBackend? backend,
+    bool isWindows = false,
     this.fallbackPlayBytes,
     this.onError,
-  }) : _backend = backend ?? _createPlatformBackend(onError);
+  }) : _backend = backend ?? _createPlatformBackend(isWindows, onError);
 
   final DictationSfxBackend? _backend;
   final Future<void> Function(Uint8List bytes, int volume)? fallbackPlayBytes;
@@ -136,9 +136,10 @@ final class DictationSfxPlayer {
   bool _disposed = false;
 
   static DictationSfxBackend? _createPlatformBackend(
+    bool isWindows,
     DictationSfxErrorCallback? onError,
   ) {
-    if (!Platform.isWindows) return null;
+    if (!isWindows) return null;
     try {
       return _WinMmWaveOutPoolBackend(onError: onError);
     } catch (err, st) {
