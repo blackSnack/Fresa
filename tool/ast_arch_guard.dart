@@ -364,6 +364,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkF2DualChannelIsolation,
   ),
   ArchRuleSpec(
+    catalogId: 'F1-08',
+    id: 'engine-vfs-no-sdk',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F1-08',
+    description:
+        'engine_vfs must remain a pure Dart port package with zero third-party SDKs, database drivers, Flutter/dart:ui/dart:ffi, or adapter dependencies (ADR-0007, #148).',
+    evaluator: _checkEngineVfsNoSdk,
+  ),
+  ArchRuleSpec(
     catalogId: 'T1',
     id: 'feature-test-no-infra-import',
     status: ArchRuleStatus.pending,
@@ -2443,4 +2452,120 @@ final class _ForbiddenSymbolVisitor extends RecursiveAstVisitor<void> {
     _reportIfForbidden(node.name, node.offset);
     super.visitSimpleIdentifier(node);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Rule F1-08: engine-vfs-no-sdk (ADR-0007, #148)
+// ---------------------------------------------------------------------------
+
+const Set<String> _engineVfsAllowedDeps = <String>{
+  'core_foundation',
+  'riverpod',
+  'meta',
+};
+
+const Set<String> _engineVfsAllowedDevDeps = <String>{
+  'lints',
+  'test',
+  'meta',
+};
+
+const Set<String> _engineVfsForbiddenDartLibs = <String>{
+  'dart:ui',
+  'dart:ffi',
+};
+
+List<ArchViolation> _checkEngineVfsNoSdk(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+
+  for (final pubspec in snapshot.pubspecs) {
+    if (pubspec.dirName != 'engine_vfs' &&
+        pubspec.packageName != 'engine_vfs') {
+      continue;
+    }
+    for (final dep in pubspec.dependencies) {
+      if (!_engineVfsAllowedDeps.contains(dep.name)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-vfs-no-sdk',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                'engine_vfs may depend only on $_engineVfsAllowedDeps, found forbidden dependency "${dep.name}" (ADR-0007, #148).',
+          ),
+        );
+      }
+    }
+    for (final dep in pubspec.devDependencies) {
+      if (!_engineVfsAllowedDevDeps.contains(dep.name)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-vfs-no-sdk',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                'engine_vfs dev_dependencies may contain only $_engineVfsAllowedDevDeps, found "${dep.name}" (ADR-0007, #148).',
+          ),
+        );
+      }
+    }
+    for (final dep in pubspec.dependencyOverrides) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'engine-vfs-no-sdk',
+          path: pubspec.relPath,
+          line: dep.line,
+          detail:
+              'engine_vfs must not declare dependency_overrides ("${dep.name}") (ADR-0007, #148).',
+        ),
+      );
+    }
+  }
+
+  for (final file in snapshot.packageLibFiles('engine_vfs')) {
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (resolved.escapedPackageBoundary) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-vfs-no-sdk',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'engine_vfs must not escape its package boundary via "${ref.uri}" (ADR-0007, #148).',
+          ),
+        );
+        continue;
+      }
+      final dartLib = resolved.dartLibrary;
+      if (dartLib != null && _engineVfsForbiddenDartLibs.contains(dartLib)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-vfs-no-sdk',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'engine_vfs must not ${ref.kindLabel} "$dartLib" (ADR-0007, #148).',
+          ),
+        );
+        continue;
+      }
+      final pkg = resolved.packageName;
+      if (pkg != null &&
+          pkg != 'engine_vfs' &&
+          !_engineVfsAllowedDeps.contains(pkg)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-vfs-no-sdk',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'engine_vfs must not ${ref.kindLabel} forbidden package "$pkg" via "${ref.uri}" (ADR-0007, #148).',
+          ),
+        );
+      }
+    }
+  }
+
+  return violations;
 }
