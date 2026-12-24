@@ -3,6 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adapter_storage/adapter_storage.dart';
+import 'package:adapter_storage/src/database_connection_pool.dart';
+import 'package:adapter_storage/src/sqlite_asset_ledger_adapter.dart';
+import 'package:adapter_storage/src/sqlite_container_group_adapter.dart';
+import 'package:adapter_storage/src/sqlite_global_storage_adapter.dart';
+import 'package:adapter_storage/src/sqlite_learning_record_adapter.dart';
+import 'package:adapter_storage/src/sqlite_media_library_adapter.dart';
+import 'package:adapter_storage/src/sqlite_smart_delete_adapter.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:path/path.dart' as p;
@@ -1036,7 +1043,7 @@ void main() {
       );
     });
 
-    test('contains zero File.deleteSync calls in core_database and adapter_storage',
+    test('contains zero deleteSync calls in core_database, adapter_storage, and storage_maintenance_service',
         () async {
       final roots = <Directory>[
         Directory(p.join('..', 'core_database', 'lib')),
@@ -1054,6 +1061,206 @@ void main() {
           );
         }
       }
+      final maintenanceFile = File(
+        p.join('..', 'feature_settings', 'lib', 'src',
+            'storage_maintenance_service.dart'),
+      );
+      expect(await maintenanceFile.exists(), isTrue);
+      expect(
+        (await maintenanceFile.readAsString()).contains('deleteSync'),
+        isFalse,
+        reason: 'Found forbidden deleteSync in storage_maintenance_service.dart',
+      );
+    });
+
+    test('handles FTS5 punctuation, createdAt added sort, shared secrets, uppercase hashes, cancel sweep, pin/unpin race, and concurrent same-SHA puts',
+        () async {
+      // 1. Shared credentialRef survives deleting one provider instance.
+      final secretRef = (await globalStorage.putSecret(plaintext: 'shared-key'))
+          .valueOrNull!;
+      await globalStorage.saveServiceProvider(
+        ServiceProviderInstance(
+          instanceId: 'p1',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: ProviderTypeIds.subdlOfficial,
+          displayName: 'P1',
+          enabled: true,
+          credentialRef: secretRef,
+        ),
+      );
+      await globalStorage.saveServiceProvider(
+        ServiceProviderInstance(
+          instanceId: 'p2',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: ProviderTypeIds.subdlOfficial,
+          displayName: 'P2',
+          enabled: true,
+          credentialRef: secretRef,
+        ),
+      );
+      await globalStorage.deleteServiceProvider('p1');
+      expect((await globalStorage.getSecret(secretRef)).valueOrNull, 'shared-key');
+      await globalStorage.deleteServiceProvider('p2');
+      expect((await globalStorage.getSecret(secretRef)).valueOrNull, isNull);
+
+      // 2. FTS5 special characters never trigger syntax errors.
+      final older = (await mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        const NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Older Item',
+          sourceScheme: MediaSourceScheme.stream,
+          sourceUri: 'https://cdn.example/older.mp4',
+        ),
+      ))
+          .valueOrNull!;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final newer = (await mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        const NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Newer Item',
+          sourceScheme: MediaSourceScheme.stream,
+          sourceUri: 'https://cdn.example/newer.mp4',
+        ),
+      ))
+          .valueOrNull!;
+      await mediaLibrary.replaceSubtitleFtsCues(
+        StudyLibraryId.en,
+        newer.id,
+        <SubtitleFtsDocument>[
+          SubtitleFtsDocument(
+            mediaId: newer.id,
+            cueIndex: 0,
+            languageCode: 'en',
+            cueText: 'Check out foo-bar: (quoted "test")!',
+          ),
+        ],
+      );
+      final punctHits = await mediaLibrary.searchSubtitleFts(
+        StudyLibraryId.en,
+        'foo-bar: (quoted "test")',
+      );
+      expect(punctHits.isOk, isTrue);
+      expect(punctHits.valueOrNull!.single.mediaId, newer.id);
+
+      // 3. LibrarySort.added orders by createdAt DESC rather than random UUIDv4.
+      final byAdded = (await mediaLibrary.listLibraryEntries(
+        StudyLibraryId.en,
+        sort: LibrarySort.added,
+      ))
+          .valueOrNull!;
+      expect(byAdded.map((e) => e.id).toList(), <String>[newer.id, older.id]);
+
+      // 4. listLibraryEntries picks first episode by (episodeOrder ASC, title ASC).
+      final series = (await containerGroup.createContainer(
+        StudyLibraryId.en,
+        kind: MediaContainerKind.series,
+        title: 'Ordered Series',
+      ))
+          .valueOrNull!;
+      await mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Episode 10',
+          containerId: series.id,
+          episodeOrder: 10,
+          sourceScheme: MediaSourceScheme.stream,
+          sourceUri: 'https://cdn.example/ep10.mp4',
+        ),
+      );
+      await mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Episode 2',
+          containerId: series.id,
+          episodeOrder: 2,
+          sourceScheme: MediaSourceScheme.stream,
+          sourceUri: 'https://cdn.example/ep2.mp4',
+        ),
+      );
+      final seriesEntries = (await mediaLibrary.listLibraryEntries(
+        StudyLibraryId.en,
+        filter: MediaFilter.series,
+      ))
+          .valueOrNull!;
+      expect(seriesEntries.single.sourceUri, 'https://cdn.example/ep2.mp4');
+
+      // 5. Uppercase SHA-256 hashes normalize cleanly in subtitle bindings & covers.
+      const upperSha =
+          'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF';
+      final bindRes = await mediaLibrary.saveSubtitleBinding(
+        StudyLibraryId.en,
+        SubtitleBindingRecord(
+          id: 'bind-upper',
+          mediaId: newer.id,
+          slot: SubtitleSlot.primaryTarget,
+          originType: 'local_file',
+          languageCode: 'en',
+          fileBlobHash: upperSha,
+          updatedAt: 1,
+        ),
+        payload: const SubtitlePayloadRecord(
+          sha256: upperSha,
+          payloadJson: '{"cues":[]}',
+          byteSize: 11,
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+      );
+      expect(bindRes.isOk, isTrue, reason: '${bindRes.errorOrNull}');
+      expect(
+        (await mediaLibrary.getSubtitlePayload(StudyLibraryId.en, upperSha))
+            .valueOrNull
+            ?.sha256,
+        upperSha.toLowerCase(),
+      );
+
+      // 6. Concurrent same-SHA putAssetBytes serialize cleanly with durable file.
+      final sharedBytes = Uint8List.fromList(List<int>.generate(64, (i) => i + 3));
+      final puts = await Future.wait(
+        List<Future<Result<AssetBlobRecord, EchoError>>>.generate(
+          6,
+          (i) => assetLedger.putAssetBytes(
+            StudyLibraryId.en,
+            bytes: sharedBytes,
+            mimeType: 'audio/mp4',
+            extension: 'm4a',
+            ownerKind: AssetOwnerKind.clip,
+            ownerId: 'concurrent-clip-$i',
+          ),
+        ),
+      );
+      for (final res in puts) {
+        expect(res.isOk, isTrue);
+      }
+      final sharedSha = puts.first.valueOrNull!.sha256;
+      expect(
+        (await assetLedger.listAssetRefs(StudyLibraryId.en, sharedSha))
+            .valueOrNull,
+        hasLength(6),
+      );
+      expect(
+        (await assetLedger.readAssetBytes(StudyLibraryId.en, sharedSha))
+            .valueOrNull,
+        sharedBytes,
+      );
+
+      // 7. sweepOrphanAssetFiles honors CancelToken.
+      final cancelled = CancelToken()..cancel();
+      final cancelRes = await assetLedger.sweepOrphanAssetFiles(
+        StudyLibraryId.en,
+        cancelToken: cancelled,
+      );
+      expect(cancelRes.errorOrNull?.code, EchoErrorCode.cancelled);
+
+      // 8. Concurrent pin/unpin during open does not leak an unpinned connection.
+      final pinFuture = lifecycle.pinForegroundLibrary(StudyLibraryId.ko);
+      final unpinFuture = lifecycle.unpinForegroundLibrary(StudyLibraryId.ko);
+      await Future.wait(<Future<Object?>>[pinFuture, unpinFuture]);
+      expect(lifecycle.isLibraryOpen(StudyLibraryId.ko), isFalse);
     });
   });
 }

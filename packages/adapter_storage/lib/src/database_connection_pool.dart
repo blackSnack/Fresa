@@ -55,7 +55,47 @@ final class StorageDatabasePool {
   final Map<StudyLibraryId, Future<void>> _closingByLibrary =
       <StudyLibraryId, Future<void>>{};
   final Set<Future<void>> _closingFutures = <Future<void>>{};
+  final Map<StudyLibraryId, Future<void>> _libraryAssetLocks =
+      <StudyLibraryId, Future<void>>{};
+  Future<void> _sharedDownloadLock = Future<void>.value();
   bool _disposed = false;
+
+  /// Serializes all CAS filesystem reads/writes/deletes for [libraryId] so
+  /// concurrent `putAssetBytes`, post-commit unlinks, and orphan sweeps never
+  /// race on the same content-addressed path.
+  Future<T> runWithLibraryAssetLock<T>(
+    StudyLibraryId libraryId,
+    Future<T> Function() action,
+  ) {
+    final previous = _libraryAssetLocks[libraryId] ?? Future<void>.value();
+    final completer = Completer<void>();
+    final chained = previous.then((_) => completer.future);
+    _libraryAssetLocks[libraryId] = chained;
+    return previous.then((_) async {
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+        if (identical(_libraryAssetLocks[libraryId], chained)) {
+          unawaited(_libraryAssetLocks.remove(libraryId));
+        }
+      }
+    });
+  }
+
+  /// Serializes shared-download cleanup checks and file unlinks in `global.sqlite`.
+  Future<T> runWithSharedDownloadLock<T>(Future<T> Function() action) {
+    final previous = _sharedDownloadLock;
+    final completer = Completer<void>();
+    _sharedDownloadLock = previous.then((_) => completer.future);
+    return previous.then((_) async {
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+      }
+    });
+  }
 
   /// Returns the singleton `global.sqlite` database, opening it lazily on a
   /// background isolate with WAL enabled.
@@ -146,7 +186,11 @@ final class StorageDatabasePool {
     _pendingPins.add(libraryId);
     try {
       final entry = await _acquireEntry(libraryId);
-      entry.pinned = true;
+      // Respect a concurrent unpinForegroundLibrary() that arrived during open.
+      entry.pinned = _pendingPins.contains(libraryId);
+      if (!entry.pinned) {
+        await _maybeReclaim(libraryId, entry);
+      }
       return const Ok<void, EchoError>(null);
     } catch (e) {
       _pendingPins.remove(libraryId);

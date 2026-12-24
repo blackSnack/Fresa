@@ -55,6 +55,7 @@ final class LibraryEntrySummary {
     required this.sourceScheme,
     required this.durationMs,
     required this.lastPositionMs,
+    this.createdAt = 0,
     required this.updatedAt,
     required this.sourceAvailability,
     this.episodeCount = 0,
@@ -72,6 +73,7 @@ final class LibraryEntrySummary {
   final MediaSourceScheme sourceScheme;
   final int durationMs;
   final int lastPositionMs;
+  final int createdAt;
   final int updatedAt;
   final MediaSourceAvailability sourceAvailability;
   final int episodeCount;

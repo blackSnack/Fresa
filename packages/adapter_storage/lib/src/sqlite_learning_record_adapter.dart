@@ -19,12 +19,83 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
   final StorageDatabasePool pool;
   final bool persistFiles;
 
+  Future<void> _attachLearningRefs(
+    StudyLibraryDatabase db, {
+    required AssetOwnerKind ownerKind,
+    required String ownerId,
+    required Iterable<String?> hashes,
+  }) async {
+    for (final raw in hashes) {
+      final normalized = AssetLedgerTx.normalizeSha(raw);
+      if (normalized != null) {
+        await AssetLedgerTx.attachRef(
+          db,
+          blobSha256: normalized,
+          ownerKind: ownerKind,
+          ownerId: ownerId,
+        );
+      }
+    }
+  }
+
+  Future<List<String>> _replaceOwnerRefsTx(
+    StudyLibraryDatabase db, {
+    required AssetOwnerKind ownerKind,
+    required String ownerId,
+    required Iterable<String?> previousHashes,
+    required Iterable<String?> nextHashes,
+  }) async {
+    final prevSet = previousHashes
+        .map(AssetLedgerTx.normalizeSha)
+        .whereType<String>()
+        .toSet();
+    final nextSet = nextHashes
+        .map(AssetLedgerTx.normalizeSha)
+        .whereType<String>()
+        .toSet();
+
+    // Always attach new refs before releasing removed refs in the same tx.
+    await _attachLearningRefs(
+      db,
+      ownerKind: ownerKind,
+      ownerId: ownerId,
+      hashes: nextSet,
+    );
+    final removed = prevSet.difference(nextSet);
+    for (final sha in removed) {
+      await AssetLedgerTx.releaseSpecificRef(
+        db,
+        blobSha256: sha,
+        ownerKind: ownerKind,
+        ownerId: ownerId,
+      );
+    }
+    final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, removed);
+    return reclaimed.relPathsToDelete;
+  }
+
   @override
   Future<Result<void, EchoError>> saveClip(
     StudyLibraryId libraryId,
     ClipRecord clip, {
     MediaTaskExpectation? expectation,
   }) async {
+    final normalizedAudio = AssetLedgerTx.normalizeSha(clip.audioBlobHash)!;
+    final normalizedThumb = AssetLedgerTx.normalizeSha(clip.thumbBlobHash);
+    final normalized = ClipRecord(
+      id: clip.id,
+      mediaId: clip.mediaId,
+      languageCode: clip.languageCode,
+      title: clip.title,
+      startMs: clip.startMs,
+      endMs: clip.endMs,
+      transcriptJson: clip.transcriptJson,
+      audioBlobHash: normalizedAudio,
+      thumbBlobHash: normalizedThumb,
+      isSourceDetached: clip.isSourceDetached,
+      createdAt: clip.createdAt,
+      updatedAt: clip.updatedAt,
+    );
     try {
       final relPaths = await pool.withLibraryDb(
         libraryId,
@@ -37,42 +108,28 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
             );
           }
           final prev = await (db.select(db.studyClips)
-                ..where((t) => t.id.equals(clip.id)))
+                ..where((t) => t.id.equals(normalized.id)))
               .getSingleOrNull();
-          final touched = <String>{};
-          if (prev != null) {
-            final released = await AssetLedgerTx.releaseOwnerRefs(
-              db,
-              ownerKind: AssetOwnerKind.clip,
-              ownerId: clip.id,
-            );
-            touched.addAll(released.touchedHashes);
-          }
           await db
               .into(db.studyClips)
-              .insertOnConflictUpdate(StorageMappers.clipToCompanion(clip));
-          await AssetLedgerTx.attachRef(
+              .insertOnConflictUpdate(StorageMappers.clipToCompanion(normalized));
+          return _replaceOwnerRefsTx(
             db,
-            blobSha256: clip.audioBlobHash,
             ownerKind: AssetOwnerKind.clip,
-            ownerId: clip.id,
+            ownerId: normalized.id,
+            previousHashes: prev == null
+                ? const <String?>[]
+                : <String?>[prev.audioBlobHash, prev.thumbBlobHash],
+            nextHashes: <String?>[normalizedAudio, normalizedThumb],
           );
-          final thumb = clip.thumbBlobHash;
-          if (thumb != null && thumb.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: thumb,
-              ownerKind: AssetOwnerKind.clip,
-              ownerId: clip.id,
-            );
-          }
-          final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
-          return reclaimed.relPathsToDelete;
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -135,48 +192,57 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     StudyLibraryId libraryId,
     FlashcardRecord card,
   ) async {
+    final normalizedAudio = AssetLedgerTx.normalizeSha(card.audioBlobHash);
+    final normalizedThumb = AssetLedgerTx.normalizeSha(card.thumbBlobHash);
+    final normalized = FlashcardRecord(
+      id: card.id,
+      languageCode: card.languageCode,
+      cardType: card.cardType,
+      frontText: card.frontText,
+      backMeaning: card.backMeaning,
+      contextSentence: card.contextSentence,
+      contextTrans: card.contextTrans,
+      mediaId: card.mediaId,
+      clipId: card.clipId,
+      timestampMs: card.timestampMs,
+      audioBlobHash: normalizedAudio,
+      thumbBlobHash: normalizedThumb,
+      cefrLevel: card.cefrLevel,
+      status: card.status,
+      fsrsStability: card.fsrsStability,
+      fsrsDifficulty: card.fsrsDifficulty,
+      dueAt: card.dueAt,
+      reps: card.reps,
+      lapses: card.lapses,
+      updatedAt: card.updatedAt,
+    );
     try {
       final relPaths = await pool.withLibraryDb(
         libraryId,
         (StudyLibraryDatabase db) => db.transaction(() async {
           final prev = await (db.select(db.studyFlashcards)
-                ..where((t) => t.id.equals(card.id)))
+                ..where((t) => t.id.equals(normalized.id)))
               .getSingleOrNull();
-          final touched = <String>{};
-          if (prev != null) {
-            final released = await AssetLedgerTx.releaseOwnerRefs(
-              db,
-              ownerKind: AssetOwnerKind.flashcard,
-              ownerId: card.id,
-            );
-            touched.addAll(released.touchedHashes);
-          }
-          await db
-              .into(db.studyFlashcards)
-              .insertOnConflictUpdate(StorageMappers.flashcardToCompanion(card));
-          if (card.audioBlobHash != null && card.audioBlobHash!.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: card.audioBlobHash!,
-              ownerKind: AssetOwnerKind.flashcard,
-              ownerId: card.id,
-            );
-          }
-          if (card.thumbBlobHash != null && card.thumbBlobHash!.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: card.thumbBlobHash!,
-              ownerKind: AssetOwnerKind.flashcard,
-              ownerId: card.id,
-            );
-          }
-          final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
-          return reclaimed.relPathsToDelete;
+          await db.into(db.studyFlashcards).insertOnConflictUpdate(
+                StorageMappers.flashcardToCompanion(normalized),
+              );
+          return _replaceOwnerRefsTx(
+            db,
+            ownerKind: AssetOwnerKind.flashcard,
+            ownerId: normalized.id,
+            previousHashes: prev == null
+                ? const <String?>[]
+                : <String?>[prev.audioBlobHash, prev.thumbBlobHash],
+            nextHashes: <String?>[normalizedAudio, normalizedThumb],
+          );
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -241,40 +307,47 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     StudyLibraryId libraryId,
     DictationItemRecord item,
   ) async {
+    final normalizedAudio = AssetLedgerTx.normalizeSha(item.audioBlobHash);
+    final normalized = DictationItemRecord(
+      id: item.id,
+      languageCode: item.languageCode,
+      sourceKind: item.sourceKind,
+      mediaId: item.mediaId,
+      clipId: item.clipId,
+      cueIndex: item.cueIndex,
+      sentenceText: item.sentenceText,
+      translationText: item.translationText,
+      audioBlobHash: normalizedAudio,
+      mistakeCount: item.mistakeCount,
+      lastPracticedAt: item.lastPracticedAt,
+      updatedAt: item.updatedAt,
+    );
     try {
       final relPaths = await pool.withLibraryDb(
         libraryId,
         (StudyLibraryDatabase db) => db.transaction(() async {
           final prev = await (db.select(db.studyDictationItems)
-                ..where((t) => t.id.equals(item.id)))
+                ..where((t) => t.id.equals(normalized.id)))
               .getSingleOrNull();
-          final touched = <String>{};
-          if (prev != null) {
-            final released = await AssetLedgerTx.releaseOwnerRefs(
-              db,
-              ownerKind: AssetOwnerKind.dictation,
-              ownerId: item.id,
-            );
-            touched.addAll(released.touchedHashes);
-          }
           await db.into(db.studyDictationItems).insertOnConflictUpdate(
-                StorageMappers.dictationItemToCompanion(item),
+                StorageMappers.dictationItemToCompanion(normalized),
               );
-          if (item.audioBlobHash != null && item.audioBlobHash!.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: item.audioBlobHash!,
-              ownerKind: AssetOwnerKind.dictation,
-              ownerId: item.id,
-            );
-          }
-          final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
-          return reclaimed.relPathsToDelete;
+          return _replaceOwnerRefsTx(
+            db,
+            ownerKind: AssetOwnerKind.dictation,
+            ownerId: normalized.id,
+            previousHashes:
+                prev == null ? const <String?>[] : <String?>[prev.audioBlobHash],
+            nextHashes: <String?>[normalizedAudio],
+          );
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(

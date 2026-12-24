@@ -51,11 +51,12 @@ final class SqliteContainerGroupAdapter implements ContainerAndGroupPort {
     try {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final id = UuidV4.generate();
+      final normalizedCover = AssetLedgerTx.normalizeSha(coverBlobHash);
       final record = MediaContainerRecord(
         id: id,
         kind: kind,
         title: trimmed,
-        coverBlobHash: coverBlobHash,
+        coverBlobHash: normalizedCover,
         rssConnId: rssConnId,
         createdAt: now,
         updatedAt: now,
@@ -66,10 +67,10 @@ final class SqliteContainerGroupAdapter implements ContainerAndGroupPort {
           await db
               .into(db.studyMediaContainers)
               .insert(StorageMappers.mediaContainerToCompanion(record));
-          if (coverBlobHash != null && coverBlobHash.isNotEmpty) {
+          if (normalizedCover != null) {
             await AssetLedgerTx.attachRef(
               db,
-              blobSha256: coverBlobHash,
+              blobSha256: normalizedCover,
               ownerKind: AssetOwnerKind.container,
               ownerId: id,
             );
@@ -223,31 +224,19 @@ final class SqliteContainerGroupAdapter implements ContainerAndGroupPort {
               message: '剧集/播客不存在或已移除',
             );
           }
-          final touched = <String>{};
-          if (existing.coverBlobHash != null &&
-              existing.coverBlobHash!.isNotEmpty &&
-              existing.coverBlobHash != coverBlobHash) {
-            await AssetLedgerTx.releaseSpecificRef(
-              db,
-              blobSha256: existing.coverBlobHash!,
-              ownerKind: AssetOwnerKind.container,
-              ownerId: containerId,
-            );
-            touched.add(existing.coverBlobHash!);
-          }
-          if (coverBlobHash != null && coverBlobHash.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: coverBlobHash,
-              ownerKind: AssetOwnerKind.container,
-              ownerId: containerId,
-            );
-          }
+          final normalizedCover = AssetLedgerTx.normalizeSha(coverBlobHash);
+          final touched = await AssetLedgerTx.swapSingleOwnerRef(
+            db,
+            ownerKind: AssetOwnerKind.container,
+            ownerId: containerId,
+            previousSha: existing.coverBlobHash,
+            nextSha: normalizedCover,
+          );
           await (db.update(db.studyMediaContainers)
                 ..where((t) => t.id.equals(containerId)))
               .write(
             StudyMediaContainersCompanion(
-              coverBlobHash: Value(coverBlobHash),
+              coverBlobHash: Value(normalizedCover),
               updatedAt: Value(DateTime.now().toUtc().millisecondsSinceEpoch),
             ),
           );
@@ -255,9 +244,12 @@ final class SqliteContainerGroupAdapter implements ContainerAndGroupPort {
           return reclaimed.relPathsToDelete;
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(

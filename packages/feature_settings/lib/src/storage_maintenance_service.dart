@@ -78,11 +78,11 @@ final class StorageMaintenanceService {
     try {
       var deletedTempBytes = 0;
       final cacheDir = _tempCacheDir();
-      if (cacheDir != null && cacheDir.existsSync()) {
-        for (final entity in cacheDir.listSync(recursive: true)) {
+      if (cacheDir != null && await cacheDir.exists()) {
+        await for (final entity in cacheDir.list(recursive: true)) {
           if (entity is File) {
-            deletedTempBytes += entity.lengthSync();
-            entity.deleteSync();
+            deletedTempBytes += await entity.length();
+            await entity.delete();
           }
         }
       }
@@ -95,8 +95,8 @@ final class StorageMaintenanceService {
       for (final orphan in orphans) {
         if (storageRoot != null) {
           final file = File('${storageRoot!.path}/${orphan.localRelPath}');
-          if (file.existsSync()) {
-            file.deleteSync();
+          if (await file.exists()) {
+            await file.delete();
           }
         }
         await (db.delete(db.assetBlobs)

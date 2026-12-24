@@ -236,6 +236,11 @@ abstract interface class MediaLibraryPort {
     MediaTaskExpectation expectation,
   );
 
+  /// Saves a subtitle binding for `(mediaId, slot)`.
+  ///
+  /// Reusing the existing binding `id` preserves attached `subtitle_patches`;
+  /// supplying a different `id` replaces the slot binding and cascades its
+  /// previous patches.
   Future<Result<void, EchoError>> saveSubtitleBinding(
     StudyLibraryId libraryId,
     SubtitleBindingRecord binding, {
@@ -463,6 +468,7 @@ abstract interface class AssetLedgerPort {
   Future<Result<OrphanAssetSweepReport, EchoError>> sweepOrphanAssetFiles(
     StudyLibraryId libraryId, {
     Duration minAge = const Duration(minutes: 5),
+    CancelToken? cancelToken,
   });
 }
 

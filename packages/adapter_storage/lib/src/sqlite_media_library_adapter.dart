@@ -263,7 +263,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
         contentFingerprint: request.contentFingerprint,
         durationMs: request.durationMs,
         lastPositionMs: request.lastPositionMs,
-        coverBlobHash: request.coverBlobHash,
+        coverBlobHash: AssetLedgerTx.normalizeSha(request.coverBlobHash),
         selectedAudioTrackId: request.selectedAudioTrackId,
         skipIntroMs: request.skipIntroMs,
         skipOutroMs: request.skipOutroMs,
@@ -349,38 +349,35 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
             );
           }
 
+          final normalizedCover = AssetLedgerTx.normalizeSha(item.coverBlobHash);
+          final normalizedItem =
+              item.coverBlobHash == normalizedCover
+                  ? item
+                  : item.copyWith(
+                      coverBlobHash: normalizedCover,
+                      clearCoverBlobHash: normalizedCover == null,
+                    );
           await (db.update(db.studyMediaItems)
                 ..where((t) => t.id.equals(item.id)))
-              .write(StorageMappers.mediaItemToCompanion(item));
+              .write(StorageMappers.mediaItemToCompanion(normalizedItem));
 
-          final touched = <String>{};
-          if (existing.coverBlobHash != item.coverBlobHash) {
-            if (existing.coverBlobHash != null &&
-                existing.coverBlobHash!.isNotEmpty) {
-              await AssetLedgerTx.releaseSpecificRef(
-                db,
-                blobSha256: existing.coverBlobHash!,
-                ownerKind: AssetOwnerKind.media,
-                ownerId: item.id,
-              );
-              touched.add(existing.coverBlobHash!);
-            }
-            if (item.coverBlobHash != null && item.coverBlobHash!.isNotEmpty) {
-              await AssetLedgerTx.attachRef(
-                db,
-                blobSha256: item.coverBlobHash!,
-                ownerKind: AssetOwnerKind.media,
-                ownerId: item.id,
-              );
-            }
-          }
+          final touched = await AssetLedgerTx.swapSingleOwnerRef(
+            db,
+            ownerKind: AssetOwnerKind.media,
+            ownerId: item.id,
+            previousSha: existing.coverBlobHash,
+            nextSha: normalizedCover,
+          );
           final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
           return reclaimed.relPathsToDelete;
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -408,31 +405,19 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
               message: '媒体不存在或已移除',
             );
           }
-          final touched = <String>{};
-          if (existing.coverBlobHash != null &&
-              existing.coverBlobHash!.isNotEmpty &&
-              existing.coverBlobHash != coverBlobHash) {
-            await AssetLedgerTx.releaseSpecificRef(
-              db,
-              blobSha256: existing.coverBlobHash!,
-              ownerKind: AssetOwnerKind.media,
-              ownerId: mediaId,
-            );
-            touched.add(existing.coverBlobHash!);
-          }
-          if (coverBlobHash != null && coverBlobHash.isNotEmpty) {
-            await AssetLedgerTx.attachRef(
-              db,
-              blobSha256: coverBlobHash,
-              ownerKind: AssetOwnerKind.media,
-              ownerId: mediaId,
-            );
-          }
+          final normalizedCover = AssetLedgerTx.normalizeSha(coverBlobHash);
+          final touched = await AssetLedgerTx.swapSingleOwnerRef(
+            db,
+            ownerKind: AssetOwnerKind.media,
+            ownerId: mediaId,
+            previousSha: existing.coverBlobHash,
+            nextSha: normalizedCover,
+          );
           await (db.update(db.studyMediaItems)
                 ..where((t) => t.id.equals(mediaId)))
               .write(
             StudyMediaItemsCompanion(
-              coverBlobHash: Value(coverBlobHash),
+              coverBlobHash: Value(normalizedCover),
               updatedAt: Value(DateTime.now().toUtc().millisecondsSinceEpoch),
             ),
           );
@@ -440,9 +425,12 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
           return reclaimed.relPathsToDelete;
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -767,12 +755,13 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
 
           final trimmedQuery = searchQuery.trim();
           final lowerQuery = trimmedQuery.toLowerCase();
+          final safeFtsQuery = AssetLedgerTx.sanitizeFts5Query(trimmedQuery);
           Set<String>? ftsMediaIds;
-          if (trimmedQuery.isNotEmpty) {
+          if (safeFtsQuery.isNotEmpty) {
             final rows = await db.customSelect(
               'SELECT DISTINCT media_id FROM subtitle_fts '
               'WHERE subtitle_fts MATCH ?;',
-              variables: [Variable.withString(trimmedQuery)],
+              variables: [Variable.withString(safeFtsQuery)],
             ).get();
             ftsMediaIds = {for (final r in rows) r.read<String>('media_id')};
           }
@@ -784,6 +773,13 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
                   .putIfAbsent(item.containerId!, () => <StudyMediaItemRow>[])
                   .add(item);
             }
+          }
+          for (final eps in episodesByContainer.values) {
+            eps.sort((a, b) {
+              final byOrder = a.episodeOrder.compareTo(b.episodeOrder);
+              if (byOrder != 0) return byOrder;
+              return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+            });
           }
 
           final out = <LibraryEntrySummary>[];
@@ -826,6 +822,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
                   sourceScheme: scheme,
                   durationMs: totalDur,
                   lastPositionMs: totalPos,
+                  createdAt: c.createdAt,
                   updatedAt: latest,
                   sourceAvailability: availability,
                   episodeCount: eps.length,
@@ -869,6 +866,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
                 sourceScheme: scheme,
                 durationMs: item.durationMs,
                 lastPositionMs: item.lastPositionMs,
+                createdAt: item.createdAt,
                 updatedAt: item.updatedAt,
                 sourceAvailability: availability,
                 primaryLanguageCode: langByMedia[item.id],
@@ -884,7 +882,11 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
             case LibrarySort.recent:
               out.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
             case LibrarySort.added:
-              out.sort((a, b) => b.id.compareTo(a.id));
+              out.sort((a, b) {
+                final byCreated = b.createdAt.compareTo(a.createdAt);
+                if (byCreated != 0) return byCreated;
+                return b.id.compareTo(a.id);
+              });
             case LibrarySort.title:
               out.sort(
                 (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
@@ -1025,76 +1027,126 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
             );
           }
 
-          final prev = await (db.select(db.studySubtitleBindings)
-                ..where(
-                  (t) =>
-                      t.mediaId.equals(binding.mediaId) &
-                      t.slot.equals(binding.slot.dbValue),
-                ))
-              .getSingleOrNull();
-          final touched = <String>{};
-          if (prev != null) {
-            final released = await AssetLedgerTx.releaseOwnerRefs(
-              db,
-              ownerKind: AssetOwnerKind.subtitleBinding,
-              ownerId: prev.id,
-            );
-            touched.addAll(released.touchedHashes);
-            if (prev.id != binding.id) {
-              await (db.delete(db.studySubtitleBindings)
-                    ..where((t) => t.id.equals(prev.id)))
-                  .go();
-            }
-          }
-
+          final normalizedBindingHash =
+              AssetLedgerTx.normalizeSha(binding.fileBlobHash);
+          final normalizedPayloadSha =
+              AssetLedgerTx.normalizeSha(payload?.sha256);
           if (payload != null &&
-              binding.fileBlobHash != null &&
-              binding.fileBlobHash!.isNotEmpty &&
-              binding.fileBlobHash!.trim().toLowerCase() !=
-                  payload.sha256.trim().toLowerCase()) {
+              normalizedBindingHash != null &&
+              normalizedBindingHash != normalizedPayloadSha) {
             throw const EchoError(
               code: EchoErrorCode.invalidInput,
               message: '字幕绑定 fileBlobHash 与 payload.sha256 不一致',
             );
           }
 
-          if (payload != null) {
+          final normalizedBinding = SubtitleBindingRecord(
+            id: binding.id,
+            mediaId: binding.mediaId,
+            slot: binding.slot,
+            originType: binding.originType,
+            languageCode: binding.languageCode,
+            fileBlobHash: normalizedBindingHash ?? normalizedPayloadSha,
+            offsetMs: binding.offsetMs,
+            timelineMapJson: binding.timelineMapJson,
+            updatedAt: binding.updatedAt,
+          );
+          final normalizedPayload = payload == null
+              ? null
+              : SubtitlePayloadRecord(
+                  sha256: normalizedPayloadSha!,
+                  format: payload.format,
+                  payloadJson: payload.payloadJson,
+                  byteSize: payload.byteSize,
+                  createdAt: payload.createdAt,
+                  updatedAt: payload.updatedAt,
+                );
+
+          if (normalizedPayload != null) {
             await db.into(db.studySubtitlePayloads).insertOnConflictUpdate(
-                  StorageMappers.subtitlePayloadToCompanion(payload),
+                  StorageMappers.subtitlePayloadToCompanion(normalizedPayload),
                 );
             await db.into(db.studyAssetBlobs).insert(
                   StudyAssetBlobsCompanion.insert(
-                    sha256: payload.sha256,
+                    sha256: normalizedPayload.sha256,
                     mimeType: 'application/json',
-                    byteSize: payload.byteSize,
+                    byteSize: normalizedPayload.byteSize,
                     localRelPath: '',
-                    createdAt: payload.createdAt,
+                    createdAt: normalizedPayload.createdAt,
                   ),
                   mode: InsertMode.insertOrIgnore,
                 );
           }
 
+          final prev = await (db.select(db.studySubtitleBindings)
+                ..where(
+                  (t) =>
+                      t.mediaId.equals(normalizedBinding.mediaId) &
+                      t.slot.equals(normalizedBinding.slot.dbValue),
+                ))
+              .getSingleOrNull();
+          if (prev != null && prev.id != normalizedBinding.id) {
+            await (db.delete(db.studySubtitleBindings)
+                  ..where((t) => t.id.equals(prev.id)))
+                .go();
+          }
+
           await db.into(db.studySubtitleBindings).insertOnConflictUpdate(
-                StorageMappers.subtitleBindingToCompanion(binding),
+                StorageMappers.subtitleBindingToCompanion(normalizedBinding),
               );
 
-          final hashToRef = binding.fileBlobHash ?? payload?.sha256;
-          if (hashToRef != null && hashToRef.isNotEmpty) {
+          final touched = <String>{};
+          final nextHash = normalizedBinding.fileBlobHash;
+          // Attach the new binding ref before releasing previous refs.
+          if (nextHash != null) {
             await AssetLedgerTx.attachRef(
               db,
-              blobSha256: hashToRef,
+              blobSha256: nextHash,
               ownerKind: AssetOwnerKind.subtitleBinding,
-              ownerId: binding.id,
+              ownerId: normalizedBinding.id,
             );
+          }
+          if (prev != null) {
+            if (prev.id != normalizedBinding.id) {
+              final released = await AssetLedgerTx.releaseOwnerRefs(
+                db,
+                ownerKind: AssetOwnerKind.subtitleBinding,
+                ownerId: prev.id,
+              );
+              touched.addAll(released.touchedHashes);
+            } else {
+              final prevRows = await (db.select(db.studyAssetBlobRefs)
+                    ..where(
+                      (t) =>
+                          t.ownerKind
+                              .equals(AssetOwnerKind.subtitleBinding.dbValue) &
+                          t.ownerId.equals(prev.id),
+                    ))
+                  .get();
+              for (final row in prevRows) {
+                if (row.blobSha256 != nextHash) {
+                  await AssetLedgerTx.releaseSpecificRef(
+                    db,
+                    blobSha256: row.blobSha256,
+                    ownerKind: AssetOwnerKind.subtitleBinding,
+                    ownerId: prev.id,
+                  );
+                  touched.add(row.blobSha256);
+                }
+              }
+            }
           }
 
           final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
           return reclaimed.relPathsToDelete;
         }),
       );
-      if (persistFiles && relPaths.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(libraryId, relPaths);
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        relPaths,
+        persistFiles: persistFiles,
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -1265,8 +1317,8 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
     String query, {
     int limit = 100,
   }) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return const Ok<List<SubtitleFtsHit>, EchoError>([]);
+    final safeQuery = AssetLedgerTx.sanitizeFts5Query(query);
+    if (safeQuery.isEmpty) return const Ok<List<SubtitleFtsHit>, EchoError>([]);
     try {
       final rows = await pool.withLibraryDb(
         libraryId,
@@ -1274,7 +1326,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
           'SELECT media_id, cue_index, language_code, cue_text, cue_trans '
           'FROM subtitle_fts WHERE subtitle_fts MATCH ? LIMIT ?;',
           variables: [
-            Variable.withString(trimmed),
+            Variable.withString(safeQuery),
             Variable.withInt(limit),
           ],
         ).get(),

@@ -45,14 +45,17 @@ final class StoragePaths {
 
   /// Returns true only when [candidate] normalizes strictly inside [parentDir].
   ///
-  /// Prevents `..` traversal and sibling-prefix collisions (e.g., `en` vs `en2`).
+  /// Uses `package:path`'s platform-aware context so Windows drive/case rules
+  /// and POSIX case-sensitive paths are both respected without lowercasing.
   static bool isStrictlyInside(Directory parentDir, File candidate) {
-    final normalizedParent =
-        p.normalize(p.absolute(parentDir.path)).toLowerCase();
-    final normalizedCandidate =
-        p.normalize(p.absolute(candidate.path)).toLowerCase();
+    final normalizedParent = p.normalize(p.absolute(parentDir.path));
+    final normalizedCandidate = p.normalize(p.absolute(candidate.path));
     return p.isWithin(normalizedParent, normalizedCandidate);
   }
+
+  /// Normalizes a path for map/set comparison using platform-aware semantics.
+  static String normalizePathForSet(File file) =>
+      p.canonicalize(p.absolute(file.path));
 
   /// Asynchronously deletes [file] if it exists, ignoring [PathNotFoundException].
   ///

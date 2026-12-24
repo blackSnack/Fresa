@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:adapter_storage/adapter_storage.dart';
+import 'package:adapter_storage/src/storage_mappers.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:test/test.dart';

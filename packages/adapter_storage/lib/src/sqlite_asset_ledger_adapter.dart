@@ -5,7 +5,6 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_library/engine_library.dart';
-import 'package:path/path.dart' as p;
 
 import 'database_connection_pool.dart';
 import 'sqlite_asset_ledger_helpers.dart';
@@ -52,55 +51,81 @@ final class SqliteAssetLedgerAdapter implements AssetLedgerPort {
             extension: extension,
           )
         : '';
-    var wroteNewFile = false;
-    final targetFile = persistFiles ? pool.paths.resolveRelativeFile(relPath) : null;
 
-    try {
-      if (targetFile != null && !await targetFile.exists()) {
-        await targetFile.parent.create(recursive: true);
-        await targetFile.writeAsBytes(bytes, flush: true);
-        wroteNewFile = true;
-      }
+    return pool.runWithLibraryAssetLock(libraryId, () async {
+      final targetFile =
+          persistFiles ? pool.paths.resolveRelativeFile(relPath) : null;
+      File? tempFile;
+      var wroteNewFile = false;
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      final row = await pool.withLibraryDb(libraryId, (StudyLibraryDatabase db) {
-        return db.transaction(() async {
-          await db.into(db.studyAssetBlobs).insert(
-                StudyAssetBlobsCompanion.insert(
-                  sha256: hash,
-                  mimeType: mimeType,
-                  byteSize: bytes.length,
-                  localRelPath: relPath,
-                  syncedRemote: Value(syncedRemote),
-                  createdAt: now,
-                ),
-                mode: InsertMode.insertOrIgnore,
-              );
-          await AssetLedgerTx.attachRef(
-            db,
-            blobSha256: hash,
-            ownerKind: ownerKind,
-            ownerId: normalizedOwnerId,
+      try {
+        if (targetFile != null && !await targetFile.exists()) {
+          await targetFile.parent.create(recursive: true);
+          tempFile = File(
+            '${targetFile.path}.${UuidV4.generate()}.tmp',
           );
-          return (db.select(db.studyAssetBlobs)
-                ..where((t) => t.sha256.equals(hash)))
-              .getSingle();
-        });
-      });
-
-      return Ok<AssetBlobRecord, EchoError>(StorageMappers.assetBlobFromRow(row));
-    } catch (e) {
-      if (wroteNewFile && targetFile != null) {
-        try {
-          await StoragePaths.deleteFileAsync(targetFile);
-        } catch (_) {
-          // Best-effort rollback cleanup; orphan sweep covers residual files.
+          await tempFile.writeAsBytes(bytes, flush: true);
+          await tempFile.rename(targetFile.path);
+          tempFile = null;
+          wroteNewFile = true;
         }
+
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final row =
+            await pool.withLibraryDb(libraryId, (StudyLibraryDatabase db) {
+          return db.transaction(() async {
+            await db.into(db.studyAssetBlobs).insert(
+                  StudyAssetBlobsCompanion.insert(
+                    sha256: hash,
+                    mimeType: mimeType,
+                    byteSize: bytes.length,
+                    localRelPath: relPath,
+                    syncedRemote: Value(syncedRemote),
+                    createdAt: now,
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+            await AssetLedgerTx.attachRef(
+              db,
+              blobSha256: hash,
+              ownerKind: ownerKind,
+              ownerId: normalizedOwnerId,
+            );
+            return (db.select(db.studyAssetBlobs)
+                  ..where((t) => t.sha256.equals(hash)))
+                .getSingle();
+          });
+        });
+
+        return Ok<AssetBlobRecord, EchoError>(
+          StorageMappers.assetBlobFromRow(row),
+        );
+      } catch (e) {
+        if (tempFile != null) {
+          try {
+            await StoragePaths.deleteFileAsync(tempFile);
+          } catch (_) {
+            // Best-effort temp file cleanup.
+          }
+        }
+        if (wroteNewFile && targetFile != null) {
+          try {
+            final refsRemaining = await pool.withLibraryDb(
+              libraryId,
+              (StudyLibraryDatabase db) => AssetLedgerTx.countRefs(db, hash),
+            );
+            if (refsRemaining == 0) {
+              await StoragePaths.deleteFileAsync(targetFile);
+            }
+          } catch (_) {
+            // Orphan sweep recovers any residual unreferenced file.
+          }
+        }
+        return Err<AssetBlobRecord, EchoError>(
+          mapStorageError(e, fallbackMessage: '写入库内 CAS 资产失败'),
+        );
       }
-      return Err<AssetBlobRecord, EchoError>(
-        mapStorageError(e, fallbackMessage: '写入库内 CAS 资产失败'),
-      );
-    }
+    });
   }
 
   @override
@@ -170,12 +195,12 @@ final class SqliteAssetLedgerAdapter implements AssetLedgerPort {
           });
         },
       );
-      if (persistFiles && outcome.relPathsToDelete.isNotEmpty) {
-        await pool.paths.deleteLibraryAssetsAsync(
-          libraryId,
-          outcome.relPathsToDelete,
-        );
-      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        outcome.relPathsToDelete,
+        persistFiles: persistFiles,
+      );
       return Ok<int, EchoError>(outcome.remaining);
     } catch (e) {
       return Err<int, EchoError>(
@@ -302,105 +327,123 @@ final class SqliteAssetLedgerAdapter implements AssetLedgerPort {
   Future<Result<OrphanAssetSweepReport, EchoError>> sweepOrphanAssetFiles(
     StudyLibraryId libraryId, {
     Duration minAge = const Duration(minutes: 5),
+    CancelToken? cancelToken,
   }) async {
-    try {
-      final dbSweep = await pool.withLibraryDb(
-        libraryId,
-        (StudyLibraryDatabase db) async {
-          return db.transaction(() async {
-            final allBlobs = await db.select(db.studyAssetBlobs).get();
-            final allRefs = await db.select(db.studyAssetBlobRefs).get();
-            final activeHashes = allRefs.map((r) => r.blobSha256).toSet();
+    return pool.runWithLibraryAssetLock(libraryId, () async {
+      try {
+        if (cancelToken?.isCancelled ?? false) {
+          return const Err<OrphanAssetSweepReport, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '孤儿资产清扫已取消'),
+          );
+        }
 
-            var deletedZeroRefBlobCount = 0;
-            final activeNormalizedPaths = <String>{};
-            for (final blob in allBlobs) {
-              if (activeHashes.contains(blob.sha256)) {
-                if (blob.localRelPath.isNotEmpty) {
-                  final abs = pool.paths.resolveRelativeFile(blob.localRelPath);
-                  activeNormalizedPaths.add(
-                    p.normalize(p.absolute(abs.path)).toLowerCase(),
-                  );
+        final dbSweep = await pool.withLibraryDb(
+          libraryId,
+          (StudyLibraryDatabase db) async {
+            return db.transaction(() async {
+              final allBlobs = await db.select(db.studyAssetBlobs).get();
+              final allRefs = await db.select(db.studyAssetBlobRefs).get();
+              final activeHashes = allRefs.map((r) => r.blobSha256).toSet();
+
+              var deletedZeroRefBlobCount = 0;
+              final activeNormalizedPaths = <String>{};
+              for (final blob in allBlobs) {
+                if (activeHashes.contains(blob.sha256)) {
+                  if (blob.localRelPath.isNotEmpty) {
+                    final abs =
+                        pool.paths.resolveRelativeFile(blob.localRelPath);
+                    activeNormalizedPaths.add(
+                      StoragePaths.normalizePathForSet(abs),
+                    );
+                  }
+                } else {
+                  await (db.delete(db.studySubtitlePayloads)
+                        ..where((t) => t.sha256.equals(blob.sha256)))
+                      .go();
+                  await (db.delete(db.studyAssetBlobs)
+                        ..where((t) => t.sha256.equals(blob.sha256)))
+                      .go();
+                  deletedZeroRefBlobCount++;
                 }
-              } else {
-                await (db.delete(db.studySubtitlePayloads)
-                      ..where((t) => t.sha256.equals(blob.sha256)))
-                    .go();
-                await (db.delete(db.studyAssetBlobs)
-                      ..where((t) => t.sha256.equals(blob.sha256)))
-                    .go();
-                deletedZeroRefBlobCount++;
+              }
+
+              final allPayloads =
+                  await db.select(db.studySubtitlePayloads).get();
+              var deletedOrphanPayloadCount = 0;
+              for (final payload in allPayloads) {
+                if (!activeHashes.contains(payload.sha256)) {
+                  await (db.delete(db.studySubtitlePayloads)
+                        ..where((t) => t.sha256.equals(payload.sha256)))
+                      .go();
+                  deletedOrphanPayloadCount++;
+                }
+              }
+
+              return (
+                activeNormalizedPaths: activeNormalizedPaths,
+                preservedActiveBlobCount: activeHashes.length,
+                deletedZeroRefBlobCount: deletedZeroRefBlobCount,
+                deletedOrphanPayloadCount: deletedOrphanPayloadCount,
+              );
+            });
+          },
+        );
+
+        var scannedFileCount = 0;
+        var deletedOrphanFileCount = 0;
+        var skippedRecentFileCount = 0;
+        var deletedBytes = 0;
+
+        final assetsDir = pool.paths.libraryAssetsDir(libraryId);
+        if (persistFiles && await assetsDir.exists()) {
+          final now = DateTime.now();
+          await for (final entity in assetsDir.list(recursive: true)) {
+            if (cancelToken?.isCancelled ?? false) {
+              return const Err<OrphanAssetSweepReport, EchoError>(
+                EchoError(
+                  code: EchoErrorCode.cancelled,
+                  message: '孤儿资产清扫已取消',
+                ),
+              );
+            }
+            if (entity is! File) continue;
+            if (!StoragePaths.isStrictlyInside(assetsDir, entity)) continue;
+            scannedFileCount++;
+            final normalized = StoragePaths.normalizePathForSet(entity);
+            if (dbSweep.activeNormalizedPaths.contains(normalized)) continue;
+
+            if (minAge > Duration.zero) {
+              final stat = await entity.stat();
+              if (now.difference(stat.modified) < minAge) {
+                skippedRecentFileCount++;
+                continue;
               }
             }
 
-            // Clean any subtitle_payloads whose sha256 has no active ref.
-            final allPayloads = await db.select(db.studySubtitlePayloads).get();
-            var deletedOrphanPayloadCount = 0;
-            for (final payload in allPayloads) {
-              if (!activeHashes.contains(payload.sha256)) {
-                await (db.delete(db.studySubtitlePayloads)
-                      ..where((t) => t.sha256.equals(payload.sha256)))
-                    .go();
-                deletedOrphanPayloadCount++;
-              }
+            final size = await entity.length();
+            if (await StoragePaths.deleteFileAsync(entity)) {
+              deletedOrphanFileCount++;
+              deletedBytes += size;
             }
-
-            return (
-              activeNormalizedPaths: activeNormalizedPaths,
-              preservedActiveBlobCount: activeHashes.length,
-              deletedZeroRefBlobCount: deletedZeroRefBlobCount,
-              deletedOrphanPayloadCount: deletedOrphanPayloadCount,
-            );
-          });
-        },
-      );
-
-      var scannedFileCount = 0;
-      var deletedOrphanFileCount = 0;
-      var skippedRecentFileCount = 0;
-      var deletedBytes = 0;
-
-      final assetsDir = pool.paths.libraryAssetsDir(libraryId);
-      if (persistFiles && await assetsDir.exists()) {
-        final now = DateTime.now();
-        await for (final entity in assetsDir.list(recursive: true)) {
-          if (entity is! File) continue;
-          if (!StoragePaths.isStrictlyInside(assetsDir, entity)) continue;
-          scannedFileCount++;
-          final normalized = p.normalize(p.absolute(entity.path)).toLowerCase();
-          if (dbSweep.activeNormalizedPaths.contains(normalized)) continue;
-
-          if (minAge > Duration.zero) {
-            final stat = await entity.stat();
-            if (now.difference(stat.modified) < minAge) {
-              skippedRecentFileCount++;
-              continue;
-            }
-          }
-
-          final size = await entity.length();
-          if (await StoragePaths.deleteFileAsync(entity)) {
-            deletedOrphanFileCount++;
-            deletedBytes += size;
           }
         }
-      }
 
-      return Ok<OrphanAssetSweepReport, EchoError>(
-        OrphanAssetSweepReport(
-          scannedFileCount: scannedFileCount,
-          deletedOrphanFileCount: deletedOrphanFileCount,
-          deletedZeroRefBlobCount: dbSweep.deletedZeroRefBlobCount,
-          deletedOrphanPayloadCount: dbSweep.deletedOrphanPayloadCount,
-          preservedActiveBlobCount: dbSweep.preservedActiveBlobCount,
-          skippedRecentFileCount: skippedRecentFileCount,
-          deletedBytes: deletedBytes,
-        ),
-      );
-    } catch (e) {
-      return Err<OrphanAssetSweepReport, EchoError>(
-        mapStorageError(e, fallbackMessage: '清扫库内孤儿资产文件失败'),
-      );
-    }
+        return Ok<OrphanAssetSweepReport, EchoError>(
+          OrphanAssetSweepReport(
+            scannedFileCount: scannedFileCount,
+            deletedOrphanFileCount: deletedOrphanFileCount,
+            deletedZeroRefBlobCount: dbSweep.deletedZeroRefBlobCount,
+            deletedOrphanPayloadCount: dbSweep.deletedOrphanPayloadCount,
+            preservedActiveBlobCount: dbSweep.preservedActiveBlobCount,
+            skippedRecentFileCount: skippedRecentFileCount,
+            deletedBytes: deletedBytes,
+          ),
+        );
+      } catch (e) {
+        return Err<OrphanAssetSweepReport, EchoError>(
+          mapStorageError(e, fallbackMessage: '清扫库内孤儿资产文件失败'),
+        );
+      }
+    });
   }
 }

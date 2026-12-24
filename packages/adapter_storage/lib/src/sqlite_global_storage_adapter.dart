@@ -329,9 +329,19 @@ final class SqliteGlobalStorageAdapter implements GlobalStoragePort {
             .go();
         final credRef = existing?.credentialRef;
         if (credRef != null && credRef.isNotEmpty) {
-          await (db.delete(db.globalServiceSecrets)
-                ..where((t) => t.secretRef.equals(credRef)))
-              .go();
+          final countExp = db.globalServiceProviderInstances.instanceId.count();
+          final countRow = await (db.selectOnly(db.globalServiceProviderInstances)
+                ..addColumns([countExp])
+                ..where(
+                  db.globalServiceProviderInstances.credentialRef
+                      .equals(credRef),
+                ))
+              .getSingle();
+          if ((countRow.read(countExp) ?? 0) == 0) {
+            await (db.delete(db.globalServiceSecrets)
+                  ..where((t) => t.secretRef.equals(credRef)))
+                .go();
+          }
         }
       });
       return const Ok<void, EchoError>(null);
@@ -474,42 +484,44 @@ final class SqliteGlobalStorageAdapter implements GlobalStoragePort {
         ),
       );
     }
-    try {
-      final db = await pool.acquireGlobalDb();
-      final stored = await db.transaction(() async {
-        final existing = await (db.select(db.sharedDownloads)
-              ..where((t) => t.downloadKey.equals(download.downloadKey)))
-            .getSingleOrNull();
-        final SharedDownloadRow row;
-        if (existing != null) {
-          row = existing;
-        } else {
-          await db.into(db.sharedDownloads).insert(
-                StorageMappers.sharedDownloadToCompanion(download),
+    return pool.runWithSharedDownloadLock(() async {
+      try {
+        final db = await pool.acquireGlobalDb();
+        final stored = await db.transaction(() async {
+          final existing = await (db.select(db.sharedDownloads)
+                ..where((t) => t.downloadKey.equals(download.downloadKey)))
+              .getSingleOrNull();
+          final SharedDownloadRow row;
+          if (existing != null) {
+            row = existing;
+          } else {
+            await db.into(db.sharedDownloads).insert(
+                  StorageMappers.sharedDownloadToCompanion(download),
+                );
+            row = await (db.select(db.sharedDownloads)
+                  ..where((t) => t.id.equals(download.id)))
+                .getSingle();
+          }
+          await db.into(db.sharedDownloadRefs).insert(
+                SharedDownloadRefsCompanion.insert(
+                  downloadId: row.id,
+                  libraryId: libraryId.value,
+                  ownerId: ownerId.trim(),
+                  createdAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+                ),
+                mode: InsertMode.insertOrIgnore,
               );
-          row = await (db.select(db.sharedDownloads)
-                ..where((t) => t.id.equals(download.id)))
-              .getSingle();
-        }
-        await db.into(db.sharedDownloadRefs).insert(
-              SharedDownloadRefsCompanion.insert(
-                downloadId: row.id,
-                libraryId: libraryId.value,
-                ownerId: ownerId.trim(),
-                createdAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-              ),
-              mode: InsertMode.insertOrIgnore,
-            );
-        return row;
-      });
-      return Ok<SharedDownloadRecord, EchoError>(
-        StorageMappers.sharedDownloadFromRow(stored),
-      );
-    } catch (e) {
-      return Err<SharedDownloadRecord, EchoError>(
-        mapStorageError(e, fallbackMessage: '登记全局共享下载引用失败'),
-      );
-    }
+          return row;
+        });
+        return Ok<SharedDownloadRecord, EchoError>(
+          StorageMappers.sharedDownloadFromRow(stored),
+        );
+      } catch (e) {
+        return Err<SharedDownloadRecord, EchoError>(
+          mapStorageError(e, fallbackMessage: '登记全局共享下载引用失败'),
+        );
+      }
+    });
   }
 
   @override
@@ -575,47 +587,64 @@ final class SqliteGlobalStorageAdapter implements GlobalStoragePort {
     required StudyLibraryId libraryId,
     required String ownerId,
   }) async {
-    try {
-      final db = await pool.acquireGlobalDb();
-      final outcome = await db.transaction(() async {
-        await (db.delete(db.sharedDownloadRefs)
-              ..where(
-                (t) =>
-                    t.downloadId.equals(downloadId) &
-                    t.libraryId.equals(libraryId.value) &
-                    t.ownerId.equals(ownerId.trim()),
-              ))
-            .go();
-        final countExp = db.sharedDownloadRefs.downloadId.count();
-        final countRow = await (db.selectOnly(db.sharedDownloadRefs)
-              ..addColumns([countExp])
-              ..where(db.sharedDownloadRefs.downloadId.equals(downloadId)))
-            .getSingle();
-        final remaining = countRow.read(countExp) ?? 0;
-        String? fileRelPathToDelete;
-        if (remaining == 0) {
-          final existing = await (db.select(db.sharedDownloads)
-                ..where((t) => t.id.equals(downloadId)))
-              .getSingleOrNull();
-          if (existing != null) {
-            await (db.delete(db.sharedDownloads)
+    return pool.runWithSharedDownloadLock(() async {
+      try {
+        final db = await pool.acquireGlobalDb();
+        final outcome = await db.transaction(() async {
+          await (db.delete(db.sharedDownloadRefs)
+                ..where(
+                  (t) =>
+                      t.downloadId.equals(downloadId) &
+                      t.libraryId.equals(libraryId.value) &
+                      t.ownerId.equals(ownerId.trim()),
+                ))
+              .go();
+          final countExp = db.sharedDownloadRefs.downloadId.count();
+          final countRow = await (db.selectOnly(db.sharedDownloadRefs)
+                ..addColumns([countExp])
+                ..where(db.sharedDownloadRefs.downloadId.equals(downloadId)))
+              .getSingle();
+          final remaining = countRow.read(countExp) ?? 0;
+          String? fileRelPathToDelete;
+          if (remaining == 0) {
+            final existing = await (db.select(db.sharedDownloads)
                   ..where((t) => t.id.equals(downloadId)))
-                .go();
-            fileRelPathToDelete = existing.localRelPath;
+                .getSingleOrNull();
+            if (existing != null) {
+              await (db.delete(db.sharedDownloads)
+                    ..where((t) => t.id.equals(downloadId)))
+                  .go();
+              final pathCountExp = db.sharedDownloads.id.count();
+              final pathRow = await (db.selectOnly(db.sharedDownloads)
+                    ..addColumns([pathCountExp])
+                    ..where(
+                      db.sharedDownloads.localRelPath
+                          .equals(existing.localRelPath),
+                    ))
+                  .getSingle();
+              if ((pathRow.read(pathCountExp) ?? 0) == 0) {
+                fileRelPathToDelete = existing.localRelPath;
+              }
+            }
+          }
+          return (remaining: remaining, fileRelPathToDelete: fileRelPathToDelete);
+        });
+
+        final toDelete = outcome.fileRelPathToDelete;
+        if (toDelete != null && toDelete.isNotEmpty) {
+          final stillLive = await (db.select(db.sharedDownloads)
+                ..where((t) => t.localRelPath.equals(toDelete)))
+              .get();
+          if (stillLive.isEmpty) {
+            await pool.paths.deleteSharedDownloadAsync(toDelete);
           }
         }
-        return (remaining: remaining, fileRelPathToDelete: fileRelPathToDelete);
-      });
-
-      final toDelete = outcome.fileRelPathToDelete;
-      if (toDelete != null && toDelete.isNotEmpty) {
-        await pool.paths.deleteSharedDownloadAsync(toDelete);
+        return Ok<int, EchoError>(outcome.remaining);
+      } catch (e) {
+        return Err<int, EchoError>(
+          mapStorageError(e, fallbackMessage: '释放共享下载引用失败'),
+        );
       }
-      return Ok<int, EchoError>(outcome.remaining);
-    } catch (e) {
-      return Err<int, EchoError>(
-        mapStorageError(e, fallbackMessage: '释放共享下载引用失败'),
-      );
-    }
+    });
   }
 }

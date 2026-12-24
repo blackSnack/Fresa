@@ -2,9 +2,28 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
+import 'database_connection_pool.dart';
+
 /// Shared transactional helpers for `asset_blob_refs`, zero-ref blob/payload
-/// reclamation, and D24 stale-write guards inside `adapter_storage`.
+/// reclamation, safe locked file cleanup, and D24 stale-write guards inside
+/// `adapter_storage`.
 abstract final class AssetLedgerTx {
+  /// Normalizes a SHA-256 digest (trimmed lowercase), or `null` if blank.
+  static String? normalizeSha(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  /// Quotes whitespace-separated terms safely for SQLite FTS5 `MATCH`.
+  static String sanitizeFts5Query(String raw) {
+    final tokens = raw
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((token) => token.isNotEmpty)
+        .map((token) => '"${token.replaceAll('"', '""')}"');
+    return tokens.join(' ');
+  }
+
   /// Idempotently records `(blobSha256, ownerKind, ownerId)` inside an active
   /// transaction.
   static Future<void> attachRef(
@@ -13,8 +32,8 @@ abstract final class AssetLedgerTx {
     required AssetOwnerKind ownerKind,
     required String ownerId,
   }) async {
-    final normalized = blobSha256.trim().toLowerCase();
-    if (normalized.isEmpty) return;
+    final normalized = normalizeSha(blobSha256);
+    if (normalized == null) return;
     await db.into(db.studyAssetBlobRefs).insert(
           StudyAssetBlobRefsCompanion.insert(
             blobSha256: normalized,
@@ -23,6 +42,79 @@ abstract final class AssetLedgerTx {
           ),
           mode: InsertMode.insertOrIgnore,
         );
+  }
+
+  /// Swaps an owner's cover reference in place, inserting any new ref before
+  /// releasing the old ref inside the same transaction.
+  static Future<Set<String>> swapSingleOwnerRef(
+    StudyLibraryDatabase db, {
+    required AssetOwnerKind ownerKind,
+    required String ownerId,
+    required String? previousSha,
+    required String? nextSha,
+  }) async {
+    final prev = normalizeSha(previousSha);
+    final next = normalizeSha(nextSha);
+    if (prev == next) return <String>{};
+    if (next != null) {
+      await attachRef(
+        db,
+        blobSha256: next,
+        ownerKind: ownerKind,
+        ownerId: ownerId,
+      );
+    }
+    if (prev != null) {
+      await releaseSpecificRef(
+        db,
+        blobSha256: prev,
+        ownerKind: ownerKind,
+        ownerId: ownerId,
+      );
+      return <String>{prev};
+    }
+    return <String>{};
+  }
+
+  /// Post-commit helper that re-verifies each candidate `localRelPath` is no
+  /// longer referenced by any live `asset_blobs` + `asset_blob_refs` row under
+  /// the library's asset lock before asynchronously deleting the file.
+  static Future<({int deletedCount, List<String> errors})>
+      deleteUnreferencedFilesAsync(
+    StorageDatabasePool pool,
+    StudyLibraryId libraryId,
+    Iterable<String> candidateRelPaths, {
+    required bool persistFiles,
+  }) async {
+    final unique = candidateRelPaths
+        .map((r) => r.trim())
+        .where((r) => r.isNotEmpty)
+        .toSet();
+    if (!persistFiles || unique.isEmpty) {
+      return (deletedCount: 0, errors: const <String>[]);
+    }
+    return pool.runWithLibraryAssetLock(libraryId, () async {
+      final stillReferenced = await pool.withLibraryDb(
+        libraryId,
+        (StudyLibraryDatabase db) async {
+          final livePaths = <String>{};
+          for (final relPath in unique) {
+            final blobRows = await (db.select(db.studyAssetBlobs)
+                  ..where((t) => t.localRelPath.equals(relPath)))
+                .get();
+            for (final blob in blobRows) {
+              if (await countRefs(db, blob.sha256) > 0) {
+                livePaths.add(relPath);
+                break;
+              }
+            }
+          }
+          return livePaths;
+        },
+      );
+      final toDelete = unique.where((p) => !stillReferenced.contains(p));
+      return pool.paths.deleteLibraryAssetsAsync(libraryId, toDelete);
+    });
   }
 
   /// Removes all asset references owned by `(ownerKind, ownerId)` and returns

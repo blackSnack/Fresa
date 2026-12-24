@@ -168,12 +168,12 @@ final class SqliteSmartDeleteAdapter implements SmartDeletePort {
         },
       );
 
-      final cleanup = persistFiles && txOutcome.reclaimed.relPathsToDelete.isNotEmpty
-          ? await pool.paths.deleteLibraryAssetsAsync(
-              libraryId,
-              txOutcome.reclaimed.relPathsToDelete,
-            )
-          : (deletedCount: 0, errors: const <String>[]);
+      final cleanup = await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        txOutcome.reclaimed.relPathsToDelete,
+        persistFiles: persistFiles,
+      );
 
       eventBus?.emit(
         MediaDetachedEvent(
@@ -289,12 +289,12 @@ final class SqliteSmartDeleteAdapter implements SmartDeletePort {
         },
       );
 
-      final cleanup = persistFiles && txOutcome.reclaimed.relPathsToDelete.isNotEmpty
-          ? await pool.paths.deleteLibraryAssetsAsync(
-              libraryId,
-              txOutcome.reclaimed.relPathsToDelete,
-            )
-          : (deletedCount: 0, errors: const <String>[]);
+      final cleanup = await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        txOutcome.reclaimed.relPathsToDelete,
+        persistFiles: persistFiles,
+      );
 
       eventBus?.emit(
         MediaLibraryChangedEvent(
