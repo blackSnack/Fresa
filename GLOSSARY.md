@@ -58,3 +58,6 @@ Canonical vocabulary for Echo Speak specs, issues, code identifiers, UI copy, an
 | **有效字幕快照** (Effective Subtitle Snapshot) | `SubtitleSnapshotPort` (`engine_subtitle`) | 经非破坏性字幕补丁、时间轴映射、轨道偏移、双轨对齐与带回指分段后，供普通播放、全屏、单句精学、剪辑与听写共用的唯一字幕与时间视图。 | 原始字幕缓存, 各自拼装字幕 |
 | **音频通道仲裁** (Audio Focus Coordinator) | `AudioFocusCoordinator` (`engine_audio_shadow` / `engine_playback`) | 协调主播放、CAS 回放、跟读录音、听写音效与离线词典发音五条通道互斥、后台/切页停止、失败回滚与中断响应的纯规则层。 | 各页面各自停播, 假音频会话 |
 | **库内资产引用账本** (Per-Library Asset Reference Ledger) | `asset_blob_refs` (`core_database`) | 各学习语库内按实体显式登记派生资产引用的账本，用于单事务智能删除与零误删清理，取代手工整型计数。 | 全局 CAS 计数, 手工 ref_count |
+| **个人熟悉度** (Personal Familiarity) | `PersonalFamiliarity` (`engine_language`) | 单个学习语库内记录用户对词元的掌握状态（未接触 / 在学 / 已掌握），仅由学习行为驱动，优先级高于词元难度过滤表，绝不以客观难度自动写入已掌握。 | 客观等级, CEFR 等级 |
+| **字幕语境快照** (Cue Gloss Snapshot) | `CueGlossSnapshot` (`core_foundation` / `engine_language`) | 绑定不可变字幕修订指纹的单句语境分析结果，按词元在句中的精确位置记录粗粒度义项与盲听语境短释，供普通播放、全屏播放与单句精学共用。 | 临时查词缓存, 页面自查结果 |
+| **语义资源包** (Semantic Resource Pack) | `LanguageResourcePack` (`engine_language`) | 按语言独立按需下载、附校验清单与授权声明的离线词库与可选模型包；存放于独立可重建目录，卸载不影响任何学习语库或学习记录。 | 内嵌模型, 旧词典文件 |
