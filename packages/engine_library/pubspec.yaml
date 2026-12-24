@@ -1,5 +1,5 @@
 name: engine_library
-description: Pure-Dart domain ports for media library queries, containers, groups, asset references, and Smart Delete (Stage 2.95 F1-01 skeleton).
+description: Pure-Dart domain ports for Unified Media Library, global/per-library storage, containers, groups, asset ledger, and Smart Delete (ADR-0007, ADR-0008).
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -10,6 +10,8 @@ environment:
 dependencies:
   core_foundation:
     path: ../core_foundation
+  meta: ^1.15.0
+  riverpod: ^2.6.1
 
 dev_dependencies:
   lints: ^6.0.0

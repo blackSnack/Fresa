@@ -1,5 +1,5 @@
 name: adapter_storage
-description: Concrete per-library storage, transactions, asset reference ledger, and Smart Delete adapter (Stage 2.95 F1-01 skeleton).
+description: Concrete per-library SQLite/WAL storage adapter owning table writes, transactions, asset reference ledger, and Smart Delete (ADR-0007, ADR-0008).
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -8,8 +8,16 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
+  core_database:
+    path: ../core_database
   core_foundation:
     path: ../core_foundation
+  crypto: ^3.0.3
+  drift: ^2.26.0
+  engine_library:
+    path: ../engine_library
+  path: ^1.9.0
+  sqlite3: ^3.0.0
 
 dev_dependencies:
   lints: ^6.0.0

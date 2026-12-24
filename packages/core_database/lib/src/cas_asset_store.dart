@@ -106,7 +106,7 @@ final class CasAssetStore {
             .go();
         if (persistFiles && rootDir != null) {
           final file = File('${rootDir!.path}/${existing.localRelPath}');
-          if (file.existsSync()) file.deleteSync();
+          if (await file.exists()) await file.delete();
         }
         _memoryBlobs.remove(sha256Hash);
         return const Ok<int, EchoError>(0);
