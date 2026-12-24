@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/echo_shell.dart';
@@ -14,6 +16,9 @@ import 'package:material_ui/material_ui.dart';
 Widget _pumpEchoHarness({
   required EchoDatabase db,
   FakeMediaEngine? mediaEngine,
+  HostOperatingSystem hostOs = HostOperatingSystem.windows,
+  DeviceFormFactor hostFormFactor = DeviceFormFactor.desktop,
+  DevicePreviewOverride? initialDebugDeviceOverride,
 }) {
   return ProviderScope(
     overrides: buildRootProviderOverrides(
@@ -21,6 +26,9 @@ Widget _pumpEchoHarness({
       assetStringLoader: (assetPath) async =>
           File(assetPath).readAsStringSync(),
       mediaEngine: mediaEngine ?? FakeMediaEngine(),
+      hostOs: hostOs,
+      hostFormFactor: hostFormFactor,
+      initialDebugDeviceOverride: initialDebugDeviceOverride,
     ),
     child: const EchoApp(),
   );
@@ -40,10 +48,17 @@ void main() {
   group('EchoShell responsive navigation & theme invariants', () {
     testWidgets('iPhone portrait (390x844) shows bottom 5-Tab bar and no sidebar',
         (tester) async {
-      await tester.binding.setSurfaceSize(const Size(390, 844));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpWidget(
+        _pumpEchoHarness(
+          db: db,
+          hostOs: HostOperatingSystem.ios,
+          hostFormFactor: DeviceFormFactor.phone,
+        ),
+      );
       await tester.pumpAndSettle();
 
       final bottomNavFinder = find.byKey(const ValueKey<String>('echo_bottom_nav'));
@@ -65,14 +80,29 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('导入视频'), findsOneWidget);
+
+      // Phone identity renders showEchoModal as a bottom sheet (never Dialog).
+      await tester.tap(find.byKey(const ValueKey<String>('import_video_card')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('从「文件」选择'), findsOneWidget);
+      Navigator.of(tester.element(find.text('从「文件」选择'))).pop();
+      await tester.pumpAndSettle();
     });
 
     testWidgets('iPad portrait (768x1024) uses bottom 5-Tab bar per DEC-01',
         (tester) async {
-      await tester.binding.setSurfaceSize(const Size(768, 1024));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.physicalSize = const Size(768, 1024);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpWidget(
+        _pumpEchoHarness(
+          db: db,
+          hostOs: HostOperatingSystem.ios,
+          hostFormFactor: DeviceFormFactor.tablet,
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(
@@ -263,6 +293,210 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         await tester.pump();
         expect(engine.currentState.isPlaying, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Windows narrow (760x600 & 640x480) stays on left icon rail and opens centered dialogs without overflow',
+      (tester) async {
+        final errors = <FlutterErrorDetails>[];
+        final prev = FlutterError.onError;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        FlutterError.onError = errors.add;
+        try {
+          for (final size in const <Size>[Size(760, 600), Size(640, 480)]) {
+            tester.view.physicalSize = size;
+            await tester.pumpWidget(
+              _pumpEchoHarness(
+                db: db,
+                hostOs: HostOperatingSystem.windows,
+                hostFormFactor: DeviceFormFactor.desktop,
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            final sidebar =
+                find.byKey(const ValueKey<String>('echo_desktop_sidebar'));
+            expect(sidebar, findsOneWidget, reason: 'size=$size');
+            expect(
+              tester.getSize(sidebar).width,
+              EchoShell.sidebarRailWidth,
+              reason: 'size=$size',
+            );
+            expect(
+              find.byKey(const ValueKey<String>('echo_bottom_nav')),
+              findsNothing,
+              reason: 'size=$size',
+            );
+
+            final ctx = tester.element(find.byType(EchoShell));
+            unawaited(
+              showEchoModal<void>(
+                context: ctx,
+                builder: (_) => const SizedBox(
+                  height: 80,
+                  child: Center(child: Text('桌面窄窗弹层')),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.byType(Dialog), findsOneWidget, reason: 'size=$size');
+            Navigator.of(tester.element(find.text('桌面窄窗弹层'))).pop();
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull, reason: 'size=$size');
+          }
+        } finally {
+          FlutterError.onError = prev;
+        }
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'iPad landscape (1024x768) uses full left sidebar and Slide Over (375x1024) stays bottom 5-Tab with centered dialogs',
+      (tester) async {
+        final errors = <FlutterErrorDetails>[];
+        final prev = FlutterError.onError;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        FlutterError.onError = errors.add;
+        try {
+          // iPad Landscape 1024x768
+          tester.view.physicalSize = const Size(1024, 768);
+          await tester.pumpWidget(
+            _pumpEchoHarness(
+              db: db,
+              hostOs: HostOperatingSystem.ios,
+              hostFormFactor: DeviceFormFactor.tablet,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+            findsOneWidget,
+          );
+          expect(
+            tester
+                .getSize(
+                  find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+                )
+                .width,
+            EchoShell.sidebarWidth,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('echo_bottom_nav')),
+            findsNothing,
+          );
+
+          // iPad Slide Over 375x1024
+          tester.view.physicalSize = const Size(375, 1024);
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey<String>('echo_bottom_nav')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+            findsNothing,
+          );
+
+          final ctx = tester.element(find.byType(EchoShell));
+          unawaited(
+            showEchoModal<void>(
+              context: ctx,
+              builder: (_) => const SizedBox(
+                height: 80,
+                child: Center(child: Text('平板分屏弹层')),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(Dialog), findsOneWidget);
+          Navigator.of(tester.element(find.text('平板分屏弹层'))).pop();
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        } finally {
+          FlutterError.onError = prev;
+        }
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'Settings -> Diagnostics switches all 4 debug viewport presets and resets cleanly',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          _pumpEchoHarness(
+            db: db,
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('sidebar_lang_badge')));
+        await tester.pumpAndSettle();
+
+        final diagBtn =
+            find.byKey(const ValueKey<String>('settings_nav_diagnostics_btn'));
+        await tester.ensureVisible(diagBtn);
+        await tester.tap(diagBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('settings_diagnostics_debug_preview')),
+          findsOneWidget,
+        );
+
+        for (final preset in kEchoDevicePreviewPresets) {
+          final btn = find.byKey(
+            ValueKey<String>('settings_debug_preset_${preset.id}'),
+          );
+          await tester.ensureVisible(btn);
+          await tester.tap(btn);
+          await tester.pumpAndSettle();
+
+          final frame =
+              find.byKey(const ValueKey<String>('echo_debug_viewport_frame'));
+          expect(frame, findsOneWidget, reason: preset.id);
+          expect(
+            tester.getSize(frame),
+            preset.viewportSize,
+            reason: preset.id,
+          );
+          final expectsSidebar =
+              preset.formFactor == DeviceFormFactor.tablet &&
+                  preset.orientation == ScreenOrientation.landscape;
+          expect(
+            find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+            expectsSidebar ? findsOneWidget : findsNothing,
+            reason: preset.id,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('echo_bottom_nav')),
+            expectsSidebar ? findsNothing : findsOneWidget,
+            reason: preset.id,
+          );
+        }
+
+        final resetBtn =
+            find.byKey(const ValueKey<String>('settings_debug_reset_btn'));
+        await tester.ensureVisible(resetBtn);
+        await tester.tap(resetBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('echo_debug_viewport_frame')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
+          findsOneWidget,
+        );
       },
     );
   });

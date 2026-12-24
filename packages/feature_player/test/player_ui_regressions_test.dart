@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
@@ -45,6 +46,11 @@ void main() {
 
   Widget appHarness({
     List<Override> overrides = const <Override>[],
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -52,12 +58,15 @@ void main() {
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         ...overrides,
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: const Scaffold(
-          body: IntensivePlayerView(
-            request: request,
-            onBack: _noop,
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: const Scaffold(
+            body: IntensivePlayerView(
+              request: request,
+              onBack: _noop,
+            ),
           ),
         ),
       ),
@@ -75,7 +84,15 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(184, 681));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await tester.pumpWidget(appHarness());
+      await tester.pumpWidget(
+        appHarness(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // Subtitle track management is now available from the bottom dock,
@@ -324,14 +341,21 @@ void main() {
               (uri, position) async => pngBytes,
             ),
           ],
-          child: MaterialApp(
-            theme: buildEchoTheme(tokens, Brightness.light),
-            home: Scaffold(
-              body: MagneticClipperPanel(
-                request: clipperRequest,
-                activeCue: activeCue,
-                totalDurationMs: 60 * 60 * 1000,
-                onClose: () {},
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: Scaffold(
+                body: MagneticClipperPanel(
+                  request: clipperRequest,
+                  activeCue: activeCue,
+                  totalDurationMs: 60 * 60 * 1000,
+                  onClose: () {},
+                ),
               ),
             ),
           ),

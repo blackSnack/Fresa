@@ -126,12 +126,19 @@ void main() {
           settingsLoggerProvider.overrideWithValue(logger),
           settingsStorageRootProvider.overrideWithValue(tempDir),
         ],
-        child: MaterialApp(
-          theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+        child: EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
           ),
-          home: Scaffold(
-            body: child ?? const ProfileTabView(),
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+            ),
+            home: Scaffold(
+              body: child ?? const ProfileTabView(),
+            ),
           ),
         ),
       );
@@ -232,14 +239,21 @@ void main() {
           child: Builder(
             builder: (ctx) {
               container = ProviderScope.containerOf(ctx);
-              return MaterialApp(
-                theme: ThemeData.light().copyWith(
-                  extensions: <ThemeExtension<dynamic>>[
-                    EchoStyleRegistry.cobaltLight,
-                  ],
+              return EchoDeviceClassScope(
+                deviceClass: const DeviceClass(
+                  os: HostOperatingSystem.windows,
+                  formFactor: DeviceFormFactor.desktop,
+                  orientation: ScreenOrientation.landscape,
                 ),
-                home: const Scaffold(
-                  body: ProfileTabView(initialShowSettings: true),
+                child: MaterialApp(
+                  theme: ThemeData.light().copyWith(
+                    extensions: <ThemeExtension<dynamic>>[
+                      EchoStyleRegistry.cobaltLight,
+                    ],
+                  ),
+                  home: const Scaffold(
+                    body: ProfileTabView(initialShowSettings: true),
+                  ),
                 ),
               );
             },
@@ -360,14 +374,21 @@ void main() {
           child: Builder(
             builder: (ctx) {
               container = ProviderScope.containerOf(ctx);
-              return MaterialApp(
-                theme: ThemeData.light().copyWith(
-                  extensions: <ThemeExtension<dynamic>>[
-                    EchoStyleRegistry.cobaltLight,
-                  ],
+              return EchoDeviceClassScope(
+                deviceClass: const DeviceClass(
+                  os: HostOperatingSystem.windows,
+                  formFactor: DeviceFormFactor.desktop,
+                  orientation: ScreenOrientation.landscape,
                 ),
-                home: const Scaffold(
-                  body: ProfileTabView(initialShowSettings: true),
+                child: MaterialApp(
+                  theme: ThemeData.light().copyWith(
+                    extensions: <ThemeExtension<dynamic>>[
+                      EchoStyleRegistry.cobaltLight,
+                    ],
+                  ),
+                  home: const Scaffold(
+                    body: ProfileTabView(initialShowSettings: true),
+                  ),
                 ),
               );
             },

@@ -1,4 +1,5 @@
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:engine_language/engine_language.dart';
@@ -263,23 +264,31 @@ void main() {
       CefrLevel level = CefrLevel.b1,
       VoidCallback? onOpenLibrary,
       VoidCallback? onOpenSettings,
+      DeviceClass deviceClass = const DeviceClass(
+        os: HostOperatingSystem.windows,
+        formFactor: DeviceFormFactor.desktop,
+        orientation: ScreenOrientation.landscape,
+      ),
     }) {
       return ProviderScope(
         overrides: <Override>[
           dictationDatabaseProvider.overrideWithValue(db),
           dictationCefrLevelProvider.overrideWith((_) => level),
         ],
-        child: MaterialApp(
-          theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[
-              EchoStyleRegistry.cobaltLight
-            ],
-          ),
-          home: Scaffold(
-            body: DictationTabView(
-              animateBreathing: false,
-              onOpenLibrary: onOpenLibrary,
-              onOpenSettings: onOpenSettings,
+        child: EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[
+                EchoStyleRegistry.cobaltLight
+              ],
+            ),
+            home: Scaffold(
+              body: DictationTabView(
+                animateBreathing: false,
+                onOpenLibrary: onOpenLibrary,
+                onOpenSettings: onOpenSettings,
+              ),
             ),
           ),
         ),
@@ -373,14 +382,21 @@ void main() {
           child: Builder(
             builder: (ctx) {
               container = ProviderScope.containerOf(ctx);
-              return MaterialApp(
-                theme: ThemeData.light().copyWith(
-                  extensions: <ThemeExtension<dynamic>>[
-                    EchoStyleRegistry.cobaltLight,
-                  ],
+              return EchoDeviceClassScope(
+                deviceClass: const DeviceClass(
+                  os: HostOperatingSystem.windows,
+                  formFactor: DeviceFormFactor.desktop,
+                  orientation: ScreenOrientation.landscape,
                 ),
-                home: const Scaffold(
-                  body: DictationTabView(animateBreathing: false),
+                child: MaterialApp(
+                  theme: ThemeData.light().copyWith(
+                    extensions: <ThemeExtension<dynamic>>[
+                      EchoStyleRegistry.cobaltLight,
+                    ],
+                  ),
+                  home: const Scaffold(
+                    body: DictationTabView(animateBreathing: false),
+                  ),
                 ),
               );
             },

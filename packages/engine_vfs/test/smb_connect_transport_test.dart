@@ -78,7 +78,7 @@ void main() {
     test(
       'rejects anonymous credentials instead of inheriting the current Windows user',
       () async {
-        const transport = TcpAndUncSmbTransport();
+        const transport = TcpAndUncSmbTransport(enableWindowsUnc: true);
         const endpoint = SmbEndpoint(
           host: '127.0.0.1',
           port: 445,

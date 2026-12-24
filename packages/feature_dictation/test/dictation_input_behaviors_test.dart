@@ -44,9 +44,16 @@ void main() {
             (assetPath, volume) async => played.add(assetPath),
           ),
         ],
-        child: MaterialApp(
-          theme: buildEchoTheme(tokens, Brightness.light),
-          home: const Scaffold(body: DictationTabView(animateBreathing: false)),
+        child: EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+          child: MaterialApp(
+            theme: buildEchoTheme(tokens, Brightness.light),
+            home: const Scaffold(body: DictationTabView(animateBreathing: false)),
+          ),
         ),
       ),
     );

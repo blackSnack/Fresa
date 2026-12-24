@@ -6,6 +6,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -30,6 +31,7 @@ enum _SettingsSubView {
   models,
   audio,
   scraper,
+  diagnostics,
 }
 
 class SettingsView extends ConsumerStatefulWidget {
@@ -699,6 +701,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _SettingsSubView.models => 'AI 字幕模型管理',
       _SettingsSubView.audio => '跟读与音频',
       _SettingsSubView.scraper => '刮削器',
+      _SettingsSubView.diagnostics => '诊断',
     };
   }
 
@@ -864,6 +867,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   tokens,
                   coverScraper,
                 ),
+              _SettingsSubView.diagnostics =>
+                kDebugMode ? _buildDiagnosticsSubpage(tokens) : const SizedBox.shrink(),
             },
           ),
         ),
@@ -1092,6 +1097,160 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 tokens: tokens,
                 label: '重新播放新手引导',
                 onTap: ref.read(settingsOnReplayOnboardingProvider),
+              ),
+              if (kDebugMode) ...<Widget>[
+                _SettingsDivider(tokens: tokens),
+                _SettingsRow(
+                  key: const ValueKey<String>('settings_nav_diagnostics_btn'),
+                  tokens: tokens,
+                  label: '诊断',
+                  trailing: Text(
+                    ref.watch(settingsDebugDevicePreviewProvider) == null
+                        ? '调试预览 ›'
+                        : '已覆盖 ›',
+                    style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                  ),
+                  onTap: () =>
+                      setState(() => _subView = _SettingsSubView.diagnostics),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDiagnosticsSubpage(EchoStyleTokens tokens) {
+    final deviceClass = EchoDeviceClassScope.of(context);
+    final currentOverride = ref.watch(settingsDebugDevicePreviewProvider);
+
+    void applyOverride(DevicePreviewOverride? next) {
+      ref.read(settingsDebugDevicePreviewProvider.notifier).state = next;
+    }
+
+    return Column(
+      key: const ValueKey<String>('settings_diagnostics_debug_preview'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _SettingsCaption(tokens: tokens, text: '设备身份调试预览（仅 Debug 可见）'),
+        _V6Card(
+          tokens: tokens,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                '当前生效：${deviceClass.os.name} · ${deviceClass.formFactor.name} · ${deviceClass.orientation.name}',
+                key: const ValueKey<String>('settings_debug_effective_device'),
+                style: TextStyle(
+                  color: tokens.textPrimary,
+                  fontFamily: tokens.monoFontFamily,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '仅替换 DeviceClass 身份输入与可选逻辑视口外框，走 100% 真实布局路径；Release 构建零编译。',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '预设视口（一键切换）',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final preset in kEchoDevicePreviewPresets)
+                    _SmallActionButton(
+                      key: ValueKey<String>('settings_debug_preset_${preset.id}'),
+                      tokens: tokens,
+                      label: preset.label,
+                      primary: currentOverride?.presetId == preset.id,
+                      onTap: () => applyOverride(preset.toOverride()),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '形态与朝向覆盖',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final factor in DeviceFormFactor.values)
+                    _SmallActionButton(
+                      key: ValueKey<String>(
+                        'settings_debug_form_${factor.name}',
+                      ),
+                      tokens: tokens,
+                      label: switch (factor) {
+                        DeviceFormFactor.desktop => '桌面',
+                        DeviceFormFactor.tablet => '平板',
+                        DeviceFormFactor.phone => '手机',
+                      },
+                      primary: currentOverride?.formFactor == factor &&
+                          currentOverride?.presetId == null,
+                      onTap: () => applyOverride(
+                        (currentOverride ?? const DevicePreviewOverride())
+                            .copyWith(
+                          clearPresetId: true,
+                          clearViewportSize: true,
+                          formFactor: factor,
+                        ),
+                      ),
+                    ),
+                  for (final orient in ScreenOrientation.values)
+                    _SmallActionButton(
+                      key: ValueKey<String>(
+                        'settings_debug_orientation_${orient.name}',
+                      ),
+                      tokens: tokens,
+                      label: switch (orient) {
+                        ScreenOrientation.portrait => '竖屏',
+                        ScreenOrientation.landscape => '横屏',
+                      },
+                      primary: currentOverride?.orientation == orient &&
+                          currentOverride?.presetId == null,
+                      onTap: () => applyOverride(
+                        (currentOverride ?? const DevicePreviewOverride())
+                            .copyWith(
+                          clearPresetId: true,
+                          clearViewportSize: true,
+                          orientation: orient,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _SmallActionButton(
+                  key: const ValueKey<String>('settings_debug_reset_btn'),
+                  tokens: tokens,
+                  label: '恢复真实设备身份',
+                  onTap: () => applyOverride(null),
+                ),
               ),
             ],
           ),

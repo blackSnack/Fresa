@@ -1,28 +1,23 @@
 import 'dart:convert';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'flashcard_providers.dart';
 
-/// Opens the V6 Flashcards configuration bottom sheet.
+/// Opens the V6 Flashcards configuration modal (bottom sheet on phone, centered
+/// dialog on tablet & desktop per ADR-0005).
 Future<void> showFlashcardSettingsSheet(BuildContext context, WidgetRef ref) async {
-  final tokens = EchoStyleTokens.of(context);
   final current = ref.read(flashcardSettingsProvider).valueOrNull ??
       const FlashcardSettings();
 
-  await showModalBottomSheet<void>(
+  await showEchoModal<void>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    clipBehavior: Clip.antiAlias,
-    backgroundColor: tokens.bgCanvas,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(tokens.sheetRadius),
-      ),
-    ),
+    maxWidth: 460,
+    contentPadding: EdgeInsets.zero,
+    clipScrollContent: true,
     builder: (_) => _FlashcardSettingsSheet(initial: current),
   );
 }
@@ -65,13 +60,14 @@ class _FlashcardSettingsSheetState
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final isMobile = MediaQuery.of(context).size.width <= 1024;
+    final deviceClass = EchoDeviceClassScope.of(context);
+    final showModeToggle =
+        deviceClass.formFactor == DeviceFormFactor.phone ||
+            (deviceClass.formFactor == DeviceFormFactor.tablet &&
+                deviceClass.orientation == ScreenOrientation.portrait);
 
     return Material(
       color: tokens.bgCanvas,
-      borderRadius: BorderRadius.vertical(
-        top: Radius.circular(tokens.sheetRadius),
-      ),
       clipBehavior: Clip.antiAlias,
       child: SizedBox(
         width: double.infinity,
@@ -102,7 +98,7 @@ class _FlashcardSettingsSheetState
                     ],
                   ),
                 ),
-                if (isMobile) ...<Widget>[
+                if (showModeToggle) ...<Widget>[
                   Text(
                     '显示模式',
                     style: TextStyle(

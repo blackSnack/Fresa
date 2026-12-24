@@ -1,4 +1,5 @@
 export 'src/echo_cefr_ladder_card.dart';
+export 'src/echo_device_class_scope.dart';
 export 'src/echo_modal.dart';
 export 'src/echo_shared_widgets.dart';
 export 'src/echo_style_registry.dart';

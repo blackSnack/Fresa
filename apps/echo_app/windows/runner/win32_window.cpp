@@ -197,6 +197,36 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
+    case WM_GETMINMAXINFO: {
+      auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+      HMONITOR monitor =
+          MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+      if (dpi == 0) {
+        dpi = 96;
+      }
+      double scale_factor = dpi / 96.0;
+      RECT rect = {0, 0, Scale(640, scale_factor), Scale(480, scale_factor)};
+      DWORD style = static_cast<DWORD>(GetWindowLong(hwnd, GWL_STYLE));
+      DWORD ex_style = static_cast<DWORD>(GetWindowLong(hwnd, GWL_EXSTYLE));
+      using AdjustWindowRectExForDpiFn =
+          BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+      static auto adjust_for_dpi = reinterpret_cast<AdjustWindowRectExForDpiFn>(
+          GetProcAddress(GetModuleHandleA("user32.dll"),
+                         "AdjustWindowRectExForDpi"));
+      BOOL adjusted = adjust_for_dpi != nullptr
+          ? adjust_for_dpi(&rect, style, FALSE, ex_style, dpi)
+          : AdjustWindowRectEx(&rect, style, FALSE, ex_style);
+      if (adjusted) {
+        info->ptMinTrackSize.x = rect.right - rect.left;
+        info->ptMinTrackSize.y = rect.bottom - rect.top;
+      } else {
+        info->ptMinTrackSize.x = Scale(640, scale_factor);
+        info->ptMinTrackSize.y = Scale(480, scale_factor);
+      }
+      return 0;
+    }
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {

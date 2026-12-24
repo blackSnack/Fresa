@@ -29,11 +29,18 @@ void main() {
           if (healthChecker != null)
             settingsProviderHealthCheckerProvider.overrideWithValue(healthChecker),
         ],
-        child: MaterialApp(
-          theme: ThemeData.light().copyWith(
-            extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+        child: EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
           ),
-          home: const Scaffold(body: SettingsView()),
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+            ),
+            home: const Scaffold(body: SettingsView()),
+          ),
         ),
       );
     }

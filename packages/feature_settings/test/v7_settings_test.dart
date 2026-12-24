@@ -60,9 +60,16 @@ void main() {
         child: Builder(
           builder: (ctx) {
             container = ProviderScope.containerOf(ctx);
-            return MaterialApp(
-              theme: buildEchoTheme(tokens, Brightness.light),
-              home: const Scaffold(body: SettingsView()),
+            return EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: const Scaffold(body: SettingsView()),
+              ),
             );
           },
         ),

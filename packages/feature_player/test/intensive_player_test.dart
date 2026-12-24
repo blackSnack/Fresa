@@ -1,3 +1,4 @@
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
@@ -41,18 +42,27 @@ void main() {
     await fakeEngine.dispose();
   });
 
-  Widget buildHarness() {
+  Widget buildHarness({
+    DeviceClass deviceClass = const DeviceClass(
+      os: HostOperatingSystem.windows,
+      formFactor: DeviceFormFactor.desktop,
+      orientation: ScreenOrientation.landscape,
+    ),
+  }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: [
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
       ],
-      child: MaterialApp(
-        theme: buildEchoTheme(tokens, Brightness.light),
-        home: Scaffold(
-          body: IntensivePlayerView(
-            request: request,
-            onBack: () {},
+      child: EchoDeviceClassScope(
+        deviceClass: deviceClass,
+        child: MaterialApp(
+          theme: buildEchoTheme(tokens, Brightness.light),
+          home: Scaffold(
+            body: IntensivePlayerView(
+              request: request,
+              onBack: () {},
+            ),
           ),
         ),
       ),
@@ -179,7 +189,15 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(768, 1024));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await tester.pumpWidget(buildHarness());
+      await tester.pumpWidget(
+        buildHarness(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.tablet,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(
@@ -198,7 +216,15 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await tester.pumpWidget(buildHarness());
+      await tester.pumpWidget(
+        buildHarness(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey<String>('player_video_stage')),
@@ -348,7 +374,15 @@ void main() {
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(buildHarness());
+      await tester.pumpWidget(
+        buildHarness(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       final stage = find.byKey(const ValueKey<String>('player_video_stage'));
@@ -381,26 +415,31 @@ void main() {
       final errors = <FlutterErrorDetails>[];
       final previousOnError = FlutterError.onError;
       FlutterError.onError = errors.add;
-      addTearDown(() => FlutterError.onError = previousOnError);
-
-      await tester.pumpWidget(buildHarness());
-      for (final size in const <Size>[
-        Size(1280, 800),
-        Size(1024, 720),
-        Size(900, 700),
-        Size(768, 1024),
-        Size(600, 480),
-        Size(390, 844),
-        Size(390, 220),
-        Size(1280, 800),
-      ]) {
-        await tester.binding.setSurfaceSize(size);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        expect(tester.takeException(), isNull, reason: 'resize $size');
+      try {
+        await tester.pumpWidget(buildHarness());
+        for (final size in const <Size>[
+          Size(1280, 800),
+          Size(1024, 720),
+          Size(900, 700),
+          Size(768, 1024),
+          Size(600, 480),
+          Size(390, 844),
+          Size(390, 220),
+          Size(1280, 800),
+        ]) {
+          await tester.binding.setSurfaceSize(size);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 120));
+          expect(tester.takeException(), isNull, reason: 'resize $size');
+        }
+      } finally {
+        FlutterError.onError = previousOnError;
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      expect(errors, isEmpty);
+      expect(
+        errors.map((e) => e.exceptionAsString()).toList(),
+        isEmpty,
+      );
     });
 
     testWidgets(
@@ -409,20 +448,23 @@ void main() {
       final errors = <FlutterErrorDetails>[];
       final previousOnError = FlutterError.onError;
       FlutterError.onError = errors.add;
-      addTearDown(() => FlutterError.onError = previousOnError);
-      await tester.binding.setSurfaceSize(const Size(980, 665));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(buildHarness());
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
-        findsOneWidget,
-      );
+      try {
+        await tester.binding.setSurfaceSize(const Size(980, 665));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(buildHarness());
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(
+          find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+          findsOneWidget,
+        );
+      } finally {
+        FlutterError.onError = previousOnError;
+      }
       expect(
         errors.where(
           (error) => error

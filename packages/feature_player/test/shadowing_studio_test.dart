@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_media/engine_media.dart';
@@ -74,12 +75,19 @@ void main() {
             stopAudioCalls++;
           }),
         ],
-        child: MaterialApp(
-          theme: buildEchoTheme(tokens, Brightness.light),
-          home: Scaffold(
-            body: IntensivePlayerView(
-              request: customRequest ?? request,
-              onBack: () {},
+        child: EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+          child: MaterialApp(
+            theme: buildEchoTheme(tokens, Brightness.light),
+            home: Scaffold(
+              body: IntensivePlayerView(
+                request: customRequest ?? request,
+                onBack: () {},
+              ),
             ),
           ),
         ),

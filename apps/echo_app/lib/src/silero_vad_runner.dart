@@ -41,6 +41,7 @@ Future<File> ensureSileroVadModelFile({
 Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
   required String pcmPath,
   required String modelPath,
+  bool isWindows = false,
   int sampleRate = 16000,
   int frameMs = 100,
   double threshold = 0.50,
@@ -49,6 +50,7 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
     return _executeSileroVadSync(
       pcmPath: pcmPath,
       modelPath: modelPath,
+      isWindows: isWindows,
       sampleRate: sampleRate,
       frameMs: frameMs,
       threshold: threshold,
@@ -59,6 +61,7 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
 AudioSpeechEnvelope _executeSileroVadSync({
   required String pcmPath,
   required String modelPath,
+  required bool isWindows,
   required int sampleRate,
   required int frameMs,
   required double threshold,
@@ -73,7 +76,7 @@ AudioSpeechEnvelope _executeSileroVadSync({
     return AudioSpeechEnvelope(frameMs: frameMs, levels: Uint8List(0));
   }
 
-  if (Platform.isWindows) {
+  if (isWindows) {
     // Preload the bundled onnxruntime.dll (1.28.2) from the executable folder
     // before sherpa-onnx-c-api.dll loads so Windows 11's older
     // System32\onnxruntime.dll (1.17.x) cannot hijack DLL resolution.

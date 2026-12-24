@@ -47,9 +47,16 @@ void main() {
             libraryEventBusProvider.overrideWithValue(bus),
             seedBundledDemoProvider.overrideWithValue(false),
           ],
-          child: MaterialApp(
-            theme: buildEchoTheme(tokens, Brightness.light),
-            home: Scaffold(body: child),
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: Scaffold(body: child),
+            ),
           ),
         );
 

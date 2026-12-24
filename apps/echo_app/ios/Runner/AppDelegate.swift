@@ -27,5 +27,24 @@ import UIKit
     if let extractorRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaExtractorPlugin") {
       MediaExtractorPlugin.register(with: extractorRegistrar)
     }
+    if let deviceRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceIdentityChannel") {
+      let channel = FlutterMethodChannel(
+        name: "app.echospeak/device_identity",
+        binaryMessenger: deviceRegistrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "getUserInterfaceIdiom" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        switch UIDevice.current.userInterfaceIdiom {
+        case .pad:
+          result("pad")
+        case .mac:
+          result("mac")
+        default:
+          result("phone")
+        }
+      }
+    }
   }
 }

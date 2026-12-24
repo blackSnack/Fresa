@@ -241,6 +241,7 @@ void main() {
       final composite = CompositeSmbTransport(
         primary: primary,
         windowsUncFallback: unc,
+        enableWindowsUnc: true,
       );
 
       for (final creds in <VfsCredentials?>[
@@ -272,6 +273,7 @@ void main() {
       final composite = CompositeSmbTransport(
         primary: primary,
         windowsUncFallback: unc,
+        enableWindowsUnc: true,
       );
 
       final res = await composite.probe(endpoint);
@@ -297,6 +299,7 @@ void main() {
       final composite = CompositeSmbTransport(
         primary: primary,
         windowsUncFallback: unc,
+        enableWindowsUnc: true,
       );
 
       final res = await composite.probe(
@@ -328,6 +331,7 @@ void main() {
         final composite = CompositeSmbTransport(
           primary: primary,
           windowsUncFallback: unc,
+          enableWindowsUnc: true,
         );
 
         final res = await composite.probe(

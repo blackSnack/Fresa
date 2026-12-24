@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -516,47 +517,54 @@ void main() {
       String? selectValue = 'opt_1';
 
       await tester.pumpWidget(
-        MaterialApp(
-          theme: buildEchoTheme(
-            EchoStyleRegistry.cobaltLight,
-            Brightness.light,
+        EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
           ),
-          home: Scaffold(
-            body: StatefulBuilder(
-              builder: (context, setState) => Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: <Widget>[
-                    EchoSegmentedControl<String>(
-                      label: '语言',
-                      value: segValue,
-                      options: const <EchoSegmentOption<String>>[
-                        EchoSegmentOption(
-                          key: ValueKey<String>('seg_en'),
-                          value: 'en',
-                          label: '英语',
-                        ),
-                        EchoSegmentOption(
-                          key: ValueKey<String>('seg_zh'),
-                          value: 'zh',
-                          label: '中文',
-                        ),
-                      ],
-                      onChanged: (v) => setState(() => segValue = v),
-                    ),
-                    const SizedBox(height: 16),
-                    EchoSelectField<String?>(
-                      fieldKey: const ValueKey<String>('v6_select_trigger'),
-                      label: '设备',
-                      value: selectValue,
-                      options: const <EchoSelectOption<String?>>[
-                        EchoSelectOption(value: null, label: '跟随系统'),
-                        EchoSelectOption(value: 'opt_1', label: '内置扬声器'),
-                        EchoSelectOption(value: 'opt_2', label: 'AirPods'),
-                      ],
-                      onChanged: (v) => setState(() => selectValue = v),
-                    ),
-                  ],
+          child: MaterialApp(
+            theme: buildEchoTheme(
+              EchoStyleRegistry.cobaltLight,
+              Brightness.light,
+            ),
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, setState) => Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: <Widget>[
+                      EchoSegmentedControl<String>(
+                        label: '语言',
+                        value: segValue,
+                        options: const <EchoSegmentOption<String>>[
+                          EchoSegmentOption(
+                            key: ValueKey<String>('seg_en'),
+                            value: 'en',
+                            label: '英语',
+                          ),
+                          EchoSegmentOption(
+                            key: ValueKey<String>('seg_zh'),
+                            value: 'zh',
+                            label: '中文',
+                          ),
+                        ],
+                        onChanged: (v) => setState(() => segValue = v),
+                      ),
+                      const SizedBox(height: 16),
+                      EchoSelectField<String?>(
+                        fieldKey: const ValueKey<String>('v6_select_trigger'),
+                        label: '设备',
+                        value: selectValue,
+                        options: const <EchoSelectOption<String?>>[
+                          EchoSelectOption(value: null, label: '跟随系统'),
+                          EchoSelectOption(value: 'opt_1', label: '内置扬声器'),
+                          EchoSelectOption(value: 'opt_2', label: 'AirPods'),
+                        ],
+                        onChanged: (v) => setState(() => selectValue = v),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -650,34 +658,46 @@ void main() {
     });
 
     testWidgets(
-        'showEchoModal uses bottom sheet on phone width and centered dialog on wide screens',
+        'showEchoModal uses DeviceClass rather than window width for sheet vs dialog',
         (tester) async {
-      // Phone viewport (< 600)
-      tester.view.physicalSize = const Size(390, 844);
+      Widget buildModalHarness(DeviceClass deviceClass) {
+        return EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const ValueKey<String>('open_echo_modal'),
+                  onPressed: () => showEchoModal<void>(
+                    context: context,
+                    builder: (_) => const SizedBox(
+                      height: 120,
+                      child: Center(child: Text('统一弹窗内容')),
+                    ),
+                  ),
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Phone identity even on wide 1280x800 viewport -> bottom sheet.
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
       await tester.pumpWidget(
-        MaterialApp(
-          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => ElevatedButton(
-                key: const ValueKey<String>('open_echo_modal'),
-                onPressed: () => showEchoModal<void>(
-                  context: context,
-                  builder: (_) => const SizedBox(
-                    height: 120,
-                    child: Center(child: Text('统一弹窗内容')),
-                  ),
-                ),
-                child: const Text('打开'),
-              ),
-            ),
+        buildModalHarness(
+          const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
           ),
         ),
       );
-
       await tester.tap(find.byKey(const ValueKey<String>('open_echo_modal')));
       await tester.pumpAndSettle();
       expect(find.text('统一弹窗内容'), findsOneWidget);
@@ -687,8 +707,36 @@ void main() {
       Navigator.of(tester.element(find.text('统一弹窗内容'))).pop();
       await tester.pumpAndSettle();
 
-      // PC/iPad viewport (>= 600)
-      tester.view.physicalSize = const Size(1280, 800);
+      // Desktop identity even on narrow 390x844 viewport -> centered dialog.
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        buildModalHarness(
+          const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_echo_modal')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.text('统一弹窗内容'), findsOneWidget);
+      Navigator.of(tester.element(find.text('统一弹窗内容'))).pop();
+      await tester.pumpAndSettle();
+
+      // Tablet identity on Slide Over width (375x1024) -> centered dialog.
+      tester.view.physicalSize = const Size(375, 1024);
+      await tester.pumpWidget(
+        buildModalHarness(
+          const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.tablet,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey<String>('open_echo_modal')));
       await tester.pumpAndSettle();

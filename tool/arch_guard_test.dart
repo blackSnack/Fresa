@@ -9,8 +9,11 @@ import 'check_architecture.dart';
 const Set<String> _expectedEnabledRuleIds = <String>{
   'core-foundation-self-guard',
   'no-cross-engine-type-bypass',
+  'platform-identity-allowlist',
   'no-hardcoded-color',
+  'no-width-as-device-identity',
   'no-style-id-branch',
+  'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
   'feature-no-sibling-dep',
@@ -738,6 +741,180 @@ const c = Color(0xFF2563EB);
       expect(
         result.stderr.toString(),
         contains('[no-hardcoded-color] packages/feature_library/lib/bad.dart:1:'),
+      );
+    });
+  });
+
+  group('ADR-0005 bidirectional rule fixtures', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_adr0005_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('rule #10 platform-identity-allowlist positive allows platform_*.dart and device_identity_source.dart', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/device_identity_source.dart',
+        "import 'dart:io';\nbool isWin() => Platform.isWindows;\n",
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/platform_audio_session.dart',
+        "import 'dart:io';\nimport 'package:flutter/foundation.dart';\n"
+        'bool ok() => Platform.isIOS || defaultTargetPlatform == TargetPlatform.iOS;\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/lib/src/path_helper.dart',
+        "import 'dart:io';\nString sep() => Platform.pathSeparator;\n",
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #10 platform-identity-allowlist negative catches Platform.is*, io alias, and defaultTargetPlatform', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/lib/src/bad_vfs.dart',
+        "import 'dart:io' as io;\n"
+        'bool a() => io.Platform.isWindows;\n'
+        'String b() => io.Platform.operatingSystem;\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_settings/lib/src/bad_settings.dart',
+        "import 'package:flutter/foundation.dart' as f;\n"
+        'bool a() => defaultTargetPlatform == f.TargetPlatform.macOS;\n'
+        'Object b() => f.defaultTargetPlatform;\n'
+        'final c = defaultTargetPlatform;\n',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/echo_shell.dart',
+        "import 'dart:io';\n"
+        'bool c() => Platform.isIOS;\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'platform-identity-allowlist')
+          .toList();
+      expect(
+        violations.map((v) => '${v.path}:${v.line}').toList(),
+        equals(<String>[
+          'apps/echo_app/lib/src/echo_shell.dart:2',
+          'packages/engine_vfs/lib/src/bad_vfs.dart:2',
+          'packages/engine_vfs/lib/src/bad_vfs.dart:3',
+          'packages/feature_settings/lib/src/bad_settings.dart:2',
+          'packages/feature_settings/lib/src/bad_settings.dart:3',
+          'packages/feature_settings/lib/src/bad_settings.dart:4',
+        ]),
+      );
+    });
+
+    test('rule #15 no-width-as-device-identity positive allows presentation refinements and showEchoModal', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_style/lib/src/echo_modal.dart',
+        'void open() { showModalBottomSheet(); }\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_library/lib/src/grid.dart',
+        'int buildCols(double maxWidth) {\n'
+        '  final columns = maxWidth > 1024 ? 4 : 2;\n'
+        '  final searchWidth = maxWidth >= 600 ? 192.0 : 144.0;\n'
+        '  final compactRail = maxWidth < 960;\n'
+        '  return compactRail ? columns : searchWidth.toInt();\n'
+        '}\n',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #15 no-width-as-device-identity negative catches width-derived identity flags, breakpoints, named args, and direct bottom sheets', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/bad_player.dart',
+        'const double desktopBreakpoint = 1024.0;\n'
+        'void build(dynamic constraints, dynamic size) {\n'
+        '  final isPhone = size.width < 600;\n'
+        '  final isWideDesktop = constraints.maxWidth > desktopBreakpoint;\n'
+        '  render(desktop: constraints.maxWidth >= 1024);\n'
+        '  showModalBottomSheet();\n'
+        '  showCupertinoModalPopup();\n'
+        '  final isPhonePortraitLayout = size.width < 600;\n'
+        '  if (isPhone || isWideDesktop || isPhonePortraitLayout) {}\n'
+        '}\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-width-as-device-identity')
+          .toList();
+      expect(
+        violations.map((v) => v.line).toList(),
+        equals(<int>[1, 3, 4, 5, 6, 7, 8]),
+      );
+    });
+
+    test('rule T2 feature-test-no-surface-size-device-mock positive allows setSurfaceSize paired with EchoDeviceClassScope', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/test/ok_test.dart',
+        'Widget harness() => EchoDeviceClassScope(deviceClass: d, child: child);\n'
+        'void main() {\n'
+        "  testWidgets('desktop narrow', (tester) async {\n"
+        '    await tester.binding.setSurfaceSize(const Size(640, 480));\n'
+        '    addTearDown(() => tester.binding.setSurfaceSize(null));\n'
+        '    await tester.pumpWidget(harness());\n'
+        '  });\n'
+        '  Future<void> pumpScoped(WidgetTester tester) async {\n'
+        '    await tester.binding.setSurfaceSize(const Size(900, 700));\n'
+        '    await tester.pumpWidget(EchoDeviceClassScope(deviceClass: d, child: child));\n'
+        '  }\n'
+        "  testWidgets('uses scoped helper', (tester) async {\n"
+        '    await pumpScoped(tester);\n'
+        '  });\n'
+        '}\n',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule T2 feature-test-no-surface-size-device-mock negative rejects bare setSurfaceSize without fake DeviceClass', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/test/bad_test.dart',
+        'void main() {\n'
+        "  testWidgets('pretends to be phone', (tester) async {\n"
+        '    await tester.binding.setSurfaceSize(const Size(390, 844));\n'
+        '    addTearDown(() => tester.binding.setSurfaceSize(null));\n'
+        '  });\n'
+        '  Future<void> pumpBare(WidgetTester tester) async {\n'
+        '    await tester.binding.setSurfaceSize(const Size(390, 844));\n'
+        '  }\n'
+        '}\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-test-no-surface-size-device-mock')
+          .toList();
+      expect(
+        violations.map((v) => '${v.path}:${v.line}').toList(),
+        equals(<String>[
+          'packages/feature_player/test/bad_test.dart:3',
+          'packages/feature_player/test/bad_test.dart:7',
+        ]),
       );
     });
   });

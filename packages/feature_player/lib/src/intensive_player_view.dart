@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
@@ -345,13 +346,32 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
+                    final deviceClass = EchoDeviceClassScope.of(context);
+                    final isDesktopDevice =
+                        deviceClass.formFactor == DeviceFormFactor.desktop;
+                    final isPhoneDevice =
+                        deviceClass.formFactor == DeviceFormFactor.phone;
                     final width = constraints.maxWidth;
                     final height = constraints.maxHeight;
-                    // Short windows fall back to the scrollable tablet/phone
-                    // stack instead of overflowing the fixed-height columns
-                    // while the user resizes the window.
+                    // Short or narrow desktop windows fall back to the
+                    // scrollable stacked layout while preserving desktop
+                    // interaction & fullscreen appearance (ADR-0005).
                     final desktopHeightOk = !height.isFinite || height >= 560;
-                    if (width > 1024 && desktopHeightOk) {
+                    if (isPhoneDevice) {
+                      return _PhonePortraitLayout(
+                        engine: engine,
+                        uiState: uiState,
+                        controller: controller,
+                        player: widget,
+                        clipperPanel: _clipperPanelHost,
+                        onOpenTrackManager: effectiveTrackManager,
+                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
+                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
+                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
+                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
+                      );
+                    }
+                    if (isDesktopDevice && width > 1024 && desktopHeightOk) {
                       return _DesktopPlayerLayout(
                         engine: engine,
                         uiState: uiState,
@@ -365,26 +385,13 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
-                    if (width >= 600) {
-                      return _TabletPortraitLayout(
-                        engine: engine,
-                        uiState: uiState,
-                        controller: controller,
-                        player: widget,
-                        clipperPanel: _clipperPanelHost,
-                        onOpenTrackManager: effectiveTrackManager,
-                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
-                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
-                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
-                        onOpenSentenceStudy: () => _openSentenceStudy(uiState),
-                      );
-                    }
-                    return _PhonePortraitLayout(
+                    return _TabletPortraitLayout(
                       engine: engine,
                       uiState: uiState,
                       controller: controller,
                       player: widget,
                       clipperPanel: _clipperPanelHost,
+                      desktop: isDesktopDevice,
                       onOpenTrackManager: effectiveTrackManager,
                       onOpenLocalSubtitleImport: effectiveLocalSubImport,
                       onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
@@ -611,6 +618,7 @@ class _TabletPortraitLayout extends StatelessWidget {
     required this.controller,
     required this.player,
     required this.clipperPanel,
+    this.desktop = false,
     this.onOpenTrackManager,
     this.onOpenLocalSubtitleImport,
     this.onOpenOnlineSubtitleNotice,
@@ -623,6 +631,7 @@ class _TabletPortraitLayout extends StatelessWidget {
   final IntensivePlayerController controller;
   final IntensivePlayerView player;
   final Widget clipperPanel;
+  final bool desktop;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenLocalSubtitleImport;
   final VoidCallback? onOpenOnlineSubtitleNotice;
@@ -633,6 +642,7 @@ class _TabletPortraitLayout extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final stackInspector = constraints.maxWidth < 520;
         return Stack(
           children: <Widget>[
             SingleChildScrollView(
@@ -643,6 +653,7 @@ class _TabletPortraitLayout extends StatelessWidget {
                   _LockedVideoStage(
                     engine: engine,
                     uiState: uiState,
+                    desktop: desktop,
                     onTogglePlay: controller.togglePlayPause,
                     onSeek: (position) => unawaited(
                       controller.seekToPosition(position),
@@ -673,22 +684,18 @@ class _TabletPortraitLayout extends StatelessWidget {
                       onOpenSentenceStudy: onOpenSentenceStudy,
                     ),
                   const SizedBox(height: 10),
-                  SizedBox(
-                    key: const ValueKey<String>('tablet_two_col_inspector'),
-                    height: 360,
-                    child: Row(
+                  if (stackInspector)
+                    Column(
+                      key: const ValueKey<String>('tablet_stacked_inspector'),
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        Expanded(
-                          child: SingleChildScrollView(
-                            child: _DictionaryInspectorCard(
-                              uiState: uiState,
-                              customBuilder: player.customWordLookupBuilder,
-                            ),
-                          ),
+                        _DictionaryInspectorCard(
+                          uiState: uiState,
+                          customBuilder: player.customWordLookupBuilder,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 300,
                           child: _SyncedTranscriptCard(
                             cues: uiState.launchRequest.cues,
                             activeIndex: uiState.activeCueIndex,
@@ -696,8 +703,33 @@ class _TabletPortraitLayout extends StatelessWidget {
                           ),
                         ),
                       ],
+                    )
+                  else
+                    SizedBox(
+                      key: const ValueKey<String>('tablet_two_col_inspector'),
+                      height: 360,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: _DictionaryInspectorCard(
+                                uiState: uiState,
+                                customBuilder: player.customWordLookupBuilder,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _SyncedTranscriptCard(
+                              cues: uiState.launchRequest.cues,
+                              activeIndex: uiState.activeCueIndex,
+                              onTapCue: controller.jumpToCue,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -1414,17 +1446,23 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
     final clipped = ClipRRect(
       key: const ValueKey<String>('player_video_stage'),
       borderRadius: BorderRadius.circular(tokens.cardRadius),
-      child: desktop
-          ? ConstrainedBox(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (desktop && constraints.hasBoundedHeight) {
+            return ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 140),
               child: interactive,
-            )
-          : fillHeight
-              ? interactive
-              : ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 210),
-                  child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
-                ),
+            );
+          }
+          if (fillHeight && constraints.hasBoundedHeight) {
+            return interactive;
+          }
+          return ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 210),
+            child: AspectRatio(aspectRatio: 16 / 9, child: interactive),
+          );
+        },
+      ),
     );
     return clipped;
   }

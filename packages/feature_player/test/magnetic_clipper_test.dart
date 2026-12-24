@@ -118,14 +118,21 @@ void main() {
           if (thumbnailFetcher != null)
             clipThumbnailFetcherProvider.overrideWithValue(thumbnailFetcher),
         ],
-        child: MaterialApp(
-          theme: buildEchoTheme(tokens, Brightness.light),
-          home: Scaffold(
-            body: MagneticClipperPanel(
-              request: request,
-              activeCue: activeCue,
-              totalDurationMs: totalDurationMs,
-              onClose: onClose,
+        child: EchoDeviceClassScope(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+          child: MaterialApp(
+            theme: buildEchoTheme(tokens, Brightness.light),
+            home: Scaffold(
+              body: MagneticClipperPanel(
+                request: request,
+                activeCue: activeCue,
+                totalDurationMs: totalDurationMs,
+                onClose: onClose,
+              ),
             ),
           ),
         ),
@@ -167,12 +174,19 @@ void main() {
             playerDatabaseProvider.overrideWithValue(db),
             playerEventBusProvider.overrideWithValue(bus),
           ],
-          child: MaterialApp(
-            theme: buildEchoTheme(tokens, Brightness.light),
-            home: Scaffold(
-              body: IntensivePlayerView(
-                request: request,
-                onBack: () {},
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: Scaffold(
+                body: IntensivePlayerView(
+                  request: request,
+                  onBack: () {},
+                ),
               ),
             ),
           ),

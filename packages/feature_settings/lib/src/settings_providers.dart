@@ -270,11 +270,15 @@ final settingsCoverScraperProvider =
 final settingsOnCoverScraperChangedProvider =
     Provider<ValueChanged<CoverScraperSettings>?>((ref) => null);
 
-/// Settings tests and the presentation layer can override this to exercise both
-/// desktop device routing and mobile system-managed routing.
-final settingsIsDesktopPlatformProvider = Provider<bool>(
-  (_) => Platform.isWindows || Platform.isMacOS || Platform.isLinux,
-);
+/// Capability seam controlling whether manual desktop audio input/output
+/// device routing is exposed. Overridden at the composition root
+/// (`apps/echo_app`) without inferring capability from `DeviceClass` (ADR-0005).
+final settingsIsDesktopPlatformProvider = Provider<bool>((_) => false);
+
+/// Shared `kDebugMode` override source backing both `设置 → 诊断` and
+/// `--dart-define=ECHO_DEBUG_FORM_FACTOR` (ADR-0005). Ignored in Release.
+final settingsDebugDevicePreviewProvider =
+    StateProvider<DevicePreviewOverride?>((_) => null);
 
 final settingsAudioDevicesProvider =
     FutureProvider<List<AudioDeviceInfo>>((ref) async {

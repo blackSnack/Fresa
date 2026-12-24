@@ -270,6 +270,7 @@ void main() {
       var fallbackCalls = 0;
       final errors = <Object>[];
       final player = DictationSfxPlayer(
+        isWindows: Platform.isWindows,
         fallbackPlayBytes: (_, __) async => fallbackCalls++,
         onError: (err, _) => errors.add(err),
       );
