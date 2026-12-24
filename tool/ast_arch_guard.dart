@@ -355,6 +355,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkNoStyleIdBranch,
   ),
   ArchRuleSpec(
+    catalogId: 'F2-01',
+    id: 'f2-dual-channel-isolation',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F2-01',
+    description:
+        'Blind-gloss channel (ContextGlossPort / blind_* / context_gloss_*) must never reference DictionaryPort or legacy dictionary/storage layers, and DictionaryPort implementations must never reference the blind-gloss channel (ADR-0009).',
+    evaluator: _checkF2DualChannelIsolation,
+  ),
+  ArchRuleSpec(
     catalogId: 'T1',
     id: 'feature-test-no-infra-import',
     status: ArchRuleStatus.pending,
@@ -2195,5 +2204,243 @@ final class _FeatureTestSurfaceSizeVisitor extends RecursiveAstVisitor<void> {
       }
     }
     super.visitMethodInvocation(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule F2-01: f2-dual-channel-isolation (ADR-0009)
+// ---------------------------------------------------------------------------
+
+const Set<String> _blindChannelPortTypes = <String>{
+  'ContextGlossPort',
+  'LemmaDifficultyPort',
+  'LanguageResourcePackPort',
+  'ContextSenseResolverPort',
+};
+
+const Set<String> _manualChannelPortTypes = <String>{
+  'DictionaryPort',
+};
+
+const Set<String> _blindForbiddenSymbols = <String>{
+  'DictionaryPort',
+  'DictionaryEntryDetail',
+  'dictionaryPortProvider',
+  'CoreEnDictionary',
+  'CefrAnalyzer',
+  'LanguageProfileService',
+  'DictEntry',
+};
+
+const Set<String> _manualForbiddenSymbols = <String>{
+  'ContextGlossPort',
+  'LemmaDifficultyPort',
+  'LanguageResourcePackPort',
+  'ContextSenseResolverPort',
+  'BlindGlossPipeline',
+  'BlindTokenFilter',
+  'contextGlossPortProvider',
+  'lemmaDifficultyPortProvider',
+  'languageResourcePackPortProvider',
+  'contextSenseResolverPortProvider',
+};
+
+const Set<String> _blindForbiddenBasenames = <String>{
+  'core_en_dictionary.dart',
+  'cefr_analyzer.dart',
+  'language_profile_service.dart',
+  'language_models.dart',
+  'dictionary_port.dart',
+  'dictionary_port_providers.dart',
+};
+
+const Set<String> _blindForbiddenPackages = <String>{
+  'core_database',
+  'drift',
+  'sqlite3',
+};
+
+const Set<String> _manualForbiddenBasenames = <String>{
+  'context_gloss_ports.dart',
+  'context_gloss_port_providers.dart',
+  'blind_gloss_pipeline.dart',
+  'blind_token_filter.dart',
+};
+
+List<ArchViolation> _checkF2DualChannelIsolation(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib) continue;
+
+    final isBlindFile =
+        file.relPath.startsWith('packages/engine_language/lib/src/context_gloss_') ||
+            file.relPath.startsWith('packages/engine_language/lib/src/blind_') ||
+            _implementsAnyType(file.unit, _blindChannelPortTypes);
+    final isManualFile =
+        file.relPath.startsWith('packages/engine_language/lib/src/dictionary_') ||
+            _implementsAnyType(file.unit, _manualChannelPortTypes);
+
+    if (isBlindFile) {
+      violations.addAll(
+        _scanChannelIsolation(
+          file: file,
+          channelLabel: 'Blind-gloss channel',
+          forbiddenBasenames: _blindForbiddenBasenames,
+          forbiddenPackages: _blindForbiddenPackages,
+          forbidEngineLanguageBarrel: true,
+          forbiddenSymbols: _blindForbiddenSymbols,
+        ),
+      );
+    }
+
+    if (isManualFile) {
+      violations.addAll(
+        _scanChannelIsolation(
+          file: file,
+          channelLabel: 'Manual dictionary channel',
+          forbiddenBasenames: _manualForbiddenBasenames,
+          forbiddenPackages: const <String>{},
+          forbidEngineLanguageBarrel: false,
+          forbiddenSymbols: _manualForbiddenSymbols,
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+bool _implementsAnyType(CompilationUnit unit, Set<String> targetTypes) {
+  bool matches(TypeAnnotation? annotation) {
+    if (annotation is NamedType) {
+      return targetTypes.contains(annotation.name.lexeme);
+    }
+    return false;
+  }
+
+  for (final decl in unit.declarations) {
+    if (decl is ClassDeclaration) {
+      if (matches(decl.extendsClause?.superclass)) return true;
+      if (decl.withClause?.mixinTypes.any(matches) == true) return true;
+      if (decl.implementsClause?.interfaces.any(matches) == true) return true;
+    } else if (decl is ClassTypeAlias) {
+      if (matches(decl.superclass)) return true;
+      if (decl.withClause.mixinTypes.any(matches)) return true;
+      if (decl.implementsClause?.interfaces.any(matches) == true) return true;
+    } else if (decl is MixinDeclaration) {
+      if (decl.onClause?.superclassConstraints.any(matches) == true) {
+        return true;
+      }
+      if (decl.implementsClause?.interfaces.any(matches) == true) return true;
+    }
+  }
+  return false;
+}
+
+List<ArchViolation> _scanChannelIsolation({
+  required ParsedDartFile file,
+  required String channelLabel,
+  required Set<String> forbiddenBasenames,
+  required Set<String> forbiddenPackages,
+  required bool forbidEngineLanguageBarrel,
+  required Set<String> forbiddenSymbols,
+}) {
+  final violations = <ArchViolation>[];
+
+  for (final ref in file.directives) {
+    final resolved = _resolveDirective(file.relPath, ref.uri);
+    final pkg = resolved.packageName;
+    if (pkg != null && forbiddenPackages.contains(pkg)) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'f2-dual-channel-isolation',
+          path: file.relPath,
+          line: ref.line,
+          detail:
+              '$channelLabel must not ${ref.kindLabel} forbidden package "$pkg" via "${ref.uri}" (ADR-0009).',
+        ),
+      );
+      continue;
+    }
+
+    final targetPath = resolved.resolvedRelPath ?? ref.uri;
+    final normalizedTarget = targetPath.replaceAll('\\', '/');
+    if (forbidEngineLanguageBarrel &&
+        (normalizedTarget ==
+                'packages/engine_language/lib/engine_language.dart' ||
+            ref.uri == 'package:engine_language/engine_language.dart')) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'f2-dual-channel-isolation',
+          path: file.relPath,
+          line: ref.line,
+          detail:
+              '$channelLabel must not ${ref.kindLabel} "package:engine_language/engine_language.dart" because it exposes legacy dictionary and DictionaryPort (ADR-0009).',
+        ),
+      );
+      continue;
+    }
+
+    final base = p.posix.basename(normalizedTarget);
+    if (forbiddenBasenames.contains(base)) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'f2-dual-channel-isolation',
+          path: file.relPath,
+          line: ref.line,
+          detail:
+              '$channelLabel must not ${ref.kindLabel} "$base" via "${ref.uri}" (ADR-0009).',
+        ),
+      );
+    }
+  }
+
+  final visitor = _ForbiddenSymbolVisitor(
+    file: file,
+    channelLabel: channelLabel,
+    forbiddenSymbols: forbiddenSymbols,
+  );
+  file.unit.accept(visitor);
+  violations.addAll(visitor.violations);
+  return violations;
+}
+
+final class _ForbiddenSymbolVisitor extends RecursiveAstVisitor<void> {
+  _ForbiddenSymbolVisitor({
+    required this.file,
+    required this.channelLabel,
+    required this.forbiddenSymbols,
+  });
+
+  final ParsedDartFile file;
+  final String channelLabel;
+  final Set<String> forbiddenSymbols;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _reportIfForbidden(String name, int offset) {
+    if (!forbiddenSymbols.contains(name)) return;
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'f2-dual-channel-isolation',
+        path: file.relPath,
+        line: line,
+        detail:
+            '$channelLabel must not reference forbidden symbol "$name" (ADR-0009).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    _reportIfForbidden(node.name.lexeme, node.offset);
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    _reportIfForbidden(node.name, node.offset);
+    super.visitSimpleIdentifier(node);
   }
 }
