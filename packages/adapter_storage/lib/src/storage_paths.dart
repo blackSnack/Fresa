@@ -23,6 +23,12 @@ final class StoragePaths {
   Directory get sharedDownloadsDir =>
       Directory(p.join(rootDir.path, 'SharedDownloads'));
 
+  /// Independent rebuildable root directory for on-demand per-language semantic
+  /// resource packs, physically separated from `study_<lang>.sqlite` and CAS
+  /// asset pools (ADR-0009 §5).
+  Directory get semanticResourcePacksDir =>
+      Directory(p.join(rootDir.path, 'SemanticResourcePacks'));
+
   /// Relative CAS path scoped strictly to [libraryId] (ADR-0005).
   static String buildLibraryAssetRelPath({
     required StudyLibraryId libraryId,

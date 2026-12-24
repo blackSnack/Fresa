@@ -1522,6 +1522,100 @@ final class LanguageFilterPackData {
     );
   }
 
+  static Result<List<String>, EchoError> _parseStringListField(
+    Map<String, dynamic> json,
+    String key,
+  ) {
+    final raw = json[key];
+    if (raw is! List) {
+      return Err<List<String>, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'LanguageFilterPackData.$key must be a list of strings',
+        ),
+      );
+    }
+    final result = <String>[];
+    for (final item in raw) {
+      if (item is! String) {
+        return Err<List<String>, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'LanguageFilterPackData.$key entries must be strings',
+          ),
+        );
+      }
+      result.add(item);
+    }
+    return Ok<List<String>, EchoError>(result);
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'studyLanguage': studyLanguage.value,
+        'filterWords': filterWords.toList(growable: false)..sort(),
+        'abbreviationExclusions':
+            abbreviationExclusions.toList(growable: false)..sort(),
+        'uppercaseTechnicalAcronyms':
+            uppercaseTechnicalAcronyms.toList(growable: false)..sort(),
+        'functionPosTags': functionPosTags.toList(growable: false)..sort(),
+      };
+
+  static Result<LanguageFilterPackData, EchoError> fromJson(
+    Map<String, dynamic> json, {
+    StudyLibraryId? expectedStudyLanguage,
+  }) {
+    final langRaw = json['studyLanguage'];
+    if (langRaw is! String) {
+      return const Err<LanguageFilterPackData, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'LanguageFilterPackData.studyLanguage must be a string',
+        ),
+      );
+    }
+    final langRes = StudyLibraryId.parse(langRaw);
+    if (langRes.isErr) {
+      return Err<LanguageFilterPackData, EchoError>(langRes.errorOrNull!);
+    }
+    final lang = langRes.valueOrNull!;
+    if (expectedStudyLanguage != null && lang != expectedStudyLanguage) {
+      return Err<LanguageFilterPackData, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'LanguageFilterPackData.studyLanguage (${lang.value}) does not match expected (${expectedStudyLanguage.value})',
+        ),
+      );
+    }
+
+    final filterWords = _parseStringListField(json, 'filterWords');
+    if (filterWords.isErr) {
+      return Err<LanguageFilterPackData, EchoError>(filterWords.errorOrNull!);
+    }
+    final abbreviations = _parseStringListField(json, 'abbreviationExclusions');
+    if (abbreviations.isErr) {
+      return Err<LanguageFilterPackData, EchoError>(abbreviations.errorOrNull!);
+    }
+    final acronyms = _parseStringListField(json, 'uppercaseTechnicalAcronyms');
+    if (acronyms.isErr) {
+      return Err<LanguageFilterPackData, EchoError>(acronyms.errorOrNull!);
+    }
+    final functionPos = _parseStringListField(json, 'functionPosTags');
+    if (functionPos.isErr) {
+      return Err<LanguageFilterPackData, EchoError>(functionPos.errorOrNull!);
+    }
+
+    return Ok<LanguageFilterPackData, EchoError>(
+      LanguageFilterPackData.create(
+        studyLanguage: lang,
+        filterWords: filterWords.valueOrNull!,
+        abbreviationExclusions: abbreviations.valueOrNull!,
+        uppercaseTechnicalAcronyms: acronyms.valueOrNull!,
+        functionPosTags: functionPos.valueOrNull!,
+      ),
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1562,7 +1656,49 @@ final class LanguageResourcePackManifest {
     required this.expandedBytes,
   });
 
+  static const int currentSchemaVersion = 1;
+  static const String manifestFileName = 'manifest.json';
+  static const String noticeFileName = 'NOTICE';
+  static const String filterDataFileName = 'filter_data.json';
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+  static final RegExp _win32InvalidChars = RegExp(r'[*?"<>|]');
+  static final RegExp _win32ReservedNames = RegExp(
+    r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])$',
+    caseSensitive: false,
+  );
+  static const Set<String> _reservedRootNamesLower = <String>{
+    manifestFileName,
+    'notice',
+  };
+
+  /// Validates that [rawPath] is a safe, canonical POSIX relative path inside
+  /// a semantic resource pack directory (cross-platform Windows + iOS safe:
+  /// rejects traversal, backslashes, drive prefixes, Win32 reserved device
+  /// names, invalid Win32 characters, trailing dots/spaces, NUL bytes, and
+  /// reserved manifest/NOTICE names).
+  static bool isSafeRelativePackPath(String rawPath) {
+    if (rawPath.isEmpty || rawPath != rawPath.trim()) return false;
+    if (rawPath.contains('\x00') ||
+        rawPath.contains(r'\') ||
+        rawPath.contains(':') ||
+        _win32InvalidChars.hasMatch(rawPath)) {
+      return false;
+    }
+    if (rawPath.startsWith('/') || rawPath.endsWith('/')) return false;
+    final segments = rawPath.split('/');
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') return false;
+      if (segment.endsWith('.') || segment.endsWith(' ')) return false;
+      final dotIndex = segment.indexOf('.');
+      final baseName = dotIndex >= 0 ? segment.substring(0, dotIndex) : segment;
+      if (_win32ReservedNames.hasMatch(baseName)) return false;
+    }
+    if (segments.length == 1 &&
+        _reservedRootNamesLower.contains(segments.first.toLowerCase())) {
+      return false;
+    }
+    return true;
+  }
 
   final StudyLibraryId studyLanguage;
   final String packId;
@@ -1609,10 +1745,27 @@ final class LanguageResourcePackManifest {
       );
     }
     final normalizedFiles = <String, String>{};
+    final seenLowerPaths = <String>{};
     for (final entry in fileSha256s.entries) {
-      final path = entry.key.trim();
+      final path = entry.key;
       final sha = entry.value.trim().toLowerCase();
-      if (path.isEmpty || !_sha256Pattern.hasMatch(sha)) {
+      if (!isSafeRelativePackPath(path)) {
+        return Err<LanguageResourcePackManifest, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'Unsafe or reserved pack file path: "$path"',
+          ),
+        );
+      }
+      if (!seenLowerPaths.add(path.toLowerCase())) {
+        return Err<LanguageResourcePackManifest, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'Duplicate case-folded pack file path: "$path"',
+          ),
+        );
+      }
+      if (!_sha256Pattern.hasMatch(sha)) {
         return Err<LanguageResourcePackManifest, EchoError>(
           EchoError(
             code: EchoErrorCode.invalidInput,
@@ -1633,6 +1786,97 @@ final class LanguageResourcePackManifest {
         fileSha256s: Map<String, String>.unmodifiable(normalizedFiles),
         expandedBytes: expandedBytes,
       ),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final sortedPaths = fileSha256s.keys.toList(growable: false)..sort();
+    return <String, dynamic>{
+      'schemaVersion': currentSchemaVersion,
+      'studyLanguage': studyLanguage.value,
+      'packId': packId,
+      'version': version,
+      'glossLanguage': glossLanguage.canonical,
+      'noticeSha256': noticeSha256,
+      'fileSha256s': <String, String>{
+        for (final path in sortedPaths) path: fileSha256s[path]!,
+      },
+      'expandedBytes': expandedBytes,
+    };
+  }
+
+  static Result<LanguageResourcePackManifest, EchoError> fromJson(
+    Map<String, dynamic> json,
+  ) {
+    final schemaVersion = json['schemaVersion'];
+    if (schemaVersion is! int || schemaVersion != currentSchemaVersion) {
+      return Err<LanguageResourcePackManifest, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'Unsupported or missing pack manifest schemaVersion: $schemaVersion',
+        ),
+      );
+    }
+
+    final studyRaw = json['studyLanguage'];
+    final packId = json['packId'];
+    final version = json['version'];
+    final glossRaw = json['glossLanguage'];
+    final noticeSha = json['noticeSha256'];
+    final filesRaw = json['fileSha256s'];
+    final expandedBytes = json['expandedBytes'];
+
+    if (studyRaw is! String ||
+        packId is! String ||
+        version is! String ||
+        glossRaw is! String ||
+        noticeSha is! String ||
+        filesRaw is! Map ||
+        expandedBytes is! int) {
+      return const Err<LanguageResourcePackManifest, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'Malformed LanguageResourcePackManifest JSON payload',
+        ),
+      );
+    }
+
+    final studyRes = StudyLibraryId.parse(studyRaw);
+    if (studyRes.isErr) {
+      return Err<LanguageResourcePackManifest, EchoError>(
+        studyRes.errorOrNull!,
+      );
+    }
+    final glossRes = LanguageTag.parse(glossRaw);
+    if (glossRes.isErr) {
+      return Err<LanguageResourcePackManifest, EchoError>(
+        glossRes.errorOrNull!,
+      );
+    }
+
+    final fileSha256s = <String, String>{};
+    for (final entry in filesRaw.entries) {
+      if (entry.key is! String || entry.value is! String) {
+        return const Err<LanguageResourcePackManifest, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message:
+                'LanguageResourcePackManifest.fileSha256s must map strings to strings',
+          ),
+        );
+      }
+      fileSha256s[entry.key as String] = entry.value as String;
+    }
+
+    return create(
+      studyLanguage: studyRes.valueOrNull!,
+      packId: packId,
+      version: version,
+      glossLanguage: glossRes.valueOrNull!,
+      noticeSha256: noticeSha,
+      fileSha256s: fileSha256s,
+      expandedBytes: expandedBytes,
     );
   }
 
