@@ -76,7 +76,7 @@ def canonical_coarse_sense_id(
         separators=(",", ":"),
     )
     digest = sha256_str(payload)[:32]
-    return f"cs-v1:{_escape_id_part(lemma.casefold())}:{_escape_id_part(pos)}:{digest}" if rule_version == "cs-v1" else f"{rule_version}:{_escape_id_part(lemma.casefold())}:{_escape_id_part(pos)}:{digest}"
+    return f"{rule_version}:{_escape_id_part(lemma.casefold())}:{_escape_id_part(pos)}:{digest}"
 
 
 def normalize_core_gloss(raw_gloss: str, pos: str, rules: Mapping[str, Any]) -> str:
@@ -95,7 +95,7 @@ def normalize_core_gloss(raw_gloss: str, pos: str, rules: Mapping[str, Any]) -> 
     strip_pos = set(norm_cfg.get("strip_trailing_de_for_pos", ("a", "r")))
     if pos in strip_pos and len(s) >= 2 and s.endswith(("的", "地")):
         candidate = s[:-1]
-        if candidate and s not in exceptions:
+        if candidate:
             return candidate
     return s
 
@@ -117,7 +117,7 @@ def _eligible_gloss_set(raw_lemmas: Sequence[str], pos: str, rules: Mapping[str,
     return eligible, filtered
 
 
-def _split_gloss_list(raw_lemmas: Sequence[str], pos: str, rules: Mapping[str, Any]) -> tuple[str, ...]:
+def _normalize_unique_glosses(raw_lemmas: Sequence[str]) -> tuple[str, ...]:
     seen: set[str] = set()
     out: list[str] = []
     for raw in raw_lemmas:
@@ -151,7 +151,6 @@ def build_coarse_senses(
     if not synset_ids:
         return []
 
-    raw_by_sid: dict[str, list[str]] = {}
     clean_by_sid: dict[str, list[str]] = {}
     excluded_add_by_sid: dict[str, int] = {}
     elig_by_sid: dict[str, set[str]] = {}
@@ -161,7 +160,6 @@ def build_coarse_senses(
     for sid in synset_ids:
         all_lemmas = lex.cow_lemmas(sid, exclude_rescued=False)
         clean_lemmas = lex.cow_lemmas(sid, exclude_rescued=True)
-        raw_by_sid[sid] = all_lemmas
         clean_by_sid[sid] = clean_lemmas
         excluded_add_by_sid[sid] = len(all_lemmas) - len(clean_lemmas)
         elig, filt = _eligible_gloss_set(clean_lemmas, pos, eff_rules)
@@ -279,7 +277,7 @@ def build_coarse_senses(
             zh_combined.extend(clean_by_sid[s])
             excl_add += excluded_add_by_sid[s]
             split_reasons |= reasons_by_sid[s]
-        zh_tuple = _split_gloss_list(zh_combined, pos, eff_rules)
+        zh_tuple = _normalize_unique_glosses(zh_combined)
 
         if not zh_tuple:
             status = "uncovered_needs_authoring"

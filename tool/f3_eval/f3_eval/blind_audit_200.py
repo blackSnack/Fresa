@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
-from f3_eval.common import EVAL_ROOT, load_json, sha256_file
+from f3_eval.common import EVAL_ROOT, load_json, read_jsonl, sha256_file
 
 DEFAULT_ARTIFACTS_DIR = EVAL_ROOT / "artifacts"
 DEFAULT_SEED = 20261225
@@ -18,7 +18,7 @@ DEFAULT_SAMPLE_SIZE = 200
 MAX_ALLOWED_ERRORS = 2  # <= 1.0% point estimate on n=200 (#136 / #163)
 MAX_ALLOWED_MUST_REJECT_ERRORS = 0
 
-_FORBIDDEN_SHEET_KEYS = frozenset(
+FORBIDDEN_SHEET_KEYS = frozenset(
     {
         "coarse_sense_id",
         "priority_tier",
@@ -73,13 +73,15 @@ def sample_blind_audit_200(
     sample_size: int = DEFAULT_SAMPLE_SIZE,
     seed: int = DEFAULT_SEED,
     pack_sha256: str = "",
+    glossed_only: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Draw a deterministic uniform random blind-audit sample stripping all system hints."""
-    if len(pack_records) < sample_size:
-        raise ValueError(f"Pack has {len(pack_records)} records, fewer than sample_size={sample_size}")
+    eligible = [r for r in pack_records if r.get("cow_zh_glosses")] if glossed_only else list(pack_records)
+    if len(eligible) < sample_size:
+        raise ValueError(f"Eligible pool has {len(eligible)} records, fewer than sample_size={sample_size}")
 
     rng = random.Random(seed)
-    indices = rng.sample(range(len(pack_records)), k=sample_size)
+    indices = rng.sample(range(len(eligible)), k=sample_size)
     # Shuffle drawn order independently to remove any rank correlation.
     rng.shuffle(indices)
 
@@ -88,7 +90,7 @@ def sample_blind_audit_200(
     bucket_counts: Counter[str] = Counter()
 
     for pos, idx in enumerate(indices, 1):
-        rec = pack_records[idx]
+        rec = eligible[idx]
         audit_id = f"BA-{pos:03d}"
         sheet_row = {
             "audit_id": audit_id,
@@ -102,7 +104,7 @@ def sample_blind_audit_200(
             "reviewer_note": "",
         }
         # Assert zero leaked system hints.
-        leaked = _FORBIDDEN_SHEET_KEYS.intersection(sheet_row.keys())
+        leaked = FORBIDDEN_SHEET_KEYS.intersection(sheet_row.keys())
         if leaked:
             raise ValueError(f"Hint leakage in blind worksheet: {sorted(leaked)}")
         sheet.append(sheet_row)
@@ -129,9 +131,12 @@ def sample_blind_audit_200(
         "status": "SEALED_PENDING_F3_04_HUMAN_BLIND_AUDIT",
         "human_review_completed": False,
         "seed": seed,
+        "sampling_pool": "glossed_entries_only" if glossed_only else "all_pack_entries",
         "sampling_method": "uniform_random_without_replacement_shuffled_opaque_ids",
         "sample_size": sample_size,
-        "population_size": len(pack_records),
+        "population_size": len(eligible),
+        "total_pack_size": len(pack_records),
+        "excluded_uncovered_count": len(pack_records) - len(eligible),
         "pack_sha256": pack_sha256,
         "max_allowed_errors": MAX_ALLOWED_ERRORS,
         "max_allowed_error_rate_point_estimate": round(MAX_ALLOWED_ERRORS / sample_size, 4),
@@ -151,7 +156,7 @@ def sample_blind_audit_200(
 def score_blind_audit_sheet(sheet_path: Path, key_path: Path) -> dict[str, Any]:
     """Score a completed F3-04 blind audit worksheet against the sealed key."""
     key_doc = load_json(key_path)
-    rows = [json.loads(line) for line in sheet_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = read_jsonl(sheet_path)
     key_ids = {e["audit_id"] for e in key_doc["entries"]}
     seen_ids = {r.get("audit_id") for r in rows}
     if seen_ids != key_ids or len(rows) != len(key_ids):
@@ -186,10 +191,17 @@ def generate_blind_audit_files(
     out_dir: Path = DEFAULT_ARTIFACTS_DIR,
     seed: int = DEFAULT_SEED,
     sample_size: int = DEFAULT_SAMPLE_SIZE,
+    glossed_only: bool = True,
 ) -> dict[str, Any]:
-    pack_records = [json.loads(line) for line in pack_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    pack_records = read_jsonl(pack_path)
     pack_sha = sha256_file(pack_path)
-    sheet, key_doc = sample_blind_audit_200(pack_records, sample_size=sample_size, seed=seed, pack_sha256=pack_sha)
+    sheet, key_doc = sample_blind_audit_200(
+        pack_records,
+        sample_size=sample_size,
+        seed=seed,
+        pack_sha256=pack_sha,
+        glossed_only=glossed_only,
+    )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = out_dir / "blind_audit_200_sheet.jsonl"
@@ -220,6 +232,7 @@ def main() -> int:
     g.add_argument("--out-dir", type=Path, default=DEFAULT_ARTIFACTS_DIR)
     g.add_argument("--seed", type=int, default=DEFAULT_SEED)
     g.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
+    g.add_argument("--include-uncovered", action="store_true", help="Include empty uncovered rows in sampling pool.")
 
     s = sub.add_parser("score")
     s.add_argument("--sheet", type=Path, required=True)
@@ -227,7 +240,19 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.cmd == "sample":
-        print(json.dumps(generate_blind_audit_files(pack_path=args.pack, out_dir=args.out_dir, seed=args.seed, sample_size=args.sample_size), indent=2, ensure_ascii=False))
+        print(
+            json.dumps(
+                generate_blind_audit_files(
+                    pack_path=args.pack,
+                    out_dir=args.out_dir,
+                    seed=args.seed,
+                    sample_size=args.sample_size,
+                    glossed_only=not args.include_uncovered,
+                ),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
         return 0
     res = score_blind_audit_sheet(args.sheet, args.key)
     print(json.dumps(res, indent=2, ensure_ascii=False))

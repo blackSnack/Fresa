@@ -40,33 +40,40 @@
     "content_tokens_evaluated": 26476
   },
   "pack_path": "pareto_candidates.jsonl",
-  "pack_sha256": "3b2b0b2bb126a532a5000b5cfe96e4d3e6a3e158def10ab93d6ba43ff38c0864",
-  "pack_bytes": 5066214,
+  "pack_sha256": "87d47328763b6d520d853d84d3065d7ac20e43dc4d259704831f08914937de22",
+  "pack_bytes": 4845829,
   "total_candidate_pool_coarse_senses": 9018,
-  "selected_count": 4800,
+  "selected_count": 4600,
   "target_range": {
     "min": 3000,
     "max": 5000
   },
-  "selected_unique_lemmas": 1319,
-  "a2_unknown_tokens_total": 7629,
-  "a2_unknown_tokens_covered_by_selected_lemmas": 6148,
-  "a2_unknown_token_coverage_rate": 0.805872,
-  "lemmas_needed_for_80pct_a2_unknown": 1253,
+  "selected_unique_lemmas": 1214,
+  "a2_unknown_tokens_total_all_incl_oov": 7629,
+  "a2_unknown_tokens_oov_not_in_pwn": 404,
+  "a2_unknown_tokens_total_pwn_indexed": 7225,
+  "a2_unknown_tokens_covered_by_selected_lemmas": 5967,
+  "a2_unknown_token_coverage_rate_pwn_indexed": 0.825882,
+  "a2_unknown_token_coverage_rate_all_incl_oov": 0.782147,
+  "a2_unknown_tokens_covered_with_cow_gloss": 5110,
+  "a2_unknown_token_coverage_rate_with_cow_gloss_pwn_indexed": 0.707266,
+  "a2_unknown_token_coverage_rate_with_cow_gloss_all_incl_oov": 0.669813,
+  "non_head_tier1_count": 171,
+  "lemmas_needed_for_80pct_a2_unknown_pwn_indexed": 1043,
   "bucket_counts": {
-    "polysemous_cow_covered": 2272,
-    "tier1_coarse_merged": 27,
-    "tier1_strict_monosemy": 304,
-    "uncovered_needs_authoring": 2197
+    "polysemous_cow_covered": 2067,
+    "tier1_coarse_merged": 16,
+    "tier1_strict_monosemy": 286,
+    "uncovered_needs_authoring": 2231
   },
   "risk_flag_counts": {
-    "cross_pos_homograph": 2422,
-    "high_risk_review": 2312,
+    "cross_pos_homograph": 2313,
+    "high_risk_review": 2107,
     "known_homograph_high_risk": 61,
-    "needs_first_party_authoring": 2197,
-    "rescued_add_excluded": 31,
-    "secondary_gloss_check": 884,
-    "sibling_uncovered_gap": 1949
+    "needs_first_party_authoring": 2231,
+    "rescued_add_excluded": 30,
+    "secondary_gloss_check": 807,
+    "sibling_uncovered_gap": 1757
   },
   "pool_split_reason_counts": {
     "lex_filenum_mismatch": 2470,

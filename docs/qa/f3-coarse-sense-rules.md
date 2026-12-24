@@ -66,5 +66,7 @@
 | `bear / v` | `00056930-v`（生下） | `00668099-v`（忍受） | `lex_filenum_mismatch` + `no_shared_core_gloss` |
 | `well / a` | `02540578-a`（健康） | `00067638-a`（明智） | `no_shared_core_gloss` |
 
-- **已知限制**：英语同形异音词（如 `lead`、`tear`、`wind`、`live`、`row`、`minute`、`bow`）不保留任何 CC-CEDICT 拼音字段，统一纳入 `homograph_high_risk_lemmas` 并在预筛包与黄金集中标记 `high_risk_for_human_review = true`，留待 [#163](https://github.com/blackSnack/Fresa/issues/163) 人工核定。
+- **已知限制**：
+  1. 英语同形异音词（如 `lead`、`tear`、`wind`、`live`、`row`、`minute`、`bow`）不保留任何 CC-CEDICT 拼音字段，统一纳入 `homograph_high_risk_lemmas` 并在预筛包与黄金集中标记 `high_risk_for_human_review = true`，留待 [#163](https://github.com/blackSnack/Fresa/issues/163) 人工核定。
+  2. `cs-v1` 归并刻意采取**保守 fail-closed** 策略（同 `lex_filenum` + 完全相同核心锚点词，不自动合并近义词），因此在帕累托 `4,600` 待审包中仅自动归并 `16` 条 `tier1_coarse_merged`；「学习者无感知差异」的近义微细拆分留待 [#163](https://github.com/blackSnack/Fresa/issues/163) 人工审校确认，宁可保守拆分、绝不静默误并。
 - **与 `morphology.py`（Phase A-2）的关系**：Phase A-2 的 `merge_coarse_senses` 保持原样不破坏 `#161` 可复现历史指标；Phase B 起统一使用本文件定义的 `coarse_sense.py`（`cs-v1`）。

@@ -5,8 +5,8 @@
   "human_sign_off_completed": false,
   "occurrence_count": 360,
   "golden_set_path": "tool/f3_eval/corpus/phase_b_golden_set.jsonl",
-  "golden_set_sha256": "ac264e5a266a3bc3a7032d455d271a457c4aa53864dd1485212b0519615d8da9",
-  "golden_set_bytes": 452956,
+  "golden_set_sha256": "a59f09a10076bf571d6ff3062fb72401c444b8b8ab5cfa1de444d40803c93efc",
+  "golden_set_bytes": 472974,
   "golden_sources_sha256": "5edb741ac6013aac6b18830dae7a0e0e3e11b708335b2ebbba288bcb5cf70e17",
   "tuning_corpus_sha256": "d5a2be45b4aabebbb6b777b46668c18439a583e17e5e75b52095daeee56d6ef4",
   "tuning_sources_sha256": "ec9cf66b4d5d90f96553dc141136b6a60eee442b62d451eddd5fedf3ebf87de6",
@@ -24,18 +24,18 @@
   },
   "genre_counts": {
     "drama_dialogue": 141,
-    "podcast_interview": 116,
-    "science_talk": 103
+    "podcast_interview": 114,
+    "science_talk": 105
   },
   "source_occurrence_counts": {
-    "computing_responsibly_pqc": 58,
-    "his_girl_friday_1940": 81,
-    "leahy_vietnam_forum": 53,
-    "nist_pqc_leap": 45,
-    "obama_attenborough_interview": 19,
-    "sherlock_holmes_1943": 31,
+    "computing_responsibly_pqc": 62,
+    "his_girl_friday_1940": 82,
+    "leahy_vietnam_forum": 54,
+    "nist_pqc_leap": 43,
+    "obama_attenborough_interview": 17,
+    "sherlock_holmes_1943": 30,
     "the_stranger_1946": 29,
-    "wh_press_briefing_2010": 44
+    "wh_press_briefing_2010": 43
   },
   "high_risk_for_human_review_count": 245,
   "tuning_pool_summary": {

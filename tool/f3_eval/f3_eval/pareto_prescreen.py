@@ -20,17 +20,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from f3_eval.coarse_sense import build_coarse_senses, load_coarse_sense_rules
-from f3_eval.common import CONFIG_DIR, CORPUS_DIR, DEFAULT_UPSTREAM_DIR, EVAL_ROOT, sha256_file
+from f3_eval.common import CONFIG_DIR, CORPUS_DIR, DEFAULT_UPSTREAM_DIR, EVAL_ROOT, read_jsonl, sha256_file
 from f3_eval.lexicon_loader import CEFR_RANK, load_layer0_table, load_pwn_and_cow
 from f3_eval.tier1_coverage import collect_corpus_tokens
 
 DEFAULT_ARTIFACTS_DIR = EVAL_ROOT / "artifacts"
 _FORBIDDEN_KEYS = frozenset({"pinyin", "pronunciation", "pronunciation_ipa"})
 _FORBIDDEN_SUBSTRINGS = ("octanove", "cc-by-sa", "cc by-sa", "kaikki", "wiktionary", "cc-cedict", "cedict", "ecdict", "oxford", "lexicala", "collins")
-
-
-def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def assert_no_compliance_violations(records: Sequence[dict[str, Any]]) -> None:
@@ -71,7 +67,7 @@ def build_pareto_prescreen_pack(
         if "golden" in p.name.casefold():
             raise ValueError(f"Anti-leakage guard: refusing to read golden-set file '{p}' for Pareto prescreen!")
 
-    dev_cues = _load_jsonl(phase_a_corpus_path) + _load_jsonl(tuning_corpus_path)
+    dev_cues = read_jsonl(phase_a_corpus_path) + read_jsonl(tuning_corpus_path)
     layer0 = load_layer0_table(upstream_dir)
     lex = load_pwn_and_cow(upstream_dir)
     rules = load_coarse_sense_rules(rules_path)
@@ -81,7 +77,7 @@ def build_pareto_prescreen_pack(
     cue_text_by_id = {c["id"]: c.get("text", "") for c in dev_cues}
 
     # Count unknown content tokens at A2 threshold (plus all content tokens as secondary frequency key).
-    freq_a2_unknown: Counter[str] = Counter()
+    freq_a2_unknown_all: Counter[str] = Counter()
     freq_all_content: Counter[str] = Counter()
     example_cue_by_lemma: dict[str, str] = {}
     genres_by_lemma: dict[str, Counter[str]] = defaultdict(Counter)
@@ -95,14 +91,16 @@ def build_pareto_prescreen_pack(
         l0_map = layer0.levels_for_lemma(lm)
         if l0_map and min(CEFR_RANK[lv] for lv in l0_map.values()) <= CEFR_RANK["A2"]:
             continue
-        freq_a2_unknown[lm] += 1
+        freq_a2_unknown_all[lm] += 1
 
-    # Rank lemmas strictly by (A2 unknown freq desc, overall dev freq desc, lemma asc) for deterministic Pareto priority.
+    # Rank PWN-indexed unknown lemmas strictly by (A2 unknown freq desc, overall dev freq desc, lemma asc).
+    freq_a2_unknown = {lm: cnt for lm, cnt in freq_a2_unknown_all.items() if lm in lex.lemma_all_pos}
     ranked_lemmas = sorted(
-        (lm for lm in freq_a2_unknown if lm in lex.lemma_all_pos),
+        freq_a2_unknown,
         key=lambda lm: (-freq_a2_unknown[lm], -freq_all_content[lm], lm),
     )
 
+    total_a2_unknown_all_toks = sum(freq_a2_unknown_all.values())
     total_a2_unknown_toks = sum(freq_a2_unknown.values())
     cum_toks = 0
     lemmas_for_80pct: list[str] = []
@@ -201,14 +199,13 @@ def build_pareto_prescreen_pack(
             )
 
     # Prioritized Pareto selection (3,000-5,000 items):
-    # 1) All Tier-1 strict monosemy & coarse-merged from head 80%+ (then remaining dev lemmas)
-    # 2) High-frequency head polysemous/uncovered entries sorted by (corpus_freq desc, priority_tier asc, lemma, pos, cs_id)
-    # This ensures single-sense/same-gloss items come FIRST while covering top-frequency gaps needing authoring/review.
+    # 1) Head 80%+ lemmas ALWAYS come before non-head freq=1 tail lemmas.
+    # 2) Within each band, Tier-1 strict monosemy & coarse-merged come FIRST.
     def _sort_key(e: dict[str, Any]) -> tuple[Any, ...]:
         is_t1 = 0 if e["priority_tier"] in (1, 2) else 1
         return (
-            is_t1,
             0 if e["in_head_80pct_lemmas"] else 1,
+            is_t1,
             e["priority_tier"] if is_t1 == 0 else 0,
             -e["corpus_freq"],
             e["priority_tier"],
@@ -225,10 +222,16 @@ def build_pareto_prescreen_pack(
     for rank, rec in enumerate(selected, 1):
         rec["rank"] = rank
 
-    # Compute exact token coverage achieved by the distinct lemmas inside `selected`.
+    # Compute exact token coverage across BOTH PWN-indexed and all (incl. OOV) denominators,
+    # and separately report the subset whose lemmas actually carry >=1 COW Chinese gloss.
     selected_lemmas = {r["lemma"] for r in selected}
+    glossed_lemmas = {r["lemma"] for r in selected if r["cow_zh_glosses"]}
     covered_a2_toks = sum(freq_a2_unknown[lm] for lm in selected_lemmas)
-    a2_tok_coverage = (covered_a2_toks / total_a2_unknown_toks) if total_a2_unknown_toks else 0.0
+    covered_a2_toks_glossed = sum(freq_a2_unknown[lm] for lm in glossed_lemmas)
+    a2_tok_cov_pwn = (covered_a2_toks / total_a2_unknown_toks) if total_a2_unknown_toks else 0.0
+    a2_tok_cov_all = (covered_a2_toks / total_a2_unknown_all_toks) if total_a2_unknown_all_toks else 0.0
+    a2_tok_cov_glossed_pwn = (covered_a2_toks_glossed / total_a2_unknown_toks) if total_a2_unknown_toks else 0.0
+    a2_tok_cov_glossed_all = (covered_a2_toks_glossed / total_a2_unknown_all_toks) if total_a2_unknown_all_toks else 0.0
 
     # Hard compliance assertion before writing ANY byte to disk.
     assert_no_compliance_violations(selected)
@@ -262,10 +265,17 @@ def build_pareto_prescreen_pack(
         "selected_count": len(selected),
         "target_range": {"min": target_min, "max": target_max},
         "selected_unique_lemmas": len(selected_lemmas),
-        "a2_unknown_tokens_total": total_a2_unknown_toks,
+        "a2_unknown_tokens_total_all_incl_oov": total_a2_unknown_all_toks,
+        "a2_unknown_tokens_oov_not_in_pwn": total_a2_unknown_all_toks - total_a2_unknown_toks,
+        "a2_unknown_tokens_total_pwn_indexed": total_a2_unknown_toks,
         "a2_unknown_tokens_covered_by_selected_lemmas": covered_a2_toks,
-        "a2_unknown_token_coverage_rate": round(a2_tok_coverage, 6),
-        "lemmas_needed_for_80pct_a2_unknown": len(lemmas_for_80pct),
+        "a2_unknown_token_coverage_rate_pwn_indexed": round(a2_tok_cov_pwn, 6),
+        "a2_unknown_token_coverage_rate_all_incl_oov": round(a2_tok_cov_all, 6),
+        "a2_unknown_tokens_covered_with_cow_gloss": covered_a2_toks_glossed,
+        "a2_unknown_token_coverage_rate_with_cow_gloss_pwn_indexed": round(a2_tok_cov_glossed_pwn, 6),
+        "a2_unknown_token_coverage_rate_with_cow_gloss_all_incl_oov": round(a2_tok_cov_glossed_all, 6),
+        "non_head_tier1_count": sum(1 for r in selected if r["priority_tier"] in (1, 2) and not r["in_head_80pct_lemmas"]),
+        "lemmas_needed_for_80pct_a2_unknown_pwn_indexed": len(lemmas_for_80pct),
         "bucket_counts": dict(sorted(bucket_counts.items())),
         "risk_flag_counts": dict(sorted(risk_counts.items())),
         "pool_split_reason_counts": dict(sorted(split_reason_counts.items())),

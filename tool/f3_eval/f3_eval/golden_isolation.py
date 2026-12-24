@@ -18,18 +18,20 @@ from f3_eval.common import (
     DEFAULT_UPSTREAM_DIR,
     TOKEN_RE,
     load_json,
-    normalize_for_tokens,
     normalize_match_text,
+    read_jsonl,
     sha256_bytes,
     sha256_file,
     sha256_str,
     tokenize_words,
     word_ngrams,
+    write_jsonl,
 )
 from f3_eval.corpus_builder import parse_srt_cues
 from f3_eval.disjointness import _compute_exclusions_from_loader
 from f3_eval.lexicon_loader import Layer0Table, LexiconData, load_layer0_table, load_pwn_and_cow
 from f3_eval.morphology import _IRREGULAR_LEMMAS, candidate_lemmas, classify_and_expand_token
+from f3_eval.tier1_coverage import _BASIC_FUNCTION_WORDS
 
 REQUIRED_GOLDEN_CATEGORIES = (
     "regular",
@@ -72,21 +74,6 @@ _DOTTED_ABBREVS = frozenset(
 
 _SENT_START_RE = re.compile(r"[.!?…]|\n|(?:^|\s)[-—–]\s*$")
 _ALLOWED_LICENSES = frozenset({"Public domain", "CC0", "CC BY 3.0", "CC BY 4.0"})
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
-
-
-def _write_jsonl(path: Path, rows: Sequence[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        for row in rows:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def _render_pool_notice(title: str, cfg: dict[str, Any], per_source: dict[str, dict[str, int]]) -> str:
@@ -262,7 +249,7 @@ def verify_golden_set_and_seal(
     min_occurrences: int = 300,
 ) -> dict[str, Any]:
     """Verify SHA-256 seal, internal integrity, licenses, and 3-way zero overlap."""
-    golden_rows = _read_jsonl(golden_path)
+    golden_rows = read_jsonl(golden_path)
     seal = load_json(seal_path)
     actual_sha = sha256_file(golden_path)
     seal_hash_matches = actual_sha == seal.get("golden_set_sha256") and len(golden_rows) == seal.get("occurrence_count")
@@ -336,11 +323,11 @@ def verify_golden_set_and_seal(
             vs_blind_gold["passed"] = False
 
     # 3. vs Phase A corpus (all 25 sources)
-    pa_ref = _build_reference_sets(_read_jsonl(phase_a_corpus_path))
+    pa_ref = _build_reference_sets(read_jsonl(phase_a_corpus_path))
     vs_phase_a = _check_rows_against_reference(golden_rows, pa_ref, check_source_identity=True)
 
     # 4. vs Phase B tuning corpus (all 7 sources)
-    tu_ref = _build_reference_sets(_read_jsonl(tuning_corpus_path))
+    tu_ref = _build_reference_sets(read_jsonl(tuning_corpus_path))
     vs_tuning = _check_rows_against_reference(golden_rows, tu_ref, check_source_identity=True)
 
     overall_passed = bool(
@@ -410,9 +397,28 @@ def _has_inflected_ending_to_known(surface_low: str, is_known: Any) -> bool:
         return True
     if len(surface_low) > 5 and surface_low.endswith("ing") and (is_known(surface_low[:-3]) or is_known(surface_low[:-3] + "e")):
         return True
+    if len(surface_low) > 4 and surface_low.endswith("er") and is_known(surface_low[:-2]) and surface_low not in ("number", "commander", "order", "matter", "center", "member", "better", "mother", "father", "sister", "water", "paper", "power", "letter", "river", "winter", "summer"):
+        return True
     if len(surface_low) > 4 and surface_low.endswith("s") and not surface_low.endswith(("ss", "us", "is")) and is_known(surface_low[:-1]):
         return True
     return False
+
+
+def _pick_inflected_base_lemma(low: str, layer0: Layer0Table, lex: LexiconData, is_known: Any) -> str | None:
+    """Prefer a genuine base stem present in Layer 0 (then PWN) over a rare standalone inflected entry."""
+    alts = [c for c in candidate_lemmas(low, is_known) if c != low and c in lex.lemma_all_pos]
+    for c in alts:
+        if c in layer0.by_lemma:
+            return c
+    # Avoid bogus truncations like firing->fir or making->mak when a clean base exists.
+    for c in alts:
+        if low.endswith("ing") and (low[:-3] + "e") == c:
+            return c
+        if low.endswith("ied") and (low[:-3] + "y") == c:
+            return c
+        if low.endswith("ed") and (low[:-1] == c or low[:-2] == c):
+            return c
+    return alts[0] if alts else None
 
 
 def _is_clean_english_cue(text: str) -> bool:
@@ -470,7 +476,7 @@ def _build_pool_corpus(
             )
         per_source[sid] = {"tokens": toks, "cues": len(cues)}
 
-    _write_jsonl(out_jsonl, records)
+    write_jsonl(out_jsonl, records)
     out_notice.write_text(_render_pool_notice(notice_title, cfg, per_source), encoding="utf-8", newline="\n")
     return records, per_source
 
@@ -488,7 +494,7 @@ def _build_golden_occurrences(
     homograph_set = set(rules.get("homograph_high_risk_lemmas", ()))
     is_known = lambda w: (w in layer0.by_lemma) or (w in lex.lemma_all_pos)
 
-    # Identify proper-noun candidates in the golden pool (mid-sentence capitalized >=90%, tot>=3, not in Layer 0).
+    # Identify proper-noun candidates in the golden pool (mid-sentence capitalized >=85%, tot>=2, not in Layer 0).
     mid_cap: Counter[str] = Counter()
     mid_tot: Counter[str] = Counter()
     for cue in golden_cues:
@@ -501,7 +507,7 @@ def _build_golden_occurrences(
             mid_tot[low] += 1
             if tok["surface"][0].isupper():
                 mid_cap[low] += 1
-    proper_nouns = {w for w, tot in mid_tot.items() if tot >= 3 and (mid_cap[w] / tot) >= 0.90}
+    proper_nouns = {w for w, tot in mid_tot.items() if tot >= 2 and (mid_cap[w] / tot) >= 0.85}
 
     # Build previous-cue map per source.
     prev_cue_by_id: dict[str, str] = {}
@@ -565,7 +571,19 @@ def _build_golden_occurrences(
                 kind, parts = classify_and_expand_token(surf)
                 if kind != "word" or len(parts) != 1:
                     continue
+                # Exclude ALL-CAPS speaker labels/acronyms, speaker prefixes ("POTTER:"),
+                # and capitalized tokens missing from Layer 0 (e.g. Python, Earl, Bruce, Butch, Mara).
+                if len(surf) >= 2 and surf.isupper():
+                    continue
+                if next_ch == ":" and surf[0].isupper():
+                    continue
+                if low in proper_nouns:
+                    continue
+                if surf[0].isupper() and low not in layer0.by_lemma:
+                    continue
                 if surf[0].isupper() and not tok["is_sent_start"]:
+                    continue
+                if low in _BASIC_FUNCTION_WORDS:
                     continue
                 lemmas = candidate_lemmas(low, is_known)
                 chosen_lemma = lemmas[0]
@@ -575,12 +593,20 @@ def _build_golden_occurrences(
                 l0_map = layer0.levels_for_lemma(chosen_lemma)
                 if l0_map and set(l0_map.keys()) == {"func"}:
                     continue
+                is_infl = _is_inflected(low, chosen_lemma) or _has_inflected_ending_to_known(low, is_known)
+                base_stem = _pick_inflected_base_lemma(low, layer0, lex, is_known) if is_infl else None
+                if is_infl and base_stem is not None:
+                    # Only label as inflected when we resolve a clean base stem; exclude ambiguous -er nouns if already standalone in Layer 0.
+                    if low.endswith("er") and low in layer0.by_lemma:
+                        is_infl = False
+                    else:
+                        chosen_lemma = base_stem
                 ss_ids, _cs_ids = _unpruned_candidates(chosen_lemma)
                 if not ss_ids:
                     continue
-                if chosen_lemma in homograph_set and not _has_inflected_ending_to_known(low, is_known):
+                if chosen_lemma in homograph_set and not is_infl:
                     cat = "homograph"
-                elif (_is_inflected(low, chosen_lemma) or _has_inflected_ending_to_known(low, is_known)) and len(low) >= 4:
+                elif is_infl and base_stem is not None and len(low) >= 4:
                     cat = "inflected"
                 elif len(ss_ids) >= 4 and len(chosen_lemma) >= 4:
                     cat = "polysemous"
@@ -737,7 +763,7 @@ def build_phase_b1_corpora_and_seal(
     )
 
     excl_doc = load_json(exclusions_path)
-    pa_ref = _build_reference_sets(_read_jsonl(phase_a_corpus_path))
+    pa_ref = _build_reference_sets(read_jsonl(phase_a_corpus_path))
     tu_ref = _build_reference_sets(tuning_rows)
     forbidden_ng8 = (
         set(excl_doc["normalized_ngram8_sha256"])
@@ -761,7 +787,7 @@ def build_phase_b1_corpora_and_seal(
         forbidden_ng8=forbidden_ng8,
         forbidden_norm_cues=forbidden_norm,
     )
-    _write_jsonl(golden_out_jsonl, golden_rows)
+    write_jsonl(golden_out_jsonl, golden_rows)
 
     # Record per-source selected occurrence counts in notice as well.
     occ_per_src: dict[str, dict[str, int]] = {}

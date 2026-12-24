@@ -39,7 +39,7 @@ py -3.12 -m f3_eval.phase_a2 report --output docs/qa/f3-phase-a2-metrics.json
 py -3.12 -m f3_eval.golden_isolation verify --blind-gold-git-ref 69582ea
 
 # 10. Rebuild Pareto 3k-5k unreviewed prescreen pack & 200-item random blind audit sampler
-py -3.12 -m f3_eval.pareto_prescreen --target-count 4800
+py -3.12 -m f3_eval.pareto_prescreen --target-count 4600
 py -3.12 -m f3_eval.blind_audit_200 sample
 py -3.12 -m f3_eval.license_audit --require-upstream-files --gloss-db-dir tool/f3_eval/artifacts
 ```

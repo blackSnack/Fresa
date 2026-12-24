@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import unittest
 from pathlib import Path
 
-from f3_eval.blind_audit_200 import _FORBIDDEN_SHEET_KEYS
-from f3_eval.common import CONFIG_DIR, CORPUS_DIR, EVAL_ROOT, load_json, sha256_file
+from f3_eval.blind_audit_200 import FORBIDDEN_SHEET_KEYS
+from f3_eval.common import CONFIG_DIR, CORPUS_DIR, EVAL_ROOT, load_json, read_jsonl, sha256_file
 from f3_eval.golden_isolation import verify_golden_set_and_seal
 from f3_eval.license_audit import audit_workspace
 from f3_eval.pareto_prescreen import assert_no_compliance_violations
@@ -27,12 +26,12 @@ class TestCommittedPhaseB1Artifacts(unittest.TestCase):
         self.assertTrue(res["vs_phase_a"]["passed"])
         self.assertTrue(res["vs_tuning"]["passed"])
 
-        for line in golden.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
+        for row in read_jsonl(golden):
             self.assertEqual(row["gold_label_status"], "PENDING_F3_04_HUMAN_REVIEW")
             self.assertIsNone(row["objective_level"])
+            if row["expected_action"] == "show_gloss":
+                surf = row["target_surface"]
+                self.assertFalse(len(surf) >= 2 and surf.isupper(), f"ALL-CAPS show_gloss leak: {row['id']} {surf}")
 
     def test_committed_pareto_pack_and_blind_audit_200_are_compliant_and_consistent(self) -> None:
         art = EVAL_ROOT / "artifacts"
@@ -48,20 +47,22 @@ class TestCommittedPhaseB1Artifacts(unittest.TestCase):
         self.assertEqual(manifest["pack_sha256"], sha256_file(pack))
         self.assertGreaterEqual(manifest["selected_count"], 3000)
         self.assertLessEqual(manifest["selected_count"], 5000)
-        self.assertGreaterEqual(manifest["a2_unknown_token_coverage_rate"], 0.80)
+        self.assertGreaterEqual(manifest["a2_unknown_token_coverage_rate_pwn_indexed"], 0.80)
 
-        rows = [json.loads(l) for l in pack.read_text(encoding="utf-8").splitlines() if l.strip()]
+        rows = read_jsonl(pack)
         self.assertEqual(len(rows), manifest["selected_count"])
         assert_no_compliance_violations(rows)
 
-        sheet_rows = [json.loads(l) for l in sheet_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        sheet_rows = read_jsonl(sheet_path)
         self.assertEqual(len(sheet_rows), 200)
         self.assertEqual(key_doc["pack_sha256"], manifest["pack_sha256"])
         self.assertEqual(key_doc["sheet_sha256"], sha256_file(sheet_path))
         self.assertEqual(len(key_doc["entries"]), 200)
         self.assertFalse(key_doc["human_review_completed"])
+        self.assertEqual(key_doc["sampling_pool"], "glossed_entries_only")
         for row in sheet_rows:
-            self.assertTrue(_FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()))
+            self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()))
+            self.assertGreater(len(row["candidate_zh_glosses"]), 0, f"Empty gloss in blind worksheet: {row['audit_id']}")
 
         # Ensure license audit passes cleanly on artifacts directory (zero CC BY-SA / pinyin / forbidden sources).
         audit = audit_workspace(

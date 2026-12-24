@@ -69,18 +69,9 @@ class TestParetoAndBlindAudit(unittest.TestCase):
         self.assertEqual(len({e["coarse_sense_id"] for e in key_a["entries"]}), 200)
 
         # Ensure ZERO pre-screen hint leakage into blind reviewer worksheet
-        forbidden_keys = {
-            "coarse_sense_id",
-            "priority_tier",
-            "prescreen_bucket",
-            "risk_flags",
-            "corpus_freq",
-            "rank",
-            "source_id",
-            "source_url",
-        }
+        from f3_eval.blind_audit_200 import FORBIDDEN_SHEET_KEYS
         for row in sheet_a:
-            self.assertTrue(forbidden_keys.isdisjoint(row.keys()), row.keys())
+            self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()), row.keys())
             self.assertEqual(row["human_verdict"], "")
 
         # Ensure statistical disclosure of n=200 binomial 95% upper bound
