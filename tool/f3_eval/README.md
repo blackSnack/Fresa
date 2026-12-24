@@ -28,6 +28,9 @@ py -3.12 -m f3_eval.corpus_builder build --refetch
 
 # 6. Cross-check zero-overlap exclusions against a local read-only blind_gold git ref
 py -3.12 -m f3_eval.disjointness --blind-gold-git-ref 69582ea
+
+# 7. Run F3-02 (Phase A-2) A2-C1 Tier-1 coverage & deterministic 50-word B1/B2 sampler
+py -3.12 -m f3_eval.phase_a2 run --output build/f3_eval/phase_a2_report.json
 ```
 
 ## Key Compliance Isolation Guarantees

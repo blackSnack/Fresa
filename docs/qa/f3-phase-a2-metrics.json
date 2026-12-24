@@ -1,0 +1,5322 @@
+{
+  "schema_version": "1.0",
+  "phase": "F3 Phase A-2 (Issue #161 / Spec #140 / Decision #136 §1, §3)",
+  "status": "PRE_ASSESSMENT_PENDING_F3_04_HUMAN_SIGN_OFF",
+  "human_sign_off_completed": false,
+  "phase_a_gate_threshold": 0.7,
+  "phase_b_tier1_coverage_target_reference": 0.4,
+  "decision_recommendation": {
+    "phase_a_50word_quality_gate": "PASS_PRE_AUDIT_PENDING_HUMAN_SIGNOFF",
+    "phase_b_coverage_risk_warning": "HIGH_RISK_CURRENT_STRICT_TIER1_BELOW_40PCT",
+    "summary": "All evaluators clear the Phase A >=70% COW v1.1 quality bar (84.0%-90.0%; strict synset-alignment worst-case floor 76.0%). However, strict fail-closed Tier-1 token coverage on the 39k corpus is only 12.54%-16.58% (cross_pos_safe, quarantine_clean), 23-27 pp below Phase B's 40% Tier-1 launch gate due to uncovered PWN synsets (~20-22 pp gap). Recommend CONDITIONAL GO pending F3-04 human sign-off, NOT automatic launch of Phase B."
+  },
+  "environment": {
+    "python_version": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "stdlib_only": true,
+    "git_head": "f4abdb6f5d1f77cd28c21feebb6fbef792ade8d4",
+    "corpus_path": "tool/f3_eval/corpus/phase_a_corpus.jsonl",
+    "corpus_sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4",
+    "upstream_manifest_sha256": "75c40ad2d2102b91323889feb82df7f1f3cc396cfd515240cee7d05c74a49152"
+  },
+  "compliance_hashes": {
+    "upstream_sources_json_sha256": "75c40ad2d2102b91323889feb82df7f1f3cc396cfd515240cee7d05c74a49152",
+    "compliance_policy_json_sha256": "dd16410a0571ab6bf08c6ab918e1706e0cbb09a22f719d224e7305ec2df3a576",
+    "corpus_sources_json_sha256": "4aee7dffd468b6342e9a50223f18648e318fa3887948900e70805549f66ad6c3",
+    "phase_a_corpus_jsonl_sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4",
+    "notice_sha256": "8ff31c9f5c8d2379d0d91043a3ab65c1f12bb40df4d99356ff8f80e835623563",
+    "corpus_notice_sha256": "71537385f41589ee3f9f41285dd8ae2338bb63ff60da9b3d0929f91244cb02e3"
+  },
+  "compliance_invariants": {
+    "pronunciations_stripped_in_memory": 82506,
+    "pronunciations_retained": 0,
+    "sense_level_objective_level_populated": false,
+    "kaikki_loaded_into_pipeline": false,
+    "octanove_isolated_dir_read_only": true,
+    "kaikki_text_committed_to_repo": false,
+    "kaikki_offline_cache_location": "build/f3_eval/offline_kaikki_ref/ (gitignored, 50/50 fetched)",
+    "rescued_add_senses_in_sample_50": 0
+  },
+  "layer0_stats": {
+    "cefrj_rows": 7799,
+    "octanove_rows": 2136,
+    "raw_row_levels": {
+      "A1": 1164,
+      "A2": 1411,
+      "B1": 2446,
+      "B2": 2778,
+      "C1": 1111,
+      "C2": 1025
+    },
+    "normalized_entries": 9929,
+    "normalized_entry_levels": {
+      "A1": 1168,
+      "A2": 1428,
+      "B1": 2469,
+      "B2": 2846,
+      "C1": 1063,
+      "C2": 955
+    },
+    "unique_lemmas": 8845,
+    "slash_expanded_variants": 221,
+    "cefrj_duplicates": 63,
+    "octanove_duplicates": 59,
+    "cross_table_overlaps": 104,
+    "data_quality_note_count": 2,
+    "overlap_policy": "lowest_cefr_rank_wins"
+  },
+  "layer0_data_quality_notes": [
+    {
+      "source": "octanove-1.0-cc-by-sa",
+      "headword": "batter",
+      "issue": "empty_pos_skipped",
+      "raw_pos": ""
+    },
+    {
+      "source": "octanove-1.0-cc-by-sa",
+      "headword": "remonstrate",
+      "issue": "typo_pos_normalized",
+      "raw_pos": "vern",
+      "normalized_pos": "verb"
+    }
+  ],
+  "lexicon_stats": {
+    "pwn_synsets_total": 117659,
+    "pwn_lemma_pos_entries": 155287,
+    "pwn_unique_lemmas": 147306,
+    "cow_covered_pwn_synsets_as_released": 44131,
+    "cow_covered_pwn_synsets_quarantine_clean": 43831,
+    "rescued_add_rows": 1078,
+    "rescued_add_pairs": 1078,
+    "cow_synsets_total": 46189,
+    "cow_matched_pwn_synsets": 44156,
+    "cow_unmatched_pwn_synsets": 2033,
+    "cow_senses_total": 105175,
+    "cow_defs_zh": 6501,
+    "cow_defs_en": 1357,
+    "pronunciations_stripped": 82506
+  },
+  "tier1_coverage": {
+    "corpus_summary": {
+      "total_input_cues": 3811,
+      "excluded_french_mojibake_cues": 6,
+      "excluded_french_mojibake_cue_ids": [
+        "charade_1963:0005",
+        "charade_1963:0110",
+        "charade_1963:0336",
+        "charade_1963:0337",
+        "charade_1963:0339",
+        "charade_1963:0341"
+      ],
+      "excluded_non_dialogue_credit_cues": 1,
+      "excluded_non_dialogue_credit_cue_ids": [
+        "hubblecast_109:0020"
+      ],
+      "english_raw_word_tokens": 38977,
+      "contraction_tokens_expanded": 1336,
+      "filler_tokens_skipped": 299,
+      "function_or_clitic_tokens_skipped": 21690,
+      "proper_noun_candidate_tokens_skipped": 1136,
+      "content_tokens_evaluated": 17185
+    },
+    "levels": {
+      "A2": {
+        "known_any_pos_tokens": 12177,
+        "known_all_pos_tokens": 8964,
+        "unknown_content_tokens": 5008,
+        "unknown_layer0_tracked_tokens": 3717,
+        "unknown_oov_tokens": 1291,
+        "unknown_all_pos_extra_mixed_pos_tokens": 3213,
+        "as_released": {
+          "cross_pos_safe": {
+            "total": 5008,
+            "strict_monosemy": {
+              "count": 479,
+              "denominator": 5008,
+              "rate": 0.095647
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 634,
+              "denominator": 5008,
+              "rate": 0.126597
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 640,
+              "denominator": 5008,
+              "rate": 0.127796
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1713,
+              "denominator": 5008,
+              "rate": 0.342053
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 3717,
+            "strict_monosemy": {
+              "count": 301,
+              "denominator": 3717,
+              "rate": 0.080979
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 422,
+              "denominator": 3717,
+              "rate": 0.113532
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 425,
+              "denominator": 3717,
+              "rate": 0.11434
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1281,
+              "denominator": 3717,
+              "rate": 0.344633
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 3717,
+            "strict_monosemy": {
+              "count": 406,
+              "denominator": 3717,
+              "rate": 0.109228
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 532,
+              "denominator": 3717,
+              "rate": 0.143126
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 536,
+              "denominator": 3717,
+              "rate": 0.144202
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1419,
+              "denominator": 3717,
+              "rate": 0.381759
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 8221,
+            "strict_monosemy": {
+              "count": 506,
+              "denominator": 8221,
+              "rate": 0.06155
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 665,
+              "denominator": 8221,
+              "rate": 0.08089
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 671,
+              "denominator": 8221,
+              "rate": 0.08162
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1882,
+              "denominator": 8221,
+              "rate": 0.228926
+            }
+          }
+        },
+        "quarantine_clean": {
+          "cross_pos_safe": {
+            "total": 5008,
+            "strict_monosemy": {
+              "count": 473,
+              "denominator": 5008,
+              "rate": 0.094449
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 628,
+              "denominator": 5008,
+              "rate": 0.125399
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 634,
+              "denominator": 5008,
+              "rate": 0.126597
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1705,
+              "denominator": 5008,
+              "rate": 0.340455
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 3717,
+            "strict_monosemy": {
+              "count": 298,
+              "denominator": 3717,
+              "rate": 0.080172
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 419,
+              "denominator": 3717,
+              "rate": 0.112725
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 422,
+              "denominator": 3717,
+              "rate": 0.113532
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1276,
+              "denominator": 3717,
+              "rate": 0.343288
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 3717,
+            "strict_monosemy": {
+              "count": 403,
+              "denominator": 3717,
+              "rate": 0.108421
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 529,
+              "denominator": 3717,
+              "rate": 0.142319
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 533,
+              "denominator": 3717,
+              "rate": 0.143395
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1432,
+              "denominator": 3717,
+              "rate": 0.385257
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 8221,
+            "strict_monosemy": {
+              "count": 497,
+              "denominator": 8221,
+              "rate": 0.060455
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 656,
+              "denominator": 8221,
+              "rate": 0.079796
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 662,
+              "denominator": 8221,
+              "rate": 0.080525
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1862,
+              "denominator": 8221,
+              "rate": 0.226493
+            }
+          }
+        },
+        "by_genre_cross_pos_safe": {
+          "drama_dialogue": {
+            "as_released": {
+              "total": 790,
+              "strict_monosemy": {
+                "count": 59,
+                "denominator": 790,
+                "rate": 0.074684
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 73,
+                "denominator": 790,
+                "rate": 0.092405
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 74,
+                "denominator": 790,
+                "rate": 0.093671
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 223,
+                "denominator": 790,
+                "rate": 0.282278
+              }
+            },
+            "quarantine_clean": {
+              "total": 790,
+              "strict_monosemy": {
+                "count": 58,
+                "denominator": 790,
+                "rate": 0.073418
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 72,
+                "denominator": 790,
+                "rate": 0.091139
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 73,
+                "denominator": 790,
+                "rate": 0.092405
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 222,
+                "denominator": 790,
+                "rate": 0.281013
+              }
+            }
+          },
+          "podcast_interview": {
+            "as_released": {
+              "total": 1601,
+              "strict_monosemy": {
+                "count": 154,
+                "denominator": 1601,
+                "rate": 0.09619
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 193,
+                "denominator": 1601,
+                "rate": 0.12055
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 195,
+                "denominator": 1601,
+                "rate": 0.121799
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 560,
+                "denominator": 1601,
+                "rate": 0.349781
+              }
+            },
+            "quarantine_clean": {
+              "total": 1601,
+              "strict_monosemy": {
+                "count": 153,
+                "denominator": 1601,
+                "rate": 0.095565
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 192,
+                "denominator": 1601,
+                "rate": 0.119925
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 194,
+                "denominator": 1601,
+                "rate": 0.121174
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 559,
+                "denominator": 1601,
+                "rate": 0.349157
+              }
+            }
+          },
+          "science_talk": {
+            "as_released": {
+              "total": 2617,
+              "strict_monosemy": {
+                "count": 266,
+                "denominator": 2617,
+                "rate": 0.101643
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 368,
+                "denominator": 2617,
+                "rate": 0.140619
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 371,
+                "denominator": 2617,
+                "rate": 0.141765
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 930,
+                "denominator": 2617,
+                "rate": 0.355369
+              }
+            },
+            "quarantine_clean": {
+              "total": 2617,
+              "strict_monosemy": {
+                "count": 262,
+                "denominator": 2617,
+                "rate": 0.100115
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 364,
+                "denominator": 2617,
+                "rate": 0.139091
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 367,
+                "denominator": 2617,
+                "rate": 0.140237
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 924,
+                "denominator": 2617,
+                "rate": 0.353076
+              }
+            }
+          }
+        },
+        "sample_coarse_merge_hits_quarantine_clean": [
+          {
+            "lemma": "environment",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "环境"
+            ],
+            "token_count": 24
+          },
+          {
+            "lemma": "feedback",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "反馈"
+            ],
+            "token_count": 15
+          },
+          {
+            "lemma": "climate",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "气候"
+            ],
+            "token_count": 14
+          },
+          {
+            "lemma": "accelerate",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "加快",
+              "加速",
+              "快进"
+            ],
+            "token_count": 12
+          },
+          {
+            "lemma": "infrastructure",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "基础设施"
+            ],
+            "token_count": 8
+          },
+          {
+            "lemma": "technological",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "技术上"
+            ],
+            "token_count": 8
+          },
+          {
+            "lemma": "reliable",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "可信赖",
+              "可靠"
+            ],
+            "token_count": 6
+          },
+          {
+            "lemma": "colleague",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "同行"
+            ],
+            "token_count": 5
+          },
+          {
+            "lemma": "emerge",
+            "synset_count": 5,
+            "shared_core_glosses": [
+              "出现"
+            ],
+            "token_count": 5
+          },
+          {
+            "lemma": "donation",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "捐助",
+              "捐献",
+              "捐赠",
+              "贡献"
+            ],
+            "token_count": 4
+          },
+          {
+            "lemma": "diverse",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "不一样"
+            ],
+            "token_count": 3
+          },
+          {
+            "lemma": "constantly",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "无时无刻"
+            ],
+            "token_count": 3
+          }
+        ]
+      },
+      "B1": {
+        "known_any_pos_tokens": 14594,
+        "known_all_pos_tokens": 12774,
+        "unknown_content_tokens": 2591,
+        "unknown_layer0_tracked_tokens": 1300,
+        "unknown_oov_tokens": 1291,
+        "unknown_all_pos_extra_mixed_pos_tokens": 1820,
+        "as_released": {
+          "cross_pos_safe": {
+            "total": 2591,
+            "strict_monosemy": {
+              "count": 298,
+              "denominator": 2591,
+              "rate": 0.115014
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 396,
+              "denominator": 2591,
+              "rate": 0.152837
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 401,
+              "denominator": 2591,
+              "rate": 0.154766
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 925,
+              "denominator": 2591,
+              "rate": 0.357005
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 1300,
+            "strict_monosemy": {
+              "count": 120,
+              "denominator": 1300,
+              "rate": 0.092308
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 184,
+              "denominator": 1300,
+              "rate": 0.141538
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 186,
+              "denominator": 1300,
+              "rate": 0.143077
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 493,
+              "denominator": 1300,
+              "rate": 0.379231
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 1300,
+            "strict_monosemy": {
+              "count": 156,
+              "denominator": 1300,
+              "rate": 0.12
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 223,
+              "denominator": 1300,
+              "rate": 0.171538
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 226,
+              "denominator": 1300,
+              "rate": 0.173846
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 510,
+              "denominator": 1300,
+              "rate": 0.392308
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 4411,
+            "strict_monosemy": {
+              "count": 303,
+              "denominator": 4411,
+              "rate": 0.068692
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 404,
+              "denominator": 4411,
+              "rate": 0.091589
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 409,
+              "denominator": 4411,
+              "rate": 0.092723
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1065,
+              "denominator": 4411,
+              "rate": 0.241442
+            }
+          }
+        },
+        "quarantine_clean": {
+          "cross_pos_safe": {
+            "total": 2591,
+            "strict_monosemy": {
+              "count": 293,
+              "denominator": 2591,
+              "rate": 0.113084
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 391,
+              "denominator": 2591,
+              "rate": 0.150907
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 396,
+              "denominator": 2591,
+              "rate": 0.152837
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 918,
+              "denominator": 2591,
+              "rate": 0.354303
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 1300,
+            "strict_monosemy": {
+              "count": 118,
+              "denominator": 1300,
+              "rate": 0.090769
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 182,
+              "denominator": 1300,
+              "rate": 0.14
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 184,
+              "denominator": 1300,
+              "rate": 0.141538
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 489,
+              "denominator": 1300,
+              "rate": 0.376154
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 1300,
+            "strict_monosemy": {
+              "count": 154,
+              "denominator": 1300,
+              "rate": 0.118462
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 221,
+              "denominator": 1300,
+              "rate": 0.17
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 224,
+              "denominator": 1300,
+              "rate": 0.172308
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 510,
+              "denominator": 1300,
+              "rate": 0.392308
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 4411,
+            "strict_monosemy": {
+              "count": 295,
+              "denominator": 4411,
+              "rate": 0.066878
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 396,
+              "denominator": 4411,
+              "rate": 0.089776
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 401,
+              "denominator": 4411,
+              "rate": 0.090909
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 1056,
+              "denominator": 4411,
+              "rate": 0.239401
+            }
+          }
+        },
+        "by_genre_cross_pos_safe": {
+          "drama_dialogue": {
+            "as_released": {
+              "total": 484,
+              "strict_monosemy": {
+                "count": 38,
+                "denominator": 484,
+                "rate": 0.078512
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 44,
+                "denominator": 484,
+                "rate": 0.090909
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 45,
+                "denominator": 484,
+                "rate": 0.092975
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 135,
+                "denominator": 484,
+                "rate": 0.278926
+              }
+            },
+            "quarantine_clean": {
+              "total": 484,
+              "strict_monosemy": {
+                "count": 38,
+                "denominator": 484,
+                "rate": 0.078512
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 44,
+                "denominator": 484,
+                "rate": 0.090909
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 45,
+                "denominator": 484,
+                "rate": 0.092975
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 135,
+                "denominator": 484,
+                "rate": 0.278926
+              }
+            }
+          },
+          "podcast_interview": {
+            "as_released": {
+              "total": 828,
+              "strict_monosemy": {
+                "count": 102,
+                "denominator": 828,
+                "rate": 0.123188
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 130,
+                "denominator": 828,
+                "rate": 0.157005
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 132,
+                "denominator": 828,
+                "rate": 0.15942
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 296,
+                "denominator": 828,
+                "rate": 0.357488
+              }
+            },
+            "quarantine_clean": {
+              "total": 828,
+              "strict_monosemy": {
+                "count": 101,
+                "denominator": 828,
+                "rate": 0.121981
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 129,
+                "denominator": 828,
+                "rate": 0.155797
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 131,
+                "denominator": 828,
+                "rate": 0.158213
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 294,
+                "denominator": 828,
+                "rate": 0.355072
+              }
+            }
+          },
+          "science_talk": {
+            "as_released": {
+              "total": 1279,
+              "strict_monosemy": {
+                "count": 158,
+                "denominator": 1279,
+                "rate": 0.123534
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 222,
+                "denominator": 1279,
+                "rate": 0.173573
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 224,
+                "denominator": 1279,
+                "rate": 0.175137
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 494,
+                "denominator": 1279,
+                "rate": 0.386239
+              }
+            },
+            "quarantine_clean": {
+              "total": 1279,
+              "strict_monosemy": {
+                "count": 154,
+                "denominator": 1279,
+                "rate": 0.120407
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 218,
+                "denominator": 1279,
+                "rate": 0.170446
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 220,
+                "denominator": 1279,
+                "rate": 0.172009
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 489,
+                "denominator": 1279,
+                "rate": 0.38233
+              }
+            }
+          }
+        },
+        "sample_coarse_merge_hits_quarantine_clean": [
+          {
+            "lemma": "environment",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "环境"
+            ],
+            "token_count": 24
+          },
+          {
+            "lemma": "feedback",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "反馈"
+            ],
+            "token_count": 15
+          },
+          {
+            "lemma": "accelerate",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "加快",
+              "加速",
+              "快进"
+            ],
+            "token_count": 12
+          },
+          {
+            "lemma": "infrastructure",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "基础设施"
+            ],
+            "token_count": 8
+          },
+          {
+            "lemma": "colleague",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "同行"
+            ],
+            "token_count": 5
+          },
+          {
+            "lemma": "donation",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "捐助",
+              "捐献",
+              "捐赠",
+              "贡献"
+            ],
+            "token_count": 4
+          },
+          {
+            "lemma": "hemisphere",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "半球"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "analogous",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "类似"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "evolution",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "演变",
+              "进化"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "exceed",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "胜过",
+              "超越",
+              "超过"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "urban",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "城市",
+              "都市"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "crucial",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "至关重要"
+            ],
+            "token_count": 2
+          }
+        ]
+      },
+      "B2": {
+        "known_any_pos_tokens": 15698,
+        "known_all_pos_tokens": 15540,
+        "unknown_content_tokens": 1487,
+        "unknown_layer0_tracked_tokens": 196,
+        "unknown_oov_tokens": 1291,
+        "unknown_all_pos_extra_mixed_pos_tokens": 158,
+        "as_released": {
+          "cross_pos_safe": {
+            "total": 1487,
+            "strict_monosemy": {
+              "count": 199,
+              "denominator": 1487,
+              "rate": 0.133826
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 235,
+              "denominator": 1487,
+              "rate": 0.158036
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 240,
+              "denominator": 1487,
+              "rate": 0.161399
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 495,
+              "denominator": 1487,
+              "rate": 0.332885
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 196,
+            "strict_monosemy": {
+              "count": 21,
+              "denominator": 196,
+              "rate": 0.107143
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 23,
+              "denominator": 196,
+              "rate": 0.117347
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 25,
+              "denominator": 196,
+              "rate": 0.127551
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 63,
+              "denominator": 196,
+              "rate": 0.321429
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 196,
+            "strict_monosemy": {
+              "count": 21,
+              "denominator": 196,
+              "rate": 0.107143
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 24,
+              "denominator": 196,
+              "rate": 0.122449
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 25,
+              "denominator": 196,
+              "rate": 0.127551
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 62,
+              "denominator": 196,
+              "rate": 0.316327
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 1645,
+            "strict_monosemy": {
+              "count": 199,
+              "denominator": 1645,
+              "rate": 0.120973
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 235,
+              "denominator": 1645,
+              "rate": 0.142857
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 240,
+              "denominator": 1645,
+              "rate": 0.145897
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 535,
+              "denominator": 1645,
+              "rate": 0.325228
+            }
+          }
+        },
+        "quarantine_clean": {
+          "cross_pos_safe": {
+            "total": 1487,
+            "strict_monosemy": {
+              "count": 196,
+              "denominator": 1487,
+              "rate": 0.131809
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 232,
+              "denominator": 1487,
+              "rate": 0.156019
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 237,
+              "denominator": 1487,
+              "rate": 0.159381
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 491,
+              "denominator": 1487,
+              "rate": 0.330195
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 196,
+            "strict_monosemy": {
+              "count": 21,
+              "denominator": 196,
+              "rate": 0.107143
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 23,
+              "denominator": 196,
+              "rate": 0.117347
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 25,
+              "denominator": 196,
+              "rate": 0.127551
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 62,
+              "denominator": 196,
+              "rate": 0.316327
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 196,
+            "strict_monosemy": {
+              "count": 21,
+              "denominator": 196,
+              "rate": 0.107143
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 24,
+              "denominator": 196,
+              "rate": 0.122449
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 25,
+              "denominator": 196,
+              "rate": 0.127551
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 61,
+              "denominator": 196,
+              "rate": 0.311224
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 1645,
+            "strict_monosemy": {
+              "count": 196,
+              "denominator": 1645,
+              "rate": 0.119149
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 232,
+              "denominator": 1645,
+              "rate": 0.141033
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 237,
+              "denominator": 1645,
+              "rate": 0.144073
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 531,
+              "denominator": 1645,
+              "rate": 0.322796
+            }
+          }
+        },
+        "by_genre_cross_pos_safe": {
+          "drama_dialogue": {
+            "as_released": {
+              "total": 321,
+              "strict_monosemy": {
+                "count": 32,
+                "denominator": 321,
+                "rate": 0.099688
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 35,
+                "denominator": 321,
+                "rate": 0.109034
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 36,
+                "denominator": 321,
+                "rate": 0.11215
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 79,
+                "denominator": 321,
+                "rate": 0.246106
+              }
+            },
+            "quarantine_clean": {
+              "total": 321,
+              "strict_monosemy": {
+                "count": 32,
+                "denominator": 321,
+                "rate": 0.099688
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 35,
+                "denominator": 321,
+                "rate": 0.109034
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 36,
+                "denominator": 321,
+                "rate": 0.11215
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 79,
+                "denominator": 321,
+                "rate": 0.246106
+              }
+            }
+          },
+          "podcast_interview": {
+            "as_released": {
+              "total": 425,
+              "strict_monosemy": {
+                "count": 70,
+                "denominator": 425,
+                "rate": 0.164706
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 79,
+                "denominator": 425,
+                "rate": 0.185882
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 81,
+                "denominator": 425,
+                "rate": 0.190588
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 139,
+                "denominator": 425,
+                "rate": 0.327059
+              }
+            },
+            "quarantine_clean": {
+              "total": 425,
+              "strict_monosemy": {
+                "count": 69,
+                "denominator": 425,
+                "rate": 0.162353
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 78,
+                "denominator": 425,
+                "rate": 0.183529
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 80,
+                "denominator": 425,
+                "rate": 0.188235
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 137,
+                "denominator": 425,
+                "rate": 0.322353
+              }
+            }
+          },
+          "science_talk": {
+            "as_released": {
+              "total": 741,
+              "strict_monosemy": {
+                "count": 97,
+                "denominator": 741,
+                "rate": 0.130904
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 121,
+                "denominator": 741,
+                "rate": 0.163293
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 123,
+                "denominator": 741,
+                "rate": 0.165992
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 277,
+                "denominator": 741,
+                "rate": 0.373819
+              }
+            },
+            "quarantine_clean": {
+              "total": 741,
+              "strict_monosemy": {
+                "count": 95,
+                "denominator": 741,
+                "rate": 0.128205
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 119,
+                "denominator": 741,
+                "rate": 0.160594
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 121,
+                "denominator": 741,
+                "rate": 0.163293
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 275,
+                "denominator": 741,
+                "rate": 0.37112
+              }
+            }
+          }
+        },
+        "sample_coarse_merge_hits_quarantine_clean": [
+          {
+            "lemma": "accelerate",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "加快",
+              "加速",
+              "快进"
+            ],
+            "token_count": 12
+          },
+          {
+            "lemma": "infrastructure",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "基础设施"
+            ],
+            "token_count": 8
+          },
+          {
+            "lemma": "hemisphere",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "半球"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "analogous",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "类似"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "des",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "己烯雌酚"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "inevitably",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "不得不"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "molecular",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "分子"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "trauma",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "创",
+              "创伤"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "geometric",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "几何",
+              "几何学",
+              "几何学上"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "encapsulation",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "包装",
+              "包裹",
+              "封装"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "standardized",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "标准化"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "criticality",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "临界状态"
+            ],
+            "token_count": 1
+          }
+        ]
+      },
+      "C1": {
+        "known_any_pos_tokens": 15828,
+        "known_all_pos_tokens": 15820,
+        "unknown_content_tokens": 1357,
+        "unknown_layer0_tracked_tokens": 66,
+        "unknown_oov_tokens": 1291,
+        "unknown_all_pos_extra_mixed_pos_tokens": 8,
+        "as_released": {
+          "cross_pos_safe": {
+            "total": 1357,
+            "strict_monosemy": {
+              "count": 190,
+              "denominator": 1357,
+              "rate": 0.140015
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 224,
+              "denominator": 1357,
+              "rate": 0.16507
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 228,
+              "denominator": 1357,
+              "rate": 0.168018
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 458,
+              "denominator": 1357,
+              "rate": 0.337509
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 66,
+            "strict_monosemy": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 13,
+              "denominator": 66,
+              "rate": 0.19697
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 26,
+              "denominator": 66,
+              "rate": 0.393939
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 66,
+            "strict_monosemy": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 13,
+              "denominator": 66,
+              "rate": 0.19697
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 26,
+              "denominator": 66,
+              "rate": 0.393939
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 1365,
+            "strict_monosemy": {
+              "count": 190,
+              "denominator": 1365,
+              "rate": 0.139194
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 224,
+              "denominator": 1365,
+              "rate": 0.164103
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 228,
+              "denominator": 1365,
+              "rate": 0.167033
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 465,
+              "denominator": 1365,
+              "rate": 0.340659
+            }
+          }
+        },
+        "quarantine_clean": {
+          "cross_pos_safe": {
+            "total": 1357,
+            "strict_monosemy": {
+              "count": 187,
+              "denominator": 1357,
+              "rate": 0.137804
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 221,
+              "denominator": 1357,
+              "rate": 0.162859
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 225,
+              "denominator": 1357,
+              "rate": 0.165807
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 454,
+              "denominator": 1357,
+              "rate": 0.334562
+            }
+          },
+          "cross_pos_safe_layer0_only": {
+            "total": 66,
+            "strict_monosemy": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 13,
+              "denominator": 66,
+              "rate": 0.19697
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 25,
+              "denominator": 66,
+              "rate": 0.378788
+            }
+          },
+          "unknown_layer0_pos_oracle": {
+            "total": 66,
+            "strict_monosemy": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 12,
+              "denominator": 66,
+              "rate": 0.181818
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 13,
+              "denominator": 66,
+              "rate": 0.19697
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 25,
+              "denominator": 66,
+              "rate": 0.378788
+            }
+          },
+          "layer0_all_pos_strict_denominator": {
+            "total": 1365,
+            "strict_monosemy": {
+              "count": 187,
+              "denominator": 1365,
+              "rate": 0.136996
+            },
+            "monosemy_plus_full_intersection": {
+              "count": 221,
+              "denominator": 1365,
+              "rate": 0.161905
+            },
+            "monosemy_plus_exact_shared": {
+              "count": 225,
+              "denominator": 1365,
+              "rate": 0.164835
+            },
+            "cow_covered_only_diag_do_not_use_as_headline": {
+              "count": 461,
+              "denominator": 1365,
+              "rate": 0.337729
+            }
+          }
+        },
+        "by_genre_cross_pos_safe": {
+          "drama_dialogue": {
+            "as_released": {
+              "total": 305,
+              "strict_monosemy": {
+                "count": 32,
+                "denominator": 305,
+                "rate": 0.104918
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 35,
+                "denominator": 305,
+                "rate": 0.114754
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 36,
+                "denominator": 305,
+                "rate": 0.118033
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 76,
+                "denominator": 305,
+                "rate": 0.24918
+              }
+            },
+            "quarantine_clean": {
+              "total": 305,
+              "strict_monosemy": {
+                "count": 32,
+                "denominator": 305,
+                "rate": 0.104918
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 35,
+                "denominator": 305,
+                "rate": 0.114754
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 36,
+                "denominator": 305,
+                "rate": 0.118033
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 76,
+                "denominator": 305,
+                "rate": 0.24918
+              }
+            }
+          },
+          "podcast_interview": {
+            "as_released": {
+              "total": 386,
+              "strict_monosemy": {
+                "count": 66,
+                "denominator": 386,
+                "rate": 0.170984
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 74,
+                "denominator": 386,
+                "rate": 0.19171
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 76,
+                "denominator": 386,
+                "rate": 0.196891
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 128,
+                "denominator": 386,
+                "rate": 0.331606
+              }
+            },
+            "quarantine_clean": {
+              "total": 386,
+              "strict_monosemy": {
+                "count": 65,
+                "denominator": 386,
+                "rate": 0.168394
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 73,
+                "denominator": 386,
+                "rate": 0.189119
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 75,
+                "denominator": 386,
+                "rate": 0.194301
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 126,
+                "denominator": 386,
+                "rate": 0.326425
+              }
+            }
+          },
+          "science_talk": {
+            "as_released": {
+              "total": 666,
+              "strict_monosemy": {
+                "count": 92,
+                "denominator": 666,
+                "rate": 0.138138
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 115,
+                "denominator": 666,
+                "rate": 0.172673
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 116,
+                "denominator": 666,
+                "rate": 0.174174
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 254,
+                "denominator": 666,
+                "rate": 0.381381
+              }
+            },
+            "quarantine_clean": {
+              "total": 666,
+              "strict_monosemy": {
+                "count": 90,
+                "denominator": 666,
+                "rate": 0.135135
+              },
+              "monosemy_plus_full_intersection": {
+                "count": 113,
+                "denominator": 666,
+                "rate": 0.16967
+              },
+              "monosemy_plus_exact_shared": {
+                "count": 114,
+                "denominator": 666,
+                "rate": 0.171171
+              },
+              "cow_covered_only_diag_do_not_use_as_headline": {
+                "count": 252,
+                "denominator": 666,
+                "rate": 0.378378
+              }
+            }
+          }
+        },
+        "sample_coarse_merge_hits_quarantine_clean": [
+          {
+            "lemma": "accelerate",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "加快",
+              "加速",
+              "快进"
+            ],
+            "token_count": 12
+          },
+          {
+            "lemma": "infrastructure",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "基础设施"
+            ],
+            "token_count": 8
+          },
+          {
+            "lemma": "hemisphere",
+            "synset_count": 3,
+            "shared_core_glosses": [
+              "半球"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "analogous",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "类似"
+            ],
+            "token_count": 2
+          },
+          {
+            "lemma": "des",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "己烯雌酚"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "inevitably",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "不得不"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "molecular",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "分子"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "geometric",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "几何",
+              "几何学",
+              "几何学上"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "encapsulation",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "包装",
+              "包裹",
+              "封装"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "standardized",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "标准化"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "criticality",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "临界状态"
+            ],
+            "token_count": 1
+          },
+          {
+            "lemma": "urbanization",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "都市化"
+            ],
+            "token_count": 1
+          }
+        ]
+      }
+    }
+  },
+  "sample_50_evaluation": {
+    "selection_policy": {
+      "pool": "phase_a_corpus B1/B2 min Layer-0 (incl. func) lemmas (all PWN POS checked)",
+      "ordering": "corpus_freq desc, lemma asc",
+      "requested_quotas": {
+        "strict_monosemy": 15,
+        "coarse_mergeable": 15,
+        "polysemous": 20
+      },
+      "actual_bucket_counts": {
+        "coarse_mergeable": 15,
+        "polysemous": 20,
+        "strict_monosemy": 15
+      }
+    },
+    "pool_summary": {
+      "total_b1b2_unique_lemmas": 1050,
+      "total_b1b2_token_occurrences": 3521,
+      "bucket_lemma_counts": {
+        "strict_monosemy": 101,
+        "coarse_mergeable": 34,
+        "polysemous": 915
+      },
+      "bucket_token_counts": {
+        "strict_monosemy": 280,
+        "coarse_mergeable": 120,
+        "polysemous": 3121
+      }
+    },
+    "unfiltered_top50_by_freq_diagnostic": [
+      {
+        "lemma": "network",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 71,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "mission",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 70,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "data",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 44,
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 0
+      },
+      {
+        "lemma": "scan",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 44,
+        "pwn_synset_count": 9,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "beam",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 37,
+        "pwn_synset_count": 13,
+        "cow_covered_synset_count_as_released": 6
+      },
+      {
+        "lemma": "element",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 34,
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 5
+      },
+      {
+        "lemma": "electron",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 33,
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "interaction",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 30,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "signal",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "C1"
+        ],
+        "corpus_freq": 30,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "able",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 29,
+        "pwn_synset_count": 4,
+        "cow_covered_synset_count_as_released": 4
+      },
+      {
+        "lemma": "project",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 29,
+        "pwn_synset_count": 14,
+        "cow_covered_synset_count_as_released": 6
+      },
+      {
+        "lemma": "complex",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 28,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "term",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 28,
+        "pwn_synset_count": 8,
+        "cow_covered_synset_count_as_released": 5
+      },
+      {
+        "lemma": "capability",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 27,
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "surface",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 25,
+        "pwn_synset_count": 10,
+        "cow_covered_synset_count_as_released": 6
+      },
+      {
+        "lemma": "environment",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 24,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "means",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 22,
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "organization",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 21,
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 4
+      },
+      {
+        "lemma": "current",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 19,
+        "pwn_synset_count": 4,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "theory",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 19,
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "sort",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 18,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "working",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 18,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 0
+      },
+      {
+        "lemma": "satellite",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 17,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "approach",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 16,
+        "pwn_synset_count": 14,
+        "cow_covered_synset_count_as_released": 11
+      },
+      {
+        "lemma": "relay",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 16,
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 0
+      },
+      {
+        "lemma": "commercial",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 15,
+        "pwn_synset_count": 4,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "feedback",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 15,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "found",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 15,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "individual",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 15,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 4
+      },
+      {
+        "lemma": "climate",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "global",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "lecture",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "multiple",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "process",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 13,
+        "cow_covered_synset_count_as_released": 4
+      },
+      {
+        "lemma": "service",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 18,
+        "cow_covered_synset_count_as_released": 4
+      },
+      {
+        "lemma": "thus",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 14,
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "amazing",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "classical",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "connection",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 9,
+        "cow_covered_synset_count_as_released": 7
+      },
+      {
+        "lemma": "interact",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "investment",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "suppose",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "technical",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 13,
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "deliver",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 12,
+        "pwn_synset_count": 12,
+        "cow_covered_synset_count_as_released": 8
+      },
+      {
+        "lemma": "physics",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 12,
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "understanding",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 12,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 2
+      },
+      {
+        "lemma": "angle",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "C1"
+        ],
+        "corpus_freq": 11,
+        "pwn_synset_count": 8,
+        "cow_covered_synset_count_as_released": 6
+      },
+      {
+        "lemma": "complexity",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "corpus_freq": 11,
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1
+      },
+      {
+        "lemma": "define",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 11,
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3
+      },
+      {
+        "lemma": "development",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "corpus_freq": 11,
+        "pwn_synset_count": 9,
+        "cow_covered_synset_count_as_released": 5
+      }
+    ],
+    "summary_adjudicated_in_cue": {
+      "total": 50,
+      "direct_ok": 28,
+      "minor_polish": 16,
+      "fail": 6,
+      "pass_count": 44,
+      "pass_rate": 0.88,
+      "by_bucket": {
+        "strict_monosemy": {
+          "total": 15,
+          "direct_ok": 10,
+          "minor_polish": 5,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "coarse_mergeable": {
+          "total": 15,
+          "direct_ok": 10,
+          "minor_polish": 5,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "polysemous": {
+          "total": 20,
+          "direct_ok": 8,
+          "minor_polish": 6,
+          "fail": 6,
+          "pass_count": 14,
+          "pass_rate": 0.7
+        }
+      }
+    },
+    "summary_strict_synset_alignment_floor": {
+      "total": 50,
+      "direct_ok": 28,
+      "minor_polish": 11,
+      "fail": 11,
+      "pass_count": 39,
+      "pass_rate": 0.78,
+      "by_bucket": {
+        "strict_monosemy": {
+          "total": 15,
+          "direct_ok": 10,
+          "minor_polish": 5,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "coarse_mergeable": {
+          "total": 15,
+          "direct_ok": 10,
+          "minor_polish": 4,
+          "fail": 1,
+          "pass_count": 14,
+          "pass_rate": 0.9333
+        },
+        "polysemous": {
+          "total": 20,
+          "direct_ok": 8,
+          "minor_polish": 2,
+          "fail": 10,
+          "pass_count": 10,
+          "pass_rate": 0.5
+        }
+      }
+    },
+    "summary_blind_deepseek_group": {
+      "total": 50,
+      "direct_ok": 38,
+      "minor_polish": 6,
+      "fail": 6,
+      "pass_count": 44,
+      "pass_rate": 0.88,
+      "by_bucket": {
+        "strict_monosemy": {
+          "total": 15,
+          "direct_ok": 11,
+          "minor_polish": 4,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "coarse_mergeable": {
+          "total": 15,
+          "direct_ok": 14,
+          "minor_polish": 1,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "polysemous": {
+          "total": 20,
+          "direct_ok": 13,
+          "minor_polish": 1,
+          "fail": 6,
+          "pass_count": 14,
+          "pass_rate": 0.7
+        }
+      }
+    },
+    "summary_blind_architect": {
+      "total": 50,
+      "direct_ok": 31,
+      "minor_polish": 14,
+      "fail": 5,
+      "pass_count": 45,
+      "pass_rate": 0.9,
+      "by_bucket": {
+        "strict_monosemy": {
+          "total": 15,
+          "direct_ok": 9,
+          "minor_polish": 6,
+          "fail": 0,
+          "pass_count": 15,
+          "pass_rate": 1.0
+        },
+        "coarse_mergeable": {
+          "total": 15,
+          "direct_ok": 10,
+          "minor_polish": 4,
+          "fail": 1,
+          "pass_count": 14,
+          "pass_rate": 0.9333
+        },
+        "polysemous": {
+          "total": 20,
+          "direct_ok": 12,
+          "minor_polish": 4,
+          "fail": 4,
+          "pass_count": 16,
+          "pass_rate": 0.8
+        }
+      }
+    },
+    "flag_counts": {
+      "archaic_or_register": 6,
+      "grammar_awkward": 8,
+      "missing_all": 2,
+      "missing_core_sense": 11,
+      "mistranslation": 1,
+      "pos_or_lemma_collision": 5,
+      "specialist_noise": 3
+    },
+    "items": [
+      {
+        "index": 1,
+        "lemma": "electron",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 33,
+        "genres": {
+          "science_talk": 33
+        },
+        "example_cue_ids": [
+          "sem_lecture_1:0002",
+          "sem_lecture_1:0005",
+          "sem_lecture_1:0007"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "电子"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "电子"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "电子精确对应负电荷粒子；Kaikki 亦以粒子为核心义（含 1 古义）。"
+      },
+      {
+        "index": 2,
+        "lemma": "interact",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "v": "B1"
+        },
+        "corpus_freq": 13,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 12
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0293",
+          "complexity_04:0025",
+          "complexity_06:0015"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "互相影响",
+          "交互作用"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "交互作用",
+            "互相影响"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "verb": 2,
+            "noun": 3
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "交互作用/互相影响准确但偏书面；语境宜精炼为互动（Kaikki 另有罕用名词）。"
+      },
+      {
+        "index": 3,
+        "lemma": "complexity",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 11,
+        "genres": {
+          "science_talk": 11
+        },
+        "example_cue_ids": [
+          "complexity_01:0001",
+          "complexity_01:0034",
+          "complexity_01:0038"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "复杂度",
+          "繁琐"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "复杂度",
+            "繁琐"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "archaic_or_register"
+        ],
+        "note": "复杂度可用，但同义词含贬义繁琐，且 complexity science 宜作复杂性。"
+      },
+      {
+        "index": 4,
+        "lemma": "solar",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "a": "B2"
+        },
+        "corpus_freq": 11,
+        "genres": {
+          "podcast_interview": 3,
+          "science_talk": 8
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0010",
+          "nasa_hwhap_ep425:0105",
+          "nasa_hwhap_ep425:0109"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "太阳"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "太阳的",
+            "太阳"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 5,
+            "noun": 3
+          },
+          "en_senses_total": 8,
+          "archaic_or_obsolete_sense_count": 2
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [],
+        "note": "太阳的精确对应 solar system；需选带「的」形容词形式而非光杆太阳。"
+      },
+      {
+        "index": 5,
+        "lemma": "microscope",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 10,
+        "genres": {
+          "science_talk": 10
+        },
+        "example_cue_ids": [
+          "complexity_01:0052",
+          "sem_lecture_1:0001",
+          "sem_lecture_1:0002"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "显微镜"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "显微镜"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2,
+            "verb": 1
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "显微镜精确匹配（Kaikki 含罕用动词义）。"
+      },
+      {
+        "index": 6,
+        "lemma": "concept",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 8,
+        "genres": {
+          "podcast_interview": 2,
+          "science_talk": 6
+        },
+        "example_cue_ids": [
+          "ton_roosendaal_interview:0047",
+          "ton_roosendaal_interview:0074",
+          "complexity_01:0043"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "概念",
+          "观念",
+          "设想"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "概念",
+            "观念",
+            "设想"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 3,
+            "verb": 1
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "概念精确自然，覆盖 concept art 语境。"
+      },
+      {
+        "index": 7,
+        "lemma": "ant",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 7,
+        "genres": {
+          "science_talk": 7
+        },
+        "example_cue_ids": [
+          "complexity_08:0041",
+          "complexity_08:0044",
+          "complexity_08:0045"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "蚂蚁"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "蚂蚁"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2,
+            "verb": 1
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "蚂蚁精确自然。"
+      },
+      {
+        "index": 8,
+        "lemma": "incredible",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 6,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 5
+        },
+        "example_cue_ids": [
+          "nasa_josh_cassada:0016",
+          "nasa_mariner4_60yr:0061",
+          "nasa_mariner4_60yr:0073"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "不可思议",
+          "难以置信"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "难以置信",
+            "不可思议",
+            "不可思议的",
+            "难以置信的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [],
+        "note": "难以置信/不可思议覆盖核心义；口语赞叹语境可另补惊人/了不起。"
+      },
+      {
+        "index": 9,
+        "lemma": "obviously",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "r": "B1"
+        },
+        "corpus_freq": 6,
+        "genres": {
+          "drama_dialogue": 3,
+          "podcast_interview": 1,
+          "science_talk": 2
+        },
+        "example_cue_ids": [
+          "charade_1963:0013",
+          "charade_1963:0112",
+          "charade_1963:1084"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "明明",
+          "明显",
+          "显然",
+          "清楚"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "清楚",
+            "明明",
+            "显然",
+            "明显",
+            "明显地"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "显然/明显自然准确。"
+      },
+      {
+        "index": 10,
+        "lemma": "specifically",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "r": "B2"
+        },
+        "corpus_freq": 6,
+        "genres": {
+          "podcast_interview": 5,
+          "science_talk": 1
+        },
+        "example_cue_ids": [
+          "wikimedia_podcasting:0022",
+          "wikimedia_podcasting:0033",
+          "wikimedia_podcasting:0059"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "专",
+          "专门"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "专门",
+            "专"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "专门/专偏窄；例句语篇副词宜润色为具体来说/特别是。"
+      },
+      {
+        "index": 11,
+        "lemma": "artist",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "podcast_interview": 5
+        },
+        "example_cue_ids": [
+          "ton_roosendaal_interview:0027",
+          "ton_roosendaal_interview:0032",
+          "ton_roosendaal_interview:0040"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "工艺师",
+          "画家",
+          "美术家",
+          "艺术家"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "艺术家",
+            "画家",
+            "美术家",
+            "工艺师"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5,
+            "adj": 1
+          },
+          "en_senses_total": 6,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "艺术家精确自然。"
+      },
+      {
+        "index": 12,
+        "lemma": "awesome",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "drama_dialogue": 2,
+          "podcast_interview": 2,
+          "science_talk": 1
+        },
+        "example_cue_ids": [
+          "tears_of_steel:0003",
+          "tears_of_steel:0040",
+          "nasa_hwhap_ep425:0023"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "令人惊异",
+          "惊艳",
+          "敬畏"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "敬畏",
+            "令人惊异",
+            "敬畏的",
+            "令人惊异的",
+            "惊艳"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 2,
+            "noun": 2
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "archaic_or_register"
+        ],
+        "note": "惊艳/令人惊异覆盖核心，但并列词敬畏偏古旧/书面，现代口语宜作超棒/了不起。"
+      },
+      {
+        "index": 13,
+        "lemma": "consumer",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "podcast_interview": 3,
+          "science_talk": 2
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0229",
+          "fbi_charity_scams:0035",
+          "complexity_06:0016"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "消费者"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "消费者"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "消费者精确自然。"
+      },
+      {
+        "index": 14,
+        "lemma": "huge",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 4
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0211",
+          "nasa_mariner4_60yr:0067",
+          "nasa_mariner4_60yr:0112"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "巨大",
+          "庞大",
+          "极大",
+          "极广大"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "极大",
+            "巨大",
+            "极广大的",
+            "庞大",
+            "庞大的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "archaic_or_register"
+        ],
+        "note": "巨大精确；次要同义词极广大略陈旧，Phase B 择主词时剥离。"
+      },
+      {
+        "index": 15,
+        "lemma": "inspirational",
+        "bucket": "strict_monosemy",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "a": "B2"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 4
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0548",
+          "nasa_mariner4_60yr:0036",
+          "nasa_mariner4_60yr:0104"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "strict_monosemy",
+        "shared_core_glosses": [
+          "带有灵感",
+          "给予灵感"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "带有灵感的",
+            "给予灵感的",
+            "带有灵感",
+            "给予灵感"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 1,
+            "noun": 1
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "给予灵感的/带有灵感的偏翻译腔；自然短释宜润色为鼓舞人心的。"
+      },
+      {
+        "index": 16,
+        "lemma": "environment",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 24,
+        "genres": {
+          "podcast_interview": 5,
+          "science_talk": 19
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0215",
+          "nasa_hwhap_ep425:0414",
+          "nasa_hwhap_ep425:0426"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "环境"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "环境"
+          ],
+          [
+            "环境",
+            "四周",
+            "周围",
+            "四周围"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7
+          },
+          "en_senses_total": 7,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至环境，精确自然。"
+      },
+      {
+        "index": 17,
+        "lemma": "feedback",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 15,
+        "genres": {
+          "podcast_interview": 4,
+          "science_talk": 11
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0173",
+          "nasa_hwhap_ep425:0292",
+          "nasa_hwhap_ep425:0327"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "反馈"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "回授",
+            "反馈"
+          ],
+          [
+            "反应",
+            "回复",
+            "反馈"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 3,
+            "verb": 3
+          },
+          "en_senses_total": 6,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "specialist_noise"
+        ],
+        "note": "2 个 synset 归并至反馈；次要词回授属控制论术语，择主词可剔。"
+      },
+      {
+        "index": 18,
+        "lemma": "climate",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 14,
+        "genres": {
+          "science_talk": 14
+        },
+        "example_cue_ids": [
+          "climate_geoengineering:0001",
+          "climate_geoengineering:0006",
+          "climate_geoengineering:0009"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "气候"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "风土",
+            "气候"
+          ],
+          [
+            "气候"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4,
+            "verb": 1
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 3
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "archaic_or_register"
+        ],
+        "note": "2 个 synset 归并至气候；次要词风土偏旧，择主词气候精确。"
+      },
+      {
+        "index": 19,
+        "lemma": "technological",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 8,
+        "genres": {
+          "science_talk": 8
+        },
+        "example_cue_ids": [
+          "complexity_06:0056",
+          "complexity_06:0072",
+          "complexity_07:0061"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "技术上"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "技术",
+            "技术的",
+            "技术上的",
+            "工艺",
+            "技术上"
+          ],
+          [
+            "科技",
+            "科技的",
+            "技术上的",
+            "技术上"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 1
+          },
+          "en_senses_total": 1,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "共享交集词为副词状技术上；须择用技术的/科技的。"
+      },
+      {
+        "index": 20,
+        "lemma": "reliable",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 6,
+        "genres": {
+          "podcast_interview": 3,
+          "science_talk": 3
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0372",
+          "nasa_hwhap_ep425:0404",
+          "ton_roosendaal_interview:0067"
+        ],
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "可信赖",
+          "可靠"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "可信任的",
+            "可靠",
+            "可信赖",
+            "可信赖的",
+            "可信任"
+          ],
+          [
+            "可信任的",
+            "可靠",
+            "可信赖",
+            "可信赖的",
+            "可信任"
+          ],
+          [
+            "可靠",
+            "可信赖",
+            "可信",
+            "可信的",
+            "可信赖的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 2,
+            "noun": 1
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "3 个 synset 均归并至可靠/可信赖，精确自然。"
+      },
+      {
+        "index": 21,
+        "lemma": "colleague",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "drama_dialogue": 1,
+          "podcast_interview": 3,
+          "science_talk": 1
+        },
+        "example_cue_ids": [
+          "charade_1963:1149",
+          "nasa_hwhap_ep425:0182",
+          "nasa_hwhap_ep425:0232"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "同行"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "同僚",
+            "同事",
+            "同行"
+          ],
+          [
+            "同行"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 1,
+            "verb": 1
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "pos_or_lemma_collision"
+        ],
+        "note": "共享交集词同行，例句宜选同事（仅存在于 09936215-n）。"
+      },
+      {
+        "index": 22,
+        "lemma": "emerge",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "v": "B1"
+        },
+        "corpus_freq": 5,
+        "genres": {
+          "science_talk": 5
+        },
+        "example_cue_ids": [
+          "complexity_03:0049",
+          "complexity_04:0012",
+          "complexity_06:0071"
+        ],
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 5,
+        "cow_covered_synset_count_quarantine_clean": 5,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "出现"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "浮现",
+            "出",
+            "显现",
+            "出现",
+            "暴露"
+          ],
+          [
+            "发出",
+            "出",
+            "出来",
+            "出现"
+          ],
+          [
+            "浮现",
+            "显现",
+            "出现",
+            "暴露"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "verb": 3,
+            "noun": 1
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "5 个 synset 均归并至出现，覆盖 emerging paradigm。"
+      },
+      {
+        "index": 23,
+        "lemma": "donation",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 4,
+        "genres": {
+          "podcast_interview": 4
+        },
+        "example_cue_ids": [
+          "fbi_charity_scams:0009",
+          "fbi_charity_scams:0010",
+          "fbi_charity_scams:0017"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "捐助",
+          "捐献",
+          "捐赠",
+          "贡献"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "捐赠",
+            "贡献",
+            "捐助",
+            "捐献"
+          ],
+          [
+            "捐赠",
+            "贡献",
+            "捐助",
+            "捐献",
+            "捐资"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至捐赠/捐助，精确自然。"
+      },
+      {
+        "index": 24,
+        "lemma": "constantly",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "r": "B1"
+        },
+        "corpus_freq": 3,
+        "genres": {
+          "podcast_interview": 3
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0130",
+          "nasa_hwhap_ep425:0162",
+          "nasa_hwhap_ep425:0163"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "无时无刻"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "无不",
+            "无时无刻"
+          ],
+          [
+            "陆续",
+            "无时无刻"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "grammar_awkward",
+          "archaic_or_register"
+        ],
+        "note": "共享词无时无刻单用不合现代汉语语法（需配「不」）；须润色为不断/一直，且无不/陆续偏离。"
+      },
+      {
+        "index": 25,
+        "lemma": "diverse",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 3,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 2
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0017",
+          "complexity_01:0054",
+          "complexity_07:0001"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "不一样"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "各种各样",
+            "不同种类",
+            "各式各样",
+            "不一样的",
+            "种种"
+          ],
+          [
+            "不像",
+            "不同",
+            "不一样的",
+            "相异",
+            "不同的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 8,
+            "adv": 1,
+            "verb": 3
+          },
+          "en_senses_total": 12,
+          "archaic_or_obsolete_sense_count": 5
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "fail",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "词条本身含各种各样可用，但跨 synset 交集词不一样偏弱/失焦（严苛口径计 fail）。"
+      },
+      {
+        "index": 26,
+        "lemma": "agenda",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 2,
+        "genres": {
+          "drama_dialogue": 2
+        },
+        "example_cue_ids": [
+          "charade_1963:0109",
+          "charade_1963:1157"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "议程"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "议程",
+            "时间表",
+            "进度表"
+          ],
+          [
+            "议程",
+            "应办事项"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 6,
+            "verb": 1
+          },
+          "en_senses_total": 7,
+          "archaic_or_obsolete_sense_count": 2
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至议程，精确自然。"
+      },
+      {
+        "index": 27,
+        "lemma": "crucial",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "a": "B2"
+        },
+        "corpus_freq": 2,
+        "genres": {
+          "science_talk": 2
+        },
+        "example_cue_ids": [
+          "iss_astrophysics_101:0012",
+          "iss_astrophysics_101:0018"
+        ],
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "至关重要"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "至关重要"
+          ],
+          [
+            "至关重要"
+          ],
+          [
+            "本质的",
+            "决定性的",
+            "非常重要的",
+            "决定性",
+            "非常重要"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "3 个 synset 均归并至至关重要，精确自然。"
+      },
+      {
+        "index": 28,
+        "lemma": "dozen",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "func": "B1",
+          "n": "B1"
+        },
+        "corpus_freq": 2,
+        "genres": {
+          "drama_dialogue": 1,
+          "podcast_interview": 1
+        },
+        "example_cue_ids": [
+          "charade_1963:0933",
+          "nasa_hwhap_ep425:0011"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "十二"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "十二"
+          ],
+          [
+            "十二",
+            "打"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "pos_or_lemma_collision"
+        ],
+        "note": "共享交集词十二；例句 a dozen men 宜润色为一打/十几个。"
+      },
+      {
+        "index": 29,
+        "lemma": "environmental",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 2,
+        "genres": {
+          "science_talk": 2
+        },
+        "example_cue_ids": [
+          "complexity_10:0043",
+          "nsf_rita_colwell:0046"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "有关环境",
+          "环境"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "环境的",
+            "周围",
+            "环境",
+            "有关环境",
+            "有关环境的"
+          ],
+          [
+            "环境的",
+            "环境",
+            "有关环境",
+            "有关环境的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 2,
+            "noun": 1
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至环境/环境的，精确自然。"
+      },
+      {
+        "index": 30,
+        "lemma": "evolution",
+        "bucket": "coarse_mergeable",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 2,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 1
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0244",
+          "complexity_01:0044"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "full_intersection",
+        "shared_core_glosses": [
+          "演变",
+          "进化"
+        ],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "发展",
+            "生长",
+            "成长",
+            "进化",
+            "演变"
+          ],
+          [
+            "进化",
+            "发展史",
+            "演变"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 10
+          },
+          "en_senses_total": 10,
+          "archaic_or_obsolete_sense_count": 3
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至演变/进化，精确覆盖网络演变。"
+      },
+      {
+        "index": 31,
+        "lemma": "network",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 71,
+        "genres": {
+          "podcast_interview": 33,
+          "science_talk": 38
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0009",
+          "nasa_hwhap_ep425:0024",
+          "nasa_hwhap_ep425:0105"
+        ],
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "网络"
+          ],
+          [
+            "广播网"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5,
+            "verb": 4
+          },
+          "en_senses_total": 9,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "网络精确覆盖通信网络例句；另 4 个 synset（网织/电路/动词等）缺失。"
+      },
+      {
+        "index": 32,
+        "lemma": "mission",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 70,
+        "genres": {
+          "podcast_interview": 53,
+          "science_talk": 17
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0005",
+          "nasa_hwhap_ep425:0006",
+          "nasa_hwhap_ep425:0008"
+        ],
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "代表团",
+            "代理人",
+            "代表"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 11,
+            "verb": 3
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "fail",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "仅覆盖代表团/代理人(1/5)；Artemis 核心义任务/使命缺失，盲选会严重误导。"
+      },
+      {
+        "index": 33,
+        "lemma": "data",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 44,
+        "genres": {
+          "podcast_interview": 32,
+          "science_talk": 12
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0011",
+          "nasa_hwhap_ep425:0012",
+          "nasa_hwhap_ep425:0013"
+        ],
+        "pwn_synset_count": 1,
+        "cow_covered_synset_count_as_released": 0,
+        "cow_covered_synset_count_quarantine_clean": 0,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "fail",
+        "flags": [
+          "missing_all"
+        ],
+        "note": "COW v1.1 对 data 与 datum 均 0 覆盖，须第一方补写。"
+      },
+      {
+        "index": 34,
+        "lemma": "scan",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1",
+          "v": "B2"
+        },
+        "corpus_freq": 44,
+        "genres": {
+          "podcast_interview": 18,
+          "science_talk": 26
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0018",
+          "nasa_hwhap_ep425:0141",
+          "nasa_hwhap_ep425:0143"
+        ],
+        "pwn_synset_count": 9,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "扫描"
+          ],
+          [
+            "扫掠",
+            "略读",
+            "掠过",
+            "草草看一看",
+            "浏览"
+          ],
+          [
+            "放眼"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "verb": 9,
+            "noun": 5
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "pos_or_lemma_collision",
+          "missing_core_sense"
+        ],
+        "note": "例句 SCaN 为 NASA 缩写，且名词扫描图缺失；动词扫描/略读本身准确。"
+      },
+      {
+        "index": 35,
+        "lemma": "beam",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 37,
+        "genres": {
+          "science_talk": 37
+        },
+        "example_cue_ids": [
+          "sem_lecture_1:0005",
+          "sem_lecture_1:0006",
+          "sem_lecture_1:0007"
+        ],
+        "pwn_synset_count": 13,
+        "cow_covered_synset_count_as_released": 6,
+        "cow_covered_synset_count_quarantine_clean": 6,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "横梁",
+            "梁",
+            "栋梁"
+          ],
+          [
+            "光束",
+            "光线",
+            "射线"
+          ],
+          [
+            "平衡木"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 20,
+            "verb": 9
+          },
+          "en_senses_total": 29,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "fail",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "11428379-n 电磁/电子束缺失，仅覆盖光束/横梁/平衡木等(6/13)。"
+      },
+      {
+        "index": 36,
+        "lemma": "element",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 34,
+        "genres": {
+          "podcast_interview": 4,
+          "science_talk": 30
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0174",
+          "nasa_hwhap_ep425:0179",
+          "nasa_hwhap_ep425:0228"
+        ],
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 5,
+        "cow_covered_synset_count_quarantine_clean": 5,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "元素"
+          ],
+          [
+            "组成部分",
+            "部件",
+            "元件",
+            "成分",
+            "组件"
+          ],
+          [
+            "化学元素",
+            "元素"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 23,
+            "verb": 2
+          },
+          "en_senses_total": 25,
+          "archaic_or_obsolete_sense_count": 4
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "archaic_or_register",
+          "specialist_noise"
+        ],
+        "note": "元素/组成部分覆盖例句；但次要义项含古义四行及偏门数学词形状的母线。"
+      },
+      {
+        "index": 37,
+        "lemma": "interaction",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 30,
+        "genres": {
+          "podcast_interview": 2,
+          "science_talk": 28
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0296",
+          "nasa_hwhap_ep425:0299",
+          "complexity_01:0014"
+        ],
+        "pwn_synset_count": 2,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "相互作用"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "minor_polish",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "grammar_awkward"
+        ],
+        "note": "相互作用准确，但人际实时交流宜润色为互动（物理义 11516113-n 缺失）。"
+      },
+      {
+        "index": 38,
+        "lemma": "signal",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "C1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1",
+          "v": "C1"
+        },
+        "corpus_freq": 30,
+        "genres": {
+          "podcast_interview": 9,
+          "science_talk": 21
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0070",
+          "nasa_hwhap_ep425:0071",
+          "nasa_hwhap_ep425:0081"
+        ],
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "信号"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 11,
+            "verb": 2,
+            "adj": 1
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "11447319-n 电子/GPS 信号缺失，仅覆盖手势信号 06791372-n（中文同形可用；严格 synset 对齐口径计 fail）。"
+      },
+      {
+        "index": 39,
+        "lemma": "able",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 29,
+        "genres": {
+          "drama_dialogue": 3,
+          "podcast_interview": 17,
+          "science_talk": 9
+        },
+        "example_cue_ids": [
+          "charade_1963:0562",
+          "charade_1963:0572",
+          "charade_1963:0677"
+        ],
+        "pwn_synset_count": 4,
+        "cow_covered_synset_count_as_released": 4,
+        "cow_covered_synset_count_quarantine_clean": 4,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "有能力的",
+            "能",
+            "有能力",
+            "可以的",
+            "可以"
+          ],
+          [
+            "有能力的",
+            "有技能的",
+            "有才能",
+            "有能力",
+            "有才能的"
+          ],
+          [
+            "能够",
+            "富有能力",
+            "能",
+            "富有能力的"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 10,
+            "verb": 6,
+            "noun": 1
+          },
+          "en_senses_total": 17,
+          "archaic_or_obsolete_sense_count": 10
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "4/4 synset 全覆盖，能/有能力精确自然。"
+      },
+      {
+        "index": 40,
+        "lemma": "project",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2",
+          "v": "B2"
+        },
+        "corpus_freq": 29,
+        "genres": {
+          "podcast_interview": 21,
+          "science_talk": 8
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0123",
+          "nasa_hwhap_ep425:0376",
+          "nasa_hwhap_ep425:0379"
+        ],
+        "pwn_synset_count": 14,
+        "cow_covered_synset_count_as_released": 6,
+        "cow_covered_synset_count_quarantine_clean": 6,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "项目",
+            "方案",
+            "工程",
+            "工作",
+            "事业"
+          ],
+          [
+            "伸出",
+            "突出",
+            "凸出"
+          ],
+          [
+            "投影",
+            "投射"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 6,
+            "verb": 12
+          },
+          "en_senses_total": 18,
+          "archaic_or_obsolete_sense_count": 2
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "minor_polish",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "mistranslation"
+        ],
+        "note": "名词项目覆盖例句；但次要动词义 01632897-v 误译为弹射、01638368-v 译算偏生硬。"
+      },
+      {
+        "index": 41,
+        "lemma": "complex",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 28,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 27
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0369",
+          "complexity_01:0018",
+          "complexity_01:0033"
+        ],
+        "pwn_synset_count": 5,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "复杂的",
+            "复杂"
+          ],
+          [
+            "配位化合物",
+            "化合物"
+          ],
+          [
+            "综合大楼",
+            "建筑群"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 6,
+            "noun": 11,
+            "verb": 2
+          },
+          "en_senses_total": 19,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "复杂的精确覆盖例句（缺心理情结义项）。"
+      },
+      {
+        "index": 42,
+        "lemma": "term",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 28,
+        "genres": {
+          "drama_dialogue": 1,
+          "podcast_interview": 11,
+          "science_talk": 16
+        },
+        "example_cue_ids": [
+          "charade_1963:1007",
+          "nasa_hwhap_ep425:0135",
+          "nasa_hwhap_ep425:0155"
+        ],
+        "pwn_synset_count": 8,
+        "cow_covered_synset_count_as_released": 5,
+        "cow_covered_synset_count_quarantine_clean": 5,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "词",
+            "专用名词",
+            "术语"
+          ],
+          [
+            "期限"
+          ],
+          [
+            "条款",
+            "条件"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 22,
+            "verb": 3,
+            "adj": 1
+          },
+          "en_senses_total": 26,
+          "archaic_or_obsolete_sense_count": 2
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "specialist_noise"
+        ],
+        "note": "术语/词精确覆盖例句；次要义足月偏窄，缺学期义项。"
+      },
+      {
+        "index": 43,
+        "lemma": "capability",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 27,
+        "genres": {
+          "podcast_interview": 21,
+          "science_talk": 6
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0017",
+          "nasa_hwhap_ep425:0018",
+          "nasa_hwhap_ep425:0019"
+        ],
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "本领",
+            "容量",
+            "能力",
+            "性能"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "仅覆盖 14530836-n（能力/容量/性能），两个通用能力 synset 缺失（严格 synset 对齐口径计 fail）。"
+      },
+      {
+        "index": 44,
+        "lemma": "surface",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 25,
+        "genres": {
+          "podcast_interview": 10,
+          "science_talk": 15
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0020",
+          "nasa_hwhap_ep425:0377",
+          "nasa_hwhap_ep425:0418"
+        ],
+        "pwn_synset_count": 10,
+        "cow_covered_synset_count_as_released": 6,
+        "cow_covered_synset_count_quarantine_clean": 6,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "表面的",
+            "表面"
+          ],
+          [
+            "皮"
+          ],
+          [
+            "面",
+            "表面"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7,
+            "verb": 7
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "missing_core_sense",
+          "grammar_awkward"
+        ],
+        "note": "地表/海面义项 09451517-n 缺失，04362025-n 仅译皮偏生硬（表面通用可用；严格 synset 口径计 fail）。"
+      },
+      {
+        "index": 45,
+        "lemma": "means",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B2"
+        },
+        "corpus_freq": 22,
+        "genres": {
+          "drama_dialogue": 4,
+          "podcast_interview": 5,
+          "science_talk": 13
+        },
+        "example_cue_ids": [
+          "charade_1963:0907",
+          "charade_1963:1000",
+          "charade_1963:1031"
+        ],
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "方法",
+            "手段",
+            "方式",
+            "办法"
+          ],
+          [
+            "方法",
+            "手段",
+            "招数"
+          ],
+          [
+            "大量的资产"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4,
+            "verb": 1
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "pos_or_lemma_collision",
+          "missing_core_sense"
+        ],
+        "note": "例句 means 为动词 mean 三单（意味着），名词手段/方法 3/3 本身准确。"
+      },
+      {
+        "index": 46,
+        "lemma": "organization",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 21,
+        "genres": {
+          "podcast_interview": 7,
+          "science_talk": 14
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0018",
+          "nasa_hwhap_ep425:0149",
+          "ton_roosendaal_interview:0070"
+        ],
+        "pwn_synset_count": 7,
+        "cow_covered_synset_count_as_released": 4,
+        "cow_covered_synset_count_quarantine_clean": 4,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "组织",
+            "团体",
+            "机构",
+            "集团"
+          ],
+          [
+            "组织"
+          ],
+          [
+            "组织"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "组织/团体/机构精确覆盖例句（次要义立项偏狭）。"
+      },
+      {
+        "index": 47,
+        "lemma": "current",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 19,
+        "genres": {
+          "podcast_interview": 3,
+          "science_talk": 16
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0008",
+          "nasa_hwhap_ep425:0144",
+          "niosh_science_speaks:0013"
+        ],
+        "pwn_synset_count": 4,
+        "cow_covered_synset_count_as_released": 2,
+        "cow_covered_synset_count_quarantine_clean": 2,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "最近的",
+            "最近",
+            "当前的",
+            "当前",
+            "现"
+          ],
+          [
+            "电流"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5,
+            "adj": 4
+          },
+          "en_senses_total": 9,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "当前的精确覆盖例句；缺水流/气流与潮流义项。"
+      },
+      {
+        "index": 48,
+        "lemma": "theory",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1"
+        },
+        "corpus_freq": 19,
+        "genres": {
+          "podcast_interview": 1,
+          "science_talk": 18
+        },
+        "example_cue_ids": [
+          "nasa_hwhap_ep425:0088",
+          "complexity_01:0029",
+          "complexity_01:0044"
+        ],
+        "pwn_synset_count": 3,
+        "cow_covered_synset_count_as_released": 1,
+        "cow_covered_synset_count_quarantine_clean": 1,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "理论",
+            "假说",
+            "论"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 8
+          },
+          "en_senses_total": 8,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "minor_polish",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "科学实证理论 05989479-n 缺失，仅覆盖假说/试验性见解 05888929-n（严格 synset 口径计 fail）。"
+      },
+      {
+        "index": 49,
+        "lemma": "sort",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1",
+          "B2"
+        ],
+        "layer0_pos_levels": {
+          "n": "B1",
+          "v": "B2"
+        },
+        "corpus_freq": 18,
+        "genres": {
+          "drama_dialogue": 2,
+          "podcast_interview": 7,
+          "science_talk": 9
+        },
+        "example_cue_ids": [
+          "charade_1963:0323",
+          "charade_1963:1008",
+          "nasa_hwhap_ep425:0173"
+        ],
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 3,
+        "cow_covered_synset_count_quarantine_clean": 3,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [
+          [
+            "类",
+            "种类",
+            "款式",
+            "品种",
+            "类型"
+          ],
+          [
+            "分选作用",
+            "排序"
+          ],
+          [
+            "挑选",
+            "筛去",
+            "筛",
+            "过滤",
+            "分拣"
+          ]
+        ],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 13,
+            "verb": 10
+          },
+          "en_senses_total": 23,
+          "archaic_or_obsolete_sense_count": 8
+        },
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [
+          "missing_core_sense"
+        ],
+        "note": "种类/类精确覆盖 sort of thing；缺动词分类义项。"
+      },
+      {
+        "index": 50,
+        "lemma": "working",
+        "bucket": "polysemous",
+        "cefr_levels": [
+          "B1"
+        ],
+        "layer0_pos_levels": {
+          "a": "B1"
+        },
+        "corpus_freq": 18,
+        "genres": {
+          "drama_dialogue": 1,
+          "podcast_interview": 14,
+          "science_talk": 3
+        },
+        "example_cue_ids": [
+          "charade_1963:0620",
+          "nasa_hwhap_ep425:0033",
+          "nasa_hwhap_ep425:0145"
+        ],
+        "pwn_synset_count": 6,
+        "cow_covered_synset_count_as_released": 0,
+        "cow_covered_synset_count_quarantine_clean": 0,
+        "merge_rule_hit": "none",
+        "shared_core_glosses": [],
+        "has_rescued_add_sense": false,
+        "primary_cow_gloss_sample": [],
+        "offline_kaikki_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7,
+            "verb": 1,
+            "adj": 7
+          },
+          "en_senses_total": 15,
+          "archaic_or_obsolete_sense_count": 1
+        },
+        "verdict_adjudicated_in_cue": "fail",
+        "verdict_strict_synset_alignment": "fail",
+        "verdict_blind_deepseek": "fail",
+        "verdict_blind_architect": "fail",
+        "flags": [
+          "missing_all",
+          "pos_or_lemma_collision"
+        ],
+        "note": "COW v1.1 对 working 0/6 全缺，且例句实为 A1 动词 work 的 -ing 形式。"
+      }
+    ]
+  }
+}
