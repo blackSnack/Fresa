@@ -13,6 +13,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-hardcoded-color',
   'no-width-as-device-identity',
   'no-style-id-branch',
+  'f2-dual-channel-isolation',
   'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
@@ -31,7 +32,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -1005,6 +1006,161 @@ const c = Color(0xFF2563EB);
         'no-hardcoded-color',
         'no-style-id-branch',
       ]));
+    });
+  });
+
+  group('ADR-0009 F2 dual-channel physical isolation fixtures', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_f2_dual_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('f2-dual-channel-isolation positive allows isolated channels, barrel exports, and composition root wiring', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/engine_language.dart',
+        "export 'src/dictionary_port.dart';\n"
+        "export 'src/context_gloss_ports.dart';\n"
+        "export 'src/blind_gloss_pipeline.dart';\n",
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/src/dictionary_port.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        'abstract interface class DictionaryPort {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/src/context_gloss_ports.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        'abstract interface class ContextGlossPort {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/src/blind_gloss_pipeline.dart',
+        "import 'context_gloss_ports.dart';\n"
+        'final class BlindGlossPipeline implements ContextGlossPort {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/providers.dart',
+        "import 'package:engine_language/engine_language.dart';\n"
+        'void wire() { final a = dictionaryPortProvider; final b = contextGlossPortProvider; }\n',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('f2-dual-channel-isolation negative blocks blind->dictionary/legacy and dictionary->blind references', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/src/blind_bad_impl.dart',
+        "import 'core_en_dictionary.dart';\n"
+        "import 'dictionary_port.dart' as d;\n"
+        "import 'package:core_database/core_database.dart';\n"
+        "import 'package:engine_language/engine_language.dart';\n"
+        'final class BadPipeline implements ContextGlossPort {\n'
+        '  d.DictionaryPort? fallback;\n'
+        '  final provider = dictionaryPortProvider;\n'
+        '  final legacy = CoreEnDictionary();\n'
+        '}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_f3/lib/src/bad_gloss_adapter.dart',
+        "import 'package:engine_language/src/context_gloss_ports.dart';\n"
+        'final class BadGlossAdapter implements ContextGlossPort {\n'
+        '  void f(DictionaryPort p) { CefrAnalyzer(); }\n'
+        '}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_language/lib/src/dictionary_bad.dart',
+        "import 'context_gloss_ports.dart';\n"
+        'final class BadDict implements DictionaryPort {\n'
+        '  ContextGlossPort? blind;\n'
+        '}\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'f2-dual-channel-isolation')
+          .toList();
+
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('core_en_dictionary.dart')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('dictionary_port.dart')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('core_database')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('engine_language.dart')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('DictionaryPort')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('dictionaryPortProvider')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/blind_bad_impl.dart' &&
+            v.detail.contains('CoreEnDictionary')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/adapter_f3/lib/src/bad_gloss_adapter.dart' &&
+            v.detail.contains('DictionaryPort')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/adapter_f3/lib/src/bad_gloss_adapter.dart' &&
+            v.detail.contains('CefrAnalyzer')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/dictionary_bad.dart' &&
+            v.detail.contains('context_gloss_ports.dart')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/dictionary_bad.dart' &&
+            v.detail.contains('ContextGlossPort')),
+        isTrue,
+      );
     });
   });
 }

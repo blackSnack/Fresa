@@ -296,5 +296,95 @@ void main() {
         throwsA(isA<SqliteException>()),
       );
     });
+
+    test('enforces personal_familiarity learning-only source CHECK and cue_gloss_cache composite PK',
+        () async {
+      final db = StudyLibraryDatabase.inMemory();
+      addTearDown(db.close);
+
+      await db.into(db.studyPersonalFamiliarities).insert(
+            StudyPersonalFamiliaritiesCompanion.insert(
+              languageCode: 'en',
+              lemma: 'ubiquitous',
+              state: 'learning',
+              source: 'card_created',
+              updatedAt: 100,
+            ),
+          );
+
+      // Invalid state rejected by SQLite CHECK.
+      await expectLater(
+        () => db.into(db.studyPersonalFamiliarities).insert(
+              StudyPersonalFamiliaritiesCompanion.insert(
+                languageCode: 'en',
+                lemma: 'hello',
+                state: 'known',
+                source: 'user_explicit',
+                updatedAt: 101,
+              ),
+            ),
+        throwsA(isA<SqliteException>()),
+      );
+
+      // Non-learning source (e.g. cefr_auto) rejected by SQLite CHECK.
+      await expectLater(
+        () => db.into(db.studyPersonalFamiliarities).insert(
+              StudyPersonalFamiliaritiesCompanion.insert(
+                languageCode: 'en',
+                lemma: 'simple',
+                state: 'mastered',
+                source: 'cefr_auto',
+                updatedAt: 102,
+              ),
+            ),
+        throwsA(isA<SqliteException>()),
+      );
+
+      // Uppercase lemma rejected by SQLite lowercase CHECK.
+      await expectLater(
+        () => db.into(db.studyPersonalFamiliarities).insert(
+              StudyPersonalFamiliaritiesCompanion.insert(
+                languageCode: 'en',
+                lemma: 'Book',
+                state: 'learning',
+                source: 'user_explicit',
+                updatedAt: 103,
+              ),
+            ),
+        throwsA(isA<SqliteException>()),
+      );
+
+      // cue_gloss_cache stores snapshots keyed by (revision_key, cue_id).
+      await db.into(db.studyCueGlossCache).insert(
+            StudyCueGlossCacheCompanion.insert(
+              revisionKey: 'rev-key-1',
+              cueId: 'cue-1',
+              studyLanguage: 'en',
+              mediaId: 'm-1',
+              primaryTrackBindingId: 'bind-1',
+              effectiveSubtitleDigest: 'digest-1',
+              glossLanguage: 'zh-CN',
+              activeResourcePackVersion: const Value('en-pack-1.0'),
+              snapshotJson: '{"cueId":"cue-1"}',
+              computedAt: 200,
+            ),
+          );
+      await expectLater(
+        () => db.into(db.studyCueGlossCache).insert(
+              StudyCueGlossCacheCompanion.insert(
+                revisionKey: 'rev-key-1',
+                cueId: 'cue-1',
+                studyLanguage: 'en',
+                mediaId: 'm-1',
+                primaryTrackBindingId: 'bind-1',
+                effectiveSubtitleDigest: 'digest-1',
+                glossLanguage: 'zh-CN',
+                snapshotJson: '{"cueId":"dup"}',
+                computedAt: 201,
+              ),
+            ),
+        throwsA(isA<SqliteException>()),
+      );
+    });
   });
 }

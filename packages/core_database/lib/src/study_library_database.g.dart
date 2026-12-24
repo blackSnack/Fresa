@@ -7553,6 +7553,901 @@ class StudyLibrarySettingsCompanion
   }
 }
 
+class $StudyPersonalFamiliaritiesTable extends StudyPersonalFamiliarities
+    with
+        TableInfo<$StudyPersonalFamiliaritiesTable,
+            StudyPersonalFamiliarityRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $StudyPersonalFamiliaritiesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _languageCodeMeta =
+      const VerificationMeta('languageCode');
+  @override
+  late final GeneratedColumn<String> languageCode = GeneratedColumn<String>(
+      'language_code', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _lemmaMeta = const VerificationMeta('lemma');
+  @override
+  late final GeneratedColumn<String> lemma = GeneratedColumn<String>(
+      'lemma', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<String> state = GeneratedColumn<String>(
+      'state', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+      'source', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _updatedAtMeta =
+      const VerificationMeta('updatedAt');
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+      'updated_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [languageCode, lemma, state, source, updatedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'personal_familiarity';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<StudyPersonalFamiliarityRow> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('language_code')) {
+      context.handle(
+          _languageCodeMeta,
+          languageCode.isAcceptableOrUnknown(
+              data['language_code']!, _languageCodeMeta));
+    } else if (isInserting) {
+      context.missing(_languageCodeMeta);
+    }
+    if (data.containsKey('lemma')) {
+      context.handle(
+          _lemmaMeta, lemma.isAcceptableOrUnknown(data['lemma']!, _lemmaMeta));
+    } else if (isInserting) {
+      context.missing(_lemmaMeta);
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+          _stateMeta, state.isAcceptableOrUnknown(data['state']!, _stateMeta));
+    } else if (isInserting) {
+      context.missing(_stateMeta);
+    }
+    if (data.containsKey('source')) {
+      context.handle(_sourceMeta,
+          source.isAcceptableOrUnknown(data['source']!, _sourceMeta));
+    } else if (isInserting) {
+      context.missing(_sourceMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(_updatedAtMeta,
+          updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {languageCode, lemma};
+  @override
+  StudyPersonalFamiliarityRow map(Map<String, dynamic> data,
+      {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StudyPersonalFamiliarityRow(
+      languageCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}language_code'])!,
+      lemma: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}lemma'])!,
+      state: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}state'])!,
+      source: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}source'])!,
+      updatedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}updated_at'])!,
+    );
+  }
+
+  @override
+  $StudyPersonalFamiliaritiesTable createAlias(String alias) {
+    return $StudyPersonalFamiliaritiesTable(attachedDatabase, alias);
+  }
+}
+
+class StudyPersonalFamiliarityRow extends DataClass
+    implements Insertable<StudyPersonalFamiliarityRow> {
+  final String languageCode;
+  final String lemma;
+  final String state;
+  final String source;
+  final int updatedAt;
+  const StudyPersonalFamiliarityRow(
+      {required this.languageCode,
+      required this.lemma,
+      required this.state,
+      required this.source,
+      required this.updatedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['language_code'] = Variable<String>(languageCode);
+    map['lemma'] = Variable<String>(lemma);
+    map['state'] = Variable<String>(state);
+    map['source'] = Variable<String>(source);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  StudyPersonalFamiliaritiesCompanion toCompanion(bool nullToAbsent) {
+    return StudyPersonalFamiliaritiesCompanion(
+      languageCode: Value(languageCode),
+      lemma: Value(lemma),
+      state: Value(state),
+      source: Value(source),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory StudyPersonalFamiliarityRow.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StudyPersonalFamiliarityRow(
+      languageCode: serializer.fromJson<String>(json['languageCode']),
+      lemma: serializer.fromJson<String>(json['lemma']),
+      state: serializer.fromJson<String>(json['state']),
+      source: serializer.fromJson<String>(json['source']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'languageCode': serializer.toJson<String>(languageCode),
+      'lemma': serializer.toJson<String>(lemma),
+      'state': serializer.toJson<String>(state),
+      'source': serializer.toJson<String>(source),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  StudyPersonalFamiliarityRow copyWith(
+          {String? languageCode,
+          String? lemma,
+          String? state,
+          String? source,
+          int? updatedAt}) =>
+      StudyPersonalFamiliarityRow(
+        languageCode: languageCode ?? this.languageCode,
+        lemma: lemma ?? this.lemma,
+        state: state ?? this.state,
+        source: source ?? this.source,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+  StudyPersonalFamiliarityRow copyWithCompanion(
+      StudyPersonalFamiliaritiesCompanion data) {
+    return StudyPersonalFamiliarityRow(
+      languageCode: data.languageCode.present
+          ? data.languageCode.value
+          : this.languageCode,
+      lemma: data.lemma.present ? data.lemma.value : this.lemma,
+      state: data.state.present ? data.state.value : this.state,
+      source: data.source.present ? data.source.value : this.source,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StudyPersonalFamiliarityRow(')
+          ..write('languageCode: $languageCode, ')
+          ..write('lemma: $lemma, ')
+          ..write('state: $state, ')
+          ..write('source: $source, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(languageCode, lemma, state, source, updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StudyPersonalFamiliarityRow &&
+          other.languageCode == this.languageCode &&
+          other.lemma == this.lemma &&
+          other.state == this.state &&
+          other.source == this.source &&
+          other.updatedAt == this.updatedAt);
+}
+
+class StudyPersonalFamiliaritiesCompanion
+    extends UpdateCompanion<StudyPersonalFamiliarityRow> {
+  final Value<String> languageCode;
+  final Value<String> lemma;
+  final Value<String> state;
+  final Value<String> source;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const StudyPersonalFamiliaritiesCompanion({
+    this.languageCode = const Value.absent(),
+    this.lemma = const Value.absent(),
+    this.state = const Value.absent(),
+    this.source = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  StudyPersonalFamiliaritiesCompanion.insert({
+    required String languageCode,
+    required String lemma,
+    required String state,
+    required String source,
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  })  : languageCode = Value(languageCode),
+        lemma = Value(lemma),
+        state = Value(state),
+        source = Value(source),
+        updatedAt = Value(updatedAt);
+  static Insertable<StudyPersonalFamiliarityRow> custom({
+    Expression<String>? languageCode,
+    Expression<String>? lemma,
+    Expression<String>? state,
+    Expression<String>? source,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (languageCode != null) 'language_code': languageCode,
+      if (lemma != null) 'lemma': lemma,
+      if (state != null) 'state': state,
+      if (source != null) 'source': source,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  StudyPersonalFamiliaritiesCompanion copyWith(
+      {Value<String>? languageCode,
+      Value<String>? lemma,
+      Value<String>? state,
+      Value<String>? source,
+      Value<int>? updatedAt,
+      Value<int>? rowid}) {
+    return StudyPersonalFamiliaritiesCompanion(
+      languageCode: languageCode ?? this.languageCode,
+      lemma: lemma ?? this.lemma,
+      state: state ?? this.state,
+      source: source ?? this.source,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (languageCode.present) {
+      map['language_code'] = Variable<String>(languageCode.value);
+    }
+    if (lemma.present) {
+      map['lemma'] = Variable<String>(lemma.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(state.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StudyPersonalFamiliaritiesCompanion(')
+          ..write('languageCode: $languageCode, ')
+          ..write('lemma: $lemma, ')
+          ..write('state: $state, ')
+          ..write('source: $source, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $StudyCueGlossCacheTable extends StudyCueGlossCache
+    with TableInfo<$StudyCueGlossCacheTable, StudyCueGlossCacheRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $StudyCueGlossCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _revisionKeyMeta =
+      const VerificationMeta('revisionKey');
+  @override
+  late final GeneratedColumn<String> revisionKey = GeneratedColumn<String>(
+      'revision_key', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _cueIdMeta = const VerificationMeta('cueId');
+  @override
+  late final GeneratedColumn<String> cueId = GeneratedColumn<String>(
+      'cue_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _studyLanguageMeta =
+      const VerificationMeta('studyLanguage');
+  @override
+  late final GeneratedColumn<String> studyLanguage = GeneratedColumn<String>(
+      'study_language', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _mediaIdMeta =
+      const VerificationMeta('mediaId');
+  @override
+  late final GeneratedColumn<String> mediaId = GeneratedColumn<String>(
+      'media_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _primaryTrackBindingIdMeta =
+      const VerificationMeta('primaryTrackBindingId');
+  @override
+  late final GeneratedColumn<String> primaryTrackBindingId =
+      GeneratedColumn<String>('primary_track_binding_id', aliasedName, false,
+          type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _effectiveSubtitleDigestMeta =
+      const VerificationMeta('effectiveSubtitleDigest');
+  @override
+  late final GeneratedColumn<String> effectiveSubtitleDigest =
+      GeneratedColumn<String>('effective_subtitle_digest', aliasedName, false,
+          type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _glossLanguageMeta =
+      const VerificationMeta('glossLanguage');
+  @override
+  late final GeneratedColumn<String> glossLanguage = GeneratedColumn<String>(
+      'gloss_language', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _activeResourcePackVersionMeta =
+      const VerificationMeta('activeResourcePackVersion');
+  @override
+  late final GeneratedColumn<String> activeResourcePackVersion =
+      GeneratedColumn<String>('active_resource_pack_version', aliasedName, true,
+          type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _snapshotJsonMeta =
+      const VerificationMeta('snapshotJson');
+  @override
+  late final GeneratedColumn<String> snapshotJson = GeneratedColumn<String>(
+      'snapshot_json', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _computedAtMeta =
+      const VerificationMeta('computedAt');
+  @override
+  late final GeneratedColumn<int> computedAt = GeneratedColumn<int>(
+      'computed_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [
+        revisionKey,
+        cueId,
+        studyLanguage,
+        mediaId,
+        primaryTrackBindingId,
+        effectiveSubtitleDigest,
+        glossLanguage,
+        activeResourcePackVersion,
+        snapshotJson,
+        computedAt
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cue_gloss_cache';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<StudyCueGlossCacheRow> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('revision_key')) {
+      context.handle(
+          _revisionKeyMeta,
+          revisionKey.isAcceptableOrUnknown(
+              data['revision_key']!, _revisionKeyMeta));
+    } else if (isInserting) {
+      context.missing(_revisionKeyMeta);
+    }
+    if (data.containsKey('cue_id')) {
+      context.handle(
+          _cueIdMeta, cueId.isAcceptableOrUnknown(data['cue_id']!, _cueIdMeta));
+    } else if (isInserting) {
+      context.missing(_cueIdMeta);
+    }
+    if (data.containsKey('study_language')) {
+      context.handle(
+          _studyLanguageMeta,
+          studyLanguage.isAcceptableOrUnknown(
+              data['study_language']!, _studyLanguageMeta));
+    } else if (isInserting) {
+      context.missing(_studyLanguageMeta);
+    }
+    if (data.containsKey('media_id')) {
+      context.handle(_mediaIdMeta,
+          mediaId.isAcceptableOrUnknown(data['media_id']!, _mediaIdMeta));
+    } else if (isInserting) {
+      context.missing(_mediaIdMeta);
+    }
+    if (data.containsKey('primary_track_binding_id')) {
+      context.handle(
+          _primaryTrackBindingIdMeta,
+          primaryTrackBindingId.isAcceptableOrUnknown(
+              data['primary_track_binding_id']!, _primaryTrackBindingIdMeta));
+    } else if (isInserting) {
+      context.missing(_primaryTrackBindingIdMeta);
+    }
+    if (data.containsKey('effective_subtitle_digest')) {
+      context.handle(
+          _effectiveSubtitleDigestMeta,
+          effectiveSubtitleDigest.isAcceptableOrUnknown(
+              data['effective_subtitle_digest']!,
+              _effectiveSubtitleDigestMeta));
+    } else if (isInserting) {
+      context.missing(_effectiveSubtitleDigestMeta);
+    }
+    if (data.containsKey('gloss_language')) {
+      context.handle(
+          _glossLanguageMeta,
+          glossLanguage.isAcceptableOrUnknown(
+              data['gloss_language']!, _glossLanguageMeta));
+    } else if (isInserting) {
+      context.missing(_glossLanguageMeta);
+    }
+    if (data.containsKey('active_resource_pack_version')) {
+      context.handle(
+          _activeResourcePackVersionMeta,
+          activeResourcePackVersion.isAcceptableOrUnknown(
+              data['active_resource_pack_version']!,
+              _activeResourcePackVersionMeta));
+    }
+    if (data.containsKey('snapshot_json')) {
+      context.handle(
+          _snapshotJsonMeta,
+          snapshotJson.isAcceptableOrUnknown(
+              data['snapshot_json']!, _snapshotJsonMeta));
+    } else if (isInserting) {
+      context.missing(_snapshotJsonMeta);
+    }
+    if (data.containsKey('computed_at')) {
+      context.handle(
+          _computedAtMeta,
+          computedAt.isAcceptableOrUnknown(
+              data['computed_at']!, _computedAtMeta));
+    } else if (isInserting) {
+      context.missing(_computedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {revisionKey, cueId};
+  @override
+  StudyCueGlossCacheRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StudyCueGlossCacheRow(
+      revisionKey: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}revision_key'])!,
+      cueId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}cue_id'])!,
+      studyLanguage: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}study_language'])!,
+      mediaId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}media_id'])!,
+      primaryTrackBindingId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}primary_track_binding_id'])!,
+      effectiveSubtitleDigest: attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}effective_subtitle_digest'])!,
+      glossLanguage: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}gloss_language'])!,
+      activeResourcePackVersion: attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}active_resource_pack_version']),
+      snapshotJson: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}snapshot_json'])!,
+      computedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}computed_at'])!,
+    );
+  }
+
+  @override
+  $StudyCueGlossCacheTable createAlias(String alias) {
+    return $StudyCueGlossCacheTable(attachedDatabase, alias);
+  }
+}
+
+class StudyCueGlossCacheRow extends DataClass
+    implements Insertable<StudyCueGlossCacheRow> {
+  final String revisionKey;
+  final String cueId;
+  final String studyLanguage;
+  final String mediaId;
+  final String primaryTrackBindingId;
+  final String effectiveSubtitleDigest;
+  final String glossLanguage;
+  final String? activeResourcePackVersion;
+  final String snapshotJson;
+  final int computedAt;
+  const StudyCueGlossCacheRow(
+      {required this.revisionKey,
+      required this.cueId,
+      required this.studyLanguage,
+      required this.mediaId,
+      required this.primaryTrackBindingId,
+      required this.effectiveSubtitleDigest,
+      required this.glossLanguage,
+      this.activeResourcePackVersion,
+      required this.snapshotJson,
+      required this.computedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['revision_key'] = Variable<String>(revisionKey);
+    map['cue_id'] = Variable<String>(cueId);
+    map['study_language'] = Variable<String>(studyLanguage);
+    map['media_id'] = Variable<String>(mediaId);
+    map['primary_track_binding_id'] = Variable<String>(primaryTrackBindingId);
+    map['effective_subtitle_digest'] =
+        Variable<String>(effectiveSubtitleDigest);
+    map['gloss_language'] = Variable<String>(glossLanguage);
+    if (!nullToAbsent || activeResourcePackVersion != null) {
+      map['active_resource_pack_version'] =
+          Variable<String>(activeResourcePackVersion);
+    }
+    map['snapshot_json'] = Variable<String>(snapshotJson);
+    map['computed_at'] = Variable<int>(computedAt);
+    return map;
+  }
+
+  StudyCueGlossCacheCompanion toCompanion(bool nullToAbsent) {
+    return StudyCueGlossCacheCompanion(
+      revisionKey: Value(revisionKey),
+      cueId: Value(cueId),
+      studyLanguage: Value(studyLanguage),
+      mediaId: Value(mediaId),
+      primaryTrackBindingId: Value(primaryTrackBindingId),
+      effectiveSubtitleDigest: Value(effectiveSubtitleDigest),
+      glossLanguage: Value(glossLanguage),
+      activeResourcePackVersion:
+          activeResourcePackVersion == null && nullToAbsent
+              ? const Value.absent()
+              : Value(activeResourcePackVersion),
+      snapshotJson: Value(snapshotJson),
+      computedAt: Value(computedAt),
+    );
+  }
+
+  factory StudyCueGlossCacheRow.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StudyCueGlossCacheRow(
+      revisionKey: serializer.fromJson<String>(json['revisionKey']),
+      cueId: serializer.fromJson<String>(json['cueId']),
+      studyLanguage: serializer.fromJson<String>(json['studyLanguage']),
+      mediaId: serializer.fromJson<String>(json['mediaId']),
+      primaryTrackBindingId:
+          serializer.fromJson<String>(json['primaryTrackBindingId']),
+      effectiveSubtitleDigest:
+          serializer.fromJson<String>(json['effectiveSubtitleDigest']),
+      glossLanguage: serializer.fromJson<String>(json['glossLanguage']),
+      activeResourcePackVersion:
+          serializer.fromJson<String?>(json['activeResourcePackVersion']),
+      snapshotJson: serializer.fromJson<String>(json['snapshotJson']),
+      computedAt: serializer.fromJson<int>(json['computedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'revisionKey': serializer.toJson<String>(revisionKey),
+      'cueId': serializer.toJson<String>(cueId),
+      'studyLanguage': serializer.toJson<String>(studyLanguage),
+      'mediaId': serializer.toJson<String>(mediaId),
+      'primaryTrackBindingId': serializer.toJson<String>(primaryTrackBindingId),
+      'effectiveSubtitleDigest':
+          serializer.toJson<String>(effectiveSubtitleDigest),
+      'glossLanguage': serializer.toJson<String>(glossLanguage),
+      'activeResourcePackVersion':
+          serializer.toJson<String?>(activeResourcePackVersion),
+      'snapshotJson': serializer.toJson<String>(snapshotJson),
+      'computedAt': serializer.toJson<int>(computedAt),
+    };
+  }
+
+  StudyCueGlossCacheRow copyWith(
+          {String? revisionKey,
+          String? cueId,
+          String? studyLanguage,
+          String? mediaId,
+          String? primaryTrackBindingId,
+          String? effectiveSubtitleDigest,
+          String? glossLanguage,
+          Value<String?> activeResourcePackVersion = const Value.absent(),
+          String? snapshotJson,
+          int? computedAt}) =>
+      StudyCueGlossCacheRow(
+        revisionKey: revisionKey ?? this.revisionKey,
+        cueId: cueId ?? this.cueId,
+        studyLanguage: studyLanguage ?? this.studyLanguage,
+        mediaId: mediaId ?? this.mediaId,
+        primaryTrackBindingId:
+            primaryTrackBindingId ?? this.primaryTrackBindingId,
+        effectiveSubtitleDigest:
+            effectiveSubtitleDigest ?? this.effectiveSubtitleDigest,
+        glossLanguage: glossLanguage ?? this.glossLanguage,
+        activeResourcePackVersion: activeResourcePackVersion.present
+            ? activeResourcePackVersion.value
+            : this.activeResourcePackVersion,
+        snapshotJson: snapshotJson ?? this.snapshotJson,
+        computedAt: computedAt ?? this.computedAt,
+      );
+  StudyCueGlossCacheRow copyWithCompanion(StudyCueGlossCacheCompanion data) {
+    return StudyCueGlossCacheRow(
+      revisionKey:
+          data.revisionKey.present ? data.revisionKey.value : this.revisionKey,
+      cueId: data.cueId.present ? data.cueId.value : this.cueId,
+      studyLanguage: data.studyLanguage.present
+          ? data.studyLanguage.value
+          : this.studyLanguage,
+      mediaId: data.mediaId.present ? data.mediaId.value : this.mediaId,
+      primaryTrackBindingId: data.primaryTrackBindingId.present
+          ? data.primaryTrackBindingId.value
+          : this.primaryTrackBindingId,
+      effectiveSubtitleDigest: data.effectiveSubtitleDigest.present
+          ? data.effectiveSubtitleDigest.value
+          : this.effectiveSubtitleDigest,
+      glossLanguage: data.glossLanguage.present
+          ? data.glossLanguage.value
+          : this.glossLanguage,
+      activeResourcePackVersion: data.activeResourcePackVersion.present
+          ? data.activeResourcePackVersion.value
+          : this.activeResourcePackVersion,
+      snapshotJson: data.snapshotJson.present
+          ? data.snapshotJson.value
+          : this.snapshotJson,
+      computedAt:
+          data.computedAt.present ? data.computedAt.value : this.computedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StudyCueGlossCacheRow(')
+          ..write('revisionKey: $revisionKey, ')
+          ..write('cueId: $cueId, ')
+          ..write('studyLanguage: $studyLanguage, ')
+          ..write('mediaId: $mediaId, ')
+          ..write('primaryTrackBindingId: $primaryTrackBindingId, ')
+          ..write('effectiveSubtitleDigest: $effectiveSubtitleDigest, ')
+          ..write('glossLanguage: $glossLanguage, ')
+          ..write('activeResourcePackVersion: $activeResourcePackVersion, ')
+          ..write('snapshotJson: $snapshotJson, ')
+          ..write('computedAt: $computedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+      revisionKey,
+      cueId,
+      studyLanguage,
+      mediaId,
+      primaryTrackBindingId,
+      effectiveSubtitleDigest,
+      glossLanguage,
+      activeResourcePackVersion,
+      snapshotJson,
+      computedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StudyCueGlossCacheRow &&
+          other.revisionKey == this.revisionKey &&
+          other.cueId == this.cueId &&
+          other.studyLanguage == this.studyLanguage &&
+          other.mediaId == this.mediaId &&
+          other.primaryTrackBindingId == this.primaryTrackBindingId &&
+          other.effectiveSubtitleDigest == this.effectiveSubtitleDigest &&
+          other.glossLanguage == this.glossLanguage &&
+          other.activeResourcePackVersion == this.activeResourcePackVersion &&
+          other.snapshotJson == this.snapshotJson &&
+          other.computedAt == this.computedAt);
+}
+
+class StudyCueGlossCacheCompanion
+    extends UpdateCompanion<StudyCueGlossCacheRow> {
+  final Value<String> revisionKey;
+  final Value<String> cueId;
+  final Value<String> studyLanguage;
+  final Value<String> mediaId;
+  final Value<String> primaryTrackBindingId;
+  final Value<String> effectiveSubtitleDigest;
+  final Value<String> glossLanguage;
+  final Value<String?> activeResourcePackVersion;
+  final Value<String> snapshotJson;
+  final Value<int> computedAt;
+  final Value<int> rowid;
+  const StudyCueGlossCacheCompanion({
+    this.revisionKey = const Value.absent(),
+    this.cueId = const Value.absent(),
+    this.studyLanguage = const Value.absent(),
+    this.mediaId = const Value.absent(),
+    this.primaryTrackBindingId = const Value.absent(),
+    this.effectiveSubtitleDigest = const Value.absent(),
+    this.glossLanguage = const Value.absent(),
+    this.activeResourcePackVersion = const Value.absent(),
+    this.snapshotJson = const Value.absent(),
+    this.computedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  StudyCueGlossCacheCompanion.insert({
+    required String revisionKey,
+    required String cueId,
+    required String studyLanguage,
+    required String mediaId,
+    required String primaryTrackBindingId,
+    required String effectiveSubtitleDigest,
+    required String glossLanguage,
+    this.activeResourcePackVersion = const Value.absent(),
+    required String snapshotJson,
+    required int computedAt,
+    this.rowid = const Value.absent(),
+  })  : revisionKey = Value(revisionKey),
+        cueId = Value(cueId),
+        studyLanguage = Value(studyLanguage),
+        mediaId = Value(mediaId),
+        primaryTrackBindingId = Value(primaryTrackBindingId),
+        effectiveSubtitleDigest = Value(effectiveSubtitleDigest),
+        glossLanguage = Value(glossLanguage),
+        snapshotJson = Value(snapshotJson),
+        computedAt = Value(computedAt);
+  static Insertable<StudyCueGlossCacheRow> custom({
+    Expression<String>? revisionKey,
+    Expression<String>? cueId,
+    Expression<String>? studyLanguage,
+    Expression<String>? mediaId,
+    Expression<String>? primaryTrackBindingId,
+    Expression<String>? effectiveSubtitleDigest,
+    Expression<String>? glossLanguage,
+    Expression<String>? activeResourcePackVersion,
+    Expression<String>? snapshotJson,
+    Expression<int>? computedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (revisionKey != null) 'revision_key': revisionKey,
+      if (cueId != null) 'cue_id': cueId,
+      if (studyLanguage != null) 'study_language': studyLanguage,
+      if (mediaId != null) 'media_id': mediaId,
+      if (primaryTrackBindingId != null)
+        'primary_track_binding_id': primaryTrackBindingId,
+      if (effectiveSubtitleDigest != null)
+        'effective_subtitle_digest': effectiveSubtitleDigest,
+      if (glossLanguage != null) 'gloss_language': glossLanguage,
+      if (activeResourcePackVersion != null)
+        'active_resource_pack_version': activeResourcePackVersion,
+      if (snapshotJson != null) 'snapshot_json': snapshotJson,
+      if (computedAt != null) 'computed_at': computedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  StudyCueGlossCacheCompanion copyWith(
+      {Value<String>? revisionKey,
+      Value<String>? cueId,
+      Value<String>? studyLanguage,
+      Value<String>? mediaId,
+      Value<String>? primaryTrackBindingId,
+      Value<String>? effectiveSubtitleDigest,
+      Value<String>? glossLanguage,
+      Value<String?>? activeResourcePackVersion,
+      Value<String>? snapshotJson,
+      Value<int>? computedAt,
+      Value<int>? rowid}) {
+    return StudyCueGlossCacheCompanion(
+      revisionKey: revisionKey ?? this.revisionKey,
+      cueId: cueId ?? this.cueId,
+      studyLanguage: studyLanguage ?? this.studyLanguage,
+      mediaId: mediaId ?? this.mediaId,
+      primaryTrackBindingId:
+          primaryTrackBindingId ?? this.primaryTrackBindingId,
+      effectiveSubtitleDigest:
+          effectiveSubtitleDigest ?? this.effectiveSubtitleDigest,
+      glossLanguage: glossLanguage ?? this.glossLanguage,
+      activeResourcePackVersion:
+          activeResourcePackVersion ?? this.activeResourcePackVersion,
+      snapshotJson: snapshotJson ?? this.snapshotJson,
+      computedAt: computedAt ?? this.computedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (revisionKey.present) {
+      map['revision_key'] = Variable<String>(revisionKey.value);
+    }
+    if (cueId.present) {
+      map['cue_id'] = Variable<String>(cueId.value);
+    }
+    if (studyLanguage.present) {
+      map['study_language'] = Variable<String>(studyLanguage.value);
+    }
+    if (mediaId.present) {
+      map['media_id'] = Variable<String>(mediaId.value);
+    }
+    if (primaryTrackBindingId.present) {
+      map['primary_track_binding_id'] =
+          Variable<String>(primaryTrackBindingId.value);
+    }
+    if (effectiveSubtitleDigest.present) {
+      map['effective_subtitle_digest'] =
+          Variable<String>(effectiveSubtitleDigest.value);
+    }
+    if (glossLanguage.present) {
+      map['gloss_language'] = Variable<String>(glossLanguage.value);
+    }
+    if (activeResourcePackVersion.present) {
+      map['active_resource_pack_version'] =
+          Variable<String>(activeResourcePackVersion.value);
+    }
+    if (snapshotJson.present) {
+      map['snapshot_json'] = Variable<String>(snapshotJson.value);
+    }
+    if (computedAt.present) {
+      map['computed_at'] = Variable<int>(computedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StudyCueGlossCacheCompanion(')
+          ..write('revisionKey: $revisionKey, ')
+          ..write('cueId: $cueId, ')
+          ..write('studyLanguage: $studyLanguage, ')
+          ..write('mediaId: $mediaId, ')
+          ..write('primaryTrackBindingId: $primaryTrackBindingId, ')
+          ..write('effectiveSubtitleDigest: $effectiveSubtitleDigest, ')
+          ..write('glossLanguage: $glossLanguage, ')
+          ..write('activeResourcePackVersion: $activeResourcePackVersion, ')
+          ..write('snapshotJson: $snapshotJson, ')
+          ..write('computedAt: $computedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $StudySyncOpsTable extends StudySyncOps
     with TableInfo<$StudySyncOpsTable, StudySyncOpRow> {
   @override
@@ -8056,6 +8951,10 @@ abstract class _$StudyLibraryDatabase extends GeneratedDatabase {
       $StudyLanguageProfilesTable(this);
   late final $StudyLibrarySettingsTable studyLibrarySettings =
       $StudyLibrarySettingsTable(this);
+  late final $StudyPersonalFamiliaritiesTable studyPersonalFamiliarities =
+      $StudyPersonalFamiliaritiesTable(this);
+  late final $StudyCueGlossCacheTable studyCueGlossCache =
+      $StudyCueGlossCacheTable(this);
   late final $StudySyncOpsTable studySyncOps = $StudySyncOpsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -8078,6 +8977,8 @@ abstract class _$StudyLibraryDatabase extends GeneratedDatabase {
         studyReviewLogs,
         studyLanguageProfiles,
         studyLibrarySettings,
+        studyPersonalFamiliarities,
+        studyCueGlossCache,
         studySyncOps
       ];
   @override
@@ -13614,6 +14515,462 @@ typedef $$StudyLibrarySettingsTableProcessedTableManager
         ),
         StudyLibrarySettingRow,
         PrefetchHooks Function()>;
+typedef $$StudyPersonalFamiliaritiesTableCreateCompanionBuilder
+    = StudyPersonalFamiliaritiesCompanion Function({
+  required String languageCode,
+  required String lemma,
+  required String state,
+  required String source,
+  required int updatedAt,
+  Value<int> rowid,
+});
+typedef $$StudyPersonalFamiliaritiesTableUpdateCompanionBuilder
+    = StudyPersonalFamiliaritiesCompanion Function({
+  Value<String> languageCode,
+  Value<String> lemma,
+  Value<String> state,
+  Value<String> source,
+  Value<int> updatedAt,
+  Value<int> rowid,
+});
+
+class $$StudyPersonalFamiliaritiesTableFilterComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyPersonalFamiliaritiesTable> {
+  $$StudyPersonalFamiliaritiesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get languageCode => $composableBuilder(
+      column: $table.languageCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get lemma => $composableBuilder(
+      column: $table.lemma, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get state => $composableBuilder(
+      column: $table.state, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get source => $composableBuilder(
+      column: $table.source, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$StudyPersonalFamiliaritiesTableOrderingComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyPersonalFamiliaritiesTable> {
+  $$StudyPersonalFamiliaritiesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get languageCode => $composableBuilder(
+      column: $table.languageCode,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get lemma => $composableBuilder(
+      column: $table.lemma, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get state => $composableBuilder(
+      column: $table.state, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get source => $composableBuilder(
+      column: $table.source, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$StudyPersonalFamiliaritiesTableAnnotationComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyPersonalFamiliaritiesTable> {
+  $$StudyPersonalFamiliaritiesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get languageCode => $composableBuilder(
+      column: $table.languageCode, builder: (column) => column);
+
+  GeneratedColumn<String> get lemma =>
+      $composableBuilder(column: $table.lemma, builder: (column) => column);
+
+  GeneratedColumn<String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$StudyPersonalFamiliaritiesTableTableManager extends RootTableManager<
+    _$StudyLibraryDatabase,
+    $StudyPersonalFamiliaritiesTable,
+    StudyPersonalFamiliarityRow,
+    $$StudyPersonalFamiliaritiesTableFilterComposer,
+    $$StudyPersonalFamiliaritiesTableOrderingComposer,
+    $$StudyPersonalFamiliaritiesTableAnnotationComposer,
+    $$StudyPersonalFamiliaritiesTableCreateCompanionBuilder,
+    $$StudyPersonalFamiliaritiesTableUpdateCompanionBuilder,
+    (
+      StudyPersonalFamiliarityRow,
+      BaseReferences<_$StudyLibraryDatabase, $StudyPersonalFamiliaritiesTable,
+          StudyPersonalFamiliarityRow>
+    ),
+    StudyPersonalFamiliarityRow,
+    PrefetchHooks Function()> {
+  $$StudyPersonalFamiliaritiesTableTableManager(
+      _$StudyLibraryDatabase db, $StudyPersonalFamiliaritiesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$StudyPersonalFamiliaritiesTableFilterComposer(
+                  $db: db, $table: table),
+          createOrderingComposer: () =>
+              $$StudyPersonalFamiliaritiesTableOrderingComposer(
+                  $db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$StudyPersonalFamiliaritiesTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> languageCode = const Value.absent(),
+            Value<String> lemma = const Value.absent(),
+            Value<String> state = const Value.absent(),
+            Value<String> source = const Value.absent(),
+            Value<int> updatedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StudyPersonalFamiliaritiesCompanion(
+            languageCode: languageCode,
+            lemma: lemma,
+            state: state,
+            source: source,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String languageCode,
+            required String lemma,
+            required String state,
+            required String source,
+            required int updatedAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StudyPersonalFamiliaritiesCompanion.insert(
+            languageCode: languageCode,
+            lemma: lemma,
+            state: state,
+            source: source,
+            updatedAt: updatedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$StudyPersonalFamiliaritiesTable,
+                        StudyPersonalFamiliarityRow>(table),
+                    BaseReferences<
+                        _$StudyLibraryDatabase,
+                        $StudyPersonalFamiliaritiesTable,
+                        StudyPersonalFamiliarityRow>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$StudyPersonalFamiliaritiesTableProcessedTableManager
+    = ProcessedTableManager<
+        _$StudyLibraryDatabase,
+        $StudyPersonalFamiliaritiesTable,
+        StudyPersonalFamiliarityRow,
+        $$StudyPersonalFamiliaritiesTableFilterComposer,
+        $$StudyPersonalFamiliaritiesTableOrderingComposer,
+        $$StudyPersonalFamiliaritiesTableAnnotationComposer,
+        $$StudyPersonalFamiliaritiesTableCreateCompanionBuilder,
+        $$StudyPersonalFamiliaritiesTableUpdateCompanionBuilder,
+        (
+          StudyPersonalFamiliarityRow,
+          BaseReferences<_$StudyLibraryDatabase,
+              $StudyPersonalFamiliaritiesTable, StudyPersonalFamiliarityRow>
+        ),
+        StudyPersonalFamiliarityRow,
+        PrefetchHooks Function()>;
+typedef $$StudyCueGlossCacheTableCreateCompanionBuilder
+    = StudyCueGlossCacheCompanion Function({
+  required String revisionKey,
+  required String cueId,
+  required String studyLanguage,
+  required String mediaId,
+  required String primaryTrackBindingId,
+  required String effectiveSubtitleDigest,
+  required String glossLanguage,
+  Value<String?> activeResourcePackVersion,
+  required String snapshotJson,
+  required int computedAt,
+  Value<int> rowid,
+});
+typedef $$StudyCueGlossCacheTableUpdateCompanionBuilder
+    = StudyCueGlossCacheCompanion Function({
+  Value<String> revisionKey,
+  Value<String> cueId,
+  Value<String> studyLanguage,
+  Value<String> mediaId,
+  Value<String> primaryTrackBindingId,
+  Value<String> effectiveSubtitleDigest,
+  Value<String> glossLanguage,
+  Value<String?> activeResourcePackVersion,
+  Value<String> snapshotJson,
+  Value<int> computedAt,
+  Value<int> rowid,
+});
+
+class $$StudyCueGlossCacheTableFilterComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyCueGlossCacheTable> {
+  $$StudyCueGlossCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get revisionKey => $composableBuilder(
+      column: $table.revisionKey, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get cueId => $composableBuilder(
+      column: $table.cueId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get studyLanguage => $composableBuilder(
+      column: $table.studyLanguage, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get mediaId => $composableBuilder(
+      column: $table.mediaId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get primaryTrackBindingId => $composableBuilder(
+      column: $table.primaryTrackBindingId,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get effectiveSubtitleDigest => $composableBuilder(
+      column: $table.effectiveSubtitleDigest,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get glossLanguage => $composableBuilder(
+      column: $table.glossLanguage, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get activeResourcePackVersion => $composableBuilder(
+      column: $table.activeResourcePackVersion,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get snapshotJson => $composableBuilder(
+      column: $table.snapshotJson, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get computedAt => $composableBuilder(
+      column: $table.computedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$StudyCueGlossCacheTableOrderingComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyCueGlossCacheTable> {
+  $$StudyCueGlossCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get revisionKey => $composableBuilder(
+      column: $table.revisionKey, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get cueId => $composableBuilder(
+      column: $table.cueId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get studyLanguage => $composableBuilder(
+      column: $table.studyLanguage,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get mediaId => $composableBuilder(
+      column: $table.mediaId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get primaryTrackBindingId => $composableBuilder(
+      column: $table.primaryTrackBindingId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get effectiveSubtitleDigest => $composableBuilder(
+      column: $table.effectiveSubtitleDigest,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get glossLanguage => $composableBuilder(
+      column: $table.glossLanguage,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get activeResourcePackVersion => $composableBuilder(
+      column: $table.activeResourcePackVersion,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get snapshotJson => $composableBuilder(
+      column: $table.snapshotJson,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get computedAt => $composableBuilder(
+      column: $table.computedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$StudyCueGlossCacheTableAnnotationComposer
+    extends Composer<_$StudyLibraryDatabase, $StudyCueGlossCacheTable> {
+  $$StudyCueGlossCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get revisionKey => $composableBuilder(
+      column: $table.revisionKey, builder: (column) => column);
+
+  GeneratedColumn<String> get cueId =>
+      $composableBuilder(column: $table.cueId, builder: (column) => column);
+
+  GeneratedColumn<String> get studyLanguage => $composableBuilder(
+      column: $table.studyLanguage, builder: (column) => column);
+
+  GeneratedColumn<String> get mediaId =>
+      $composableBuilder(column: $table.mediaId, builder: (column) => column);
+
+  GeneratedColumn<String> get primaryTrackBindingId => $composableBuilder(
+      column: $table.primaryTrackBindingId, builder: (column) => column);
+
+  GeneratedColumn<String> get effectiveSubtitleDigest => $composableBuilder(
+      column: $table.effectiveSubtitleDigest, builder: (column) => column);
+
+  GeneratedColumn<String> get glossLanguage => $composableBuilder(
+      column: $table.glossLanguage, builder: (column) => column);
+
+  GeneratedColumn<String> get activeResourcePackVersion => $composableBuilder(
+      column: $table.activeResourcePackVersion, builder: (column) => column);
+
+  GeneratedColumn<String> get snapshotJson => $composableBuilder(
+      column: $table.snapshotJson, builder: (column) => column);
+
+  GeneratedColumn<int> get computedAt => $composableBuilder(
+      column: $table.computedAt, builder: (column) => column);
+}
+
+class $$StudyCueGlossCacheTableTableManager extends RootTableManager<
+    _$StudyLibraryDatabase,
+    $StudyCueGlossCacheTable,
+    StudyCueGlossCacheRow,
+    $$StudyCueGlossCacheTableFilterComposer,
+    $$StudyCueGlossCacheTableOrderingComposer,
+    $$StudyCueGlossCacheTableAnnotationComposer,
+    $$StudyCueGlossCacheTableCreateCompanionBuilder,
+    $$StudyCueGlossCacheTableUpdateCompanionBuilder,
+    (
+      StudyCueGlossCacheRow,
+      BaseReferences<_$StudyLibraryDatabase, $StudyCueGlossCacheTable,
+          StudyCueGlossCacheRow>
+    ),
+    StudyCueGlossCacheRow,
+    PrefetchHooks Function()> {
+  $$StudyCueGlossCacheTableTableManager(
+      _$StudyLibraryDatabase db, $StudyCueGlossCacheTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$StudyCueGlossCacheTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$StudyCueGlossCacheTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$StudyCueGlossCacheTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> revisionKey = const Value.absent(),
+            Value<String> cueId = const Value.absent(),
+            Value<String> studyLanguage = const Value.absent(),
+            Value<String> mediaId = const Value.absent(),
+            Value<String> primaryTrackBindingId = const Value.absent(),
+            Value<String> effectiveSubtitleDigest = const Value.absent(),
+            Value<String> glossLanguage = const Value.absent(),
+            Value<String?> activeResourcePackVersion = const Value.absent(),
+            Value<String> snapshotJson = const Value.absent(),
+            Value<int> computedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StudyCueGlossCacheCompanion(
+            revisionKey: revisionKey,
+            cueId: cueId,
+            studyLanguage: studyLanguage,
+            mediaId: mediaId,
+            primaryTrackBindingId: primaryTrackBindingId,
+            effectiveSubtitleDigest: effectiveSubtitleDigest,
+            glossLanguage: glossLanguage,
+            activeResourcePackVersion: activeResourcePackVersion,
+            snapshotJson: snapshotJson,
+            computedAt: computedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String revisionKey,
+            required String cueId,
+            required String studyLanguage,
+            required String mediaId,
+            required String primaryTrackBindingId,
+            required String effectiveSubtitleDigest,
+            required String glossLanguage,
+            Value<String?> activeResourcePackVersion = const Value.absent(),
+            required String snapshotJson,
+            required int computedAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              StudyCueGlossCacheCompanion.insert(
+            revisionKey: revisionKey,
+            cueId: cueId,
+            studyLanguage: studyLanguage,
+            mediaId: mediaId,
+            primaryTrackBindingId: primaryTrackBindingId,
+            effectiveSubtitleDigest: effectiveSubtitleDigest,
+            glossLanguage: glossLanguage,
+            activeResourcePackVersion: activeResourcePackVersion,
+            snapshotJson: snapshotJson,
+            computedAt: computedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$StudyCueGlossCacheTable,
+                        StudyCueGlossCacheRow>(table),
+                    BaseReferences<
+                        _$StudyLibraryDatabase,
+                        $StudyCueGlossCacheTable,
+                        StudyCueGlossCacheRow>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$StudyCueGlossCacheTableProcessedTableManager = ProcessedTableManager<
+    _$StudyLibraryDatabase,
+    $StudyCueGlossCacheTable,
+    StudyCueGlossCacheRow,
+    $$StudyCueGlossCacheTableFilterComposer,
+    $$StudyCueGlossCacheTableOrderingComposer,
+    $$StudyCueGlossCacheTableAnnotationComposer,
+    $$StudyCueGlossCacheTableCreateCompanionBuilder,
+    $$StudyCueGlossCacheTableUpdateCompanionBuilder,
+    (
+      StudyCueGlossCacheRow,
+      BaseReferences<_$StudyLibraryDatabase, $StudyCueGlossCacheTable,
+          StudyCueGlossCacheRow>
+    ),
+    StudyCueGlossCacheRow,
+    PrefetchHooks Function()>;
 typedef $$StudySyncOpsTableCreateCompanionBuilder = StudySyncOpsCompanion
     Function({
   Value<int> localSeq,
@@ -13886,6 +15243,12 @@ class $StudyLibraryDatabaseManager {
       $$StudyLanguageProfilesTableTableManager(_db, _db.studyLanguageProfiles);
   $$StudyLibrarySettingsTableTableManager get studyLibrarySettings =>
       $$StudyLibrarySettingsTableTableManager(_db, _db.studyLibrarySettings);
+  $$StudyPersonalFamiliaritiesTableTableManager
+      get studyPersonalFamiliarities =>
+          $$StudyPersonalFamiliaritiesTableTableManager(
+              _db, _db.studyPersonalFamiliarities);
+  $$StudyCueGlossCacheTableTableManager get studyCueGlossCache =>
+      $$StudyCueGlossCacheTableTableManager(_db, _db.studyCueGlossCache);
   $$StudySyncOpsTableTableManager get studySyncOps =>
       $$StudySyncOpsTableTableManager(_db, _db.studySyncOps);
 }

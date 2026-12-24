@@ -46,3 +46,20 @@ final assetLedgerPortProvider = Provider<AssetLedgerPort>(
 final smartDeletePortProvider = Provider<SmartDeletePort>(
   (ref) => requirePortOverride('smartDeletePort', moduleName: 'engine_library'),
 );
+
+/// Fail-fast composition-root placeholder for [PersonalFamiliarityStorePort].
+final personalFamiliarityStorePortProvider =
+    Provider<PersonalFamiliarityStorePort>(
+  (ref) => requirePortOverride(
+    'personalFamiliarityStorePort',
+    moduleName: 'engine_library',
+  ),
+);
+
+/// Fail-fast composition-root placeholder for [CueGlossCachePort].
+final cueGlossCachePortProvider = Provider<CueGlossCachePort>(
+  (ref) => requirePortOverride(
+    'cueGlossCachePort',
+    moduleName: 'engine_library',
+  ),
+);

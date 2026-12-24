@@ -1,5 +1,11 @@
+export 'src/blind_gloss_pipeline.dart';
+export 'src/blind_token_filter.dart';
 export 'src/cefr_analyzer.dart';
+export 'src/context_gloss_port_providers.dart';
+export 'src/context_gloss_ports.dart';
 export 'src/core_en_dictionary.dart';
+export 'src/dictionary_port.dart';
+export 'src/dictionary_port_providers.dart';
 export 'src/english_lemmatizer.dart';
 export 'src/language_models.dart';
 export 'src/language_profile_service.dart';

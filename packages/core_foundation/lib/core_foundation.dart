@@ -1,3 +1,4 @@
+export 'src/blind_gloss_models.dart';
 export 'src/cancel_token.dart';
 export 'src/device_identity.dart';
 export 'src/dictation_sfx.dart';
