@@ -52,3 +52,6 @@ Canonical vocabulary for Echo Speak specs, issues, code identifiers, UI copy, an
 | **领域模型** (Domain Model) | `core_foundation` 纯 Dart 类 | 跨端口传递的不可变值对象，不带数据库注解与表语义。 | 数据类（Drift 生成类）, 实体 |
 | **端口占位** (Port Placeholder) | 端口模块内的占位 provider | 端口模块声明的默认可注入点；未在组合根覆盖时必须抛错，绝不提供可用默认实现。 | 默认实现, 兜底实现 |
 | **表写所有权** (Table Write Ownership) | `adapter_storage` 与 `core_database` | 只有存储适配器可写表；其它模块只能经端口表达意图，不得出现插入、更新、删除或原生 SQL。 | 仓储直接写库, 就地更新 |
+| **有效字幕快照** (Effective Subtitle Snapshot) | `SubtitleSnapshotPort` (`engine_subtitle`) | 经非破坏性字幕补丁、时间轴映射、轨道偏移、双轨对齐与带回指分段后，供普通播放、全屏、单句精学、剪辑与听写共用的唯一字幕与时间视图。 | 原始字幕缓存, 各自拼装字幕 |
+| **音频通道仲裁** (Audio Focus Coordinator) | `AudioFocusCoordinator` (`engine_audio_shadow` / `engine_playback`) | 协调主播放、CAS 回放、跟读录音、听写音效与离线词典发音五条通道互斥、后台/切页停止、失败回滚与中断响应的纯规则层。 | 各页面各自停播, 假音频会话 |
+| **库内资产引用账本** (Per-Library Asset Reference Ledger) | `asset_blob_refs` (`core_database`) | 各学习语库内按实体显式登记派生资产引用的账本，用于单事务智能删除与零误删清理，取代手工整型计数。 | 全局 CAS 计数, 手工 ref_count |
