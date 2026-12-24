@@ -1,0 +1,5 @@
+# Echo Speak F3 Phase A Evaluation Harness — Locked Dependency Manifest
+# Intentionally stdlib-only (zero third-party runtime packages) for clean-checkout reproducibility.
+# Reference runtime verified on: Python 3.12.10 (windows_x64)
+# Supported range: Python >=3.11,<3.14
+# Hash-check policy: No external PyPI packages permitted in Phase A-1 harness without updating this lock.

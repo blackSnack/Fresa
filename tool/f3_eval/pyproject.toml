@@ -1,0 +1,10 @@
+[project]
+name = "fresa-f3-eval"
+version = "0.1.0"
+description = "Echo Speak Stage 2.95 F3 Phase A reproducible compliance audit, corpus verification, and offline evaluation harness."
+requires-python = ">=3.11,<3.14"
+dependencies = []
+
+[tool.f3_eval]
+python_lock = "3.12.10"
+stdlib_only = true
