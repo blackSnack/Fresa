@@ -8,6 +8,8 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
+  adapter_sources:
+    path: ../../packages/adapter_sources
   core_database:
     path: ../../packages/core_database
   core_foundation:

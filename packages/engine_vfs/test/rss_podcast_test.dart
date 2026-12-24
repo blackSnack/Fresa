@@ -1,183 +1,267 @@
-import 'dart:convert';
-import 'dart:math';
-
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_vfs/engine_vfs.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 void main() {
-  const rssXmlV1 = '''<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
-  <channel>
-    <title>Echo Daily English</title>
-    <description>Slow English listening daily.</description>
-    <itunes:image href="https://pod.example.com/cover.jpg" />
-    <item>
-      <title>Ep 2 - Morning Coffee</title>
-      <guid>ep-002</guid>
-      <pubDate>Tue, 10 Dec 2026 08:00:00 GMT</pubDate>
-      <itunes:duration>03:20</itunes:duration>
-      <enclosure url="/audio/ep2.mp3" type="audio/mpeg" length="123456" />
-    </item>
-    <item>
-      <title>Ep 1 - Train Station</title>
-      <guid>ep-001</guid>
-      <pubDate>Mon, 09 Dec 2026 08:00:00 GMT</pubDate>
-      <itunes:duration>01:02:05</itunes:duration>
-      <enclosure url="https://pod.example.com/audio/ep1.m4a" type="audio/mp4" length="234567" />
-    </item>
-  </channel>
-</rss>''';
+  const feedUrl = 'https://pod.example.com/feed.xml';
+  const ep1 = ParsedPodcastEpisode(
+    title: 'Ep 1 - Train Station',
+    enclosureUrl: 'https://pod.example.com/audio/ep1.m4a',
+    mediaType: 'audio',
+    durationMs: 3725000,
+    guid: 'ep-001',
+  );
+  const ep2 = ParsedPodcastEpisode(
+    title: 'Ep 2 - Morning Coffee',
+    enclosureUrl: 'https://pod.example.com/audio/ep2.mp3',
+    mediaType: 'audio',
+    durationMs: 200000,
+    guid: 'ep-002',
+  );
+  const ep3 = ParsedPodcastEpisode(
+    title: 'Ep 3 - Bookshop Rain',
+    enclosureUrl: 'https://pod.example.com/audio/ep3.mp3',
+    mediaType: 'audio',
+    durationMs: 185000,
+    guid: 'ep-003',
+  );
 
-  const rssXmlV2 = '''<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
-  <channel>
-    <title>Echo Daily English</title>
-    <item>
-      <title>Ep 3 - Bookshop Rain</title>
-      <guid>ep-003</guid>
-      <pubDate>Wed, 11 Dec 2026 08:00:00 GMT</pubDate>
-      <itunes:duration>185</itunes:duration>
-      <enclosure url="https://pod.example.com/audio/ep3.mp3" type="audio/mpeg" />
-    </item>
-    <item>
-      <title>Ep 2 - Morning Coffee</title>
-      <enclosure url="/audio/ep2.mp3" type="audio/mpeg" />
-    </item>
-    <item>
-      <title>Ep 1 - Train Station</title>
-      <enclosure url="https://pod.example.com/audio/ep1.m4a" type="audio/mp4" />
-    </item>
-  </channel>
-</rss>''';
+  group('RssPodcastService pure orchestration', () {
+    test(
+      'separates podcast subscription from standalone episode import, deduplicates refresh, and fails closed when connection is deleted',
+      () async {
+        final connections = _InMemoryConnectionStore();
+        final library = _InMemoryPodcastStore();
+        final bus = DomainEventBus();
+        addTearDown(bus.dispose);
 
-  const atomXml = '''<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <title>Atom Language Cast</title>
-  <entry>
-    <id>tag:atom:1</id>
-    <title>Lesson One</title>
-    <updated>2026-12-01T10:00:00Z</updated>
-    <link rel="enclosure" type="audio/mpeg" href="https://atom.example.com/1.mp3" />
-  </entry>
-</feed>''';
+        var fetchCount = 0;
+        var remoteEpisodes = <ParsedPodcastEpisode>[ep2, ep1];
+        final feedClient = _FakeFeedClient((url) async {
+          fetchCount++;
+          return Ok<ParsedPodcastFeed, EchoError>(
+            ParsedPodcastFeed(
+              feedUrl: url,
+              title: 'Echo Daily English',
+              episodes: remoteEpisodes,
+            ),
+          );
+        });
 
-  group('RssFeedParser (#22)', () {
-    test('parses RSS 2.0 with relative enclosures and HH:MM:SS / MM:SS / seconds durations plus Atom 1.0 feeds', () {
-      final rssRes = RssFeedParser.parse(
-        rssXmlV1,
-        baseUri: Uri.parse('https://pod.example.com/feed.xml'),
-      );
-      expect(rssRes.isOk, isTrue);
-      final feed = rssRes.valueOrNull!;
-      expect(feed.title, 'Echo Daily English');
-      expect(feed.artworkUrl, 'https://pod.example.com/cover.jpg');
-      expect(feed.episodes, hasLength(2));
-      expect(feed.episodes[0].enclosureUrl, 'https://pod.example.com/audio/ep2.mp3');
-      expect(feed.episodes[0].durationMs, 200000); // 03:20
-      expect(feed.episodes[1].durationMs, 3725000); // 01:02:05
+        final service = RssPodcastService(
+          feedClient: feedClient,
+          connections: connections,
+          libraryStore: library,
+          eventBus: bus,
+        );
 
-      final atomRes = RssFeedParser.parse(
-        atomXml,
-        baseUri: Uri.parse('https://atom.example.com/atom.xml'),
-      );
-      expect(atomRes.isOk, isTrue);
-      expect(atomRes.valueOrNull!.title, 'Atom Language Cast');
-      expect(atomRes.valueOrNull!.episodes.single.enclosureUrl, 'https://atom.example.com/1.mp3');
-    });
+        final initialFeed = (await service.fetchFeed(feedUrl)).valueOrNull!;
+        expect(fetchCount, 1);
+
+        // 1. Subscribe creates global RSS connection + podcast container.
+        final subRes = await service.subscribePodcast(initialFeed);
+        expect(subRes.isOk, isTrue);
+        final containerId = subRes.valueOrNull!;
+        final conn =
+            (await connections.listConnections(protocol: VfsProtocol.rss))
+                .valueOrNull!
+                .single;
+        expect(library.containers[containerId]!.rssConnId, conn.id);
+        expect(library.containers[containerId]!.existingEpisodeUris,
+            <String>{ep1.enclosureUrl, ep2.enclosureUrl});
+
+        // 2. Refresh with unchanged feed -> 0 added, 2 skipped.
+        final noopRefresh = await service.refreshPodcastContainer(containerId);
+        expect(noopRefresh.isOk, isTrue);
+        expect(noopRefresh.valueOrNull!.addedCount, 0);
+        expect(noopRefresh.valueOrNull!.skippedDuplicateCount, 2);
+
+        // 3. New episode published -> incremental append adds only ep3.
+        remoteEpisodes = <ParsedPodcastEpisode>[ep3, ep2, ep1];
+        final updateRefresh =
+            await service.refreshPodcastContainer(containerId);
+        expect(updateRefresh.isOk, isTrue);
+        expect(updateRefresh.valueOrNull!.addedCount, 1);
+        expect(updateRefresh.valueOrNull!.skippedDuplicateCount, 2);
+        expect(updateRefresh.valueOrNull!.totalEpisodeCount, 3);
+
+        // 4. Deleting the global connection must block refresh without issuing HTTP requests.
+        final fetchesBeforeDelete = fetchCount;
+        await connections.deleteConnection(conn.id);
+        final unavailableRefresh =
+            await service.refreshPodcastContainer(containerId);
+        expect(unavailableRefresh.isErr, isTrue);
+        expect(unavailableRefresh.errorOrNull!.code, EchoErrorCode.notFound);
+        expect(unavailableRefresh.errorOrNull!.message, contains('来源不可用'));
+        expect(fetchCount, fetchesBeforeDelete);
+
+        // 5. Importing selected episodes creates standalone entries without a container.
+        final singleRes = await service.importSelectedEpisodes(
+          const ParsedPodcastFeed(
+            feedUrl: 'https://other.example.com/feed.xml',
+            title: 'Other Cast',
+            episodes: <ParsedPodcastEpisode>[
+              ParsedPodcastEpisode(
+                title: 'Standalone Ep',
+                enclosureUrl: 'https://other.example.com/1.mp3',
+                mediaType: 'audio',
+              ),
+            ],
+          ),
+          selectedEnclosureUrls: <String>{'https://other.example.com/1.mp3'},
+        );
+        expect(singleRes.isOk, isTrue);
+        expect(singleRes.valueOrNull, hasLength(1));
+        expect(library.containers, hasLength(1));
+        expect(
+          library.standaloneUris,
+          <String>{'https://other.example.com/1.mp3'},
+        );
+      },
+    );
   });
+}
 
-  group('RssPodcastService (#22)', () {
-    late EchoDatabase db;
-    late RemoteConnectionRepository connRepo;
-    late DomainEventBus bus;
+final class _FakeFeedClient implements RssFeedClient {
+  const _FakeFeedClient(this._handler);
+  final Future<Result<ParsedPodcastFeed, EchoError>> Function(String url)
+      _handler;
 
-    setUp(() {
-      db = EchoDatabase.inMemory();
-      connRepo = RemoteConnectionRepository(
-        db: db,
-        cipher: ChaCha20HmacCredentialCipher(random: Random(21)),
-        random: Random(22),
-      );
-      bus = DomainEventBus();
-    });
+  @override
+  Future<Result<ParsedPodcastFeed, EchoError>> fetchFeed(
+    String feedUrl, {
+    CancelToken? cancelToken,
+  }) =>
+      _handler(feedUrl);
+}
 
-    tearDown(() async {
-      await bus.dispose();
-      await db.close();
-    });
+final class _InMemoryConnectionStore implements RemoteConnectionStore {
+  final Map<String, VfsConnectionConfig> _rows = <String, VfsConnectionConfig>{};
+  int _seq = 1;
 
-    test('subscribes podcast container, imports standalone selected episode, and incrementally refreshes without duplicating', () async {
-      var serveUpdated = false;
-      final client = MockClient((req) async {
-        final body = serveUpdated ? rssXmlV2 : rssXmlV1;
-        return http.Response.bytes(utf8.encode(body), 200);
-      });
+  @override
+  Future<Result<void, EchoError>> deleteConnection(String id) async {
+    _rows.remove(id);
+    return const Ok<void, EchoError>(null);
+  }
 
-      final service = RssPodcastService(
-        db: db,
-        connections: connRepo,
-        httpClient: client,
-        eventBus: bus,
-      );
+  @override
+  Future<Result<VfsConnectionConfig?, EchoError>> getConnection(
+    String id,
+  ) async =>
+      Ok<VfsConnectionConfig?, EchoError>(_rows[id]);
 
-      final fetchRes = await service.fetchFeed('https://pod.example.com/feed.xml');
-      expect(fetchRes.isOk, isTrue);
-      final feed = fetchRes.valueOrNull!;
+  @override
+  Future<Result<List<VfsConnectionConfig>, EchoError>> listConnections({
+    VfsProtocol? protocol,
+  }) async {
+    final values = _rows.values
+        .where((c) => protocol == null || c.protocol == protocol)
+        .toList(growable: false);
+    return Ok<List<VfsConnectionConfig>, EchoError>(values);
+  }
 
-      // 1. Subscribe podcast -> creates connection, podcast container, and 2 episodes
-      final subRes = await service.subscribePodcast(feed);
-      expect(subRes.isOk, isTrue);
-      final containerId = subRes.valueOrNull!;
+  @override
+  Future<Result<VfsCredentials?, EchoError>> loadCredentials(String id) async =>
+      const Ok<VfsCredentials?, EchoError>(null);
 
-      final container = await (db.select(db.mediaContainers)
-            ..where((t) => t.id.equals(containerId)))
-          .getSingle();
-      expect(container.kind, 'podcast');
-      expect(container.rssConnId, isNotNull);
+  @override
+  Future<Result<VfsConnectionConfig, EchoError>> saveConnection({
+    String? id,
+    required VfsProtocol protocol,
+    required String name,
+    required String endpointUrl,
+    VfsCredentials? credentials,
+    bool clearCredentials = false,
+    String? lastBrowseDir,
+  }) async {
+    final connId = id ?? 'conn_${_seq++}';
+    final cfg = VfsConnectionConfig(
+      id: connId,
+      protocol: protocol,
+      name: name,
+      endpointUrl: endpointUrl,
+      lastBrowseDir: lastBrowseDir,
+      updatedAt: _seq,
+    );
+    _rows[connId] = cfg;
+    return Ok<VfsConnectionConfig, EchoError>(cfg);
+  }
 
-      final initialItems = await (db.select(db.mediaItems)
-            ..where((t) => t.containerId.equals(containerId)))
-          .get();
-      expect(initialItems, hasLength(2));
-      expect(initialItems.every((e) => e.sourceScheme == 'rss'), isTrue);
+  @override
+  Future<Result<void, EchoError>> updateLastBrowseDir(
+    String id,
+    String dirPath,
+  ) async =>
+      const Ok<void, EchoError>(null);
+}
 
-      // 2. Refresh when server has no new episodes -> addedCount == 0
-      final noopRefresh = await service.refreshPodcastContainer(containerId);
-      expect(noopRefresh.isOk, isTrue);
-      expect(noopRefresh.valueOrNull!.addedCount, 0);
-      expect(noopRefresh.valueOrNull!.skippedDuplicateCount, 2);
+final class _InMemoryPodcastStore implements PodcastLibraryStore {
+  final Map<String, PodcastContainerSnapshot> containers =
+      <String, PodcastContainerSnapshot>{};
+  final Set<String> standaloneUris = <String>{};
+  int _seq = 1;
 
-      // 3. Server publishes Ep 3 -> incremental refresh adds ONLY Ep 3 (185s duration)
-      serveUpdated = true;
-      final updateRefresh = await service.refreshPodcastContainer(containerId);
-      expect(updateRefresh.isOk, isTrue);
-      expect(updateRefresh.valueOrNull!.addedCount, 1);
-      expect(updateRefresh.valueOrNull!.skippedDuplicateCount, 2);
+  @override
+  Future<Result<int, EchoError>> appendPodcastEpisodes({
+    required String containerId,
+    required String rssConnId,
+    required List<ParsedPodcastEpisode> episodesOldestFirst,
+  }) async {
+    final existing = containers[containerId]!;
+    final nextUris = Set<String>.from(existing.existingEpisodeUris);
+    var added = 0;
+    for (final ep in episodesOldestFirst) {
+      if (nextUris.add(ep.enclosureUrl)) added++;
+    }
+    containers[containerId] = PodcastContainerSnapshot(
+      id: existing.id,
+      title: existing.title,
+      rssConnId: existing.rssConnId,
+      existingEpisodeUris: nextUris,
+      maxEpisodeOrder: existing.maxEpisodeOrder + added,
+    );
+    return Ok<int, EchoError>(added);
+  }
 
-      final afterRefresh = await (db.select(db.mediaItems)
-            ..where((t) => t.containerId.equals(containerId)))
-          .get();
-      expect(afterRefresh, hasLength(3));
-      expect(
-        afterRefresh.any((e) => e.title == 'Ep 3 - Bookshop Rain' && e.durationMs == 185000),
-        isTrue,
-      );
+  @override
+  Future<Result<String, EchoError>> createPodcastSubscription({
+    required String title,
+    required String rssConnId,
+    required List<ParsedPodcastEpisode> episodesOldestFirst,
+  }) async {
+    final id = 'pod_${_seq++}';
+    final uris = episodesOldestFirst.map((e) => e.enclosureUrl).toSet();
+    containers[id] = PodcastContainerSnapshot(
+      id: id,
+      title: title,
+      rssConnId: rssConnId,
+      existingEpisodeUris: uris,
+      maxEpisodeOrder: uris.length,
+    );
+    return Ok<String, EchoError>(id);
+  }
 
-      // 4. Selective import from another Atom feed into standalone Library
-      final atomFeed = RssFeedParser.parse(
-        atomXml,
-        baseUri: Uri.parse('https://atom.example.com/atom.xml'),
-      ).valueOrNull!;
-      final singleRes = await service.importSelectedEpisodes(
-        atomFeed,
-        selectedEnclosureUrls: <String>{'https://atom.example.com/1.mp3'},
-      );
-      expect(singleRes.isOk, isTrue);
-      expect(singleRes.valueOrNull, hasLength(1));
-    });
-  });
+  @override
+  Future<Result<bool, EchoError>> hasContainerNamed(String title) async =>
+      Ok<bool, EchoError>(containers.values.any((c) => c.title == title));
+
+  @override
+  Future<Result<List<String>, EchoError>> importStandaloneEpisodes(
+    List<ParsedPodcastEpisode> episodes,
+  ) async {
+    final ids = <String>[];
+    for (final ep in episodes) {
+      if (standaloneUris.add(ep.enclosureUrl)) {
+        ids.add('media_${_seq++}');
+      }
+    }
+    return Ok<List<String>, EchoError>(ids);
+  }
+
+  @override
+  Future<Result<PodcastContainerSnapshot?, EchoError>> loadPodcastContainer(
+    String containerId,
+  ) async =>
+      Ok<PodcastContainerSnapshot?, EchoError>(containers[containerId]);
 }

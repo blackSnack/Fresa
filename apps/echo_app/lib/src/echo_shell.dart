@@ -322,6 +322,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   void _closeMiniPlayer() {
     unawaited(ref.read(playerMediaEngineProvider).pause());
+    _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
     if (!mounted) return;
     setState(() => _miniPlayerRequest = null);
   }
@@ -771,13 +772,311 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   String? _selectedContainerId;
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
+  BookmarkAccessHandle? _activePlaybackBookmark;
+
+  void releaseActivePlaybackBookmark() {
+    final handle = _activePlaybackBookmark;
+    _activePlaybackBookmark = null;
+    if (handle != null) {
+      unawaited(handle.release());
+    }
+  }
+
+  @override
+  void dispose() {
+    releaseActivePlaybackBookmark();
+    super.dispose();
+  }
 
   void reopenPlayer(PlayerLaunchRequest request) {
     if (!mounted) return;
     setState(() => _activePlayerRequest = request);
   }
 
+  Future<VfsConnectionConfig?> _pickOrCreateConnection(
+    VfsProtocol protocol,
+  ) async {
+    final connsRes = await ref
+        .read(remoteConnectionRepositoryProvider)
+        .listConnections(protocol: protocol);
+    if (!mounted) return null;
+    final list = connsRes.valueOrNull ?? const <VfsConnectionConfig>[];
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) {
+        final tokens = EchoStyleTokens.of(dialogCtx);
+        return Dialog(
+          backgroundColor: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.sheetRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  EchoModalHeader(
+                    title: '重新关联连接',
+                    centered: false,
+                    onClose: () => Navigator.of(dialogCtx).pop(),
+                  ),
+                  const SizedBox(height: 10),
+                  if (list.isEmpty)
+                    Text(
+                      '暂无可用的 ${protocol.dbValue.toUpperCase()} 连接，请前往「导入」添加新连接后再试。',
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 13,
+                      ),
+                    )
+                  else
+                    for (final conn in list)
+                      ListTile(
+                        title: Text(conn.name),
+                        subtitle: Text(
+                          conn.endpointUrl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: () => Navigator.of(dialogCtx).pop(conn.id),
+                      ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      EchoPillButton(
+                        label: '取消',
+                        compact: true,
+                        onTap: () => Navigator.of(dialogCtx).pop(),
+                      ),
+                      const SizedBox(width: 8),
+                      EchoPillButton(
+                        label: '新建并关联',
+                        compact: true,
+                        primary: true,
+                        onTap: () => Navigator.of(dialogCtx).pop('__create__'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || choice == null) return null;
+    if (choice == '__create__') {
+      return _createConnectionInFlow(protocol);
+    }
+    for (final c in list) {
+      if (c.id == choice) return c;
+    }
+    return null;
+  }
+
+  Future<VfsConnectionConfig?> _createConnectionInFlow(
+    VfsProtocol protocol,
+  ) async {
+    final nameCtrl = TextEditingController();
+    final urlCtrl = TextEditingController(
+      text: protocol == VfsProtocol.smb ? 'smb://' : 'https://',
+    );
+    final userCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    try {
+      return await showDialog<VfsConnectionConfig>(
+        context: context,
+        builder: (dialogCtx) {
+          final tokens = EchoStyleTokens.of(dialogCtx);
+          String? formError;
+          var saving = false;
+          return StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              return Dialog(
+                backgroundColor: tokens.bgSurface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(tokens.sheetRadius),
+                  side: tokens.subtleBorderSide,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        EchoModalHeader(
+                          title: '新建 ${protocol.dbValue.toUpperCase()} 连接',
+                          centered: false,
+                          onClose: () => Navigator.of(dialogCtx).pop(),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(labelText: '连接名称'),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: urlCtrl,
+                          decoration: InputDecoration(
+                            labelText: protocol == VfsProtocol.smb
+                                ? 'SMB 地址（smb://主机/共享名）'
+                                : '服务地址（https://...）',
+                          ),
+                        ),
+                        if (protocol != VfsProtocol.rss) ...<Widget>[
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: userCtrl,
+                            decoration:
+                                const InputDecoration(labelText: '用户名（可选）'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: passCtrl,
+                            obscureText: true,
+                            decoration:
+                                const InputDecoration(labelText: '密码（可选）'),
+                          ),
+                        ],
+                        if (formError != null) ...<Widget>[
+                          const SizedBox(height: 8),
+                          Text(
+                            formError!,
+                            style: TextStyle(color: tokens.danger, fontSize: 12),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: <Widget>[
+                            EchoPillButton(
+                              label: '取消',
+                              compact: true,
+                              onTap: () => Navigator.of(dialogCtx).pop(),
+                            ),
+                            const SizedBox(width: 8),
+                            EchoPillButton(
+                              label: saving ? '保存中...' : '保存并关联',
+                              compact: true,
+                              primary: true,
+                              loading: saving,
+                              onTap: saving
+                                  ? null
+                                  : () async {
+                                      setDialogState(() {
+                                        saving = true;
+                                        formError = null;
+                                      });
+                                      final creds = (userCtrl.text.isNotEmpty ||
+                                              passCtrl.text.isNotEmpty)
+                                          ? VfsCredentials(
+                                              username: userCtrl.text.trim(),
+                                              password: passCtrl.text,
+                                            )
+                                          : null;
+                                      final res = await ref
+                                          .read(
+                                            remoteConnectionRepositoryProvider,
+                                          )
+                                          .saveConnection(
+                                            protocol: protocol,
+                                            name: nameCtrl.text,
+                                            endpointUrl: urlCtrl.text,
+                                            credentials: creds,
+                                          );
+                                      if (!dialogCtx.mounted) return;
+                                      res.fold(
+                                        onOk: (conn) {
+                                          ref.invalidate(
+                                            remoteConnectionsProvider(protocol),
+                                          );
+                                          Navigator.of(dialogCtx).pop(conn);
+                                        },
+                                        onErr: (err) => setDialogState(() {
+                                          saving = false;
+                                          formError = err.message;
+                                        }),
+                                      );
+                                    },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      nameCtrl.dispose();
+      urlCtrl.dispose();
+      userCtrl.dispose();
+      passCtrl.dispose();
+    }
+  }
+
+  Future<void> _relinkPodcastConnection(String containerId) async {
+    final chosen = await _pickOrCreateConnection(VfsProtocol.rss);
+    if (chosen == null || !mounted) return;
+    final res = await ref.read(importRepositoryProvider).relinkPodcastConnection(
+          containerId: containerId,
+          connectionId: chosen.id,
+        );
+    if (!mounted) return;
+    res.fold(
+      onOk: (_) {
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已重新关联至「${chosen.name}」')),
+        );
+      },
+      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.message)),
+      ),
+    );
+  }
+
   Future<void> _relinkMediaSource(String mediaId) async {
+    final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
+    if (!mounted) return;
+    final detail = detailRes.valueOrNull;
+    if (detail != null &&
+        detail.sourceStatus == MediaSourceStatus.sourceUnavailable) {
+      final protocol = VfsProtocol.parse(detail.sourceScheme);
+      if (protocol != null) {
+        final chosen = await _pickOrCreateConnection(protocol);
+        if (chosen == null || !mounted) return;
+        final res =
+            await ref.read(importRepositoryProvider).relinkMediaConnection(
+                  mediaId: mediaId,
+                  connectionId: chosen.id,
+                );
+        if (!mounted) return;
+        res.fold(
+          onOk: (_) {
+            ref.read(libraryRefreshTickProvider.notifier).state++;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('已重新关联至「${chosen.name}」')),
+            );
+          },
+          onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(err.message)),
+          ),
+        );
+        return;
+      }
+    }
+
     final picker = ref.read(localMediaPickerProvider);
     final picked = await picker(mediaType: 'video', allowMultiple: false);
     if (picked == null || picked.filePaths.isEmpty || !mounted) return;
@@ -926,96 +1225,116 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
 
     final detail = detailRes.valueOrNull!;
+    if (detail.sourceStatus == MediaSourceStatus.sourceUnavailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('来源不可用：关联的全局连接已移除，请重新关联')),
+      );
+      return;
+    }
+
     var effectiveUri = detail.sourceUri;
+    BookmarkAccessHandle? pendingBookmarkHandle;
     if (detail.sourceScheme == 'local' &&
         detail.sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
-      final bookmarkRes = await ref
+      final accessRes = await ref
           .read(securityBookmarkServiceProvider)
-          .resolveBookmark(detail.sourceUri);
-      if (!mounted) return;
-      if (bookmarkRes.isErr) {
+          .acquireAccess(detail.sourceUri);
+      if (!mounted) {
+        if (accessRes.isOk) {
+          await accessRes.valueOrNull!.release();
+        }
+        return;
+      }
+      if (accessRes.isErr) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(bookmarkRes.errorOrNull!.message)),
+          SnackBar(content: Text(accessRes.errorOrNull!.message)),
         );
         return;
       }
-      final resolved = bookmarkRes.valueOrNull!;
-      effectiveUri = resolved.resolvedPath;
-      if (resolved.status == BookmarkResolveStatus.staleRefreshed &&
-          resolved.refreshedBookmark != null) {
+      final handle = accessRes.valueOrNull!;
+      pendingBookmarkHandle = handle;
+      effectiveUri = handle.resolvedPath;
+      if (handle.status == BookmarkResolveStatus.staleRefreshed &&
+          handle.refreshedBookmark != null) {
         unawaited(
           ref.read(importRepositoryProvider).updateResolvedBookmark(
                 mediaId: detail.id,
-                refreshedBookmark: resolved.refreshedBookmark!,
+                refreshedBookmark: handle.refreshedBookmark!,
               ),
         );
       }
     } else if (detail.sourceScheme == 'smb') {
       final smbRes = validateSmbUrl(detail.sourceUri);
       final injectedTransport = ref.read(smbTransportProvider);
-      final canUseProxy = smbRes.isOk &&
-          detail.sourceConnId != null &&
-          (!isWindowsHost || injectedTransport == null);
+      final connRepo = ref.read(remoteConnectionRepositoryProvider);
+      final connId = detail.sourceConnId;
+      if (connId == null || connId.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('来源不可用：关联的 SMB 连接已移除，请重新关联')),
+        );
+        return;
+      }
+      final connRes = await connRepo.getConnection(connId);
+      if (!mounted) return;
+      final conn = connRes.valueOrNull;
+      if (conn == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('来源不可用：关联的 SMB 连接已移除，请重新关联')),
+        );
+        return;
+      }
+      final canUseProxy =
+          smbRes.isOk && (!isWindowsHost || injectedTransport == null);
       var smbPlayable = false;
       if (smbRes.isOk) {
         final ep = smbRes.valueOrNull!;
         if (canUseProxy) {
-          final connRepo = ref.read(remoteConnectionRepositoryProvider);
-          final connsRes =
-              await connRepo.listConnections(protocol: VfsProtocol.smb);
-          final credsRes = await connRepo.loadCredentials(detail.sourceConnId!);
+          final credsRes = await connRepo.loadCredentials(conn.id);
           if (!mounted) return;
-          VfsConnectionConfig? conn;
-          for (final c
-              in connsRes.valueOrNull ?? const <VfsConnectionConfig>[]) {
-            if (c.id == detail.sourceConnId) {
-              conn = c;
-              break;
-            }
-          }
-          if (conn != null) {
-            final adapter = ref.read(vfsAdapterFactoryProvider)(
-              conn,
-              credsRes.valueOrNull,
+          if (credsRes.isErr) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(credsRes.errorOrNull!.message)),
             );
-            final connEpRes = validateSmbUrl(conn.endpointUrl);
-            var relPath = ep.basePath;
-            if (connEpRes.isOk) {
-              final basePrefix =
-                  normalizeRemotePath(connEpRes.valueOrNull!.basePath);
-              if (basePrefix != '/' && relPath.startsWith(basePrefix)) {
-                relPath = relPath.substring(basePrefix.length);
-              }
-            }
-            final normRel = normalizeRemotePath(relPath);
-            final nameSegments = normRel
-                .split('/')
-                .where((s) => s.isNotEmpty)
-                .toList(growable: false);
-            final proxyFileName =
-                nameSegments.isNotEmpty ? nameSegments.last : detail.title;
-            final proxyUri =
-                await ref.read(localVfsStreamProxyProvider).register(
-                      adapter,
-                      normRel,
-                      fileName: proxyFileName,
-                    );
-            effectiveUri = proxyUri.toString();
-            final probeFailure = await _probeStreamProxy(proxyUri);
-            if (!mounted) return;
-            if (probeFailure != null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  duration: const Duration(seconds: 10),
-                  content: Text('SMB 串流代理自检失败：$probeFailure'),
-                ),
-              );
-            }
-            smbPlayable = true;
-          } else if (isWindowsHost) {
-            effectiveUri = ep.toUncPath('/');
-            smbPlayable = true;
+            return;
           }
+          final adapter = ref.read(vfsAdapterFactoryProvider)(
+            conn,
+            credsRes.valueOrNull,
+          );
+          final connEpRes = validateSmbUrl(conn.endpointUrl);
+          var relPath = ep.basePath;
+          if (connEpRes.isOk) {
+            final basePrefix =
+                normalizeRemotePath(connEpRes.valueOrNull!.basePath);
+            if (basePrefix != '/' && relPath.startsWith(basePrefix)) {
+              relPath = relPath.substring(basePrefix.length);
+            }
+          }
+          final normRel = normalizeRemotePath(relPath);
+          final nameSegments = normRel
+              .split('/')
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+          final proxyFileName =
+              nameSegments.isNotEmpty ? nameSegments.last : detail.title;
+          final proxyUri =
+              await ref.read(localVfsStreamProxyProvider).register(
+                    adapter,
+                    normRel,
+                    fileName: proxyFileName,
+                  );
+          effectiveUri = proxyUri.toString();
+          final probeFailure = await _probeStreamProxy(proxyUri);
+          if (!mounted) return;
+          if (probeFailure != null) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                duration: const Duration(seconds: 10),
+                content: Text('SMB 串流代理自检失败：$probeFailure'),
+              ),
+            );
+          }
+          smbPlayable = true;
         } else if (isWindowsHost) {
           effectiveUri = ep.toUncPath('/');
           smbPlayable = true;
@@ -1024,18 +1343,38 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       if (!smbPlayable) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('SMB 连接不存在或不可用，无法播放该媒体')),
+          const SnackBar(content: Text('来源不可用：SMB 连接不存在或不可用，请重新关联')),
         );
         return;
       }
     }
 
     Map<String, String>? playbackHeaders;
-    if (detail.sourceScheme == 'webdav' && detail.sourceConnId != null) {
-      final credsRes = await ref
-          .read(remoteConnectionRepositoryProvider)
-          .loadCredentials(detail.sourceConnId!);
+    if (detail.sourceScheme == 'webdav') {
+      final connId = detail.sourceConnId;
+      if (connId == null || connId.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('来源不可用：关联的 WebDAV 连接已移除，请重新关联')),
+        );
+        return;
+      }
+      final connRepo = ref.read(remoteConnectionRepositoryProvider);
+      final connRes = await connRepo.getConnection(connId);
       if (!mounted) return;
+      if (connRes.isErr || connRes.valueOrNull == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('来源不可用：关联的 WebDAV 连接已移除，请重新关联')),
+        );
+        return;
+      }
+      final credsRes = await connRepo.loadCredentials(connId);
+      if (!mounted) return;
+      if (credsRes.isErr) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(credsRes.errorOrNull!.message)),
+        );
+        return;
+      }
       final creds = credsRes.valueOrNull;
       if (creds != null &&
           (creds.username.isNotEmpty || creds.password.isNotEmpty)) {
@@ -1061,6 +1400,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       cefrLevel: cefrLabel,
     );
 
+    releaseActivePlaybackBookmark();
+    _activePlaybackBookmark = pendingBookmarkHandle;
     widget.onMiniPlayerChanged?.call(null);
     setState(() {
       _selectedMediaId = mediaId;
@@ -1102,6 +1443,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     } else {
       widget.onMiniPlayerChanged?.call(null);
       unawaited(engine.pause());
+      releaseActivePlaybackBookmark();
     }
     setState(() => _activePlayerRequest = null);
   }
@@ -1174,6 +1516,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           }
           return res.map((r) => r.addedCount);
         },
+        onRelinkRssConnection: _relinkPodcastConnection,
         onSmartDelete: _handleSmartDeleteSeries,
       );
     }

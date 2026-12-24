@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:smb_connect/smb_connect.dart';
 // ignore: implementation_imports
 import 'package:smb_connect/src/connect/impl/base_configuration.dart';
@@ -12,7 +13,6 @@ import 'package:smb_connect/src/smb/authentication_type.dart';
 import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
 
 import 'smb_vfs_adapter.dart';
-import 'vfs_models.dart';
 
 /// Pure-Dart cross-platform SMB2/2.1 transport backed by `smb_connect`
 /// (works identically on Windows, iOS/iPadOS, macOS, and Linux).
@@ -49,7 +49,6 @@ final class SmbConnectTransport implements SmbTransport {
   /// map an empty USER logon to the Guest account (honoring
   /// `NullSessionShares`), while an explicit ANONYMOUS/NULL session is
   /// rejected with `STATUS_ACCESS_DENIED` because signing is negotiated.
-  /// This matches what the iOS Files app does for "anonymous" access.
   /// Named accounts (including explicit `Guest`) also use
   /// [AuthenticationType.USER] so `smb_connect`'s null-domain `GUEST` crash
   /// path is never entered.
@@ -174,7 +173,9 @@ final class SmbConnectTransport implements SmbTransport {
     if (endpoint.share.isEmpty) {
       return const Err<List<VfsEntry>, EchoError>(
         EchoError(
-            code: EchoErrorCode.invalidInput, message: '请先在 SMB 地址中指定共享名'),
+          code: EchoErrorCode.invalidInput,
+          message: '请先在 SMB 地址中指定共享名',
+        ),
       );
     }
     SmbConnect? conn;
@@ -422,8 +423,7 @@ final class CompositeSmbTransport implements SmbTransport {
       return firstRes;
     }
 
-    final secondRes = await operation(_windowsUncFallback);
-    return secondRes;
+    return operation(_windowsUncFallback);
   }
 
   @override

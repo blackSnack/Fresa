@@ -1,45 +1,8 @@
 import 'dart:io' show HttpDate;
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:xml/xml.dart';
-
-/// Parsed podcast episode normalized across RSS 2.0 and Atom feeds.
-final class ParsedPodcastEpisode {
-  const ParsedPodcastEpisode({
-    required this.title,
-    required this.enclosureUrl,
-    required this.mediaType,
-    this.durationMs = 0,
-    this.publishedAtMs,
-    this.guid,
-    this.summary,
-  });
-
-  final String title;
-  final String enclosureUrl;
-  final String mediaType;
-  final int durationMs;
-  final int? publishedAtMs;
-  final String? guid;
-  final String? summary;
-}
-
-/// Parsed podcast channel/feed metadata and episode list.
-final class ParsedPodcastFeed {
-  const ParsedPodcastFeed({
-    required this.feedUrl,
-    required this.title,
-    required this.episodes,
-    this.description,
-    this.artworkUrl,
-  });
-
-  final String feedUrl;
-  final String title;
-  final List<ParsedPodcastEpisode> episodes;
-  final String? description;
-  final String? artworkUrl;
-}
 
 /// Parses RSS 2.0 (`<item><enclosure>`) and Atom 1.0 (`<entry><link rel="enclosure">`).
 final class RssFeedParser {
@@ -64,7 +27,10 @@ final class RssFeedParser {
             rootName == 'channel' ? root : _firstChild(root, 'channel');
         if (channel == null) {
           return const Err<ParsedPodcastFeed, EchoError>(
-            EchoError(code: EchoErrorCode.invalidInput, message: '缺少 RSS channel 节点'),
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '缺少 RSS channel 节点',
+            ),
           );
         }
         return Ok<ParsedPodcastFeed, EchoError>(
@@ -96,8 +62,7 @@ final class RssFeedParser {
   static ParsedPodcastFeed _parseRssChannel(XmlElement channel, Uri baseUri) {
     final channelTitle =
         _firstChild(channel, 'title')?.innerText.trim() ?? '未命名播客';
-    final channelDesc =
-        _firstChild(channel, 'description')?.innerText.trim();
+    final channelDesc = _firstChild(channel, 'description')?.innerText.trim();
 
     String? artwork;
     final itunesImg = _firstChild(channel, 'image', namespaceMatch: 'itunes') ??
@@ -131,9 +96,8 @@ final class RssFeedParser {
       final durationRaw = _firstChild(item, 'duration')?.innerText.trim();
       final pubDateRaw = _firstChild(item, 'pubdate')?.innerText.trim();
       final guid = _firstChild(item, 'guid')?.innerText.trim();
-      final summary =
-          _firstChild(item, 'summary')?.innerText.trim() ??
-              _firstChild(item, 'description')?.innerText.trim();
+      final summary = _firstChild(item, 'summary')?.innerText.trim() ??
+          _firstChild(item, 'description')?.innerText.trim();
 
       episodes.add(
         ParsedPodcastEpisode(
@@ -177,16 +141,16 @@ final class RssFeedParser {
         }
       }
       if (encLink == null) continue;
-      final resolvedUrl = _resolveUrl(baseUri, encLink.getAttribute('href') ?? '');
+      final resolvedUrl =
+          _resolveUrl(baseUri, encLink.getAttribute('href') ?? '');
       if (resolvedUrl == null || !seenUrls.add(resolvedUrl)) continue;
 
       final encType = encLink.getAttribute('type')?.toLowerCase() ?? '';
       final mediaType = _classifyEpisodeMediaType(resolvedUrl, encType);
       final epTitle = _firstChild(entry, 'title')?.innerText.trim() ?? '未命名单集';
       final id = _firstChild(entry, 'id')?.innerText.trim();
-      final updatedRaw =
-          _firstChild(entry, 'published')?.innerText.trim() ??
-              _firstChild(entry, 'updated')?.innerText.trim();
+      final updatedRaw = _firstChild(entry, 'published')?.innerText.trim() ??
+          _firstChild(entry, 'updated')?.innerText.trim();
       final summary = _firstChild(entry, 'summary')?.innerText.trim();
 
       episodes.add(
@@ -194,7 +158,8 @@ final class RssFeedParser {
           title: epTitle.isEmpty ? '未命名单集' : epTitle,
           enclosureUrl: resolvedUrl,
           mediaType: mediaType,
-          durationMs: parseDurationMs(_firstChild(entry, 'duration')?.innerText.trim()),
+          durationMs:
+              parseDurationMs(_firstChild(entry, 'duration')?.innerText.trim()),
           publishedAtMs: _parseDateMs(updatedRaw),
           guid: (id != null && id.isNotEmpty) ? id : null,
           summary: (summary != null && summary.isNotEmpty) ? summary : null,
@@ -205,7 +170,8 @@ final class RssFeedParser {
     return ParsedPodcastFeed(
       feedUrl: baseUri.toString(),
       title: title.isEmpty ? '未命名播客' : title,
-      description: (subtitle != null && subtitle.isNotEmpty) ? subtitle : null,
+      description:
+          (subtitle != null && subtitle.isNotEmpty) ? subtitle : null,
       episodes: episodes,
     );
   }
@@ -220,7 +186,8 @@ final class RssFeedParser {
       if (secs == null || secs < 0) return 0;
       return (secs * 1000).round();
     }
-    final parts = trimmed.split(':').map((p) => double.tryParse(p.trim())).toList();
+    final parts =
+        trimmed.split(':').map((p) => double.tryParse(p.trim())).toList();
     if (parts.any((p) => p == null || p < 0)) return 0;
     if (parts.length == 2) {
       return ((parts[0]! * 60 + parts[1]!) * 1000).round();
@@ -275,8 +242,10 @@ final class RssFeedParser {
     for (final child in parent.children.whereType<XmlElement>()) {
       if (child.localName.toLowerCase() != target) continue;
       if (namespaceMatch != null &&
-          !(child.name.prefix?.toLowerCase().contains(namespaceMatch) ?? false) &&
-          !(child.namespaceUri?.toLowerCase().contains(namespaceMatch) ?? false)) {
+          !(child.name.prefix?.toLowerCase().contains(namespaceMatch) ??
+              false) &&
+          !(child.namespaceUri?.toLowerCase().contains(namespaceMatch) ??
+              false)) {
         continue;
       }
       return child;

@@ -23,6 +23,36 @@ final class BookmarkResolveResult {
   final String? refreshedBookmark;
 }
 
+/// Controlled access lease wrapping a resolved security-scoped bookmark path.
+///
+/// Callers MUST invoke [release] (or prefer [SecurityBookmarkAccessX.withAccess])
+/// once file I/O, playback, thumbnail probing, clip extraction, or hashing
+/// finishes so iOS releases the security-scoped resource cleanly.
+final class BookmarkAccessHandle {
+  BookmarkAccessHandle({
+    required this.resolvedPath,
+    required this.status,
+    this.refreshedBookmark,
+    required Future<void> Function() onRelease,
+  }) : _onRelease = onRelease;
+
+  final String resolvedPath;
+  final BookmarkResolveStatus status;
+  final String? refreshedBookmark;
+  final Future<void> Function() _onRelease;
+
+  bool _released = false;
+
+  bool get isReleased => _released;
+
+  /// Idempotently releases this access lease.
+  Future<void> release() async {
+    if (_released) return;
+    _released = true;
+    await _onRelease();
+  }
+}
+
 /// Zero-copy platform file reference seam (Windows direct paths & iOS
 /// Security-Scoped Bookmarks without copying large videos into app sandbox).
 abstract interface class SecurityBookmarkService {
@@ -36,7 +66,32 @@ abstract interface class SecurityBookmarkService {
     String storedReference,
   );
 
+  /// Acquires a disposable [BookmarkAccessHandle] whose [BookmarkAccessHandle.release]
+  /// pairs with native `stopAccessingSecurityScopedResource`.
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
+    String storedReference,
+  );
+
   Future<void> stopAccessing(String resolvedPath);
+}
+
+/// Convenience helper guaranteeing paired bookmark release on all exit paths.
+extension SecurityBookmarkAccessX on SecurityBookmarkService {
+  Future<Result<T, EchoError>> withAccess<T>(
+    String storedReference,
+    Future<Result<T, EchoError>> Function(BookmarkAccessHandle handle) action,
+  ) async {
+    final accessRes = await acquireAccess(storedReference);
+    if (accessRes.isErr) {
+      return Err<T, EchoError>(accessRes.errorOrNull!);
+    }
+    final handle = accessRes.valueOrNull!;
+    try {
+      return await action(handle);
+    } finally {
+      await handle.release();
+    }
+  }
 }
 
 /// Default local path zero-copy service storing canonical file paths directly.
@@ -50,8 +105,12 @@ final class LocalPathBookmarkService implements SecurityBookmarkService {
   Future<String> resolvePath(String storedReference) async => storedReference;
 
   @override
-  Future<bool> exists(String storedReference) async =>
-      File(storedReference).existsSync();
+  Future<bool> exists(String storedReference) async {
+    final res = await acquireAccess(storedReference);
+    if (res.isErr) return false;
+    await res.valueOrNull!.release();
+    return true;
+  }
 
   @override
   Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
@@ -74,6 +133,21 @@ final class LocalPathBookmarkService implements SecurityBookmarkService {
   }
 
   @override
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
+    String storedReference,
+  ) async {
+    final res = await resolveBookmark(storedReference);
+    return res.map(
+      (r) => BookmarkAccessHandle(
+        resolvedPath: r.resolvedPath,
+        status: r.status,
+        refreshedBookmark: r.refreshedBookmark,
+        onRelease: () async {},
+      ),
+    );
+  }
+
+  @override
   Future<void> stopAccessing(String resolvedPath) async {}
 }
 
@@ -83,10 +157,12 @@ typedef NativeResolveBookmark = Future<Map<String, Object?>> Function(
 );
 typedef NativeStopBookmarkAccess = Future<void> Function(String path);
 
-/// Platform-delegating bookmark bridge wrapping native iOS `SecurityBookmarkPlugin`
-/// callbacks while falling back safely to direct path verification when unprefixed.
+/// Platform-delegating bookmark bridge wrapping native iOS
+/// `SecurityBookmarkPlugin` callbacks with per-path reference counting so
+/// overlapping readers stay valid and native `stopAccessing` runs as soon as
+/// the final lease closes.
 final class DelegatedSecurityBookmarkService implements SecurityBookmarkService {
-  const DelegatedSecurityBookmarkService({
+  DelegatedSecurityBookmarkService({
     NativeCreateBookmark? createNative,
     NativeResolveBookmark? resolveNative,
     NativeStopBookmarkAccess? stopNative,
@@ -97,6 +173,19 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
   final NativeCreateBookmark? _createNative;
   final NativeResolveBookmark? _resolveNative;
   final NativeStopBookmarkAccess? _stopNative;
+  final Map<String, int> _activeCounts = <String, int>{};
+
+  /// Total outstanding security-scoped access leases across all resolved paths.
+  int get activeAccessCount =>
+      _activeCounts.values.fold<int>(0, (sum, count) => sum + count);
+
+  /// Outstanding access leases for a specific [resolvedPath].
+  int activeAccessCountFor(String resolvedPath) =>
+      _activeCounts[resolvedPath] ?? 0;
+
+  void _retain(String resolvedPath) {
+    _activeCounts[resolvedPath] = (_activeCounts[resolvedPath] ?? 0) + 1;
+  }
 
   @override
   Future<String> createBookmark(String rawPath) async {
@@ -118,10 +207,10 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
     return rawPath;
   }
 
-  @override
-  Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
-    String storedReference,
-  ) async {
+  Future<Result<BookmarkResolveResult, EchoError>> _resolveInternal(
+    String storedReference, {
+    required bool trackLease,
+  }) async {
     if (!storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return const LocalPathBookmarkService().resolveBookmark(storedReference);
     }
@@ -159,6 +248,9 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
           ),
         );
       }
+      if (trackLease) {
+        _retain(resolvedPath);
+      }
       if (status == 'staleRefreshed') {
         final formattedRefresh =
             (rawRefreshed != null && rawRefreshed.isNotEmpty)
@@ -192,22 +284,63 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
   }
 
   @override
-  Future<String> resolvePath(String storedReference) async {
-    final res = await resolveBookmark(storedReference);
-    return res.fold(
-      onOk: (v) => v.resolvedPath,
-      onErr: (_) => storedReference,
+  Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
+    String storedReference,
+  ) =>
+      _resolveInternal(storedReference, trackLease: true);
+
+  @override
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
+    String storedReference,
+  ) async {
+    final isScoped =
+        storedReference.startsWith(SecurityBookmarkService.schemePrefix);
+    final res = await _resolveInternal(storedReference, trackLease: isScoped);
+    return res.map(
+      (r) => BookmarkAccessHandle(
+        resolvedPath: r.resolvedPath,
+        status: r.status,
+        refreshedBookmark: r.refreshedBookmark,
+        onRelease: () =>
+            isScoped ? stopAccessing(r.resolvedPath) : Future<void>.value(),
+      ),
     );
   }
 
   @override
+  Future<String> resolvePath(String storedReference) async {
+    final accessRes = await acquireAccess(storedReference);
+    if (accessRes.isErr) return storedReference;
+    final handle = accessRes.valueOrNull!;
+    try {
+      return handle.resolvedPath;
+    } finally {
+      await handle.release();
+    }
+  }
+
+  @override
   Future<bool> exists(String storedReference) async {
-    final res = await resolveBookmark(storedReference);
-    return res.isOk;
+    final accessRes = await acquireAccess(storedReference);
+    if (accessRes.isErr) return false;
+    final handle = accessRes.valueOrNull!;
+    try {
+      return true;
+    } finally {
+      await handle.release();
+    }
   }
 
   @override
   Future<void> stopAccessing(String resolvedPath) async {
+    final current = _activeCounts[resolvedPath];
+    if (current != null) {
+      if (current > 1) {
+        _activeCounts[resolvedPath] = current - 1;
+        return;
+      }
+      _activeCounts.remove(resolvedPath);
+    }
     final stopper = _stopNative;
     if (stopper != null) {
       await stopper(resolvedPath);

@@ -1,7 +1,7 @@
 import 'package:core_foundation/core_foundation.dart';
 
 import 'media_import_provider.dart';
-import 'rss_podcast_service.dart';
+import 'rss_models.dart';
 import 'vfs_models.dart';
 
 /// Static code-only descriptors for built-in media import providers.
@@ -133,11 +133,11 @@ final class VfsMediaImportProvider
   }
 }
 
-/// Thin registration wrapper over [RssPodcastService] for RSS subscriptions.
+/// Thin registration wrapper over [RssFeedClient] for RSS subscriptions.
 final class RssMediaImportProvider implements SubscribableImportProvider {
   const RssMediaImportProvider({
     required this.instance,
-    this.rssService,
+    this.feedClient,
   });
 
   @override
@@ -146,7 +146,7 @@ final class RssMediaImportProvider implements SubscribableImportProvider {
   @override
   final ServiceProviderInstance instance;
 
-  final RssPodcastService? rssService;
+  final RssFeedClient? feedClient;
 
   @override
   Future<Result<List<ResolvedMediaManifest>, EchoError>> fetchUpdates(
@@ -161,13 +161,46 @@ final class RssMediaImportProvider implements SubscribableImportProvider {
     if (policy.isErr) {
       return Err<List<ResolvedMediaManifest>, EchoError>(policy.errorOrNull!);
     }
-    return const Ok<List<ResolvedMediaManifest>, EchoError>(
-      <ResolvedMediaManifest>[],
+    final client = feedClient;
+    if (client == null) {
+      return const Err<List<ResolvedMediaManifest>, EchoError>(
+        EchoError(code: EchoErrorCode.invalidInput, message: '尚未绑定 RSS 订阅适配器'),
+      );
+    }
+    final feedRes = await client.fetchFeed(
+      policy.valueOrNull!.toString(),
+      cancelToken: cancelToken,
     );
+    if (feedRes.isErr) {
+      return Err<List<ResolvedMediaManifest>, EchoError>(feedRes.errorOrNull!);
+    }
+    final sinceMs = since?.toUtc().millisecondsSinceEpoch;
+    final manifests = <ResolvedMediaManifest>[];
+    for (final ep in feedRes.valueOrNull!.episodes) {
+      if (sinceMs != null &&
+          ep.publishedAtMs != null &&
+          ep.publishedAtMs! <= sinceMs) {
+        continue;
+      }
+      final encUri = Uri.tryParse(ep.enclosureUrl);
+      if (encUri == null) continue;
+      manifests.add(
+        ResolvedMediaManifest(
+          manifestId: 'rss_${ep.guid ?? ep.enclosureUrl}',
+          sourceUrl: encUri,
+          providerInstanceId: instance.instanceId,
+          title: ep.title,
+          durationMs: ep.durationMs > 0 ? ep.durationMs : null,
+          canStream: true,
+          canDownload: true,
+        ),
+      );
+    }
+    return Ok<List<ResolvedMediaManifest>, EchoError>(manifests);
   }
 }
 
-/// Thin registration wrapper over [validateDirectStreamUrl] for direct links.
+/// Thin registration wrapper over direct stream URLs enforcing [OutboundUrlPolicy].
 final class DirectUrlMediaImportProvider
     implements UrlResolvableImportProvider, StreamableImportProvider {
   const DirectUrlMediaImportProvider({required this.instance});
@@ -192,9 +225,8 @@ final class DirectUrlMediaImportProvider
       return Err<ResolvedMediaManifest, EchoError>(policy.errorOrNull!);
     }
     final uri = policy.valueOrNull!;
-    final title = uri.pathSegments.isNotEmpty
-        ? uri.pathSegments.last
-        : uri.host;
+    final title =
+        uri.pathSegments.isNotEmpty ? uri.pathSegments.last : uri.host;
     return Ok<ResolvedMediaManifest, EchoError>(
       ResolvedMediaManifest(
         manifestId: 'direct_${UuidV7.generate()}',
@@ -235,6 +267,7 @@ final class DirectUrlMediaImportProvider
 void registerBuiltInMediaImportProviders(
   ServiceProviderRegistry registry, {
   VfsAdapter Function(ServiceProviderInstance instance)? vfsAdapterBuilder,
+  RssFeedClient Function(ServiceProviderInstance instance)? rssClientBuilder,
 }) {
   registry.register(
     descriptor: BuiltInImportDescriptors.local,
@@ -258,7 +291,10 @@ void registerBuiltInMediaImportProviders(
   );
   registry.register(
     descriptor: BuiltInImportDescriptors.rss,
-    factory: (inst) => RssMediaImportProvider(instance: inst),
+    factory: (inst) => RssMediaImportProvider(
+      instance: inst,
+      feedClient: rssClientBuilder?.call(inst),
+    ),
   );
   registry.register(
     descriptor: BuiltInImportDescriptors.directUrl,

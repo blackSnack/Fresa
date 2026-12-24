@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'vfs_models.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 
 final class _RegisteredStreamEntry {
   _RegisteredStreamEntry({
@@ -24,8 +24,6 @@ final class _RegisteredStreamEntry {
 /// Serves `HEAD` and `GET` requests with `Accept-Ranges: bytes` and RFC 7233
 /// `206 Partial Content` responses using a per-instance random secret token.
 final class LocalVfsStreamProxy {
-  /// Larger chunks cut SMB session/handle setup overhead during streaming
-  /// while keeping per-request memory bounded.
   LocalVfsStreamProxy({this.chunkSizeBytes = 2 * 1024 * 1024});
 
   final int chunkSizeBytes;

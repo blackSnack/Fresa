@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_sources/adapter_sources.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:test/test.dart';
@@ -25,7 +26,8 @@ Future<HttpServer> _startRealWebDavServer({
       final auth = req.headers.value(HttpHeaders.authorizationHeader);
       if (auth != expectedAuth) {
         req.response.statusCode = HttpStatus.unauthorized;
-        req.response.headers.set('WWW-Authenticate', 'Basic realm="EchoTestDAV"');
+        req.response.headers
+            .set('WWW-Authenticate', 'Basic realm="EchoTestDAV"');
         await req.response.close();
         return;
       }
@@ -46,7 +48,9 @@ Future<HttpServer> _startRealWebDavServer({
       if (req.method == 'PROPFIND') {
         final depth = req.headers.value('depth') ?? '1';
         final entities = <FileSystemEntity>[
-          type == FileSystemEntityType.directory ? Directory(fsPath) : File(fsPath),
+          type == FileSystemEntityType.directory
+              ? Directory(fsPath)
+              : File(fsPath),
         ];
         if (type == FileSystemEntityType.directory && depth != '0') {
           entities.addAll(Directory(fsPath).listSync(followLinks: false));
@@ -75,7 +79,9 @@ Future<HttpServer> _startRealWebDavServer({
                   : '      <d:resourcetype/>',
             )
             ..writeln('      <d:getcontentlength>$len</d:getcontentlength>')
-            ..writeln('    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>')
+            ..writeln(
+              '    </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>',
+            )
             ..writeln('  </d:response>');
         }
         buf.writeln('</d:multistatus>');
@@ -133,41 +139,29 @@ Future<HttpServer> _startRealWebDavServer({
 }
 
 void main() {
-  group('Live authenticated WebDAV server E2E (#15)', () {
+  group('Live authenticated WebDAV loopback E2E', () {
     test(
-      'rejects bad credentials, lists directory, streams byte ranges, and downloads real SRT',
+      'rejects bad credentials with 401, lists directory, streams byte ranges, and downloads sidecar SRT',
       () async {
-        final videoTestDir = Directory(r'H:\video-test');
-        late Directory rootDir;
-        late bool cleanup;
-        late String videoFileName;
-        late String srtFileName;
-
-        if (videoTestDir.existsSync() &&
-            File(r'H:\video-test\Understand FAST English in 2027 [480p].mp4')
-                .existsSync()) {
-          rootDir = videoTestDir;
-          cleanup = false;
-          videoFileName = 'Understand FAST English in 2027 [480p].mp4';
-          srtFileName = 'Understand FAST English in 2027 [480p].en.srt';
-        } else {
-          rootDir = Directory.systemTemp.createTempSync('echo_live_dav_');
-          cleanup = true;
-          videoFileName = 'sample.mp4';
-          srtFileName = 'sample.en.srt';
-          File('${rootDir.path}${Platform.pathSeparator}$videoFileName')
-              .writeAsBytesSync(Uint8List.fromList(List<int>.generate(2048, (i) => i % 251)));
-          File('${rootDir.path}${Platform.pathSeparator}$srtFileName')
-              .writeAsStringSync('1\n00:00:00,000 --> 00:00:02,000\nHello WebDAV.\n');
-        }
-        addTearDown(() {
-          if (cleanup && rootDir.existsSync()) rootDir.deleteSync(recursive: true);
+        final rootDir = Directory.systemTemp.createTempSync('echo_live_dav_');
+        addTearDown(() async {
+          if (rootDir.existsSync()) await rootDir.delete(recursive: true);
         });
+        const videoFileName = 'sample.mp4';
+        const srtFileName = 'sample.en.srt';
+        File('${rootDir.path}${Platform.pathSeparator}$videoFileName')
+            .writeAsBytesSync(
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251)),
+        );
+        File('${rootDir.path}${Platform.pathSeparator}$srtFileName')
+            .writeAsStringSync(
+          '1\n00:00:00,000 --> 00:00:02,000\nHello WebDAV.\n',
+        );
 
         final server = await _startRealWebDavServer(
           rootDir: rootDir,
           username: 'echo_user',
-          password: 'echo_secret_pw',
+          password: 'echo_fake_secret_pw',
         );
         addTearDown(() => server.close(force: true));
 
@@ -175,15 +169,31 @@ void main() {
         final config = VfsConnectionConfig(
           id: 'dav-live',
           protocol: VfsProtocol.webdav,
-          name: 'Local WebDAV',
+          name: 'Loopback WebDAV',
           endpointUrl: baseUrl,
           updatedAt: 0,
           hasCredentials: true,
         );
 
+        // Strict policy rejects loopback when allowPrivateNetwork is false.
+        final strictAdapter = WebDavVfsAdapter(
+          config: config,
+          credentials: const VfsCredentials(
+            username: 'echo_user',
+            password: 'echo_fake_secret_pw',
+          ),
+          allowPrivateNetwork: false,
+        );
+        addTearDown(strictAdapter.dispose);
+        expect(
+          (await strictAdapter.testConnection()).errorOrNull?.code,
+          EchoErrorCode.permissionDenied,
+        );
+
         final badAdapter = WebDavVfsAdapter(
           config: config,
-          credentials: const VfsCredentials(username: 'echo_user', password: 'wrong'),
+          credentials:
+              const VfsCredentials(username: 'echo_user', password: 'wrong'),
         );
         addTearDown(badAdapter.dispose);
         final badRes = await badAdapter.testConnection();
@@ -194,7 +204,7 @@ void main() {
           config: config,
           credentials: const VfsCredentials(
             username: 'echo_user',
-            password: 'echo_secret_pw',
+            password: 'echo_fake_secret_pw',
           ),
         );
         addTearDown(goodAdapter.dispose);
@@ -206,8 +216,8 @@ void main() {
         expect(entries.any((e) => e.name == videoFileName), isTrue);
         expect(entries.any((e) => e.name == srtFileName), isTrue);
 
-        // Verify byte-range streaming matches real disk bytes both at offset 0 and mid-file.
-        final diskFile = File('${rootDir.path}${Platform.pathSeparator}$videoFileName');
+        final diskFile =
+            File('${rootDir.path}${Platform.pathSeparator}$videoFileName');
         final diskLen = diskFile.lengthSync();
         final headerSlice = await goodAdapter.readRange(
           '/$videoFileName',
@@ -216,25 +226,24 @@ void main() {
         );
         expect(headerSlice.isOk, isTrue);
         final expectedHeader = await diskFile.openRead(0, 64).fold<List<int>>(
-          <int>[],
-          (acc, chunk) => acc..addAll(chunk),
-        );
+              <int>[],
+              (acc, chunk) => acc..addAll(chunk),
+            );
         expect(headerSlice.valueOrNull!.bytes, expectedHeader);
         expect(headerSlice.valueOrNull!.totalSize, diskLen);
 
-        final midOffset = diskLen > 2 * 1024 * 1024 ? 1024 * 1024 : 256;
         final midSlice = await goodAdapter.readRange(
           '/$videoFileName',
-          offset: midOffset,
+          offset: 256,
           length: 512,
         );
         expect(midSlice.isOk, isTrue);
-        final expectedMid = await diskFile
-            .openRead(midOffset, midOffset + 512)
-            .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk));
+        final expectedMid = await diskFile.openRead(256, 768).fold<List<int>>(
+              <int>[],
+              (acc, chunk) => acc..addAll(chunk),
+            );
         expect(midSlice.valueOrNull!.bytes, expectedMid);
 
-        // Verify full sidecar SRT download matches disk bytes.
         final srtBytesRes = await goodAdapter.readFileBytes('/$srtFileName');
         expect(srtBytesRes.isOk, isTrue);
         final expectedSrt =

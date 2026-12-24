@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'import_providers.dart';
 
-/// RSS 2.0 / Atom Podcast parser view supporting whole-podcast subscription
-/// (`订阅为音频剧集`) or selective standalone episode import (`仅导入选中单集`).
+/// RSS 2.0 / Atom Podcast import view managing saved global RSS connections
+/// (`protocol = 'rss'`) and strictly separating:
+/// 1) `订阅为音频剧集` (`kind = 'podcast'` container linked to `rss_conn_id`)
+/// 2) `导入选中 (N)` (standalone audio items, no container created)
 class RssPodcastImportView extends ConsumerStatefulWidget {
   const RssPodcastImportView({
     super.key,
@@ -42,8 +44,11 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
     super.dispose();
   }
 
-  Future<void> _parseFeed() async {
+  Future<void> _parseFeed([String? overrideUrl]) async {
     if (_fetching) return;
+    if (overrideUrl != null) {
+      _urlController.text = overrideUrl;
+    }
     setState(() {
       _fetching = true;
       _statusMessage = null;
@@ -90,6 +95,7 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
     if (!mounted) return;
     res.fold(
       onOk: (containerId) {
+        ref.invalidate(remoteConnectionsProvider(VfsProtocol.rss));
         setState(() {
           _submitting = false;
           _statusMessage = '已订阅播客「${_titleController.text.trim()}」';
@@ -141,9 +147,193 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
     );
   }
 
+  Future<void> _confirmRemoveSavedSource(VfsConnectionConfig conn) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final tokens = EchoStyleTokens.of(dialogContext);
+        return Dialog(
+          backgroundColor: tokens.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.sheetRadius),
+            side: tokens.subtleBorderSide,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  EchoModalHeader(
+                    title: '移除 RSS 订阅源',
+                    centered: false,
+                    onClose: () => Navigator.of(dialogContext).pop(false),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '确定移除全局 RSS 订阅源「${conn.name}」吗？此操作会影响所有学习语库中依赖该订阅源的播客刷新与未下载单集（读时将显示为「来源不可用」）；不会删除已下载文件或学习记录。',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      EchoPillButton(
+                        label: '取消',
+                        compact: true,
+                        onTap: () => Navigator.of(dialogContext).pop(false),
+                      ),
+                      const SizedBox(width: 8),
+                      EchoPillButton(
+                        key: const ValueKey<String>(
+                          'rss_confirm_remove_source_btn',
+                        ),
+                        label: '移除',
+                        compact: true,
+                        primary: true,
+                        destructive: true,
+                        onTap: () => Navigator.of(dialogContext).pop(true),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    final res = await ref
+        .read(remoteConnectionRepositoryProvider)
+        .deleteConnection(conn.id);
+    if (!mounted) return;
+    if (res.isOk) {
+      ref.invalidate(remoteConnectionsProvider(VfsProtocol.rss));
+      setState(() {
+        _statusMessage = '已移除订阅源「${conn.name}」';
+        _isError = false;
+      });
+    } else {
+      setState(() {
+        _statusMessage = res.errorOrNull!.message;
+        _isError = true;
+      });
+    }
+  }
+
+  Widget _buildSavedSourcesSection(
+    EchoStyleTokens tokens,
+    List<VfsConnectionConfig> savedSources,
+  ) {
+    if (savedSources.isEmpty) {
+      return Center(
+        child: Text(
+          '输入播客订阅源地址并点击解析，可订阅为音频剧集或仅勾选单集导入。',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: tokens.textSecondary),
+        ),
+      );
+    }
+
+    return Column(
+      key: const ValueKey<String>('rss_saved_sources_section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          '已保存的 RSS 订阅源（${savedSources.length}）',
+          style: TextStyle(
+            color: tokens.textSecondary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: ListView.separated(
+            itemCount: savedSources.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (_, idx) {
+              final conn = savedSources[idx];
+              return Container(
+                key: ValueKey<String>('rss_saved_source_${conn.id}'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: tokens.bgSurface,
+                  borderRadius: BorderRadius.circular(tokens.cardRadius),
+                  border: Border.fromBorderSide(tokens.subtleBorderSide),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    EchoV6Icon(
+                      EchoV6IconKind.rss,
+                      size: 16,
+                      color: tokens.textSecondary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: InkWell(
+                        key: ValueKey<String>('rss_saved_load_${conn.id}'),
+                        onTap: _fetching ? null : () => _parseFeed(conn.endpointUrl),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              conn.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              conn.endpointUrl,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontFamily: tokens.monoFontFamily,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    EchoPillButton(
+                      key: ValueKey<String>('rss_saved_remove_${conn.id}'),
+                      label: '移除',
+                      compact: true,
+                      destructive: true,
+                      onTap: () => _confirmRemoveSavedSource(conn),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final savedSources = ref
+            .watch(remoteConnectionsProvider(VfsProtocol.rss))
+            .valueOrNull ??
+        const <VfsConnectionConfig>[];
     final feed = _feed;
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(tokens.controlRadius),
@@ -246,13 +436,7 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
                     const SizedBox(height: 14),
                     if (feed == null)
                       Expanded(
-                        child: Center(
-                          child: Text(
-                            '输入播客订阅源地址并点击解析，可一键订阅为音频剧集或仅勾选单集导入。',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: tokens.textSecondary),
-                          ),
-                        ),
+                        child: _buildSavedSourcesSection(tokens, savedSources),
                       )
                     else ...<Widget>[
                       TextField(
@@ -427,4 +611,3 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
     );
   }
 }
-

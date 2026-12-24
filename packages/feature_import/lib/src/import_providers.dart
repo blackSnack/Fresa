@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
 import 'import_repository.dart';
+import 'remote_connection_repository.dart';
 
 typedef LocalMediaPicker = Future<PickedLocalFiles?> Function({
   required String mediaType,
@@ -55,8 +56,7 @@ final importRepositoryProvider = Provider<ImportRepository>((ref) {
   );
 });
 
-/// Injectable SMB low-level transport seam (`TcpAndUncSmbTransport` in production,
-/// `InMemorySmbTransport` in tests).
+/// Injectable SMB low-level transport seam overridden by the composition root.
 final smbTransportProvider = Provider<SmbTransport?>((ref) => null);
 
 /// Whether the composition root runs on Windows and permits UNC SMB fallback.
@@ -78,7 +78,7 @@ final remoteConnectionRepositoryProvider =
   );
 });
 
-/// Live saved connection list used by Import Center count badges.
+/// Live saved connection list used by Import Center count badges and RSS list.
 final remoteConnectionsProvider =
     FutureProvider.family<List<VfsConnectionConfig>, VfsProtocol>(
   (ref, protocol) async {
@@ -89,41 +89,41 @@ final remoteConnectionsProvider =
   },
 );
 
-/// Factory producing protocol-specific [VfsAdapter] instances.
+/// Port placeholder producing protocol-specific [VfsAdapter] instances.
+/// MUST be overridden by the composition root (`apps/echo_app`) using
+/// concrete adapters from `adapter_sources`.
 final vfsAdapterFactoryProvider = Provider<VfsAdapterFactory>((ref) {
-  final client = ref.watch(vfsHttpClientProvider);
-  final smbTransport = ref.watch(smbTransportProvider);
-  final isWindows = ref.watch(smbEnableWindowsUncProvider);
-  return (config, credentials) {
-    if (config.protocol == VfsProtocol.smb) {
-      return SmbVfsAdapter(
-        config: config,
-        credentials: credentials,
-        transport: smbTransport,
-        isWindows: isWindows,
-      );
-    }
-    return WebDavVfsAdapter(
-      config: config,
-      credentials: credentials,
-      httpClient: client,
-    );
-  };
-});
-
-/// Direct stream URL prober for `.m3u8` / `.mp4` / audio HTTP links.
-final streamUrlValidatorProvider = Provider<StreamUrlValidator>((ref) {
-  return StreamUrlValidator(
-    httpClient: ref.watch(vfsHttpClientProvider),
+  throw UnimplementedError(
+    'vfsAdapterFactoryProvider must be overridden by the composition root',
   );
 });
 
-/// RSS 2.0 / Atom podcast parser, subscriber, and incremental refresher.
+/// Port placeholder for direct stream URL probing.
+/// MUST be overridden by the composition root (`apps/echo_app`) using
+/// `HttpStreamUrlValidator` from `adapter_sources`.
+final streamUrlValidatorProvider = Provider<StreamUrlValidator>((ref) {
+  throw UnimplementedError(
+    'streamUrlValidatorProvider must be overridden by the composition root',
+  );
+});
+
+/// Port placeholder for RSS 2.0 / Atom feed fetching & parsing.
+/// MUST be overridden by the composition root (`apps/echo_app`) using
+/// `HttpRssFeedClient` from `adapter_sources`.
+final rssFeedClientProvider = Provider<RssFeedClient>((ref) {
+  throw UnimplementedError(
+    'rssFeedClientProvider must be overridden by the composition root',
+  );
+});
+
+/// RSS 2.0 / Atom podcast subscriber, standalone episode importer, and refresher.
 final rssPodcastServiceProvider = Provider<RssPodcastService>((ref) {
   return RssPodcastService(
-    db: ref.watch(importDatabaseProvider),
+    feedClient: ref.watch(rssFeedClientProvider),
     connections: ref.watch(remoteConnectionRepositoryProvider),
-    httpClient: ref.watch(vfsHttpClientProvider),
+    libraryStore: DriftPodcastLibraryStore(
+      db: ref.watch(importDatabaseProvider),
+    ),
     eventBus: ref.watch(importEventBusProvider),
   );
 });

@@ -1200,6 +1200,7 @@ String? _statusLabel(MediaSourceStatus status) => switch (status) {
       MediaSourceStatus.available => null,
       MediaSourceStatus.missing => '文件缺失',
       MediaSourceStatus.offline => '离线',
+      MediaSourceStatus.sourceUnavailable => '来源不可用',
     };
 
 String _formatDuration(int durationMs) {

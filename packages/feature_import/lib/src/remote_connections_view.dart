@@ -159,7 +159,7 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    '确定删除「${conn.name}」吗？仅移除连接配置，不会删除远程文件或已导入的学习记录。',
+                    '确定删除全局连接「${conn.name}」吗？此操作会影响所有学习语库中依赖该连接的未下载远程媒体（打开、播放或刷新时将判定为「来源不可用」）；不会删除远程文件、已下载文件或各库学习记录。',
                     style: TextStyle(
                       color: tokens.textSecondary,
                       fontSize: 13,

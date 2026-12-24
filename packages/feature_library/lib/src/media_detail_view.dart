@@ -242,10 +242,12 @@ class _DetailBody extends StatelessWidget {
                                     const SizedBox(height: 9),
                                     if (isMissing && onRelinkSource != null)
                                       _DetailChip(
-                                        label: detail.sourceStatus ==
-                                                MediaSourceStatus.missing
-                                            ? '重新定位'
-                                            : '重试连接',
+                                        label: switch (detail.sourceStatus) {
+                                          MediaSourceStatus.missing => '重新定位',
+                                          MediaSourceStatus.sourceUnavailable =>
+                                            '重新关联',
+                                          _ => '重试连接',
+                                        },
                                         onTap: () =>
                                             onRelinkSource!(detail.id),
                                       ),
@@ -283,10 +285,13 @@ class _DetailBody extends StatelessWidget {
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
-                                      detail.sourceStatus ==
-                                              MediaSourceStatus.missing
-                                          ? '原文件已移动或丢失（单词与已剥离切片依然可用）'
-                                          : '无法连接服务器（单词与已剥离切片依然可用）',
+                                      switch (detail.sourceStatus) {
+                                        MediaSourceStatus.missing =>
+                                          '原文件已移动或丢失（单词与已剥离切片依然可用）',
+                                        MediaSourceStatus.sourceUnavailable =>
+                                          '来源不可用：关联的全局连接已移除（单词与已剥离切片依然可用）',
+                                        _ => '无法连接服务器（单词与已剥离切片依然可用）',
+                                      },
                                       style: TextStyle(
                                         color: tokens.textPrimary,
                                         fontSize: 12,

@@ -40,6 +40,8 @@ void main() {
         assetStringLoader: (path) async => File(path).readAsStringSync(),
         mediaEngine: engine,
         vfsHttpClient: client,
+        outboundDnsLookup: (_) async =>
+            <InternetAddress>[InternetAddress('93.184.216.34')],
         animateDictationBreathing: false,
       ),
       child: const EchoApp(),
