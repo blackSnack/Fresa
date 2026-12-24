@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Echo Speak V7 · 播放器「更多」与跳过片头片尾</title>
+<style>
+  :root {
+    --wb-bg: #ECEAE4; --bg-canvas: #F8F7F4; --bg-surface: #FFFFFF; --bg-elevated: #F1EFEA;
+    --border-subtle: #E5E2DA; --text-primary: #111827; --text-secondary: #6B7280; --text-tertiary: #8D95A2;
+    --accent-primary: #2B4EFF; --on-accent: #FFFFFF; --accent-primary-soft: rgba(43,78,255,0.10);
+    --accent-acoustic: #0EA58A; --accent-acoustic-soft: rgba(14,165,138,0.13);
+    --danger: #E11D48; --danger-soft: rgba(225,29,72,0.11);
+    --card-radius: 16px; --control-radius: 12px; --shadow: 0 1px 2px rgba(17,24,39,0.04);
+    --font: Inter, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --mono: ui-monospace, "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font-family: var(--font); background: var(--wb-bg); color: var(--text-primary); -webkit-font-smoothing: antialiased; }
+  button { font-family: inherit; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  .wb {
+    position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; padding: 12px 20px; background: var(--bg-canvas);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .wb h1 { margin: 0; font-size: 15px; font-weight: 700; }
+  .wb-ctrl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--bg-elevated); border-radius: 10px; padding: 2px; gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; padding: 5px 10px; border-radius: 8px; font-size: 12px;
+    color: var(--text-secondary); cursor: pointer; font-weight: 600;
+  }
+  .seg button.on { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow); }
+  .icon-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 10px;
+    border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);
+    font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+
+  .list { max-width: 1080px; margin: 0 auto; padding: 22px 20px 60px; display: flex; flex-direction: column; gap: 26px; }
+  .opt-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .opt-letter {
+    width: 24px; height: 24px; border-radius: 8px; background: var(--accent-primary); color: var(--on-accent);
+    display: grid; place-items: center; font-size: 12px; font-weight: 700; flex-shrink: 0;
+  }
+  .opt-name { font-size: 14px; font-weight: 700; }
+  .opt-tag {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent-acoustic-soft); color: var(--accent-acoustic);
+  }
+  .opt-hint { font-size: 12px; color: var(--text-secondary); margin-left: auto; text-align: right; }
+
+  .frame {
+    position: relative; background: var(--bg-canvas); border: 1px solid var(--border-subtle);
+    border-radius: var(--card-radius); box-shadow: var(--shadow); overflow: hidden;
+  }
+  .frame.pc { max-width: 100%; }
+  .frame.iphone { max-width: 400px; margin: 0 auto; }
+
+  .p-head {
+    position: relative; display: flex; align-items: center; gap: 9px; padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle); background: var(--bg-canvas); min-height: 52px;
+  }
+  .p-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .p-head-right { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .nav-circle {
+    width: 30px; height: 30px; border-radius: 999px; border: 1px solid var(--border-subtle);
+    background: var(--bg-surface); color: var(--text-primary); display: grid; place-items: center;
+    cursor: pointer; flex-shrink: 0;
+  }
+  .nav-circle svg { width: 15px; height: 15px; }
+  .more-btn {
+    display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 999px;
+    border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);
+    cursor: pointer; flex-shrink: 0;
+  }
+  .more-btn svg { width: 15px; height: 15px; }
+  .more-btn.on { border-color: transparent; background: var(--accent-primary-soft); color: var(--accent-primary); }
+  .bm-pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 999px;
+    background: var(--accent-acoustic-soft); color: var(--accent-acoustic); font-size: 11px; font-weight: 600;
+  }
+  .frame.iphone .bm-pill { display: none; }
+
+  .menu {
+    position: absolute; top: calc(100% - 4px); right: 12px; z-index: 20; width: 228px;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius);
+    box-shadow: 0 14px 34px rgba(17,24,39,.16); padding: 6px;
+  }
+  .menu-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px;
+    background: transparent; color: var(--text-primary); font-size: 12.5px; font-weight: 500;
+    text-align: left; cursor: pointer;
+  }
+  .menu-item:hover { background: var(--bg-elevated); }
+  .menu-item svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-secondary); }
+  .menu-item .val { margin-left: auto; font-size: 11.5px; color: var(--text-tertiary); font-family: var(--mono); }
+  .menu-item.on { background: var(--accent-primary-soft); color: var(--accent-primary); }
+  .menu-item.on svg { color: var(--accent-primary); }
+  .menu-item.on .val { color: var(--accent-primary); }
+  .menu-sep { height: 1px; background: var(--border-subtle); margin: 5px 4px; }
+  .menu-inline {
+    margin: 4px 1px 2px; padding: 9px 9px 10px; border-radius: 10px;
+    background: var(--bg-canvas); border: 1px solid var(--border-subtle);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .menu-inline .mrow { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .menu-inline .mlabel { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+  .menu-inline .mini-actions { display: flex; gap: 6px; }
+  .micro-btn {
+    border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary);
+    border-radius: 7px; height: 24px; padding: 0 7px; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  .micro-btn.wide { width: 100%; height: 28px; }
+  .micro-btn.solid { background: var(--accent-primary); border-color: transparent; color: var(--on-accent); }
+
+  .p-grid { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 0; }
+  .frame.iphone .p-grid { grid-template-columns: minmax(0, 1fr); }
+  .frame.iphone .p-side { display: none; }
+  .p-main { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .p-side { border-left: 1px solid var(--border-subtle); padding: 14px; display: flex; flex-direction: column; gap: 12px; background: var(--bg-canvas); }
+
+  .stage { position: relative; border-radius: var(--control-radius); overflow: hidden; aspect-ratio: 16 / 9; background: #12161f; }
+  .stage img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: .92; }
+  .stage-bar {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 12px 10px;
+    background: linear-gradient(transparent, rgba(0,0,0,.74)); color: #fff;
+    display: flex; align-items: center; gap: 8px; font-size: 11px;
+  }
+  .stage-bar > svg { width: 12px; height: 12px; flex-shrink: 0; }
+  .stage-bar .t { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; flex-shrink: 0; }
+  .stage-bar .fs {
+    display: inline-flex; align-items: center; gap: 4px; border: 1px solid rgba(255,255,255,.28);
+    background: rgba(0,0,0,.28); color: #fff; border-radius: 8px; padding: 3px 8px; font-size: 11px;
+    flex-shrink: 0; white-space: nowrap;
+  }
+  .stage-bar .fs svg { width: 11px; height: 11px; flex-shrink: 0; }
+
+  .prog { position: relative; flex: 1; height: 20px; display: flex; align-items: center; min-width: 60px; }
+  .prog-track { position: relative; width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,.28); }
+  .prog-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent-primary); border-radius: 999px; }
+  .prog-dot {
+    position: absolute; top: 50%; width: 9px; height: 9px; border-radius: 999px; background: #fff;
+    transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(0,0,0,.4);
+  }
+  .pz { position: absolute; top: 0; bottom: 0; background: rgba(45,212,191,.62); }
+  .pz.intro { left: 0; border-radius: 999px 0 0 999px; }
+  .pz.outro { right: 0; border-radius: 0 999px 999px 0; }
+  .pz-edge { position: absolute; top: -3px; bottom: -3px; width: 2px; background: rgba(255,255,255,.9); transform: translateX(-50%); }
+
+  .sub-card {
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius);
+    padding: 12px 14px; text-align: center;
+  }
+  .sub-card .en { font-size: 14.5px; font-weight: 500; line-height: 1.45; }
+  .sub-card .zh { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+  .hl { color: var(--accent-primary); font-weight: 600; text-decoration: underline; text-decoration-color: var(--accent-acoustic); text-underline-offset: 3px; }
+
+  .p-actions { display: flex; align-items: center; justify-content: center; gap: 18px; }
+  .p-actions .round {
+    width: 34px; height: 34px; border-radius: 999px; border: 1px solid var(--border-subtle);
+    background: var(--bg-surface); color: var(--text-primary); display: grid; place-items: center;
+  }
+  .p-actions .round.primary { width: 44px; height: 44px; background: var(--accent-primary); color: #fff; border: 0; }
+  .p-actions svg { width: 15px; height: 15px; }
+  .dock {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 5px 6px;
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius);
+    box-shadow: var(--shadow);
+  }
+  .dock button {
+    border: 0; background: transparent; height: 34px; border-radius: 9px; display: grid; place-items: center;
+    color: var(--text-secondary); font-size: 12px; font-weight: 600;
+  }
+  .dock svg { width: 15px; height: 15px; }
+  .side-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius); padding: 12px; font-size: 12px; }
+  .side-card .k { font-weight: 700; font-size: 12.5px; }
+  .side-card .muted { color: var(--text-secondary); font-size: 11.5px; margin-top: 3px; }
+  .side-row { padding: 8px 6px; border-radius: 8px; }
+  .side-row.on { background: var(--accent-primary-soft); }
+
+  .ov { position: fixed; inset: 0; z-index: 60; background: rgba(9,12,18,.42); display: grid; place-items: center; padding: 20px; }
+  .sheet {
+    width: min(430px, 100%); max-height: 88vh; overflow: auto; background: var(--bg-canvas);
+    border: 1px solid var(--border-subtle); border-radius: var(--card-radius); box-shadow: 0 18px 48px rgba(0,0,0,.26);
+  }
+  .sheet-head {
+    display: flex; align-items: center; justify-content: space-between; padding: 12px 14px;
+    border-bottom: 1px solid var(--border-subtle); font-size: 14px; font-weight: 700;
+  }
+  .sheet-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .sec-label { font-size: 11px; font-weight: 600; color: var(--text-tertiary); }
+  .row-card {
+    background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius);
+    padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .row-card .name { font-size: 13px; font-weight: 600; }
+  .stepper { display: inline-flex; align-items: center; border-radius: 9px; border: 1px solid var(--border-subtle); background: var(--bg-canvas); overflow: hidden; }
+  .stepper button { width: 28px; height: 28px; border: 0; background: transparent; color: var(--text-primary); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .stepper button:hover { background: var(--bg-elevated); }
+  .stepper .v { min-width: 54px; text-align: center; font-family: var(--mono); font-size: 12px; font-weight: 600; }
+  .ghost-btn2 {
+    height: 30px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--border-subtle);
+    background: var(--bg-surface); color: var(--text-primary); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .primary-btn { height: 36px; border: 0; border-radius: 10px; background: var(--accent-primary); color: var(--on-accent); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .switch { width: 38px; height: 22px; border-radius: 999px; border: 0; background: var(--border-subtle); position: relative; cursor: pointer; flex-shrink: 0; }
+  .switch::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 999px;
+    background: #fff; transition: left .15s ease; box-shadow: 0 1px 2px rgba(0,0,0,.2);
+  }
+  .switch.on { background: var(--accent-primary); }
+  .switch.on::after { left: 19px; }
+  .mini-note { font-size: 11.5px; color: var(--text-tertiary); }
+
+  .preview-tl { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--control-radius); padding: 12px; }
+  .preview-tl .tl-head { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-tertiary); margin-bottom: 7px; }
+  .tl-track { position: relative; height: 8px; border-radius: 999px; background: var(--bg-elevated); overflow: hidden; }
+  .tl-zone { position: absolute; top: 0; bottom: 0; background: var(--accent-acoustic); opacity: .55; }
+  .tl-key { display: flex; gap: 12px; margin-top: 7px; font-size: 11px; color: var(--text-secondary); }
+  .tl-key i { width: 8px; height: 8px; border-radius: 2px; background: var(--accent-acoustic); opacity: .55; display: inline-block; margin-right: 4px; }
+
+  .drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 300px; z-index: 30;
+    background: var(--bg-canvas); border-left: 1px solid var(--border-subtle);
+    box-shadow: -16px 0 40px rgba(17,24,39,.14); display: flex; flex-direction: column;
+  }
+  .frame.iphone .drawer { width: 100%; }
+  .drawer-head {
+    display: flex; align-items: center; gap: 8px; padding: 11px 12px;
+    border-bottom: 1px solid var(--border-subtle); font-size: 13px; font-weight: 700;
+  }
+  .drawer-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .drawer-mask { position: absolute; inset: 0; background: rgba(9,12,18,.28); z-index: 25; }
+</style>
+</head>
+<body data-theme="light">
+<div class="wb">
+  <h1>播放器「更多」· 跳过片头片尾</h1>
+  <div class="wb-ctrl">
+    <div class="seg" id="skinSeg"></div>
+    <div class="seg" id="devSeg"></div>
+    <button class="icon-btn" id="themeBtn" type="button"></button>
+  </div>
+</div>
+<main class="list" id="list"></main>
+<div id="overlay"></div>
+
+<script>
+(() => {
+  const SKINS = {
+    cobalt: { name: '钴蓝', light: { wbBg:'#ECEAE4', bgCanvas:'#F8F7F4', bgSurface:'#FFFFFF', bgElevated:'#F1EFEA', borderSubtle:'#E5E2DA', textPrimary:'#111827', textSecondary:'#6B7280', textTertiary:'#8D95A2', accentPrimary:'#2B4EFF', onAccent:'#FFFFFF', accentPrimarySoft:'rgba(43,78,255,0.10)', accentAcoustic:'#0EA58A', accentAcousticSoft:'rgba(14,165,138,0.13)', danger:'#E11D48' }, dark: { wbBg:'#06080C', bgCanvas:'#0B0E14', bgSurface:'#141923', bgElevated:'#1C2331', borderSubtle:'#232B3B', textPrimary:'#F3F4F6', textSecondary:'#94A3B8', textTertiary:'#6B7A90', accentPrimary:'#5B7CFF', onAccent:'#FFFFFF', accentPrimarySoft:'rgba(91,124,255,0.18)', accentAcoustic:'#2DD4BF', accentAcousticSoft:'rgba(45,212,191,0.16)', danger:'#F43F5E' } },
+    kyoto: { name: '京都', light: { wbBg:'#E7E2D8', bgCanvas:'#F4F1EA', bgSurface:'#FAF8F3', bgElevated:'#ECE7DC', borderSubtle:'#DFD9CC', textPrimary:'#1F2421', textSecondary:'#636964', textTertiary:'#858B86', accentPrimary:'#4A6B53', onAccent:'#FFFFFF', accentPrimarySoft:'rgba(74,107,83,0.12)', accentAcoustic:'#4A6B53', accentAcousticSoft:'rgba(74,107,83,0.18)', danger:'#B85D43' }, dark: { wbBg:'#0B0D0B', bgCanvas:'#121513', bgSurface:'#1A1E1B', bgElevated:'#222824', borderSubtle:'#2B322D', textPrimary:'#EDEAE2', textSecondary:'#9BA39D', textTertiary:'#747D77', accentPrimary:'#6E9A7A', onAccent:'#FFFFFF', accentPrimarySoft:'rgba(110,154,122,0.20)', accentAcoustic:'#7FB08C', accentAcousticSoft:'rgba(127,176,140,0.20)', danger:'#D97B62' } },
+    braun: { name: '博朗', light: { wbBg:'#DCDFE3', bgCanvas:'#E8EAEC', bgSurface:'#F6F7F8', bgElevated:'#DFE2E6', borderSubtle:'#C9CED4', textPrimary:'#141414', textSecondary:'#5A6068', textTertiary:'#787F87', accentPrimary:'#141414', onAccent:'#FFFFFF', accentPrimarySoft:'rgba(20,20,20,0.09)', accentAcoustic:'#FF3B1D', accentAcousticSoft:'rgba(255,59,29,0.13)', danger:'#FF3B1D' }, dark: { wbBg:'#090A0B', bgCanvas:'#111315', bgSurface:'#191C1F', bgElevated:'#22262A', borderSubtle:'#2D3238', textPrimary:'#F1F3F5', textSecondary:'#9AA1A9', textTertiary:'#747C85', accentPrimary:'#F1F3F5', onAccent:'#111315', accentPrimarySoft:'rgba(241,243,245,0.14)', accentAcoustic:'#FF4F33', accentAcousticSoft:'rgba(255,79,51,0.18)', danger:'#FF4F33' } }
+  };
+  const ICON = {
+    back: '<polyline points="15 18 9 12 15 6"/>',
+    close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+    play: '<polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/>',
+    fs: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+    skip: '<polygon points="5,4 15,12 5,20"/><rect x="17" y="4" width="3" height="16" rx="1"/>',
+    loop: '<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+    eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+    subs: '<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="14" y1="12" x2="18" y2="12"/><line x1="6" y1="16" x2="14" y2="16"/>',
+    slice: '<rect x="6" y="5" width="12" height="14" rx="2"/><polyline points="3 9 1 12 3 15"/><polyline points="21 9 23 12 21 15"/>',
+    speed: '<circle cx="12" cy="13" r="8"/><path d="M12 13l4-3"/><path d="M9 3h6"/>',
+    bookmark: '<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+    info: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="0.6" fill="currentColor"/>'
+  };
+  const ic = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[n]}</svg>`;
+
+  const TOTAL = 222;
+  const POS = 64;
+  const state = {
+    skin: 'cobalt', theme: 'light', device: 'pc', openMenu: -1, overlay: -1,
+    variants: [
+      { id: 'A', name: '菜单内直接展开', tip: '更多菜单里就地展开片头/片尾步进，不跳转', rec: false, intro: 90, outro: 120, series: false },
+      { id: 'B', name: '菜单 → 居中设置弹层（已选用）', tip: '菜单项打开标准弹层，与其余播放设置一致', rec: true, intro: 90, outro: 120, series: false },
+      { id: 'C', name: '菜单 → 右侧设置抽屉', tip: '菜单切换到右侧抽屉，不遮挡画面', rec: false, intro: 90, outro: 120, series: false },
+      { id: 'D', name: '菜单 → 弹层 + 时间轴预览', tip: '弹层顶部用缩略时间轴标出片头片尾区间', rec: false, intro: 90, outro: 120, series: false }
+    ]
+  };
+  const fmt = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const on = v => v.intro > 0 || v.outro > 0;
+  const short = v => (on(v) ? `${fmt(v.intro)} · ${fmt(v.outro)}` : '');
+
+  function applyTokens() {
+    const t = SKINS[state.skin][state.theme];
+    const r = document.documentElement.style;
+    Object.keys(t).forEach(k => r.setProperty(`--${k.replace(/[A-Z]/g, m => '-' + m.toLowerCase())}`, t[k]));
+    document.body.style.background = t.wbBg;
+    document.body.style.color = t.textPrimary;
+    document.body.dataset.theme = state.theme;
+  }
+
+  function progress() {
+    return `
+      <div class="prog">
+        <div class="prog-track">
+          <div class="prog-fill" style="width:32%"></div>
+          <div class="prog-dot" style="left:32%"></div>
+        </div>
+      </div>`;
+  }
+
+  function controls(v) {
+    return `
+      <div class="sec-label">片头时长</div>
+      <div class="row-card">
+        <span class="name">片头</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="stepper">
+            <button type="button" data-step="intro:-10">−</button>
+            <span class="v">${fmt(v.intro)}</span>
+            <button type="button" data-step="intro:10">+</button>
+          </div>
+          <button class="ghost-btn2" type="button" data-pos="intro">使用当前播放位置</button>
+        </div>
+      </div>
+      <div class="sec-label">片尾时长</div>
+      <div class="row-card">
+        <span class="name">片尾</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="stepper">
+            <button type="button" data-step="outro:-10">−</button>
+            <span class="v">${fmt(v.outro)}</span>
+            <button type="button" data-step="outro:10">+</button>
+          </div>
+          <button class="ghost-btn2" type="button" data-pos="outro">使用当前播放位置</button>
+        </div>
+      </div>
+      <div class="sec-label">作用范围</div>
+      <div class="row-card">
+        <div>
+          <div class="name">应用到整个剧集</div>
+          <div class="mini-note">${v.series ? '已应用到本剧集其他分集' : '关闭时仅对当前集生效'}</div>
+        </div>
+        <button class="switch ${v.series ? 'on' : ''}" type="button" role="switch" aria-checked="${v.series}" data-series="1" aria-label="应用到整个剧集"></button>
+      </div>`;
+  }
+
+  function timelinePreview(v) {
+    return `
+      <div class="preview-tl">
+        <div class="tl-head"><span>本集时间轴</span><span class="mono">03:42</span></div>
+        <div class="tl-track">
+          <div class="tl-zone" style="left:0;width:${(v.intro / TOTAL) * 100}%"></div>
+          <div class="tl-zone" style="right:0;width:${(v.outro / TOTAL) * 100}%"></div>
+        </div>
+        <div class="tl-key"><span><i></i>片头 ${fmt(v.intro)}</span><span><i></i>片尾 ${fmt(v.outro)}</span></div>
+      </div>`;
+  }
+
+  function menu(v, i) {
+    if (state.openMenu !== i) return '';
+    const inline = v.id === 'A';
+    return `
+      <div class="menu">
+        <button class="menu-item ${on(v) ? 'on' : ''}" type="button" data-skip="${i}">
+          ${ic('skip')}
+          <span>跳过片头片尾</span>
+          <span class="val">${short(v)}</span>
+        </button>
+        ${inline && v.inline ? `
+          <div class="menu-inline">
+            <div class="mrow">
+              <span class="mlabel">片头</span>
+              <div class="stepper">
+                <button type="button" data-step="intro:-10">−</button>
+                <span class="v">${fmt(v.intro)}</span>
+                <button type="button" data-step="intro:10">+</button>
+              </div>
+            </div>
+            <div class="mrow">
+              <span class="mlabel">片尾</span>
+              <div class="stepper">
+                <button type="button" data-step="outro:-10">−</button>
+                <span class="v">${fmt(v.outro)}</span>
+                <button type="button" data-step="outro:10">+</button>
+              </div>
+            </div>
+            <div class="mini-actions">
+              <button class="micro-btn" type="button" data-pos="intro">取片头位置</button>
+              <button class="micro-btn" type="button" data-pos="outro">取片尾位置</button>
+            </div>
+            <button class="micro-btn solid wide" type="button" data-series="1">${v.series ? '已应用到整个剧集' : '应用到整个剧集'}</button>
+          </div>` : ''}
+      </div>`;
+  }
+
+  function drawer(v) {
+    if (v.id !== 'C' || state.overlay !== v.i) return '';
+    return `
+      <div class="drawer-mask" data-close="1"></div>
+      <aside class="drawer">
+        <div class="drawer-head">
+          <span>跳过片头片尾</span>
+          <button class="nav-circle" type="button" data-close="1" aria-label="关闭" style="margin-left:auto;">${ic('close')}</button>
+        </div>
+        <div class="drawer-body">
+          ${controls(v)}
+          <button class="primary-btn" type="button" data-close="1">完成</button>
+        </div>
+      </aside>`;
+  }
+
+  function sheet(v) {
+    if ((v.id !== 'B' && v.id !== 'D') || state.overlay !== v.i) return '';
+    return `
+      <div class="ov" data-close="1">
+        <div class="sheet" role="dialog" aria-label="跳过片头片尾">
+          <div class="sheet-head">
+            <span>跳过片头片尾</span>
+            <button class="nav-circle" type="button" data-close="1" aria-label="关闭">${ic('close')}</button>
+          </div>
+          <div class="sheet-body">
+            ${v.id === 'D' ? timelinePreview(v) : ''}
+            ${controls(v)}
+            <button class="primary-btn" type="button" data-close="1">完成</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function frame(v, i) {
+    v.i = i;
+    const iphone = state.device === 'iphone';
+    return `
+      <div class="frame ${iphone ? 'iphone' : 'pc'}">
+        <div class="p-head">
+          <button class="nav-circle" type="button" aria-label="返回">${ic('back')}</button>
+          <span class="p-title">Architecture of Sound · Ep.04</span>
+          <div class="p-head-right">
+            <span class="bm-pill">已收藏</span>
+            <button class="more-btn ${state.openMenu === i ? 'on' : ''}" type="button" data-menu="${i}" aria-haspopup="menu" aria-expanded="${state.openMenu === i}" aria-label="更多" title="更多">${ic('more')}</button>
+          </div>
+          ${menu(v, i)}
+        </div>
+        <div class="p-grid">
+          <div class="p-main">
+            <div class="stage">
+              <img src="assets/dark_scene.jpg" alt="" />
+              <div class="stage-bar">
+                ${ic('play')}
+                <span class="t">00:08</span>
+                ${progress(v)}
+                <span class="t">03:42</span>
+                <span class="t">1.00x</span>
+                <span class="fs">${ic('fs')}全屏</span>
+              </div>
+            </div>
+            <div class="sub-card">
+              <div class="en">Listening past the <span class="hl">threshold</span> of unfamiliar cadence reveals subtle nuance.</div>
+              <div class="zh">越过陌生语调的门槛去聆听，便能听出细微差别。</div>
+            </div>
+            <div class="p-actions">
+              <span class="round">${ic('info')}</span>
+              <span class="round primary">${ic('play')}</span>
+              <span class="round">${ic('bookmark')}</span>
+            </div>
+            <div class="dock">
+              <button type="button">${ic('loop')}</button>
+              <button type="button">${ic('eye')}</button>
+              <button type="button">双语</button>
+              <button type="button">${ic('subs')}</button>
+              <button type="button">${ic('slice')}</button>
+              <button type="button" class="mono">1.00x</button>
+            </div>
+          </div>
+          <aside class="p-side">
+            <div class="side-card">
+              <div class="k">词典解析</div>
+              <div style="font-size:16px;font-weight:700;margin-top:8px;">threshold <span class="mono" style="font-size:10px;color:var(--accent-acoustic);">C1</span></div>
+              <div class="muted">n. 门槛；临界点</div>
+            </div>
+            <div class="side-card">
+              <div class="k">同步字幕流</div>
+              <div class="side-row on" style="margin-top:6px;"><div style="font-size:11.5px;font-weight:600;">Listening past the threshold…</div><div class="muted">00:08</div></div>
+              <div class="side-row"><div style="font-size:11.5px;font-weight:500;">Every design decision is deliberate…</div><div class="muted">00:12</div></div>
+              <div class="side-row"><div style="font-size:11.5px;font-weight:500;">We are rethinking how coherent tools…</div><div class="muted">00:17</div></div>
+            </div>
+          </aside>
+        </div>
+        ${drawer(v)}
+      </div>`;
+  }
+
+  function render() {
+    applyTokens();
+    document.getElementById('skinSeg').innerHTML = Object.entries(SKINS)
+      .map(([k, s]) => `<button type="button" class="${state.skin === k ? 'on' : ''}" data-skin="${k}">${s.name}</button>`).join('');
+    document.getElementById('devSeg').innerHTML = [['pc', '桌面端'], ['iphone', 'iPhone']]
+      .map(([k, l]) => `<button type="button" class="${state.device === k ? 'on' : ''}" data-dev="${k}">${l}</button>`).join('');
+    document.getElementById('themeBtn').textContent = state.theme === 'dark' ? '浅色模式' : '深色模式';
+
+    document.getElementById('list').innerHTML = state.variants.map((v, i) => `
+      <section>
+        <div class="opt-head">
+          <span class="opt-letter">${v.id}</span>
+          <span class="opt-name">${v.name}</span>
+          ${v.rec ? '<span class="opt-tag">推荐</span>' : ''}
+          <span class="opt-hint">${v.tip}</span>
+        </div>
+        ${frame(v, i)}
+      </section>`).join('');
+
+    document.getElementById('overlay').innerHTML = state.overlay >= 0 ? sheet(state.variants[state.overlay]) : '';
+  }
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-skin],[data-dev],[data-menu],[data-skip],[data-step],[data-pos],[data-series],[data-close],[data-noop]');
+    if (!el) {
+      if (state.openMenu >= 0) { state.openMenu = -1; render(); }
+      return;
+    }
+    if (el.dataset.skin) { state.skin = el.dataset.skin; render(); return; }
+    if (el.dataset.dev) { state.device = el.dataset.dev; state.openMenu = -1; state.overlay = -1; render(); return; }
+    if (el.dataset.close !== undefined) { state.overlay = -1; render(); return; }
+    if (el.dataset.noop) return;
+    if (el.dataset.menu !== undefined) {
+      const i = Number(el.dataset.menu);
+      state.openMenu = state.openMenu === i ? -1 : i;
+      state.overlay = -1;
+      render(); return;
+    }
+    if (el.dataset.skip !== undefined) {
+      const i = Number(el.dataset.skip);
+      const v = state.variants[i];
+      if (v.id === 'A') { v.inline = !v.inline; render(); return; }
+      state.overlay = i; state.openMenu = -1; render(); return;
+    }
+    const v = state.overlay >= 0 ? state.variants[state.overlay] : (state.openMenu >= 0 ? state.variants[state.openMenu] : null);
+    if (!v) return;
+    if (el.dataset.step) {
+      const parts = el.dataset.step.split(':');
+      const k = parts[0], d = Number(parts[1]);
+      v[k] = Math.max(0, Math.min(TOTAL - 1, v[k] + d));
+      render(); return;
+    }
+    if (el.dataset.pos) {
+      const k = el.dataset.pos;
+      v[k] = k === 'intro' ? POS : Math.min(TOTAL - 1, TOTAL - POS);
+      render(); return;
+    }
+    if (el.dataset.series) { v.series = !v.series; render(); }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (state.overlay >= 0) { state.overlay = -1; render(); return; }
+    if (state.openMenu >= 0) { state.openMenu = -1; render(); }
+  });
+  document.getElementById('themeBtn').addEventListener('click', () => {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark'; render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

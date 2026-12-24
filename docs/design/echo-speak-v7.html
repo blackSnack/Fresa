@@ -121,9 +121,11 @@
     box-shadow: var(--shadow-device); border: 1px solid var(--frame-border);
     display: flex; flex-direction: column;
   }
-  .dev-pc { width: 100%; max-width: 1320px; height: 740px; border-radius: 14px; }
-  .dev-ipad { width: 768px; max-width: 100%; height: 860px; border-radius: 26px; border-width: 6px; border-color: #1c1f26; }
-  .dev-iphone { width: 390px; max-width: 100%; height: 760px; border-radius: 40px; border-width: 6px; border-color: #1c1f26; }
+  /* Device frames shrink to the review viewport so the app chrome (and its toast) stays visible;
+     the app content area scrolls internally, which is how the real app behaves. */
+  .dev-pc { width: 100%; max-width: 1320px; height: clamp(520px, calc(100vh - 180px), 740px); border-radius: 14px; }
+  .dev-ipad { width: 768px; max-width: 100%; height: clamp(560px, calc(100vh - 180px), 860px); border-radius: 26px; border-width: 6px; border-color: #1c1f26; }
+  .dev-iphone { width: 390px; max-width: 100%; height: clamp(520px, calc(100vh - 180px), 760px); border-radius: 40px; border-width: 6px; border-color: #1c1f26; }
 
   .overview-grid .dev-pc { height: 590px; }
   .overview-grid .dev-ipad { width: 100%; height: 540px; border-radius: 22px; border-width: 5px; }
@@ -221,11 +223,15 @@
     color: var(--text-primary); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
   }
   .btn-ghost:hover { background: var(--bg-elevated); }
+  .btn-ghost:disabled { background: var(--bg-elevated); color: var(--text-tertiary); cursor: not-allowed; }
+  .echo-select:disabled { color: var(--text-tertiary); cursor: not-allowed; }
   .nav-circle {
     width: 34px; height: 34px; border-radius: 999px; border: 0;
     background: var(--bg-elevated); color: var(--text-primary);
     display: grid; place-items: center; cursor: pointer; flex-shrink: 0;
   }
+  .nav-circle:disabled { opacity: 0.38; cursor: not-allowed; }
+  .nav-circle:hover:not(:disabled) { background: var(--bg-canvas); }
   .sub-header {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 12px 16px; border-bottom: 1px solid var(--border-subtle);
@@ -252,6 +258,7 @@
     transition: background var(--t-fast);
   }
   .row-item:last-child { border-bottom: 0; }
+  .row-item > div:first-child { min-width: 0; }
   .row-item:hover { background: var(--bg-elevated); }
   .row-title { font-size: 13.5px; font-weight: 500; color: var(--text-primary); }
   .row-sub { font-size: 12px; color: var(--text-secondary); margin-top: 2px; line-height: 1.35; }
@@ -469,6 +476,15 @@
   .pl-tok.hl-brush { background: var(--accent-acoustic-soft); padding: 0 4px; border-radius: 5px; }
   .pl-tok.hl-bracket { border: 1px solid var(--accent-acoustic); padding: 0 3px; border-radius: 3px; }
   .pl-tok.selected { background: var(--accent-primary-soft); }
+  /* 盲听短释义：普通播放与全屏共用同一渲染（一行、超长省略，不做字数硬截断） */
+  .pl-tok-wrap { display: inline-flex; flex-direction: column; align-items: center; vertical-align: top; margin: 0 1px; }
+  .pl-gloss {
+    font-size: 10.5px; line-height: 1.2; color: var(--text-secondary);
+    margin-top: 2px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* 等级徽章：仅当前学习语的徽章可点开阶梯改级；其它语徽章只读 */
+  .badge-btn { border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; }
+  .badge-btn:disabled { cursor: default; }
   .pl-action-row {
     position: relative; display: flex; align-items: center; justify-content: center;
     gap: 24px; height: 48px; flex-shrink: 0;
@@ -702,7 +718,7 @@
 
   /* ======================== Settings / Profile / Relay / Onboarding ======================== */
   .set-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-  .dev-ipad .set-grid, .dev-iphone .set-grid { grid-template-columns: 1fr; }
+  .dev-ipad .set-grid, .dev-iphone .set-grid { grid-template-columns: minmax(0, 1fr); }
   .overview-grid .dev-pc .set-grid { grid-template-columns: 1fr; }
   .skin-pick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .skin-card {
@@ -713,7 +729,7 @@
   .swatches { display: flex; gap: 4px; }
   .swatches i { width: 14px; height: 14px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.12); display: inline-block; }
   /* ======================== CEFR 等级阶梯卡 ======================== */
-  .ladder-card { padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 14px; }
+  .ladder-card { padding: 16px 16px 14px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .ladder-stairs {
     display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 8px; align-items: end; height: 148px; padding: 6px 2px 0;
@@ -734,15 +750,16 @@
     box-shadow: 0 6px 16px -6px var(--ladder-soft);
   }
   .ladder-code { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--ladder-solid); }
-  .ladder-alias { font-size: 11px; color: var(--text-secondary); margin-top: 2px; white-space: nowrap; }
+  .ladder-alias { font-size: 11px; color: var(--text-secondary); margin-top: 2px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .ladder-detail {
     padding: 12px 13px; border-radius: var(--control-radius);
     background: var(--bg-canvas); border: 1px solid var(--border-subtle);
-    display: flex; flex-direction: column; gap: 7px;
+    display: flex; flex-direction: column; gap: 7px; min-width: 0;
   }
   .ladder-preview-sub {
     padding-top: 8px; border-top: 1px solid var(--border-subtle);
     font-size: 13px; line-height: 1.55; color: var(--text-primary);
+    min-width: 0; overflow-wrap: anywhere;
   }
   .cefr-row {
     display: flex; align-items: center; justify-content: space-between; padding: 7px 10px;
@@ -752,19 +769,21 @@
   .cefr-row.active { border-color: var(--accent-primary); background: var(--accent-primary-soft); }
 
   /* Native styled select & form controls for Settings */
+  /* Native select: single OS-drawn arrow, no custom background chevron (avoids a second arrow),
+     fixed inline padding so the value never clips, and a min width so it cannot collapse. */
   .echo-select {
-    appearance: none; -webkit-appearance: none;
-    height: 32px; padding: 0 28px 0 10px;
+    height: 32px; padding: 0 8px;
     border-radius: 8px; border: 1px solid var(--border-subtle);
     background-color: var(--bg-canvas); color: var(--text-primary);
     font-size: 12.5px; font-weight: 500; cursor: pointer; outline: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236B7280' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
-    background-repeat: no-repeat; background-position: right 8px center;
-    max-width: 100%;
+    min-width: 88px; max-width: 100%;
+    text-overflow: ellipsis;
+    flex: 0 0 auto;
   }
   .echo-select:hover { border-color: var(--text-tertiary); }
   .echo-select:focus-visible { border-color: var(--accent-primary); outline: none; }
   .echo-select.full { width: 100%; height: 36px; font-size: 13px; }
+  .echo-select:disabled { color: var(--text-tertiary); cursor: not-allowed; }
   .echo-input {
     width: 100%; height: 36px; padding: 0 11px;
     border-radius: 8px; border: 1px solid var(--border-subtle);
@@ -781,7 +800,8 @@
   .check-box.on { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--on-accent-primary); }
   .set-narrow { max-width: 720px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
   .set-sub-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr); gap: 16px; align-items: start; }
-  .dev-ipad .set-sub-grid, .dev-iphone .set-sub-grid { grid-template-columns: 1fr; }
+  .dev-ipad .set-sub-grid, .dev-iphone .set-sub-grid { grid-template-columns: minmax(0, 1fr); }
+  .set-sub-grid > * { min-width: 0; }
   .overview-grid .dev-pc .set-sub-grid { grid-template-columns: 1fr; }
   .status-pill {
     display: inline-flex; align-items: center; gap: 4px;
@@ -790,6 +810,7 @@
   .status-pill.ok { background: var(--accent-acoustic-soft); color: var(--accent-acoustic); }
   .status-pill.warn { background: var(--danger-soft); color: var(--danger); }
   .status-pill.muted { background: var(--bg-elevated); color: var(--text-secondary); }
+  .status-pill.danger { background: var(--danger); color: #FFFFFF; }
   .mic-meter { display: inline-flex; align-items: center; justify-content: center; gap: 3px; height: 18px; width: 22px; }
   .mic-meter i { width: 3.5px; border-radius: 999px; background: currentColor; transition: height 120ms ease-out; }
   .callout-box {
@@ -1152,12 +1173,13 @@
     plSecondaryOffsetMs: -100,
     plAlignBusy: false,
     plAlignMsg: '',
-    plAiSource: '端侧本地模型',
+    plAiSource: '',
     plAiLang: 'en',
     plTranslating: false,
     plPrimaryCands: [
       { id: 'p1', label: 'Architecture_Ep04.en.srt', origin: '本地', lang: '英语', active: true },
-      { id: 'p2', label: 'OpenSubtitles · EN', origin: '在线', lang: '英语', active: false }
+      { id: 'p2', label: 'OpenSubtitles · EN', origin: '在线', lang: '英语', active: false },
+      { id: 'p3', label: 'OpenSubtitles · JA', origin: '在线', lang: '日语', active: false }
     ],
     plSecondaryCands: [
       { id: 's1', label: '智能翻译 · 中文', origin: '智能翻译', lang: '中文', active: true },
@@ -1207,11 +1229,45 @@
     // Settings (layered IA matching settings_view.dart)
     nativeLang: '简体中文',
     activeLang: '英语',
-    langLevels: { 英语: 'B1', 西班牙语: 'A2', 日语: 'A2', 中文: 'B1', 韩语: 'A1' },
+    // 每种语言使用自身量表的最低等级作为起始等级，不把英语等级写死给其它语言
+    langLevels: { 英语: 'A1', 西班牙语: 'A1', 日语: 'A1', 中文: 'A1', 韩语: 'A1' },
+    // 切换学习语：只确认一次；等级由用户在原等级阶梯自行点选，不代为预选
+    langSwitchOpen: false,
+    langSwitchTarget: '',
+    // 等级阶梯始终展示当前学习语；只有当前学习语的徽章可改级
+    ladderLang: '英语',
+    // 轨道管理：字幕 / 音频 两个分区（D30-D37）
+    plTrackTab: 'subtitle',
+    plAudioView: 'overview',
+    plAudioDetailId: 'a1',
+    plAudioTracks: [
+      { id: 'a1', name: 'English · AAC 5.1', lang: '英语', delayMs: 200, gainDb: 0 },
+      { id: 'a2', name: 'Español · AAC 2.0', lang: '西班牙语', delayMs: -500, gainDb: 6 },
+      { id: 'a3', name: '日本語 · AC3 5.1', lang: '日语', delayMs: 0, gainDb: 0 }
+    ],
+    plActiveAudioId: 'a1',
+    // 播放器「更多」与跳过片头片尾（D39-D43）
+    plMoreOpen: false,
+    plSkipOpen: false,
+    plSkipIntroSec: 90,
+    plSkipOutroSec: 120,
+    plSkipAppliedSeries: false,
+    // 我的 → 任务中心（D22）
+    taskTab: 'running',
+    taskCenter: [
+      { id: 't1', lang: '英语', kind: 'AI 生成字幕', target: 'Architecture of Sound · Ep.04', pct: 42, status: 'running' },
+      { id: 't2', lang: '英语', kind: '批量导入剧集', target: 'Tokyo After Hours · 12/24 集', pct: 50, status: 'running' },
+      { id: 't5', lang: '英语', kind: '下载原片', target: 'Design Matters · Ep.12', pct: 30, status: 'paused' },
+      { id: 't6', lang: '英语', kind: 'AI 生成字幕', target: 'Cities That Breathe', pct: 0, status: 'failed', error: '源字幕编码无法识别' },
+      { id: 't3', lang: '西班牙语', kind: '下载原片', target: 'Coffee Break Spanish · Ep.128', pct: 76, status: 'running' },
+      { id: 't7', lang: '西班牙语', kind: '批量导入剧集', target: 'El Jardín Secreto · 待开始', pct: 0, status: 'queued' },
+      { id: 't4', lang: '西班牙语', kind: 'AI 生成字幕', target: 'El Jardín Secreto', pct: 100, status: 'done' }
+    ],
     prefHighlight: true,
     prefAutoAddCard: false,  // Frozen default OFF
     prefAutoPause: true,
     prefBlindReveal: true,
+    prefBlindGloss: true,
     // Dictation deck settings
     dictBatch: 10,           // 5 | 10 | 20 | 0 (无限)
     dictSrcClips: true,
@@ -1240,20 +1296,23 @@
       { id: 'assrt', name: 'ASSRT 射手', desc: '中文双语字幕源 · 需配置 Token', enabled: false, hasKey: false, needsKey: true, status: '未配置 Key' },
       { id: 'subdl', name: 'SubDL', desc: '免 Key 公共源 · 备用通道', enabled: true, hasKey: false, needsKey: false, status: '就绪' }
     ],
-    transGatewayOn: true,
-    transCustomOn: false,
-    transCustomUrl: 'https://api.openai.com/v1',
-    transCustomModel: 'gpt-4o-mini',
-    transCustomKey: '',
+    // 翻译供应商：新建默认关闭；只有已启用项会出现在播放器的来源下拉
+    transProviders: [
+      { id: 't1', name: 'OpenAI 兼容翻译', url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hasKey: true, enabled: true },
+      { id: 't2', name: '自建翻译网关', url: 'https://gateway.example.com/v1', model: '', hasKey: false, enabled: false }
+    ],
     transTargetLang: '跟随母语',
-    modelEnDownloaded: true,
-    modelMultiDownloaded: false,
-    // Cover Scraper
+    // Cover Scraper: provider list + drag-ordered preferred sources
     scraperEnabled: true,
     scraperAutoOnImport: true,
-    scraperProvider: 'auto', // 'auto' | 'tvmaze' | 'itunes' | 'tmdb'
+    scraperDragId: '',
+    scraperProviders: [
+      { id: 'tvmaze', name: 'TVmaze', desc: '欧美剧集封面', needsKey: false, hasKey: false, enabled: true, status: '就绪' },
+      { id: 'itunes', name: 'iTunes', desc: '播客与音频专辑', needsKey: false, hasKey: false, enabled: true, status: '就绪' },
+      { id: 'tmdb', name: 'TMDB', desc: '剧集与电影', needsKey: true, hasKey: false, enabled: false, status: '未配置 Key' }
+    ],
+    scraperOrder: ['tvmaze', 'itunes'],
     tmdbKey: '',
-    tmdbStatus: '未配置（留空自动回退 TVmaze / iTunes）',
     // Cache cleanup modal
     cacheSizeMb: 248.4,
     cacheOrphanCount: 3,
@@ -1327,7 +1386,7 @@
       ['remoteMgr', '多 SMB/WebDAV'], ['smb', '远程文件浏览'],
       ['settings', '设置中心'], ['setLangs', '学习语言与等级'], ['setAppearance', '外观与皮肤'],
       ['setDictation', '听写配置'], ['setDictSfx', '听写音效(6套)'], ['setSubtitles', '字幕/翻译/AI'], ['setAudio', '跟读与音频'],
-      ['setScraper', '刮削器'], ['cacheClean', '缓存弹窗'], ['relay', 'Relay 配对'], ['onboarding', '3 步引导']
+      ['setScraper', '刮削器'], ['cacheClean', '缓存弹窗'], ['relay', 'Relay 配对'], ['taskCenter', '任务中心'], ['onboarding', '3 步引导']
     ];
     document.getElementById('pageJumpBar').innerHTML =
       `<span class="jump-lbl">主页面</span>` +
@@ -1379,7 +1438,10 @@
     return `
       <div class="page-pad">
         <div class="page-head">
-          <h1 class="page-h1">资料库</h1>
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+            <h1 class="page-h1">资料库</h1>
+            <span class="status-pill muted" style="white-space:nowrap;">${state.activeLang} · ${state.langLevels[state.activeLang]} 学习语库</span>
+          </div>
           <div style="display:flex;align-items:center;gap:8px;flex:1;justify-content:flex-end;">
             <label class="search-input">${ic('search', 14)}<input type="text" placeholder="搜索标题或字幕关键词" value="${state.libSearch}" data-act="searchLib" /></label>
             <button class="nav-circle" data-act="toggleLibView" title="切换网格/列表">${ic(state.libListMode ? 'grid' : 'list', 15)}</button>
@@ -1390,7 +1452,13 @@
           <span class="jump-sep"></span>
           ${['全部', '美剧精听', '播客磨耳朵'].map(g => `<button class="pill ${state.libGroup === g ? 'pill-soft' : ''}" data-act="setLibGroup" data-val="${g}">${g === '全部' ? '全部分组' : g}</button>`).join('')}
         </div>
-        ${cardsHtml || `<div class="card" style="padding:36px;text-align:center;color:var(--text-secondary);font-size:13px;">没有匹配的资料</div>`}
+        ${cardsHtml || (state.libSearch.trim() || state.libFilter !== '全部' || state.libGroup !== '全部'
+          ? `<div class="card" style="padding:36px;text-align:center;color:var(--text-secondary);font-size:13px;">没有匹配的资料</div>`
+          : `<div class="card" style="padding:26px 20px;text-align:center;">
+              <div style="font-size:15px;font-weight:700;margin-bottom:4px;">${state.activeLang}学习语库还是空的</div>
+              <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;margin-bottom:14px;">从本地或远程导入视频、音频、剧集或播客。导入的内容只进入当前学习语库。</div>
+              <button class="btn-primary" style="height:32px;font-size:12.5px;" data-act="goPage" data-val="import">去导入</button>
+            </div>`)}
       </div>
     `;
   }
@@ -1462,7 +1530,6 @@
               ${isSeries ? `
                 <button class="dt-chip" data-act="openSeriesPick">+ 添加分集</button>
                 <button class="dt-chip" data-act="toast" data-msg="已通过刮削器匹配新海报">刮削封面</button>
-                <span style="font-size:11.5px;color:var(--text-secondary);">第 2 集待续</span>
               ` : `<span style="font-size:11.5px;color:var(--text-secondary);">主字幕自动识别为英语</span>`}
             </div>
           </div>
@@ -1478,6 +1545,38 @@
         </div>
       </div>
     `;
+  }
+
+  /* 盲听提示：普通播放与全屏共用同一份短释义，只对高于当前等级的生词透出 */
+  const PLAYER_GLOSS = {
+    threshold: '门槛', unfamiliar: '不熟悉的', cadence: '语调起伏', subtle: '微妙的',
+    nuance: '细微差别', resilient: '有韧性的', coherent: '连贯的', deliberate: '刻意的',
+    compromise: '吥协', spontaneous: '自发的', clarity: '清晰度', unanimous: '一致同意的',
+    architecture: '建筑结构', simultaneously: '同时地', rethinking: '重新思考',
+    ephemeral: '转瞬即逝的'
+  };
+  const UNFAMILIAR_WORDS = new Set(Object.keys(PLAYER_GLOSS));
+
+  /**
+   * 同一 cue 的同一生词在普通/全屏/单句得到同一段短释义；
+   * 无可靠短释时返回空串，调用方不渲染任何文字（不回退旧词典首义）。
+   */
+  function blindGlossFor(word) {
+    if (!state.prefBlindGloss) return '';
+    return PLAYER_GLOSS[word] || '';
+  }
+
+  function renderBlindCue(words, sk) {
+    return words.map(w => {
+      const clean = w.replace(/[^a-zA-Z]/g, '').toLowerCase();
+      const isUnfam = UNFAMILIAR_WORDS.has(clean);
+      if (!isUnfam) {
+        const px = Math.max(24, w.length * 7);
+        return `<span style="display:inline-block;border-bottom:2px solid var(--border-subtle);min-width:${px}px;margin:0 3px;height:18px;vertical-align:bottom;"></span>`;
+      }
+      const gloss = blindGlossFor(clean);
+      return `<span class="pl-tok-wrap"><button class="pl-tok hl-${sk.hl}" data-act="pickPlWord" data-val="${clean}">${w}</button>${gloss ? `<span class="pl-gloss">${gloss}</span>` : ''}</span>`;
+    }).join(' ');
   }
 
   function buildPlayer(kind) {
@@ -1662,7 +1761,17 @@
             <button class="nav-circle" data-act="goPage" data-val="library" aria-label="返回">${ic('back', 16)}</button>
             <span class="sub-header-title">Architecture of Sound · Ep.04</span>
           </div>
-          ${isBm ? `<span class="status-pill ok" style="font-size:11px;">已收藏当前句</span>` : ''}
+          <div style="position:relative;display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            ${isBm ? `<span class="status-pill ok" style="font-size:11px;">已收藏</span>` : ''}
+            <button class="${state.plMoreOpen ? 'pill pill-soft' : 'pill'}" style="width:34px;height:34px;padding:0;justify-content:center;" data-act="togglePlMore" aria-haspopup="menu" aria-expanded="${state.plMoreOpen}" title="更多" aria-label="更多">${ic('more', 14)}</button>
+            ${state.plMoreOpen ? `
+              <div class="card" style="position:absolute;top:calc(100% + 8px);right:0;z-index:60;width:236px;padding:6px;box-shadow:var(--shadow-pop);">
+                <button class="row-item" style="width:100%;background:transparent;border:0;text-align:left;border-radius:8px;" data-act="openPlSkip">
+                  <span class="row-title" style="font-size:12.5px;">跳过片头片尾</span>
+                  <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">${(state.plSkipIntroSec > 0 || state.plSkipOutroSec > 0) ? (Math.floor(state.plSkipIntroSec / 60) + ':' + String(state.plSkipIntroSec % 60).padStart(2, '0') + ' · ' + Math.floor(state.plSkipOutroSec / 60) + ':' + String(state.plSkipOutroSec % 60).padStart(2, '0')) : '未设置'}</span>
+                </button>
+              </div>` : ''}
+          </div>
         </div>
         <div class="pl-grid">
           <div class="pl-left">
@@ -1680,9 +1789,17 @@
             <div class="card pl-sub-card">
               ${state.playerSubHidden
                 ? `<div style="font-size:12.5px;color:var(--text-tertiary);">字幕已隐藏 · 点击下方眼睛图标恢复</div>`
-                : `<div class="pl-cue-en">${state.playerMode === '盲听' ? words.map(w => `<span style="display:inline-block;border-bottom:2px solid var(--border-subtle);min-width:${Math.max(24, w.length * 7)}px;margin:0 3px;height:18px;"></span>`).join('') : interactiveEn}</div>
+                : `<div class="pl-cue-en">${state.playerMode === '盲听' ? renderBlindCue(words, sk) : interactiveEn}</div>
                    ${state.playerMode === '双语' ? `<div class="pl-cue-zh">${cue.zh}</div>` : ''}`}
             </div>
+            ${(() => {
+              const pc = state.plPrimaryCands.find(c => c.active);
+              if (!pc || !pc.lang || pc.lang === state.activeLang) return '';
+              return `<div class="callout-box" style="background:var(--accent-primary-soft);color:var(--text-primary);align-items:flex-start;">
+                ${ic('info', 15)}
+                <span>当前主字幕为「${pc.lang}」，与学习语「${state.activeLang}」不一致。播放、字幕与 AB 循环可用；词汇分析、闪卡生成与听写生成已暂停，换回匹配字幕后恢复。</span>
+              </div>`;
+            })()}
             ${phoneWordBubble}
             ${bottomArea}
             ${kind === 'ipad' ? `<div class="ipad-split-bottom">${dictCard}${transcriptCard}</div>` : ''}
@@ -1696,6 +1813,44 @@
 
   function buildPlayerModals() {
     const fmtDelay = (ms) => `${ms > 0 ? '+' : ''}${(ms / 1000).toFixed(1)}s`;
+    const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    if (state.plSkipOpen) {
+      const row = (key, label, sec) => `
+        <div class="sec-title">${label}时长</div>
+        <div class="card" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:13px;font-weight:500;">${label}</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div class="stepper">
+              <button data-act="nudgePlSkip" data-key="${key}" data-val="-10">−</button>
+              <input class="mono" style="width:62px;height:28px;text-align:center;border:0;background:transparent;font-size:12px;font-weight:600;color:var(--text-primary);outline:none;" value="${fmtClock(sec)}" data-act="editPlSkip" data-key="${key}" aria-label="${label}时长（分:秒）" />
+              <button data-act="nudgePlSkip" data-key="${key}" data-val="10">+</button>
+            </div>
+            <button class="btn-ghost" style="height:30px;padding:0 9px;font-size:12px;" data-act="usePlPosition" data-key="${key}">使用当前播放位置</button>
+          </div>
+        </div>`;
+      return `
+        <div class="modal-ov" data-act="closePlSkip">
+          <div class="modal-box modal-scroll" data-stop="1" style="max-width:430px;">
+            <div class="modal-head">
+              <button class="nav-circle" style="width:30px;height:30px;" data-act="closePlSkip" aria-label="关闭">${ic('close', 14)}</button>
+              <span class="modal-title">跳过片头片尾</span>
+              <span></span>
+            </div>
+            <div class="modal-body">
+              ${row('intro', '片头', state.plSkipIntroSec)}
+              ${row('outro', '片尾', state.plSkipOutroSec)}
+              <div class="sec-title">作用范围</div>
+              <div class="card">
+                <div class="row-item" style="cursor:default;">
+                  <div><div class="row-title">应用到整个剧集</div><div class="row-sub">${state.plSkipAppliedSeries ? '已应用到本剧集其他分集' : '关闭时仅对当前集生效'}</div></div>
+                  <button class="switch ${state.plSkipAppliedSeries ? 'on' : ''}" role="switch" aria-checked="${state.plSkipAppliedSeries}" data-act="togglePlSkipSeries" aria-label="应用到整个剧集"></button>
+                </div>
+              </div>
+              <button class="btn-primary" style="width:100%;height:38px;" data-act="closePlSkip">完成</button>
+            </div>
+          </div>
+        </div>`;
+    }
     if (state.plSubModalOpen) {
       const pActive = state.plPrimaryCands.find(c => c.active);
       const sActive = state.plSecondaryCands.find(c => c.active);
@@ -1712,24 +1867,88 @@
             <div class="modal-box modal-scroll" data-stop="1">
               <div class="modal-head">
                 <span></span>
-                <span class="modal-title">字幕轨道管理</span>
+                <span class="modal-title">轨道管理</span>
                 <button class="nav-circle" style="width:30px;height:30px;justify-self:end;" data-act="closePlSubModal" aria-label="关闭">${ic('close', 14)}</button>
               </div>
               <div class="modal-body">
-                <div class="card">
-                  <div class="row-item" data-act="setPlSubView" data-val="primary">
-                    <div style="min-width:0;">
-                      <div style="font-size:14px;font-weight:600;">主轨</div>
-                      <div style="font-size:12px;color:${pActive ? 'var(--accent-acoustic)' : 'var(--text-secondary)'};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pSub}</div>
-                    </div>
-                    <span style="color:var(--text-tertiary)">${ic('chev', 16)}</span>
+                <div class="seg-group" style="display:grid;grid-template-columns:1fr 1fr;margin-bottom:2px;">
+                  <button class="seg-btn ${state.plTrackTab === 'subtitle' ? 'active' : ''}" data-act="setPlTrackTab" data-val="subtitle">字幕轨道</button>
+                  <button class="seg-btn ${state.plTrackTab === 'audio' ? 'active' : ''}" data-act="setPlTrackTab" data-val="audio">音频轨道</button>
+                </div>
+                ${state.plTrackTab === 'audio' ? `
+                  <div class="sec-title">已探测音轨</div>
+                  <div class="card">
+                    ${state.plAudioTracks.map(t => {
+                      const on = t.id === state.plActiveAudioId;
+                      return `
+                        <div class="row-item" style="cursor:default;padding:9px 12px;">
+                          <button data-act="pickPlAudio" data-id="${t.id}" role="radio" aria-checked="${on}" aria-pressed="${on}" style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;background:transparent;border:0;padding:0;text-align:left;">
+                            <span style="width:16px;height:16px;border-radius:999px;border:2px solid ${on ? 'var(--accent-primary)' : 'var(--border-subtle)'};display:grid;place-items:center;flex-shrink:0;">${on ? '<span style="width:8px;height:8px;border-radius:999px;background:var(--accent-primary);"></span>' : ''}</span>
+                            <span style="font-size:13px;font-weight:${on ? 600 : 500};color:${on ? 'var(--accent-primary)' : 'var(--text-primary)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.name}</span>
+                          </button>
+                          <button class="nav-circle" style="width:26px;height:26px;background:transparent;" data-act="openPlAudioDetail" data-id="${t.id}" title="音轨设置" aria-label="设置 ${t.name}">${ic('chev', 13)}</button>
+                        </div>`;
+                    }).join('')}
                   </div>
-                  <div class="row-item" data-act="setPlSubView" data-val="secondary">
-                    <div style="min-width:0;">
-                      <div style="font-size:14px;font-weight:600;">副轨</div>
-                      <div style="font-size:12px;color:${sActive ? 'var(--accent-acoustic)' : 'var(--text-secondary)'};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${sSub}</div>
+                  <div style="font-size:11.5px;color:var(--text-tertiary);line-height:1.45;padding:0 2px;">点选即刻切换播放音轨。延迟与增益在每条音轨的二级页设置，此处不显示数值。</div>
+                ` : `
+                  <div class="sec-title">字幕槽位</div>
+                  <div class="card">
+                    <div class="row-item" data-act="setPlSubView" data-val="primary">
+                      <div style="min-width:0;">
+                        <div style="font-size:14px;font-weight:600;">主轨</div>
+                        <div style="font-size:12px;color:${pActive ? 'var(--accent-acoustic)' : 'var(--text-secondary)'};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${pSub}</div>
+                      </div>
+                      <span style="color:var(--text-tertiary)">${ic('chev', 16)}</span>
                     </div>
-                    <span style="color:var(--text-tertiary)">${ic('chev', 16)}</span>
+                    <div class="row-item" data-act="setPlSubView" data-val="secondary">
+                      <div style="min-width:0;">
+                        <div style="font-size:14px;font-weight:600;">副轨</div>
+                        <div style="font-size:12px;color:${sActive ? 'var(--accent-acoustic)' : 'var(--text-secondary)'};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${sSub}</div>
+                      </div>
+                      <span style="color:var(--text-tertiary)">${ic('chev', 16)}</span>
+                    </div>
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.plTrackTab === 'audio') {
+        const t = state.plAudioTracks.find(x => x.id === state.plAudioDetailId) || state.plAudioTracks[0];
+        return `
+          <div class="modal-ov" data-act="closePlSubModal">
+            <div class="modal-box modal-scroll" data-stop="1">
+              <div class="modal-head">
+                <button class="nav-circle" style="width:30px;height:30px;" data-act="setPlSubView" data-val="overview" aria-label="返回">${ic('back', 15)}</button>
+                <span class="modal-title">${t.name}</span>
+                <button class="nav-circle" style="width:30px;height:30px;justify-self:end;" data-act="closePlSubModal" aria-label="关闭">${ic('close', 14)}</button>
+              </div>
+              <div class="modal-body">
+                <div class="sec-title">音轨延迟</div>
+                <div class="card" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:13px;font-weight:500;">延迟</span>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <div class="stepper">
+                      <button data-act="nudgePlAudio" data-key="delayMs" data-val="-50">−</button>
+                      <span>${fmtDelay(t.delayMs)}</span>
+                      <button data-act="nudgePlAudio" data-key="delayMs" data-val="50">+</button>
+                    </div>
+                    <button class="btn-ghost" style="height:30px;padding:0 9px;font-size:12px;" data-act="resetPlAudio" data-key="delayMs">重置</button>
+                  </div>
+                </div>
+                <div class="sec-title">音轨增益</div>
+                <div class="card" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:13px;font-weight:500;">增益</span>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <div class="stepper">
+                      <button data-act="nudgePlAudio" data-key="gainDb" data-val="-1">−</button>
+                      <span>${t.gainDb > 0 ? '+' : ''}${t.gainDb} dB</span>
+                      <button data-act="nudgePlAudio" data-key="gainDb" data-val="1">+</button>
+                    </div>
+                    <button class="btn-ghost" style="height:30px;padding:0 9px;font-size:12px;" data-act="resetPlAudio" data-key="gainDb">重置</button>
                   </div>
                 </div>
               </div>
@@ -1758,7 +1977,7 @@
                   <div class="row-item" style="cursor:default;padding:9px 12px;">
                     <div style="flex:1;min-width:0;">
                       <div style="font-size:13px;font-weight:${c.active ? 600 : 500};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.label}</div>
-                      <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">${c.origin} · ${c.lang}</div>
+                      <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">${c.label.startsWith(c.origin) ? c.lang : `${c.origin} · ${c.lang}`} · ${CUES.length} 句</div>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;">
                       <button class="nav-circle" style="width:26px;height:26px;background:transparent;" data-act="rmPlCand" data-slot="${state.plSubView}" data-id="${c.id}" title="移除">${ic('close', 13)}</button>
@@ -1801,17 +2020,31 @@
               <div class="card" style="padding:13px;display:flex;flex-direction:column;gap:10px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
                   <span style="font-size:12px;color:var(--text-secondary);">来源供应商</span>
-                  <select class="echo-select" data-act="setPlAiSource">
-                    ${(isSec ? ['Echo 翻译网关', '端侧本地模型'] : ['端侧本地模型']).map(o => `<option value="${o}" ${state.plAiSource === o ? 'selected' : ''}>${o}</option>`).join('')}
-                  </select>
+                  ${(() => {
+                    const enabled = state.transProviders.filter(t => t.enabled);
+                    if (!isSec) {
+                      return `<select class="echo-select" aria-label="来源供应商（本阶段不可用）" disabled><option>端侧本地模型（未安装）</option></select>`;
+                    }
+                    if (enabled.length === 0) {
+                      return `<select class="echo-select" aria-label="来源供应商（无可用项）" disabled><option>未启用翻译供应商</option></select>`;
+                    }
+                    const opts = [...enabled.map(t => ({ v: t.name, label: t.name, ok: true })), { v: '端侧本地模型', label: '端侧本地模型（未安装）', ok: false }];
+                    return `<select class="echo-select" data-act="setPlAiSource" aria-label="来源供应商">
+                      ${opts.map(o => `<option value="${o.v}" ${o.ok ? '' : 'disabled'} ${state.plAiSource === o.v ? 'selected' : ''}>${o.label}</option>`).join('')}
+                    </select>`;
+                  })()}
                 </div>
                 <div class="seg-group" style="display:grid;grid-template-columns:repeat(4,1fr);">
                   ${[['en', '英语'], ['zh', '中文'], ['ja', '日语'], ['ko', '韩语']].map(([k, l]) => `<button class="seg-btn ${state.plAiLang === k ? 'active' : ''}" data-act="setPlAiLang" data-val="${k}">${l}</button>`).join('')}
                 </div>
-                <div style="display:flex;gap:8px;">
-                  <button class="btn-primary" style="flex:1;height:34px;font-size:12.5px;" data-act="toast" data-msg="请先在「设置 → 字幕 → AI 字幕模型」准备端侧模型">AI 生成字幕</button>
-                  ${isSec ? `<button class="btn-ghost" style="flex:1;height:34px;font-size:12.5px;" data-act="runPlSmartTrans">${state.plTranslating ? '翻译中…' : '智能翻译'}</button>` : ''}
-                </div>
+                ${(() => {
+                  const usable = isSec && state.transProviders.some(t => t.enabled);
+                  return `<div style="display:flex;gap:8px;">
+                    <button class="btn-primary" style="flex:1;height:34px;font-size:12.5px;" data-act="toast" data-msg="本阶段不提供端侧 ASR；请在「设置 → 字幕 → AI 字幕模型」查看真实安装状态">AI 生成字幕</button>
+                    ${isSec ? `<button class="btn-ghost" style="flex:1;height:34px;font-size:12.5px;" data-act="runPlSmartTrans" ${usable ? '' : 'disabled'} title="${usable ? '' : '请先在设置 → 字幕 → 智能翻译启用并选择供应商'}">${state.plTranslating ? '翻译中…' : '智能翻译'}</button>` : ''}
+                  </div>`;
+                })()}
+                ${isSec && !state.transProviders.some(t => t.enabled) ? `<div style="font-size:11.5px;color:var(--text-tertiary);line-height:1.4;">未启用翻译供应商；智能翻译暂不可用，不会回退到旧网关或另一家。</div>` : ''}
                 ${state.plTranslating ? `<div style="height:4px;border-radius:999px;background:var(--bg-elevated);overflow:hidden;"><div style="width:62%;height:100%;background:var(--accent-acoustic);"></div></div>` : ''}
               </div>
             </div>
@@ -1973,7 +2206,7 @@
       `;
     }
     // Frozen ultra-minimal Dictation entry matching dictation_view.dart (112px circle + dual radar rings)
-    const curLv = state.langLevels[state.activeLang] || 'B1';
+    const curLv = state.langLevels[state.activeLang] || 'A1';
     return `
       <div class="dict-entry">
         <div class="dict-lang-lbl">${state.activeLang} · ${curLv} ${(CEFR[curLv] || CEFR.B1).name}</div>
@@ -2202,7 +2435,12 @@
       </button>`;
     return `
       <div class="page-pad">
-        <div class="page-head"><h1 class="page-h1">导入</h1></div>
+        <div class="page-head">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+            <h1 class="page-h1">导入</h1>
+            <span class="status-pill muted" style="white-space:nowrap;">导入到：${state.activeLang}学习语库</span>
+          </div>
+        </div>
         <div class="sec-title">本地导入</div>
         <div class="imp-grid-local">${IMPORT_LOCAL.map(tile).join('')}</div>
         <div class="sec-title" style="margin-top:6px;">远程与流式</div>
@@ -2212,7 +2450,7 @@
   }
 
   function buildCefrLadderCard(lang) {
-    const lv = state.langLevels[lang] || 'B1';
+    const lv = state.langLevels[lang] || 'A1';
     const sk = SKINS[state.skin];
     const LANG_EXAM = {
       日语: { A1: 'N5', A2: 'N4', B1: 'N3', B2: 'N2', C1: 'N1', C2: 'N1+' },
@@ -2247,17 +2485,19 @@
       ]
     };
     const sample = SAMPLES[lang] || SAMPLES.英语;
-    const spacer = (lang === '日语' || lang === '中文') ? '' : '3px';
+    const noSpace = (lang === '日语' || lang === '中文');
+    // 拉丁语系与韩语词间插入真实空格，让预览句可在窄屏换行；日文/中文不插入
+    const joiner = noSpace ? '' : ' ';
     const previewHtml = sample.map(tok =>
-      tok.r > curRank ? `<span class="pl-tok hl-${sk.hl}" style="margin-right:${spacer};">${tok.w}</span>` : `<span style="margin-right:${spacer};">${tok.w}</span>`
-    ).join('');
+      tok.r > curRank ? `<span class="pl-tok hl-${sk.hl}">${tok.w}</span>` : `<span>${tok.w}</span>`
+    ).join(joiner);
     const curMeta = CEFR[lv];
     const examMap = LANG_EXAM[lang];
     return `
       <div class="card ladder-card">
         <div style="display:flex;align-items:center;justify-content:space-between;">
           <span style="font-size:13px;font-weight:700;">${lang} · 等级阶梯</span>
-          <span class="cefr-badge" style="color:${curMeta.c};background:${curMeta.s}">${lv}${examMap ? ` · ${examMap[lv]}` : ''}</span>
+          <span class="cefr-badge" style="color:${curMeta.c};background:${curMeta.s}">${examMap ? examMap[lv] : lv}</span>
         </div>
         <div class="ladder-stairs" role="radiogroup" aria-label="${lang} CEFR 等级阶梯">
           ${LEVELS.map((code, i) => {
@@ -2297,9 +2537,8 @@
 
   function buildProfileSettings() {
     const sk = SKINS[state.skin];
-    const activeLv = state.langLevels[state.activeLang] || 'B1';
+    const activeLv = state.langLevels[state.activeLang] || 'A1';
     const batchLabel = state.dictBatch === 0 ? '无限' : `${state.dictBatch}`;
-    const scraperNames = { auto: '自动推荐', tvmaze: 'TVmaze', itunes: 'iTunes', tmdb: 'TMDB' };
 
     if (state.page === 'settings') {
       return `
@@ -2310,8 +2549,8 @@
             <div class="card">
               <div class="row-item" style="cursor:default;">
                 <div>
-                  <div class="row-title">母语（翻译与界面语言）</div>
-                  <div class="row-sub">字幕翻译与词典释义默认使用此语言</div>
+                  <div class="row-title">母语（释义语言）</div>
+                  <div class="row-sub">仅影响词典短释与翻译目标语言，不改变界面语言、学习库或媒体字幕</div>
                 </div>
                 <select class="echo-select" data-act="setNativeLang" aria-label="选择母语">
                   ${NATIVE_LANGS.map(l => `<option value="${l}" ${state.nativeLang === l ? 'selected' : ''}>${l}</option>`).join('')}
@@ -2349,6 +2588,10 @@
                   <button class="switch ${state.prefBlindReveal ? 'on' : ''}" data-act="toggleBool" data-key="prefBlindReveal" aria-label="盲听仅透出生词"></button>
                 </div>
                 <div class="row-item">
+                  <div><div class="row-title">盲听显示极简释义</div><div class="row-sub">普通播放、全屏与单句共用同一段短释义；无可靠资源时不显示</div></div>
+                  <button class="switch ${state.prefBlindGloss ? 'on' : ''}" data-act="toggleBool" data-key="prefBlindGloss" aria-label="盲听显示极简释义"></button>
+                </div>
+                <div class="row-item">
                   <div><div class="row-title">自动添加生词并生成闪卡</div><div class="row-sub">默认关闭，避免低频词淹没复习队列</div></div>
                   <button class="switch ${state.prefAutoAddCard ? 'on' : ''}" data-act="toggleBool" data-key="prefAutoAddCard" aria-label="自动添加生词并生成闪卡"></button>
                 </div>
@@ -2371,7 +2614,7 @@
               </div>
               <div class="row-item" data-act="goPage" data-val="setScraper">
                 <div><div class="row-title">刮削器</div><div class="row-sub">剧集与播客封面自动匹配源</div></div>
-                <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);white-space:nowrap;">${state.scraperEnabled ? scraperNames[state.scraperProvider] : '已关闭'}${ic('chev', 14)}</span>
+                <span style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);white-space:nowrap;">${state.scraperEnabled ? (state.scraperOrder.length ? (state.scraperProviders.find(p => p.id === state.scraperOrder[0]) || {}).name : '未选择源') : '已关闭'}${ic('chev', 14)}</span>
               </div>
               <div class="row-item" data-act="openCacheModal">
                 <div><div class="row-title">本地缓存清理</div><div class="row-sub">清理临时缓存，100% 保留 ~80KB 切片音频</div></div>
@@ -2393,38 +2636,38 @@
         韩语: { A1: 'TOPIK 1', A2: 'TOPIK 2', B1: 'TOPIK 3', B2: 'TOPIK 4', C1: 'TOPIK 5', C2: 'TOPIK 6' },
         中文: { A1: 'HSK1', A2: 'HSK2', B1: 'HSK3-4', B2: 'HSK5', C1: 'HSK6', C2: 'HSK7-9' }
       };
+      const ladderLang = state.activeLang;
       return `
         ${buildSettingsHeader('学习语种与等级')}
         <div class="page-pad">
           <div class="set-sub-grid">
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="sec-title">选择当前学习语种（按语种隔离生词、闪卡与听写）</div>
+              <div class="sec-title">当前学习语库（只有当前徽章可改级）</div>
               <div class="card">
                 ${Object.entries(state.langLevels).map(([lang, lv]) => {
                   const sel = state.activeLang === lang;
                   const exam = EXAM_MAP[lang]?.[lv];
                   return `
-                    <div class="row-item" data-act="selectLang" data-val="${lang}" style="${sel ? 'background:var(--accent-primary-soft);' : ''}">
-                      <div style="display:flex;align-items:center;gap:10px;">
+                    <div class="row-item" data-act="${sel ? 'openLadder' : 'askSwitchLang'}" data-lang="${lang}" style="${sel ? 'background:var(--accent-primary-soft);' : ''}">
+                      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
                         <span style="width:16px;height:16px;border-radius:999px;border:2px solid ${sel ? 'var(--accent-primary)' : 'var(--border-subtle)'};display:grid;place-items:center;flex-shrink:0;">
                           ${sel ? '<span style="width:8px;height:8px;border-radius:999px;background:var(--accent-primary);"></span>' : ''}
                         </span>
-                        <div>
+                        <div style="min-width:0;">
                           <div class="row-title" style="${sel ? 'color:var(--accent-primary);font-weight:600;' : ''}">${lang}</div>
-                          <div class="row-sub mono">${LANG_CODES[lang]} · ${CEFR[lv].name}</div>
+                          <div class="row-sub mono">${LANG_CODES[lang]} · ${CEFR[lv].name}${sel ? ' · 当前学习语种' : ''}</div>
                         </div>
                       </div>
-                      <span class="cefr-badge" style="color:${CEFR[lv].c};background:${CEFR[lv].s}">${lv}${exam ? ` · ${exam}` : ''}</span>
+                      <button class="badge-btn" data-act="${sel ? 'openLadder' : 'none'}" data-lang="${lang}" ${sel ? '' : 'disabled'} aria-label="${sel ? '调整' + lang + '等级' : lang + '等级（只读，切换后可调）'}" style="cursor:${sel ? 'pointer' : 'default'};">
+                        <span class="cefr-badge" style="${sel ? `color:${CEFR[lv].c};background:${CEFR[lv].s}` : 'color:var(--text-primary);background:var(--bg-elevated);box-shadow:inset 0 0 0 1px var(--border-subtle);'}">${exam || lv}</span>
+                      </button>
                     </div>`;
                 }).join('')}
-              </div>
-              <div style="font-size:12px;color:var(--text-tertiary);line-height:1.45;padding:0 2px;">
-                提示：资料库始终统一展示全部媒体资源，播放时根据主字幕自动识别语种；切换语种后，可直接点选对应的等级阶梯。
               </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
               <div class="sec-title">当前语种等级阶梯</div>
-              ${buildCefrLadderCard(state.activeLang)}
+              ${buildCefrLadderCard(ladderLang)}
             </div>
           </div>
         </div>
@@ -2611,25 +2854,33 @@
     }
 
     if (state.page === 'setSubtitles') {
+      const enabledTrans = state.transProviders.filter(t => t.enabled);
       const subBody = state.subTab === 'search' ? `
         <div class="card">
-          ${state.subProviders.map(sp => `
+          ${state.subProviders.map(sp => {
+            const probeDisabled = !sp.enabled || (sp.needsKey && !sp.hasKey);
+            const probeHint = !sp.enabled ? '先启用该来源' : (sp.needsKey && !sp.hasKey ? '先配置 Key' : '');
+            return `
             <div class="row-item" style="cursor:default;align-items:flex-start;flex-wrap:wrap;">
               <div style="flex:1;min-width:170px;">
                 <div style="display:flex;align-items:center;gap:7px;">
                   <span class="row-title">${sp.name}</span>
-                  <span class="status-pill ${sp.status.includes('正常') || sp.status === '就绪' ? 'ok' : 'muted'}">${sp.status}</span>
+                  <span class="status-pill ${sp.enabled ? (sp.status.includes('正常') || sp.status === '就绪' ? 'ok' : 'warn') : 'muted'}">${sp.enabled ? sp.status : '未启用'}</span>
                 </div>
                 <div class="row-sub">${sp.desc}</div>
               </div>
               <div style="display:flex;align-items:center;gap:7px;">
-                <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="probeSubProvider" data-val="${sp.id}">检测连通</button>
+                <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="probeSubProvider" data-val="${sp.id}" ${probeDisabled ? 'disabled' : ''} title="${probeHint}">检测连通</button>
                 ${sp.needsKey ? `<button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="toast" data-msg="打开加密密钥弹窗：${sp.name}">${sp.hasKey ? '修改 Key' : '配置 Key'}</button>` : ''}
                 <button class="switch ${sp.enabled ? 'on' : ''}" data-act="toggleSubProvider" data-val="${sp.id}" aria-label="启用 ${sp.name}"></button>
               </div>
-            </div>`).join('')}
+            </div>`;
+          }).join('')}
         </div>
-        <button class="btn-ghost" style="align-self:flex-start;" data-act="toast" data-msg="支持新增自定义兼容检索接口">+ 添加自定义字幕源</button>
+        <div style="font-size:12px;color:var(--text-tertiary);line-height:1.45;padding:0 2px;">
+          新建来源默认关闭；保存 Key 不会自动启用。只有手动打开开关的来源才会在检索时发出请求。
+        </div>
+        <button class="btn-ghost" style="align-self:flex-start;" data-act="addSubProvider">+ 添加自定义字幕源</button>
       ` : state.subTab === 'translate' ? `
         <div class="card">
           <div class="row-item" style="cursor:default;">
@@ -2641,59 +2892,59 @@
               ${['跟随母语', ...NATIVE_LANGS].map(l => `<option value="${l}" ${state.transTargetLang === l ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
           </div>
-          <div class="row-item" style="cursor:default;">
-            <div><div style="display:flex;align-items:center;gap:7px;"><span class="row-title">Echo 翻译网关</span><span class="status-pill ok">默认</span></div><div class="row-sub">开箱即用，自动保留句内语气与专有名词</div></div>
-            <button class="switch ${state.transGatewayOn ? 'on' : ''}" data-act="toggleBool" data-key="transGatewayOn"></button>
-          </div>
         </div>
-        <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:11px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <div><div class="row-title">OpenAI 兼容智能翻译接口</div><div class="row-sub">密钥加密保存于本地密钥库</div></div>
-            <button class="switch ${state.transCustomOn ? 'on' : ''}" data-act="toggleBool" data-key="transCustomOn"></button>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
-            <div>
-              <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px;">接口地址（Base URL）</div>
-              <input class="echo-input mono" value="${state.transCustomUrl}" data-act="editTransUrl" placeholder="https://api.openai.com/v1" />
-            </div>
-            <div>
-              <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px;">模型名称</div>
-              <input class="echo-input mono" value="${state.transCustomModel}" data-act="editTransModel" placeholder="gpt-4o-mini" />
-            </div>
-          </div>
-          <div>
-            <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:4px;">API Key（加密存储）</div>
-            <input class="echo-input mono" type="password" value="${state.transCustomKey}" data-act="editTransKey" placeholder="sk-••••••••••••••••" />
-          </div>
-          <div style="display:flex;justify-content:flex-end;">
-            <button class="btn-ghost" style="height:30px;font-size:12px;" data-act="toast" data-msg="翻译接口连通正常 · 延迟 184 ms">测试连接</button>
-          </div>
+        <div class="sec-title">已配置的翻译供应商</div>
+        <div class="card">
+          ${state.transProviders.length === 0 ? `<div style="padding:14px;font-size:12.5px;color:var(--text-secondary);">暂无翻译供应商；未启用时智能翻译不可用，不会回退到旧网关。</div>` : state.transProviders.map(tp => `
+            <div class="row-item" style="cursor:default;align-items:flex-start;flex-wrap:wrap;">
+              <div style="flex:1;min-width:170px;">
+                <div style="display:flex;align-items:center;gap:7px;">
+                  <span class="row-title">${tp.name}</span>
+                  <span class="status-pill ${tp.enabled ? 'ok' : 'muted'}">${tp.enabled ? '已启用' : '未启用'}</span>
+                  ${!tp.hasKey ? '<span class="status-pill warn">缺凭据</span>' : ''}
+                </div>
+                <div class="row-sub mono">${tp.url}${tp.model ? ` · ${tp.model}` : ''}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="probeTransProvider" data-val="${tp.id}" ${!tp.enabled || !tp.hasKey ? 'disabled' : ''} title="${!tp.enabled ? '先启用该供应商' : (!tp.hasKey ? '先配置密钥' : '')}">测试连通</button>
+                <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="configTransKey" data-val="${tp.id}">${tp.hasKey ? '修改 Key' : '配置 Key'}</button>
+                <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="editTransProvider" data-val="${tp.id}">编辑</button>
+                <button class="switch ${tp.enabled ? 'on' : ''}" data-act="toggleTransProvider" data-val="${tp.id}" aria-label="启用 ${tp.name}"></button>
+              </div>
+            </div>`).join('')}
+        </div>
+        <div style="font-size:12px;color:var(--text-tertiary);line-height:1.45;padding:0 2px;">
+          新建供应商默认关闭；保存密钥不会自动启用；测试连通仅在已启用且已配置时可用。
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-ghost" data-act="addTransProvider" data-val="gateway">+ 添加翻译网关</button>
+          <button class="btn-ghost" data-act="addTransProvider" data-val="openai">+ 添加 AI 翻译</button>
         </div>
       ` : `
         <div class="callout-box">
-          ${ic('shield', 15)}
-          <span>所有 AI 生成字幕均在设备本地端侧完成识别，音视频文件不会上传至任何云端服务器。</span>
+          ${ic('info', 15)}
+          <span>本阶段不提供端侧 ASR；下方模型状态为真实安装状态，不会出现可下载/可删除的假按钮。</span>
         </div>
         <div class="card">
           <div class="row-item" style="cursor:default;">
             <div>
               <div style="display:flex;align-items:center;gap:7px;">
                 <span class="row-title">英语语音识别模型（AI 生成字幕）</span>
-                <span class="status-pill ${state.modelEnDownloaded ? 'ok' : 'muted'}">${state.modelEnDownloaded ? '已下载' : '未下载'}</span>
+                <span class="status-pill muted">未安装</span>
               </div>
-              <div class="row-sub mono">240 MB · 轻快低占用，适合英语精听</div>
+              <div class="row-sub mono">240 MB · 本阶段不提供</div>
             </div>
-            <button class="${state.modelEnDownloaded ? 'btn-ghost' : 'btn-primary'}" style="height:30px;padding:0 11px;font-size:12px;" data-act="toggleBool" data-key="modelEnDownloaded">${state.modelEnDownloaded ? '移除' : '下载'}</button>
+            <button class="btn-ghost" style="height:30px;padding:0 11px;font-size:12px;" disabled>不可用</button>
           </div>
           <div class="row-item" style="cursor:default;">
             <div>
               <div style="display:flex;align-items:center;gap:7px;">
                 <span class="row-title">多语种通用模型（西/日/中/韩）</span>
-                <span class="status-pill ${state.modelMultiDownloaded ? 'ok' : 'muted'}">${state.modelMultiDownloaded ? '已下载' : '按需下载'}</span>
+                <span class="status-pill muted">未安装</span>
               </div>
-              <div class="row-sub mono">460 MB · 覆盖全部 5 种学习语种</div>
+              <div class="row-sub mono">460 MB · 本阶段不提供</div>
             </div>
-            <button class="${state.modelMultiDownloaded ? 'btn-ghost' : 'btn-primary'}" style="height:30px;padding:0 11px;font-size:12px;" data-act="toggleBool" data-key="modelMultiDownloaded">${state.modelMultiDownloaded ? '移除' : '下载'}</button>
+            <button class="btn-ghost" style="height:30px;padding:0 11px;font-size:12px;" disabled>不可用</button>
           </div>
         </div>
       `;
@@ -2702,17 +2953,17 @@
         ${buildSettingsHeader('字幕 · 翻译 · AI 字幕')}
         <div class="page-pad">
           <div class="set-narrow">
-            <div class="seg-group" style="display:grid;grid-template-columns:repeat(3,1fr);">
-              <button class="seg-btn ${state.subTab === 'search' ? 'active' : ''}" data-act="setSubTab" data-val="search">字幕供应商</button>
-              <button class="seg-btn ${state.subTab === 'translate' ? 'active' : ''}" data-act="setSubTab" data-val="translate">智能翻译</button>
-              <button class="seg-btn ${state.subTab === 'models' ? 'active' : ''}" data-act="setSubTab" data-val="models">AI 字幕模型</button>
-            </div>
-            ${subBody}
             <div class="sec-title">通用字幕偏好</div>
             <div class="card">
               <div class="row-item"><div><div class="row-title">双轨字幕自动时间对齐</div><div class="row-sub">合并主字幕与智能翻译副轨时自动校正微偏</div></div><button class="switch ${state.subAutoAlign ? 'on' : ''}" data-act="toggleBool" data-key="subAutoAlign"></button></div>
               <div class="row-item"><div><div class="row-title">点词查词时自动暂停播放</div><div class="row-sub">关闭后查释义期间音频保持播放</div></div><button class="switch ${state.prefAutoPause ? 'on' : ''}" data-act="toggleBool" data-key="prefAutoPause"></button></div>
             </div>
+            <div class="seg-group" style="display:grid;grid-template-columns:repeat(3,1fr);margin-top:4px;">
+              <button class="seg-btn ${state.subTab === 'search' ? 'active' : ''}" data-act="setSubTab" data-val="search">字幕供应商</button>
+              <button class="seg-btn ${state.subTab === 'translate' ? 'active' : ''}" data-act="setSubTab" data-val="translate">智能翻译</button>
+              <button class="seg-btn ${state.subTab === 'models' ? 'active' : ''}" data-act="setSubTab" data-val="models">AI 字幕模型</button>
+            </div>
+            ${subBody}
           </div>
         </div>
       `;
@@ -2790,50 +3041,71 @@
     }
 
     if (state.page === 'setScraper') {
+      const byId = (id) => state.scraperProviders.find(p => p.id === id);
+      const preferred = state.scraperOrder.map(byId).filter(Boolean);
+      const renderProvider = (p) => {
+        const statusText = p.needsKey && !p.hasKey ? '未配置 Key' : (p.enabled ? '已启用' : '未启用');
+        const statusClass = p.needsKey && !p.hasKey ? 'warn' : (p.enabled ? 'ok' : 'muted');
+        const probeDisabled = !p.enabled || (p.needsKey && !p.hasKey);
+        return `
+          <div class="row-item" style="cursor:default;align-items:flex-start;flex-wrap:wrap;">
+            <div style="flex:1;min-width:160px;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <span class="row-title">${p.name}</span>
+                <span class="status-pill ${statusClass}">${statusText}</span>
+                <span class="status-pill muted">${p.needsKey ? '需 Key' : '免 Key'}</span>
+              </div>
+              <div class="row-sub">${p.desc}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="probeScraperProvider" data-id="${p.id}" ${probeDisabled ? 'disabled' : ''} title="${!p.enabled ? '先启用该供应商' : (!p.hasKey && p.needsKey ? '先配置 Key' : '')}">测试连通</button>
+              ${p.needsKey ? `<button class="btn-ghost" style="height:28px;padding:0 9px;font-size:11.5px;" data-act="configScraperKey" data-id="${p.id}">${p.hasKey ? '修改 Key' : '配置 Key'}</button>` : ''}
+              <button class="switch ${p.enabled ? 'on' : ''}" data-act="toggleScraperProvider" data-id="${p.id}" aria-label="启用 ${p.name}"></button>
+            </div>
+          </div>`;
+      };
       return `
         ${buildSettingsHeader('刮削器')}
         <div class="page-pad">
           <div class="set-narrow">
             <div class="card">
               <div class="row-item">
-                <div><div class="row-title">启用封面刮削</div><div class="row-sub">在剧集详情页自动匹配或手动更换海报</div></div>
+                <div><div class="row-title">启用封面刮削</div></div>
                 <button class="switch ${state.scraperEnabled ? 'on' : ''}" data-act="toggleBool" data-key="scraperEnabled"></button>
               </div>
               ${state.scraperEnabled ? `
                 <div class="row-item">
-                  <div><div class="row-title">导入剧集时自动匹配封面</div><div class="row-sub">后台静默拉取海报，不阻塞导入流程</div></div>
+                  <div><div class="row-title">导入剧集时自动匹配封面</div></div>
                   <button class="switch ${state.scraperAutoOnImport ? 'on' : ''}" data-act="toggleBool" data-key="scraperAutoOnImport"></button>
                 </div>
               ` : ''}
             </div>
             ${state.scraperEnabled ? `
-              <div class="sec-title">首选刮削源</div>
-              <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:12px;">
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  ${[['auto', '自动推荐'], ['tvmaze', 'TVmaze'], ['itunes', 'iTunes'], ['tmdb', 'TMDB']].map(([id, lbl]) => `
-                    <button class="pill ${state.scraperProvider === id ? 'active' : ''}" data-act="setScraperProvider" data-val="${id}">${lbl}</button>
-                  `).join('')}
-                </div>
-                <div style="border-top:1px solid var(--border-subtle);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
-                    <span class="row-title">TVmaze · 欧美剧集封面</span><span class="status-pill ok">免 Key 在线</span>
-                  </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;">
-                    <span class="row-title">iTunes · 播客与音频专辑</span><span class="status-pill ok">免 Key 在线</span>
-                  </div>
-                </div>
+              <div class="sec-title">供应商 <span style="font-weight:500;color:var(--text-tertiary);">内置免 Key · 内置需 Key · 自定义</span></div>
+              <div class="card">
+                ${state.scraperProviders.map(renderProvider).join('<div style="height:1px;background:var(--border-subtle);"></div>')}
               </div>
-              <div class="sec-title">TMDB 密钥配置（可选）</div>
-              <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px;">
-                <div class="row-sub">${state.tmdbStatus}</div>
-                <input class="echo-input mono" type="password" value="${state.tmdbKey}" data-act="editTmdbKey" placeholder="输入 TMDB API Key 或 Read Access Token" />
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <span style="font-size:11.5px;color:var(--text-tertiary);">仅加密写入本地密钥库，绝不明文同步</span>
-                  <div style="display:flex;gap:8px;">
-                    <button class="btn-ghost" style="height:30px;font-size:12px;" data-act="testTmdbKey">测试连接</button>
-                    <button class="btn-primary" style="height:30px;font-size:12px;" data-act="saveTmdbKey">保存 Key</button>
-                  </div>
-                </div>
+              <button class="btn-ghost" style="align-self:flex-start;" data-act="addScraperProvider">+ 添加自定义供应商</button>
+
+              <div class="sec-title">首选刮削源 <span style="font-weight:500;color:var(--text-tertiary);">拖动调整顺序</span></div>
+              <div class="card">
+                ${preferred.length === 0 ? `<div style="padding:14px;font-size:12.5px;color:var(--text-secondary);">启用供应商后，它们会按此处顺序参与刮削。</div>` : preferred.map((p, i) => `
+                  <div class="row-item" draggable="true" data-act="scraperDragRow" data-id="${p.id}"
+                       style="cursor:grab;${state.scraperDragId === p.id ? 'opacity:0.5;' : ''}">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                      <span style="color:var(--text-tertiary);font-size:13px;letter-spacing:1px;" aria-hidden="true">&#8942;&#8942;</span>
+                      <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);width:14px;">${i + 1}</span>
+                      <div style="min-width:0;">
+                        <div class="row-title">${p.name}${i === 0 ? ' <span class="status-pill ok" style="margin-left:6px;">首选</span>' : ''}</div>
+                        <div class="row-sub">${p.desc}</div>
+                      </div>
+                    </div>
+                    <span class="status-pill muted">${p.needsKey ? (p.hasKey ? '已配置 Key' : '需 Key') : '免 Key'}</span>
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <button class="nav-circle" style="width:26px;height:26px;" data-act="moveScraper" data-id="${p.id}" data-dir="-1" ${i === 0 ? 'disabled' : ''} aria-label="上移 ${p.name}"><span style="display:grid;transform:rotate(90deg);">${ic('back', 12)}</span></button>
+                      <button class="nav-circle" style="width:26px;height:26px;" data-act="moveScraper" data-id="${p.id}" data-dir="1" ${i === preferred.length - 1 ? 'disabled' : ''} aria-label="下移 ${p.name}"><span style="display:grid;transform:rotate(-90deg);">${ic('back', 12)}</span></button>
+                    </div>
+                  </div>`).join('')}
               </div>
             ` : `
               <div class="card" style="padding:20px;text-align:center;color:var(--text-secondary);font-size:12.5px;">已关闭封面刮削；已下载的海报与视频默认帧不会受到影响。</div>
@@ -2907,12 +3179,12 @@
             <div style="display:flex;flex-direction:column;gap:14px;">
               <h1 class="page-h1">选择你的母语与目标语</h1>
               <div class="card">
-                <div class="row-item" style="cursor:default;"><span class="row-title">母语</span>
+                <div class="row-item" style="cursor:default;"><span class="row-title">母语（释义语言）</span>
                   <select class="echo-select" data-act="setNativeLang" aria-label="选择母语">
                     ${NATIVE_LANGS.map(l => `<option value="${l}" ${state.nativeLang === l ? 'selected' : ''}>${l}</option>`).join('')}
                   </select>
                 </div>
-                <div class="row-item" style="cursor:default;"><span class="row-title">首个学习语种</span><span class="row-sub">英语 · ${state.langLevels['英语']}</span></div>
+                <div class="row-item" style="cursor:default;"><span class="row-title">学习语种</span><span class="row-sub">英语 · ${state.langLevels['英语']}</span></div>
               </div>
               ${buildCefrLadderCard('英语')}
             </div>
@@ -2955,6 +3227,7 @@
         </div>
         <div class="card">
           <div class="row-item" data-act="goPage" data-val="settings"><div style="display:flex;align-items:center;gap:10px;">${ic('settings', 16)}<span class="row-title">设置</span></div><span style="color:var(--text-tertiary)">${ic('chev', 15)}</span></div>
+          <div class="row-item" data-act="goPage" data-val="taskCenter"><div style="display:flex;align-items:center;gap:10px;">${ic('wave', 16)}<span class="row-title">任务中心</span></div><span style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);">${state.taskCenter.filter(t => t.status === 'running').length} 个进行中${ic('chev', 15)}</span></div>
           <div class="row-item" data-act="goPage" data-val="onboarding"><div style="display:flex;align-items:center;gap:10px;">${ic('info', 16)}<span class="row-title">预览首次安装引导</span></div><span style="color:var(--text-tertiary)">${ic('chev', 15)}</span></div>
         </div>
         <div class="sec-title">支持与运维</div>
@@ -2968,13 +3241,97 @@
     `;
   }
 
+  function buildTaskCenter() {
+    const groups = ['英语', '西班牙语'];
+    const STATUS = {
+      running: ['进行中', 'muted'], paused: ['已暂停', 'warn'], queued: ['等待中', 'muted'],
+      failed: ['失败', 'danger'], done: ['已完成', 'ok']
+    };
+    const isActive = t => t.status !== 'done';
+    const list = state.taskCenter.filter(t => state.taskTab === 'done' ? t.status === 'done' : isActive(t));
+    const activeCount = state.taskCenter.filter(isActive).length;
+    const actions = t => {
+      const b = (op, label, danger) => `<button class="btn-ghost" style="height:26px;padding:0 8px;font-size:11px;${danger ? 'color:var(--danger);' : ''}" data-act="taskAct" data-id="${t.id}" data-op="${op}">${label}</button>`;
+      if (t.status === 'running') return b('pause', '暂停') + b('cancel', '取消', true);
+      if (t.status === 'paused') return b('resume', '继续') + b('cancel', '取消', true);
+      if (t.status === 'queued') return b('start', '开始') + b('cancel', '取消', true);
+      if (t.status === 'failed') return b('retry', '重试') + b('cancel', '取消', true);
+      return '';
+    };
+    return `
+      ${buildSettingsHeader('任务中心', 'profile')}
+      <div class="page-pad">
+        <div class="set-narrow">
+          <div class="dt-tabbar" style="margin:0 -16px;padding:0 16px;background:transparent;">
+            <button class="dt-tab ${state.taskTab === 'running' ? 'active' : ''}" role="tab" aria-selected="${state.taskTab === 'running'}" data-act="setTaskTab" data-val="running">进行中 ${activeCount}</button>
+            <button class="dt-tab ${state.taskTab === 'done' ? 'active' : ''}" role="tab" aria-selected="${state.taskTab === 'done'}" data-act="setTaskTab" data-val="done">已完成</button>
+          </div>
+          ${groups.map(lang => {
+            const rows = list.filter(t => t.lang === lang);
+            if (!rows.length) return '';
+            return `
+              <div class="sec-title" style="margin-top:6px;">${lang} 学习语库</div>
+              <div class="card">
+                ${rows.map(t => {
+                  const st = STATUS[t.status] || ['—', 'muted'];
+                  return `
+                    <div style="padding:11px 13px;border-bottom:1px solid var(--border-subtle);">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                        <div style="min-width:0;">
+                          <div style="font-size:13px;font-weight:600;">${t.kind}</div>
+                          <div class="row-sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.target}</div>
+                        </div>
+                        ${t.status === 'failed' ? '' : `<span class="status-pill ${st[1]}" style="white-space:nowrap;">${t.status === 'running' ? t.pct + '%' : st[0]}</span>`}
+                      </div>
+                      ${t.status === 'running' || t.status === 'paused' ? `<div style="margin-top:9px;height:4px;border-radius:999px;background:var(--bg-elevated);overflow:hidden;"><div style="width:${t.pct}%;height:100%;background:var(--accent-primary);border-radius:999px;"></div></div>` : ''}
+                      ${t.status === 'failed'
+                        ? `<div style="display:flex;align-items:center;gap:8px;margin-top:8px;"><span style="flex:1;min-width:0;font-size:11.5px;color:var(--danger);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${t.error || '任务失败'}</span><span class="status-pill danger" style="white-space:nowrap;">失败</span>${actions(t)}</div>`
+                        : `<div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;">${actions(t)}</div>`}
+                    </div>`;
+                }).join('')}
+              </div>`;
+          }).join('')}
+          ${list.length === 0 ? `<div class="card" style="padding:30px;text-align:center;color:var(--text-secondary);font-size:13px;">${state.taskTab === 'done' ? '还没有已完成的任务' : '没有进行中的任务'}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+
+  function buildLangSwitchModal() {
+    if (!state.langSwitchOpen) return '';
+    const target = state.langSwitchTarget || state.activeLang;
+    const lv = state.langLevels[target] || 'A1';
+    return `
+      <div class="modal-ov" data-act="closeLangSwitch">
+        <div class="modal-box" data-stop="1" style="max-width:400px;">
+          <div style="font-size:16px;font-weight:700;">切换学习语言？</div>
+          <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.5;">
+            将打开 <strong>${target}</strong> 的资料库。当前语言（${state.activeLang}）的资料和进度会保留。
+          </div>
+          <div class="ladder-detail" style="gap:5px;">
+            <div style="font-size:12px;color:var(--text-secondary);">切换后停留在本页，可在右侧等级阶梯自行调整等级</div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="cefr-badge" style="color:${CEFR[lv].c};background:${CEFR[lv].s}">${target} · ${lv}</span>
+              <span style="font-size:11.5px;color:var(--text-tertiary);">当前已保存等级</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button class="btn-ghost" data-act="closeLangSwitch">取消</button>
+            <button class="btn-primary" data-act="confirmSwitchLang">继续</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function buildSmartDeleteModal() {
     if (!state.smartDeleteOpen) return '';
     return `
       <div class="modal-ov" data-act="closeSmartDelete">
         <div class="modal-box" data-stop="1">
           <div style="font-size:16px;font-weight:700;">移除资源</div>
-          <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.45;">不会删除你设备上的原视频文件。检测到该资源下有 <strong>2 条切片与 4 张闪卡</strong>：</div>
+          <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.45;">不会删除你设备上的原视频文件。检测到该资源下有 <strong>2 条切片与 4 张闪卡</strong>。仅影响当前学习语库，其他学习语库的引用不受影响：</div>
           <button class="opt-card ${state.smartDeleteKeep ? 'active' : ''}" data-act="pickDeleteOpt" data-val="keep">
             <div style="font-size:13px;font-weight:600;">仅移除原资源，保留学习记录（推荐）</div>
             <div style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;">已剥离的 ~80KB 音频切片、闪卡与听写题库永久可播</div>
@@ -3008,6 +3365,7 @@
             ${ic('shield', 16)}
             <span><strong>100% 保护学习资产：</strong>已剥离的 ~80KB 音频切片、闪卡、听写题库与磁盘原视频文件绝不会被删除。</span>
           </div>
+          <div style="font-size:11.5px;color:var(--text-tertiary);line-height:1.45;">其他学习语库正在引用的共享下载不会被清理；各学习语库的切片与闪卡彼此独立。</div>
           <div style="display:flex;gap:8px;justify-content:flex-end;">
             <button class="btn-ghost" data-act="closeCacheModal">${hasCache ? '取消' : '知道了'}</button>
             ${hasCache ? `<button class="btn-primary" data-act="confirmCleanCache">确认清理</button>` : ''}
@@ -3086,6 +3444,7 @@
     else if (['dictation', 'dictZen', 'dictSummary'].includes(state.page)) pageHtml = buildDictation(kind);
     else if (state.page === 'flashcards') pageHtml = buildFlashcards(kind);
     else if (['import', 'newSeries', 'remoteMgr', 'smb'].includes(state.page)) pageHtml = buildImport();
+    else if (state.page === 'taskCenter') pageHtml = buildTaskCenter();
     else pageHtml = buildProfileSettings();
 
     const sidebar = (kind === 'pc' && !hideNav) ? `
@@ -3124,6 +3483,7 @@
           <div class="app-content">${pageHtml}</div>
           ${tabbar}
           ${buildSmartDeleteModal()}
+          ${buildLangSwitchModal()}
           ${buildCacheModal()}
           ${buildSeriesPickModal()}
           ${buildConnFormModal()}
@@ -3163,6 +3523,7 @@
       state.smartDeleteOpen = false; state.cacheModalOpen = false; state.seriesPickOpen = false;
       state.connFormOpen = false; state.plSpeedOpen = false; state.plSubModalOpen = false;
       state.plStudyModalOpen = false; state.plTranscriptOpen = false; state.micTesting = false;
+      state.plMoreOpen = false; state.plSkipOpen = false;
       state.page = val; render(); return;
     }
     if (act === 'jumpSub') {
@@ -3216,10 +3577,43 @@
     if (act === 'setPlRate') { state.playerRate = Number(val); state.plSpeedOpen = false; render(); return; }
     if (act === 'openPlSubModal') { state.plSpeedOpen = false; state.plSubView = 'overview'; state.plAlignMsg = ''; state.plSubModalOpen = true; render(); return; }
     if (act === 'closePlSubModal') { if (e.target === el || el.tagName === 'BUTTON') { state.plSubModalOpen = false; state.plAlignBusy = false; render(); } return; }
+    if (act === 'setPlTrackTab') { state.plTrackTab = val; state.plSubView = 'overview'; state.plAlignMsg = ''; render(); return; }
+    if (act === 'pickPlAudio') { state.plActiveAudioId = el.dataset.id; render(); return; }
+    if (act === 'openPlAudioDetail') { state.plTrackTab = 'audio'; state.plAudioDetailId = el.dataset.id; state.plSubView = 'detail'; render(); return; }
+    if (act === 'nudgePlAudio') {
+      const t = state.plAudioTracks.find(x => x.id === state.plAudioDetailId);
+      if (!t) return;
+      const key = el.dataset.key, d = Number(val);
+      if (key === 'delayMs') t.delayMs = Math.max(-10000, Math.min(10000, t.delayMs + d));
+      else t.gainDb = Math.max(-20, Math.min(20, t.gainDb + d));
+      render(); return;
+    }
+    if (act === 'resetPlAudio') {
+      const t = state.plAudioTracks.find(x => x.id === state.plAudioDetailId);
+      if (!t) return;
+      if (el.dataset.key === 'delayMs') t.delayMs = 0; else t.gainDb = 0;
+      render(); return;
+    }
+    if (act === 'togglePlMore') { e.stopPropagation(); state.plSpeedOpen = false; state.plMoreOpen = !state.plMoreOpen; render(); return; }
+    if (act === 'openPlSkip') { state.plMoreOpen = false; state.plSkipOpen = true; render(); return; }
+    if (act === 'closePlSkip') { if (e.target === el || el.tagName === 'BUTTON') { state.plSkipOpen = false; render(); } return; }
+    if (act === 'nudgePlSkip') {
+      const d = Number(val);
+      if (el.dataset.key === 'intro') state.plSkipIntroSec = Math.max(0, Math.min(600, state.plSkipIntroSec + d));
+      else state.plSkipOutroSec = Math.max(0, Math.min(600, state.plSkipOutroSec + d));
+      render(); return;
+    }
+    if (act === 'togglePlSkipSeries') { state.plSkipAppliedSeries = !state.plSkipAppliedSeries; render(); return; }
+    if (act === 'usePlPosition') {
+      const pos = 8, total = 222;
+      if (el.dataset.key === 'intro') state.plSkipIntroSec = pos;
+      else state.plSkipOutroSec = Math.max(0, total - pos);
+      render(); return;
+    }
     if (act === 'setPlSubView') {
       state.plSubView = val;
       state.plAlignMsg = '';
-      if (val === 'secondary') { state.plAiLang = 'zh'; state.plAiSource = 'Echo 翻译网关'; }
+      if (val === 'secondary') { state.plAiLang = 'zh'; state.plAiSource = ''; }
       if (val === 'primary') { state.plAiLang = 'en'; state.plAiSource = '端侧本地模型'; }
       render(); return;
     }
@@ -3369,8 +3763,36 @@
       return;
     }
     if (act === 'selectLang') { state.activeLang = val; showToast(`已切换当前学习语种：${val}`); render(); return; }
-    if (act === 'setLangLevel') { state.langLevels[el.dataset.lang] = el.dataset.lv; showToast(`${el.dataset.lang} 等级已设为 ${el.dataset.lv}`); render(); return; }
+    if (act === 'askSwitchLang') { state.langSwitchTarget = el.dataset.lang; state.langSwitchOpen = true; render(); return; }
+    if (act === 'closeLangSwitch') { if (e.target === el || el.tagName === 'BUTTON') { state.langSwitchOpen = false; render(); } return; }
+    if (act === 'confirmSwitchLang') {
+      state.activeLang = state.langSwitchTarget || state.activeLang;
+      state.ladderLang = state.activeLang;
+      state.langSwitchOpen = false;
+      showToast(`已切换到 ${state.activeLang}；可在阶梯自行调整等级`);
+      render(); return;
+    }
+    if (act === 'openLadder') { state.ladderLang = state.activeLang; render(); return; }
+    if (act === 'setLangLevel') {
+      const lang = el.dataset.lang;
+      state.langLevels[lang] = el.dataset.lv;
+      state.ladderLang = lang;
+      showToast(`${lang} 等级已设为 ${el.dataset.lv}`);
+      render(); return;
+    }
     if (act === 'toggleBool') { state[el.dataset.key] = !state[el.dataset.key]; render(); return; }
+    if (act === 'setTaskTab') { state.taskTab = val; render(); return; }
+    if (act === 'taskAct') {
+      const t = state.taskCenter.find(x => x.id === el.dataset.id);
+      if (!t) return;
+      const op = el.dataset.op;
+      if (op === 'pause') { t.status = 'paused'; showToast('已暂停任务'); }
+      else if (op === 'resume') { t.status = 'running'; showToast('已继续任务'); }
+      else if (op === 'start') { t.status = 'running'; t.pct = Math.max(t.pct, 1); showToast('已开始任务'); }
+      else if (op === 'retry') { t.status = 'running'; t.pct = 0; t.error = ''; showToast('已重试任务'); }
+      else if (op === 'cancel') { state.taskCenter = state.taskCenter.filter(x => x.id !== t.id); showToast('已取消任务'); }
+      render(); return;
+    }
     if (act === 'setBatch') { state.dictBatch = Number(val); render(); return; }
     if (act === 'setDictMode') { state.dictMode = val; render(); return; }
     if (act === 'toggleDictMedia') {
@@ -3387,7 +3809,55 @@
     }
     if (act === 'probeSubProvider') {
       const sp = state.subProviders.find(x => x.id === val);
-      if (sp) { sp.status = sp.needsKey && !sp.hasKey ? '未配置 Key' : '连通正常'; showToast(`${sp.name}：${sp.status}`); }
+      if (!sp) { render(); return; }
+      if (!sp.enabled) { showToast(`${sp.name}：请先启用该来源`); render(); return; }
+      if (sp.needsKey && !sp.hasKey) { showToast(`${sp.name}：请先配置 Key`); render(); return; }
+      sp.status = '连通正常';
+      showToast(`${sp.name}：${sp.status}`);
+      render(); return;
+    }
+    if (act === 'addSubProvider') {
+      state.subProviders.push({ id: `sp${Date.now()}`, name: '自定义字幕源', desc: '未启用 · 未填写接口地址', enabled: false, hasKey: false, needsKey: false, status: '未启用' });
+      showToast('已添加自定义字幕源（默认关闭）');
+      render(); return;
+    }
+    if (act === 'toggleTransProvider') {
+      const tp = state.transProviders.find(x => x.id === val);
+      if (tp) {
+        tp.enabled = !tp.enabled;
+        showToast(`${tp.name}：${tp.enabled ? '已启用' : '已停用'}`);
+      }
+      render(); return;
+    }
+    if (act === 'probeTransProvider') {
+      const tp = state.transProviders.find(x => x.id === val);
+      if (!tp) { render(); return; }
+      if (!tp.enabled) { showToast(`${tp.name}：请先启用该供应商`); render(); return; }
+      if (!tp.hasKey) { showToast(`${tp.name}：请先配置密钥`); render(); return; }
+      showToast(`${tp.name}：连通正常 · 延迟 184 ms`);
+      render(); return;
+    }
+    if (act === 'configTransKey') {
+      const tp = state.transProviders.find(x => x.id === val);
+      showToast(`打开加密密钥弹窗：${tp ? tp.name : ''}（保存后不会自动启用）`);
+      render(); return;
+    }
+    if (act === 'editTransProvider') {
+      const tp = state.transProviders.find(x => x.id === val);
+      showToast(`打开供应商编辑：${tp ? tp.name : ''}`);
+      render(); return;
+    }
+    if (act === 'addTransProvider') {
+      const isOpenAi = val === 'openai';
+      state.transProviders.push({
+        id: `tp${Date.now()}`,
+        name: isOpenAi ? '新 AI 翻译' : '新翻译网关',
+        url: isOpenAi ? 'https://api.openai.com/v1' : '',
+        model: isOpenAi ? 'gpt-4o-mini' : '',
+        hasKey: false,
+        enabled: false
+      });
+      showToast(`已添加${isOpenAi ? ' AI 翻译' : '翻译网关'}（默认关闭，保存密钥不自动启用）`);
       render(); return;
     }
     if (act === 'setExitBehavior') { state.exitBehavior = val; render(); return; }
@@ -3402,14 +3872,50 @@
       showToast('已播放扬声器测试提示音');
       render(); return;
     }
-    if (act === 'setScraperProvider') { state.scraperProvider = val; render(); return; }
-    if (act === 'testTmdbKey') {
-      state.tmdbStatus = state.tmdbKey.trim() ? 'TMDB 连通正常 · 延迟 142 ms' : '未填 Key，当前自动回退免 Key 的 TVmaze / iTunes';
-      showToast(state.tmdbStatus); render(); return;
+    if (act === 'toggleScraperProvider') {
+      const p = state.scraperProviders.find(x => x.id === el.dataset.id);
+      if (p) {
+        p.enabled = !p.enabled;
+        if (p.enabled) {
+          if (!state.scraperOrder.includes(p.id)) state.scraperOrder.push(p.id);
+        } else {
+          state.scraperOrder = state.scraperOrder.filter(id => id !== p.id);
+        }
+        showToast(`${p.name}：${p.enabled ? '已启用，已加入首选刮削源' : '已停用'}`);
+      }
+      render(); return;
     }
-    if (act === 'saveTmdbKey') {
-      state.tmdbStatus = state.tmdbKey.trim() ? 'TMDB API Key：已加密保存至本地密钥库' : '已清除 Key（自动使用 TVmaze / iTunes）';
-      showToast(state.tmdbStatus); render(); return;
+    if (act === 'probeScraperProvider') {
+      const p = state.scraperProviders.find(x => x.id === el.dataset.id);
+      if (!p) { render(); return; }
+      if (!p.enabled) { showToast(`${p.name}：请先启用`); render(); return; }
+      if (p.needsKey && !p.hasKey) { showToast(`${p.name}：请先配置 Key`); render(); return; }
+      showToast(`${p.name}：连通正常`);
+      render(); return;
+    }
+    if (act === 'configScraperKey') {
+      const p = state.scraperProviders.find(x => x.id === el.dataset.id);
+      showToast(`打开加密密钥弹窗：${p ? p.name : ''}`);
+      render(); return;
+    }
+    if (act === 'addScraperProvider') {
+      const id = `custom${Date.now()}`;
+      state.scraperProviders.push({ id, name: '自定义刮削源', desc: '未配置接口地址', needsKey: true, hasKey: false, enabled: false, status: '未配置' });
+      showToast('已添加自定义供应商（默认关闭）');
+      render(); return;
+    }
+    if (act === 'scraperDragRow') { render(); return; }
+    if (act === 'moveScraper') {
+      const id = el.dataset.id;
+      const dir = Number(el.dataset.dir);
+      const i = state.scraperOrder.indexOf(id);
+      const j = i + dir;
+      if (i >= 0 && j >= 0 && j < state.scraperOrder.length) {
+        state.scraperOrder.splice(i, 1);
+        state.scraperOrder.splice(j, 0, id);
+        showToast('首选刮削源顺序已更新');
+      }
+      render(); return;
     }
     if (act === 'openCacheModal') { state.cacheModalOpen = true; render(); return; }
     if (act === 'closeCacheModal') { if (e.target === el || el.tagName === 'BUTTON') { state.cacheModalOpen = false; render(); } return; }
@@ -3424,11 +3930,56 @@
     if (act === 'toast') { showToast(el.dataset.msg); }
   });
 
+  /* Drag-to-reorder preferred cover scraper sources */
+  document.addEventListener('dragstart', (e) => {
+    const row = e.target.closest && e.target.closest('[data-act="scraperDragRow"]');
+    if (!row) return;
+    state.scraperDragId = row.dataset.id;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', row.dataset.id);
+    }
+  });
+  document.addEventListener('dragover', (e) => {
+    const row = e.target.closest && e.target.closest('[data-act="scraperDragRow"]');
+    if (!row || !state.scraperDragId) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  });
+  document.addEventListener('drop', (e) => {
+    const row = e.target.closest && e.target.closest('[data-act="scraperDragRow"]');
+    if (!row || !state.scraperDragId) return;
+    e.preventDefault();
+    const from = state.scraperOrder.indexOf(state.scraperDragId);
+    const to = state.scraperOrder.indexOf(row.dataset.id);
+    if (from >= 0 && to >= 0 && from !== to) {
+      state.scraperOrder.splice(from, 1);
+      state.scraperOrder.splice(to, 0, state.scraperDragId);
+      showToast('首选刮削源顺序已更新');
+    }
+    state.scraperDragId = '';
+    render();
+  });
+  document.addEventListener('dragend', () => {
+    if (!state.scraperDragId) return;
+    state.scraperDragId = '';
+    render();
+  });
+
   document.addEventListener('change', (e) => {
     const act = e.target.dataset.act;
     if (act === 'setNativeLang') { state.nativeLang = e.target.value; showToast(`母语已切换为：${state.nativeLang}`); render(); }
     if (act === 'setTransTargetLang') { state.transTargetLang = e.target.value; showToast(`智能翻译目标语：${state.transTargetLang}`); render(); }
     if (act === 'setAudioIn') { state.audioInDevice = e.target.value; render(); }
+    if (act === 'editPlSkip') {
+      const raw = e.target.value.trim();
+      let sec;
+      if (raw.includes(':')) { const p = raw.split(':'); sec = (parseInt(p[0], 10) || 0) * 60 + (parseInt(p[1], 10) || 0); }
+      else sec = parseInt(raw, 10) || 0;
+      sec = Math.max(0, Math.min(1800, sec));
+      if (e.target.dataset.key === 'intro') state.plSkipIntroSec = sec; else state.plSkipOutroSec = sec;
+      render(); return;
+    }
     if (act === 'setAudioOut') { state.audioOutDevice = e.target.value; render(); }
     if (act === 'switchRemoteConn') { state.remoteConnId = e.target.value; render(); }
     if (act === 'setPlPrimaryTrack') { state.plPrimaryTrack = e.target.value; render(); }
@@ -3542,6 +4093,10 @@
       state.plSpeedOpen = false;
       render();
     }
+    if (state.plMoreOpen && !e.target.closest('.pl-speed-pop') && !e.target.closest('[data-act="togglePlMore"]') && !e.target.closest('[data-act="openPlSkip"]')) {
+      state.plMoreOpen = false;
+      render();
+    }
   });
 
   // Subtle PCM meter animation when mic test or player shadowing recording is active
@@ -3566,17 +4121,27 @@
   if (p.get('plModal') === 'sub') state.plSubModalOpen = true;
   if (['overview', 'primary', 'secondary'].includes(p.get('plSubView'))) {
     state.plSubView = p.get('plSubView');
-    if (state.plSubView === 'secondary') { state.plAiLang = 'zh'; state.plAiSource = 'Echo 翻译网关'; }
+    if (state.plSubView === 'secondary') { state.plAiLang = 'zh'; state.plAiSource = ''; }
   }
   if (p.get('plModal') === 'study') state.plStudyModalOpen = true;
   if (['words', 'shadow', 'grammar'].includes(p.get('studyTab'))) state.plStudyTab = p.get('studyTab');
   if (p.get('plModal') === 'transcript') state.plTranscriptOpen = true;
+  if (p.get('plModal') === 'skip') state.plSkipOpen = true;
+  if (['subtitle', 'audio'].includes(p.get('plTrackTab'))) state.plTrackTab = p.get('plTrackTab');
+  if (p.get('plAudioDetail') && state.plAudioTracks.some(t => t.id === p.get('plAudioDetail'))) { state.plAudioDetailId = p.get('plAudioDetail'); state.plSubModalOpen = true; state.plTrackTab = 'audio'; state.plSubView = 'detail'; }
   if (['smb', 'webdav'].includes(p.get('proto'))) state.remoteProto = p.get('proto');
   if (['new', 'append'].includes(p.get('seriesMode'))) state.seriesImportMode = p.get('seriesMode');
   if (['cobalt', 'kyoto', 'braun'].includes(p.get('skin'))) state.skin = p.get('skin');
+  if (['双语', '仅学习语', '盲听'].includes(p.get('playerMode'))) state.playerMode = p.get('playerMode');
+  if (p.get('noTrans') === '1') state.transProviders.forEach(t => { t.enabled = false; });
+  if (p.get('langSwitch') === '1') { state.langSwitchTarget = p.get('langSwitchTarget') || '日语'; state.langSwitchOpen = true; }
   if (['system', 'light', 'dark'].includes(p.get('mode'))) state.themeMode = p.get('mode');
   if (['search', 'translate', 'models'].includes(p.get('subTab'))) state.subTab = p.get('subTab');
+  if (p.get('noTrans') === '1') state.transProviders.forEach(t => { t.enabled = false; });
   if (p.get('lang') && state.langLevels[p.get('lang')]) state.activeLang = p.get('lang');
+  // ladderLang 固定为当前学习语，不再接受独立指定
+  if (p.get('noTrans') === '1') state.transProviders.forEach(t => { t.enabled = false; });
+  if (p.get('langSwitch') === '1') { state.langSwitchTarget = p.get('langSwitchTarget') || '日语'; state.langSwitchOpen = true; }
   render();
 })();
 </script>
