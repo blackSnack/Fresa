@@ -10,6 +10,8 @@ environment:
 dependencies:
   adapter_sources:
     path: ../../packages/adapter_sources
+  adapter_storage:
+    path: ../../packages/adapter_storage
   core_database:
     path: ../../packages/core_database
   core_foundation:
@@ -22,6 +24,8 @@ dependencies:
     path: ../../packages/engine_audio_shadow
   engine_language:
     path: ../../packages/engine_language
+  engine_library:
+    path: ../../packages/engine_library
   engine_media:
     path: ../../packages/engine_media
   engine_srs:
@@ -62,6 +66,7 @@ dev_dependencies:
     sdk: flutter
   integration_test:
     sdk: flutter
+  path: ^1.9.0
 
 flutter:
   generate: true

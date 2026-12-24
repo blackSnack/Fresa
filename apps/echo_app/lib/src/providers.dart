@@ -3,11 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adapter_sources/adapter_sources.dart';
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
@@ -262,6 +264,12 @@ final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
   );
 });
 
+/// Active physical study library pointer owned by the composition root.
+/// Fails fast with [UnboundPortError] if read without root override (ADR-0007).
+final activeStudyLibraryIdProvider = StateProvider<StudyLibraryId>(
+  (ref) => requirePortOverride('activeStudyLibraryId', moduleName: 'echo_app'),
+);
+
 /// Root database seam; tests override this with [EchoDatabase.inMemory].
 final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
   final db = EchoDatabase.inMemory();
@@ -445,6 +453,8 @@ final casAudioPlayBytesProvider =
 /// all feature packages in a single top-level [ProviderScope].
 List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
+  SqliteStorageBundle? storageBundle,
+  StudyLibraryId? initialActiveLibraryId,
   DomainEventBus? eventBus,
   Directory? storageRoot,
   CoreEnDictionary? coreEnDictionary,
@@ -509,6 +519,25 @@ List<Override> buildRootProviderOverrides({
       (ref) => ref.watch(hostOperatingSystemProvider) != HostOperatingSystem.ios,
     ),
     if (database != null) echoDatabaseProvider.overrideWithValue(database),
+    if (storageBundle != null) ...<Override>[
+      globalStoragePortProvider.overrideWithValue(storageBundle.globalStorage),
+      studyLibraryLifecyclePortProvider
+          .overrideWithValue(storageBundle.lifecycle),
+      mediaLibraryPortProvider.overrideWithValue(storageBundle.mediaLibrary),
+      containerAndGroupPortProvider
+          .overrideWithValue(storageBundle.containerAndGroup),
+      learningRecordPortProvider
+          .overrideWithValue(storageBundle.learningRecords),
+      assetLedgerPortProvider.overrideWithValue(storageBundle.assetLedger),
+      smartDeletePortProvider.overrideWithValue(storageBundle.smartDelete),
+      personalFamiliarityStorePortProvider
+          .overrideWithValue(storageBundle.personalFamiliarity),
+      cueGlossCachePortProvider.overrideWithValue(storageBundle.cueGlossCache),
+    ],
+    if (initialActiveLibraryId != null)
+      activeStudyLibraryIdProvider.overrideWith(
+        (_) => initialActiveLibraryId,
+      ),
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)
       appStorageRootProvider.overrideWithValue(storageRoot),

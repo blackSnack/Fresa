@@ -20,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/app_localizations.dart';
 import 'providers.dart';
 import 'series_cover_scraper_dialog.dart';
+import 'study_library_switcher.dart';
 
 /// Device-identity-driven primary navigation shell enforcing ADR-0005 & Frozen Invariants:
 /// - Desktop & Tablet Landscape: fixed left sidebar (collapses to compact icon rail below
@@ -47,23 +48,38 @@ class _EchoShellState extends ConsumerState<EchoShell>
   StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
   StreamSubscription<MediaLibraryChangedEvent>? _libSub;
   StreamSubscription<MediaPlaybackState>? _mediaStateSub;
-  PlayerLaunchRequest? _miniPlayerRequest;
   MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
+  late final ActivePlaybackRegistry _playbackRegistry;
+
+  ActivePlaybackSnapshot? _readActivePlaybackSnapshot() {
+    final request = _libraryHostKey.currentState?.activePlayerRequest ??
+        ref.read(echoMiniPlayerRequestProvider);
+    if (request == null) return null;
+    final playback = ref.read(playerMediaEngineProvider).currentState;
+    return ActivePlaybackSnapshot(
+      mediaId: request.mediaId,
+      positionMs: playback.position.inMilliseconds,
+      durationMs: playback.duration.inMilliseconds,
+      isPlaying: playback.isPlaying,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _playbackRegistry = ref.read(activePlaybackRegistryProvider);
+    _playbackRegistry.attach(_readActivePlaybackSnapshot);
     final mediaEngine = ref.read(playerMediaEngineProvider);
     _miniPlaybackState = mediaEngine.currentState;
     _mediaStateSub = mediaEngine.stateStream.listen((next) {
-      if (!mounted || _miniPlayerRequest == null) return;
+      if (!mounted || ref.read(echoMiniPlayerRequestProvider) == null) return;
       setState(() => _miniPlaybackState = next);
     });
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
       if (!mounted) return;
-      final level = CefrLevel.parse(event.cefrLevel);
+      final level = CefrLevel.parse(event.cefrLevel, fallback: CefrLevel.a1);
       ref.read(activeCefrLevelProvider.notifier).state = level;
       ref.read(dictationCefrLevelProvider.notifier).state = level;
       ref.read(settingsCefrLevelProvider.notifier).state = level;
@@ -109,6 +125,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _playbackRegistry.detach(_readActivePlaybackSnapshot);
     unawaited(_langSub?.cancel());
     unawaited(_clipSub?.cancel());
     unawaited(_detachSub?.cancel());
@@ -130,6 +147,12 @@ class _EchoShellState extends ConsumerState<EchoShell>
     final openSettingsDirect = ref.watch(profileOpenSettingsRequestProvider);
     final onPlayAudioBytes = ref.watch(casAudioPlayBytesProvider);
     final casAudioPlayer = ref.watch(casAudioBytesPlayerProvider);
+    final miniPlayerRequest = ref.watch(echoMiniPlayerRequestProvider);
+    ref.listen<int>(librarySwitchResetTickProvider, (previous, next) {
+      if (previous != next) {
+        _libraryHostKey.currentState?.clearForLibrarySwitch();
+      }
+    });
     ref.listen<EchoNavTab>(activeTabProvider, (previous, next) {
       if (previous != next) {
         unawaited(casAudioPlayer.stop());
@@ -244,12 +267,12 @@ class _EchoShellState extends ConsumerState<EchoShell>
                   ),
                 ],
               ),
-              if (_miniPlayerRequest != null)
+              if (miniPlayerRequest != null)
                 Positioned(
                   right: 16,
                   bottom: useSidebar ? 16 : 68,
                   child: _EchoMiniPlayerBar(
-                    request: _miniPlayerRequest!,
+                    request: miniPlayerRequest,
                     isPlaying: _miniPlaybackState.isPlaying,
                     maxWidth: miniPlayerMaxWidth,
                     onTogglePlayback: _toggleMiniPlayback,
@@ -296,8 +319,8 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   void _handleMiniPlayerChanged(PlayerLaunchRequest? request) {
     if (!mounted) return;
+    ref.read(echoMiniPlayerRequestProvider.notifier).state = request;
     setState(() {
-      _miniPlayerRequest = request;
       _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
     });
   }
@@ -310,10 +333,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
   }
 
   void _reopenMiniPlayer() {
-    final request = _miniPlayerRequest;
+    final request = ref.read(echoMiniPlayerRequestProvider);
     if (request == null) return;
+    ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
     setState(() {
-      _miniPlayerRequest = null;
       _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
     });
     ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
@@ -324,7 +347,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     unawaited(ref.read(playerMediaEngineProvider).pause());
     _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
     if (!mounted) return;
-    setState(() => _miniPlayerRequest = null);
+    ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
   }
 }
 
@@ -786,6 +809,18 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   void dispose() {
     releaseActivePlaybackBookmark();
     super.dispose();
+  }
+
+  PlayerLaunchRequest? get activePlayerRequest => _activePlayerRequest;
+
+  void clearForLibrarySwitch() {
+    releaseActivePlaybackBookmark();
+    if (!mounted) return;
+    setState(() {
+      _activePlayerRequest = null;
+      _selectedMediaId = null;
+      _selectedContainerId = null;
+    });
   }
 
   void reopenPlayer(PlayerLaunchRequest request) {
