@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from f3_eval.common import CONFIG_DIR, DEFAULT_UPSTREAM_DIR, EVAL_ROOT, REPO_ROOT, load_json, sha256_file
+from f3_eval.common import DEFAULT_UPSTREAM_DIR, REPO_ROOT, load_json, sha256_file
 from f3_eval.notice_gen import verify_notice
 
 _SKIP_DIR_NAMES = {".git", ".dart_tool", "node_modules", "__pycache__", ".venv", "ephemeral", "Pods"}
@@ -72,14 +72,15 @@ def _parse_pubspec_assets(text: str) -> list[str]:
     return assets
 
 
-def _is_in_isolated_octanove_zone(path: Path, isolated_dir_name: str) -> bool:
+def _is_in_isolated_zone(path: Path, isolated_dir_name: str) -> bool:
     norm = path.as_posix().lower()
     return f"/{isolated_dir_name.lower()}/" in norm or norm.endswith(f"/{isolated_dir_name.lower()}")
 
 
-def _scan_sqlite_gloss_db(db_path: Path) -> str:
-    """Dump table names, column schemas, and text cells read-only for contamination scanning."""
+def _scan_sqlite_gloss_db(db_path: Path) -> tuple[str, list[str]]:
+    """Dump table schemas, column names, and text cells read-only for contamination scanning."""
     chunks: list[str] = []
+    col_names: list[str] = []
     uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     try:
@@ -90,13 +91,15 @@ def _scan_sqlite_gloss_db(db_path: Path) -> str:
             if tsql:
                 chunks.append(str(tsql))
             safe_name = str(tname).replace('"', '""')
+            for col in cur.execute(f'PRAGMA table_info("{safe_name}")').fetchall():
+                col_names.append(str(col[1]))
             for row in cur.execute(f'SELECT * FROM "{safe_name}"'):
                 for cell in row:
                     if isinstance(cell, str):
                         chunks.append(cell)
     finally:
         con.close()
-    return "\n".join(chunks)
+    return "\n".join(chunks), col_names
 
 
 def audit_workspace(
@@ -132,11 +135,13 @@ def audit_workspace(
     isolated_dir_name = policy["isolated_cc_by_sa_dir_name"]
     isolated_filename = policy["isolated_cc_by_sa_filename"]
     isolated_sha256 = policy["isolated_cc_by_sa_sha256"]
+    isolated_token = isolated_filename.split("-")[0].lower()
     isolated_size = next(
         (int(s["size_bytes"]) for s in upstream_manifest.get("sources", []) if s.get("id") == isolated_id),
         -1,
     )
-    cow_forbidden_tags = policy["cow_forbidden_gloss_db_tags"]
+    cow_json_rx = re.compile(policy["cow_forbidden_json_key_regex"], re.IGNORECASE)
+    cow_col_rx = re.compile(policy["cow_forbidden_sqlite_column_regex"], re.IGNORECASE)
     cow_xml_rx = re.compile(policy["cow_forbidden_xml_tag_regex"], re.IGNORECASE)
     pinned_legacy_assets: dict[str, str] = policy["preexisting_legacy_app_assets_pinned_sha256"]
     forbidden_app_res = [(t, _term_pattern(t)) for t in policy["forbidden_app_bundle_patterns"]]
@@ -199,7 +204,7 @@ def audit_workspace(
     if eff_upstream_dir.exists():
         for fp in _iter_files(eff_upstream_dir):
             rel_up = fp.resolve().relative_to(eff_upstream_dir.resolve()).as_posix()
-            if _is_in_isolated_octanove_zone(fp, isolated_dir_name) and fp.name != isolated_filename:
+            if _is_in_isolated_zone(fp, isolated_dir_name) and fp.name != isolated_filename:
                 findings.append(
                     _finding("unexpected_file_in_isolated_zone", _rel(repo_root, fp), f"Only '{isolated_filename}' is allowed inside '{isolated_dir_name}/'.")
                 )
@@ -239,7 +244,7 @@ def audit_workspace(
     elif (eval_root / "corpus" / "phase_a_corpus.jsonl").exists():
         findings.append(_finding("corpus_notice_missing", _rel(repo_root, corpus_notice_path), "CORPUS_NOTICE.md missing alongside phase_a_corpus.jsonl"))
 
-    # 4. All apps/*/pubspec.yaml and packages/*/pubspec.yaml asset checks (with SHA-256 pin for legacy asset)
+    # 4. All apps/*/pubspec.yaml and packages/*/pubspec.yaml asset checks (incl. directory entries & legacy SHA-256 pin)
     pubspec_paths = sorted(list((repo_root / "apps").glob("*/pubspec.yaml")) + list((repo_root / "packages").glob("*/pubspec.yaml")))
     for pubspec_path in pubspec_paths:
         for asset in _parse_pubspec_assets(pubspec_path.read_text(encoding="utf-8")):
@@ -263,8 +268,16 @@ def audit_workspace(
             for term, rx in forbidden_app_res:
                 if rx.search(asset):
                     findings.append(_finding("app_base_bundle_contamination", _rel(repo_root, pubspec_path), f"Bundled asset '{asset}' matches forbidden F3/lexicon pattern '{term}'"))
+            # Expand declared asset directories and verify every file inside
+            if asset.endswith("/"):
+                dir_path = pubspec_path.parent / asset
+                for inner_fp in _iter_files(dir_path):
+                    rel_inner = inner_fp.relative_to(pubspec_path.parent).as_posix()
+                    for term, rx in forbidden_app_res:
+                        if rx.search(rel_inner):
+                            findings.append(_finding("app_base_bundle_contamination", _rel(repo_root, inner_fp), f"Asset directory entry '{rel_inner}' matches forbidden F3/lexicon pattern '{term}'"))
 
-    # 5. Physical isolation scan (filename AND content SHA-256 for Octanove)
+    # 5. Physical isolation scan (filename AND content SHA-256 for isolated CC BY-SA file)
     scan_roots = [
         repo_root / "apps",
         repo_root / "packages",
@@ -279,9 +292,9 @@ def audit_workspace(
     for sroot in scan_roots:
         for fp in _iter_files(sroot):
             name_lower = fp.name.lower()
-            in_iso = _is_in_isolated_octanove_zone(fp, isolated_dir_name)
+            in_iso = _is_in_isolated_zone(fp, isolated_dir_name)
             if not in_iso:
-                if "octanove" in name_lower:
+                if isolated_token in name_lower:
                     findings.append(
                         _finding("octanove_not_isolated", _rel(repo_root, fp), f"Octanove file must reside exclusively inside '{isolated_dir_name}/'.")
                     )
@@ -296,12 +309,13 @@ def audit_workspace(
                         _finding("forbidden_artifact_filename", _rel(repo_root, fp), f"Artifact filename matches forbidden source pattern '{term}'.")
                     )
 
-    # 6. Gloss DB deep contamination scan (text/JSONL/XML/SQLite)
+    # 6. Gloss DB deep contamination scan (text/JSONL/XML/SQLite schemas & columns)
     if gloss_db_dir is not None and gloss_db_dir.exists():
         for fp in _iter_files(gloss_db_dir):
             suffix = fp.suffix.lower()
+            col_names: list[str] = []
             if suffix in _SQLITE_SUFFIXES:
-                text = _scan_sqlite_gloss_db(fp)
+                text, col_names = _scan_sqlite_gloss_db(fp)
             elif suffix in _SCANNABLE_GLOSS_SUFFIXES:
                 text = fp.read_text(encoding="utf-8", errors="replace")
             else:
@@ -312,12 +326,13 @@ def audit_workspace(
             for term, rx in copyleft_res:
                 if rx.search(text):
                     findings.append(_finding("copyleft_leak_in_gloss_db", _rel(repo_root, fp), f"Gloss DB file contains copyleft marker '{term}'."))
-            text_lower = text.lower()
-            for tag in cow_forbidden_tags:
-                if tag.lower() in text_lower:
-                    findings.append(_finding("cow_cc_cedict_pinyin_leak", _rel(repo_root, fp), f"Gloss DB file contains stripped COW CC-CEDICT pinyin tag '{tag}'."))
+            if cow_json_rx.search(text):
+                findings.append(_finding("cow_cc_cedict_pinyin_leak", _rel(repo_root, fp), "Gloss DB file contains JSON pronunciation/pinyin key sourced from CC-CEDICT."))
             if cow_xml_rx.search(text):
                 findings.append(_finding("cow_cc_cedict_pinyin_leak", _rel(repo_root, fp), "Gloss DB file contains XML Pronunciation element sourced from CC-CEDICT."))
+            for col in col_names:
+                if cow_col_rx.search(col):
+                    findings.append(_finding("cow_cc_cedict_pinyin_leak", _rel(repo_root, fp), f"SQLite gloss DB contains stripped COW CC-CEDICT column '{col}'."))
 
     upstream_bytes_verified = verify_upstream_files and all_expected_count > 0 and all_verified_count == all_expected_count
     return {

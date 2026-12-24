@@ -35,8 +35,11 @@ class TestNoticeAndManifest(unittest.TestCase):
         # Verbatim requirements from #160 and upstream licenses
         self.assertIn("WordNet 3.0 Copyright 2006 by Princeton University.", notice)
         self.assertIn("THIS SOFTWARE AND DATABASE IS PROVIDED \"AS IS\" AND PRINCETON", notice)
+        self.assertIn("MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE", notice)
+        self.assertIn("may not be used in advertising or publicity", notice)
         self.assertIn("Francis Bond and Shan Wang", notice)
         self.assertIn("THIS SOFTWARE AND DATABASE IS PROVIDED \"AS IS\" AND WE MAKE NO", notice)
+        self.assertIn("Title to copyright in this software, database and any associated", notice)
         self.assertIn("© Tono Laboratory, TUFS", notice)
         self.assertIn("Octanove Vocabulary Profile C1/C2", notice)
         self.assertIn("CC BY-SA 4.0", notice)

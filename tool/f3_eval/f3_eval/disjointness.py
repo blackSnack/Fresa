@@ -101,15 +101,14 @@ def _check_against_sets(corpus_jsonl: Path, excl: dict[str, set[str]]) -> dict[s
                             ngram5_examples.append({"cue_id": row.get("id", ""), "ngram5": g, "sha256": gh})
 
     for sid, texts in source_texts.items():
-        # Cross-cue boundary 8-gram check catches overlaps spanning subtitle splits
-        for i in range(len(texts) - 1):
-            pair_norm = normalize_match_text(f"{texts[i]} {texts[i + 1]}")
-            for g in word_ngrams(pair_norm, 8):
-                gh = sha256_str(g)
-                if gh in excl["normalized_ngram8_sha256"]:
-                    counts["normalized_ngram8_sha256"] += 1
-                    if len(hard_examples) < 10:
-                        hard_examples.append({"kind": "normalized_ngram8_cross_cue", "source_id": sid, "sha256": gh})
+        # Full-source token-stream 8-gram check catches overlaps spanning 2, 3, or more short cues
+        stream_norm = normalize_match_text(" ".join(texts))
+        for g in word_ngrams(stream_norm, 8):
+            gh = sha256_str(g)
+            if gh in excl["normalized_ngram8_sha256"]:
+                counts["normalized_ngram8_sha256"] += 1
+                if len(hard_examples) < 10:
+                    hard_examples.append({"kind": "normalized_ngram8_stream", "source_id": sid, "sha256": gh})
 
         joined = "\n".join(texts)
         for candidate in (joined, normalize_match_text(joined)):
@@ -136,6 +135,22 @@ def _check_against_sets(corpus_jsonl: Path, excl: dict[str, set[str]]) -> dict[s
     }
 
 
+def _run_live_crosscheck(
+    excl_sets: dict[str, set[str]],
+    mode: str,
+    ref_label: str,
+    read_text_fn: Any,
+) -> dict[str, Any]:
+    live = _compute_exclusions_from_loader(read_text_fn)
+    mismatches = [k for k in excl_sets if live[k] != excl_sets[k]]
+    return {
+        "mode": mode,
+        "ref": ref_label,
+        "matches_exclusion_manifest": len(mismatches) == 0,
+        "mismatched_keys": mismatches,
+    }
+
+
 def check_disjointness(
     corpus_jsonl: Path = CORPUS_DIR / "phase_a_corpus.jsonl",
     exclusions_path: Path = CONFIG_DIR / "stage295_blind_gold_exclusions.json",
@@ -156,32 +171,24 @@ def check_disjointness(
     res["live_crosscheck"] = None
 
     if blind_gold_git_ref is not None:
-        live = _compute_exclusions_from_loader(
-            lambda rel: subprocess.check_output(["git", "show", f"{blind_gold_git_ref}:{rel}"], text=True, encoding="utf-8")
+        crosscheck = _run_live_crosscheck(
+            excl_sets,
+            "git_ref",
+            blind_gold_git_ref,
+            lambda rel: subprocess.check_output(["git", "show", f"{blind_gold_git_ref}:{rel}"], text=True, encoding="utf-8"),
         )
-        mismatches = [k for k in excl_sets if live[k] != excl_sets[k]]
-        res["live_crosscheck"] = {
-            "mode": "git_ref",
-            "ref": blind_gold_git_ref,
-            "matches_exclusion_manifest": len(mismatches) == 0,
-            "mismatched_keys": mismatches,
-        }
-        if mismatches:
+        res["live_crosscheck"] = crosscheck
+        if not crosscheck["matches_exclusion_manifest"]:
             res["passed"] = False
     elif blind_gold_dir is not None:
-        def _read_dir(rel: str) -> str:
-            sub = rel.replace("tool/fixtures/stage295_blind_gold/", "")
-            return (blind_gold_dir / sub).read_text(encoding="utf-8")
-
-        live = _compute_exclusions_from_loader(_read_dir)
-        mismatches = [k for k in excl_sets if live[k] != excl_sets[k]]
-        res["live_crosscheck"] = {
-            "mode": "directory",
-            "path": blind_gold_dir.as_posix(),
-            "matches_exclusion_manifest": len(mismatches) == 0,
-            "mismatched_keys": mismatches,
-        }
-        if mismatches:
+        crosscheck = _run_live_crosscheck(
+            excl_sets,
+            "directory",
+            blind_gold_dir.as_posix(),
+            lambda rel: (blind_gold_dir / rel.replace("tool/fixtures/stage295_blind_gold/", "")).read_text(encoding="utf-8"),
+        )
+        res["live_crosscheck"] = crosscheck
+        if not crosscheck["matches_exclusion_manifest"]:
             res["passed"] = False
 
     return res

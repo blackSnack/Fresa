@@ -41,10 +41,6 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def canonical_json_bytes(obj: Any) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
 def normalize_for_tokens(text: str) -> str:
     s = unicodedata.normalize("NFKC", text)
     s = s.replace("\u2019", "'").replace("\u2018", "'")

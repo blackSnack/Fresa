@@ -91,6 +91,7 @@ class TestLicenseAudit(unittest.TestCase):
             ('{"lemma":"run","gloss_zh":"跑","license":"CC BY-SA 4.0"}\n', "copyleft_leak_in_gloss_db"),
             ('{"lemma":"run","gloss_zh":"跑","source":"cc-cedict"}\n', "forbidden_term_in_gloss_db"),
             ('{"lemma":"run","gloss_zh":"跑","pinyin":"pao3"}\n', "cow_cc_cedict_pinyin_leak"),
+            ('{"lemma":"run","gloss_zh":"跑","pinyin" : "pao3"}\n', "cow_cc_cedict_pinyin_leak"),
             ('<Lemma writtenForm="跑"><Pronunciation>pao3</Pronunciation></Lemma>\n', "cow_cc_cedict_pinyin_leak"),
         ]
         for payload, expected_rule in cases:
@@ -177,10 +178,16 @@ class TestLicenseAudit(unittest.TestCase):
             repo, upstream_dir, gloss_dir = _make_clean_fixture(Path(td))
             db_p = gloss_dir / "candidate.sqlite"
             con = sqlite3.connect(db_p)
-            con.execute("CREATE TABLE glosses (lemma TEXT, gloss TEXT, source TEXT)")
-            con.execute("INSERT INTO glosses VALUES ('run', '跑', 'kaikki')")
+            con.execute("CREATE TABLE glosses (lemma TEXT, gloss TEXT, pinyin TEXT)")
+            con.execute("INSERT INTO glosses VALUES ('run', '跑', 'pao3')")
             con.commit()
             con.close()
+            db_k = gloss_dir / "source_leak.sqlite"
+            con2 = sqlite3.connect(db_k)
+            con2.execute("CREATE TABLE glosses (lemma TEXT, gloss TEXT, origin TEXT)")
+            con2.execute("INSERT INTO glosses VALUES ('run', '跑', 'kaikki')")
+            con2.commit()
+            con2.close()
             (gloss_dir / "ns.xml").write_text('<wn:Pronunciation>pao3</wn:Pronunciation>\n', encoding="utf-8")
             (gloss_dir / "underscore.jsonl").write_text('{"lemma":"x","source":"cc_cedict","note":"evp_level"}\n', encoding="utf-8")
             report = audit_workspace(repo, upstream_dir=upstream_dir, gloss_db_dir=gloss_dir, verify_upstream_files=False)
@@ -191,6 +198,21 @@ class TestLicenseAudit(unittest.TestCase):
             details = " ".join(f["detail"] for f in report["findings"])
             self.assertIn("cc_cedict", details)
             self.assertIn("evp", details)
+            self.assertIn("pinyin", details)
+
+    def test_rejects_forbidden_file_inside_pubspec_asset_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo, upstream_dir, gloss_dir = _make_clean_fixture(Path(td))
+            demo_dir = repo / "apps" / "echo_app" / "assets" / "demo"
+            demo_dir.mkdir(parents=True)
+            (demo_dir / "phase_a_corpus.jsonl").write_text("{}\n", encoding="utf-8")
+            (repo / "apps" / "echo_app" / "pubspec.yaml").write_text(
+                "name: echo_app\nflutter:\n  assets:\n    - assets/demo/\n",
+                encoding="utf-8",
+            )
+            report = audit_workspace(repo, upstream_dir=upstream_dir, gloss_db_dir=gloss_dir, verify_upstream_files=False)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any(f["rule"] == "app_base_bundle_contamination" for f in report["findings"]), report["findings"])
 
     def test_rejects_modified_legacy_app_asset_and_unexpected_upstream_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:

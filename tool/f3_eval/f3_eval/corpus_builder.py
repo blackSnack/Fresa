@@ -65,7 +65,9 @@ def _clean_cue_text(raw: str) -> str:
     txt = html.unescape(raw)
     txt = TAG_RE.sub(" ", txt)
     txt = SDH_RE.sub(" ", txt)
-    txt = txt.replace("\u266a", " ").replace("\ufeff", "")
+    txt = re.sub(r"[\u2669-\u266f]+\s*MUSIC\s*[\u2669-\u266f]*", " ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"[\u2669-\u266f]+", " ", txt)
+    txt = txt.replace("\ufeff", "")
     txt = normalize_for_tokens(txt)
     txt = re.sub(r"\s+", " ", txt).strip()
     return txt

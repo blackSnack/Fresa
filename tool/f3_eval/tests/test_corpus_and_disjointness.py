@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from f3_eval.common import normalize_match_text, sha256_str, word_ngrams
-from f3_eval.corpus_builder import parse_srt_cues, verify_corpus_metrics
+from f3_eval.corpus_builder import parse_nasa_transcript_cues, parse_srt_cues, verify_corpus_metrics
 from f3_eval.disjointness import check_disjointness
 
 
@@ -27,7 +27,7 @@ class TestCorpusAndDisjointness(unittest.TestCase):
             "\r\n"
             "3\r\n"
             "00:00:05,500 --> 00:00:07,000\r\n"
-            "Wait \u2014 listen to me.\r\n"
+            "Wait \u2014 listen to me. \u266bMUSIC\u266b\r\n"
         )
         cues = parse_srt_cues(raw_srt)
         self.assertEqual(len(cues), 2)
@@ -37,6 +37,18 @@ class TestCorpusAndDisjointness(unittest.TestCase):
         self.assertEqual(cues[0]["token_count"], 5)
         self.assertEqual(cues[1]["text"], "Wait — listen to me.")
         self.assertEqual(cues[1]["token_count"], 4)
+
+    def test_parse_nasa_transcript_cues_splits_sentences_and_skips_speaker_labels(self) -> None:
+        raw_html = (
+            "<article><p><strong>Transcript</strong></p>"
+            "<p><strong>Host</strong></p>"
+            "<p>Welcome aboard. We\u2019re testing deep space radio today.</p>"
+            "<p>This episode was recorded in Houston.</p></article>"
+        )
+        cues = parse_nasa_transcript_cues(raw_html)
+        self.assertEqual([c["text"] for c in cues], ["Welcome aboard.", "We're testing deep space radio today."])
+        self.assertIsNone(cues[0]["start_ms"])
+        self.assertEqual([c["token_count"] for c in cues], [2, 6])
 
     def test_disjointness_catches_exact_normalized_and_8gram_overlap(self) -> None:
         secret_cue = "Please verify the harbor beacon before midnight tonight"
@@ -85,11 +97,12 @@ class TestCorpusAndDisjointness(unittest.TestCase):
             self.assertFalse(res_ng["passed"])
             self.assertGreater(res_ng["overlap_counts"]["normalized_ngram8_sha256"], 0)
 
-            # 8-gram split across two adjacent cues in the same source must fail
+            # 8-gram split across three short cues in the same source must fail
             split_p = Path(td) / "split.jsonl"
             split_p.write_text(
-                json.dumps({"source_id": "s1", "genre": "drama_dialogue", "text": "Please verify the harbor"}) + "\n"
-                + json.dumps({"source_id": "s1", "genre": "drama_dialogue", "text": "beacon before midnight tonight"}) + "\n",
+                json.dumps({"source_id": "s1", "genre": "drama_dialogue", "text": "Please verify"}) + "\n"
+                + json.dumps({"source_id": "s1", "genre": "drama_dialogue", "text": "the harbor beacon"}) + "\n"
+                + json.dumps({"source_id": "s1", "genre": "drama_dialogue", "text": "before midnight tonight"}) + "\n",
                 encoding="utf-8",
             )
             res_split = check_disjointness(split_p, excl_p)

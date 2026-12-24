@@ -12,10 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from f3_eval.common import (
-    CONFIG_DIR,
-    CORPUS_DIR,
     DEFAULT_UPSTREAM_DIR,
-    EVAL_ROOT,
     REPO_ROOT,
     load_json,
     sha256_file,

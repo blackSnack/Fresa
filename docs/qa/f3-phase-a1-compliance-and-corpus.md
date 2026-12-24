@@ -11,8 +11,8 @@
 
 ## 1. Locked Free & Commercially Permissible Upstream Sources
 
-Manifest: [upstream_sources.json](../../tool/f3_eval/config/upstream_sources.json) (SHA-256 `0d322e8bec8055828097fad6401738bc27b552ae189b271cae2c6601db947efc`)  
-Generated Notice: [NOTICE](../../tool/f3_eval/NOTICE) (SHA-256 `fd2c0b44923d699ed602ac1086db3921180547b3b5364aee6f0ab1d7723a1beb`)
+Manifest: [upstream_sources.json](../../tool/f3_eval/config/upstream_sources.json) (SHA-256 `fdb961f34eb6fe2c3cce11a727e482b7f97e574173d22bbccb19283b0f9e511d`)  
+Generated Notice: [NOTICE](../../tool/f3_eval/NOTICE) (SHA-256 `f4749b6f0394cf3cdcd12681577f0e858865b721c735122484bb6651dfdb7b84`, full verbatim PWN 3.0 & COW v1.1 disclaimers and title-preservation clauses)
 
 | Source ID | Release / Tag | Commit SHA | Bytes | SHA-256 | License | Isolation Zone | Gloss DB | App Base Bundle |
 | :--- | :--- | :--- | ---: | :--- | :--- | :--- | :---: | :---: |
@@ -45,9 +45,9 @@ Inspecting `cow-1.1.tar.xz` (`cow/cow-1.1.xml`, 31,024,330 B) and `corrections/s
 
 ---
 
-## 2. Independent Real English Subtitle Corpus (39,034 Tokens, 3 Genres)
+## 2. Independent Real English Subtitle Corpus (39,032 Tokens, 3 Genres)
 
-- Corpus file: [phase_a_corpus.jsonl](../../tool/f3_eval/corpus/phase_a_corpus.jsonl) (`985,544` B, SHA-256 `96e21702333efb8f4e25fe6d8a2ed927d7ff89083f13a6397892688d707ee9cd`)
+- Corpus file: [phase_a_corpus.jsonl](../../tool/f3_eval/corpus/phase_a_corpus.jsonl) (`985,121` B, SHA-256 `883656ca74e2740febd4cee851c434d365740b26df6a47040786f913fcdc8aab`)
 - Locked source manifest: [corpus_sources.json](../../tool/f3_eval/config/corpus_sources.json) (SHA-256 `4aee7dffd468b6342e9a50223f18648e318fa3887948900e70805549f66ad6c3`)
 - Corpus attribution notice: [CORPUS_NOTICE.md](../../tool/f3_eval/corpus/CORPUS_NOTICE.md)
 - Policy: **Only** `Public domain`, `CC0`, `CC BY 3.0`, `CC BY 4.0` accepted (explicitly rejected CC BY-SA candidates such as Blender's *Cosmos Laundromat* and VPRO *The Mind of the Universe* during screening). All 24 Wikimedia Commons `TimedText:` pages verified free of restrictive category tags; 1 modern podcast interview is NASA Johnson Space Center *Houston We Have a Podcast* Ep. 425 (US Gov Public Domain HTML verbatim transcript, `format: "nasa_html"`, `start_ms: null`).
@@ -56,15 +56,19 @@ Inspecting `cow-1.1.tar.xz` (`cow/cow-1.1.xml`, 31,024,330 B) and `corrections/s
 | :--- | ---: | ---: | ---: | ---: |
 | `drama_dialogue` | 3 | 1,530 | 10,962 | 28.1% |
 | `podcast_interview` | 6 | 980 | 13,806 | 35.4% |
-| `science_talk` | 16 | 1,303 | 14,266 | 36.5% |
-| **Total** | **25** | **3,813** | **39,034** | **100.0%** |
+| `science_talk` | 16 | 1,301 | 14,264 | 36.5% |
+| **Total** | **25** | **3,811** | **39,032** | **100.0%** |
 
 Target budget `30,000–50,000` word tokens: **PASS**.  
 Pinned-revid byte-exact refetch spot-checks:
 - `sintel` (`revid=175198974`): SHA-256 match `True` (`e4bcbc8874dd7b9d0c278f2abbf6aaae25a572e1ccc788a8570425a20ba4b581`, 1,512 B)
 - `charade_1963` (`revid=195310580`): SHA-256 match `True` (`db24761e0d0a264effd0ce595a7e1712262622ce99b055dcaade7183765ee7d5`, 107,326 B)
 
-Note: `nasa_hwhap_ep425` (`8,440` tokens, ~21.6% of corpus) is pinned by retrieval `raw_sha256` rather than a Wikimedia `revid`; if the live NASA page ever changes, `corpus_builder build --refetch` fails closed on hash mismatch.
+### Known Corpus Fidelity Limitations (Disclosed Transparently)
+
+1. **`drama_dialogue` source vintage**: Commercial modern US TV sitcoms are copyrighted and ineligible for PD/CC-BY redistribution; therefore `drama_dialogue` combines Public Domain classic conversational film dialogue (*Charade*, 1963 — 10,521 tokens) with modern CC BY 3.0 Blender open-movie dialogue (*Tears of Steel*, *Sintel* — 441 tokens). Phase A-2 (`F3-02`) should keep this vintage mix in mind when sampling modern B1/B2 slang.
+2. **Upstream MacRoman French mojibake cues in `charade_1963`**: 6 French-accented cues in the upstream Wikimedia Commons `revid=195310580` SRT contain Latin-1/MacRoman decoding artifacts (e.g., `charade_1963:0005` `"mon chÈri"`, `0339` `"comme Áa"`, `0341` `"‡ la personne derriËre"`); preserved unmodified for byte-exact source fidelity and noted so Phase A-2 excludes non-English French tokens during English coverage counting.
+3. **`nasa_hwhap_ep425` un-timestamped transcript**: Represents 8,440 / 39,032 tokens (~21.6%), pinned by retrieval `raw_sha256` rather than a Wikimedia `revid`; if the live NASA page ever changes, `corpus_builder build --refetch` fails closed on hash mismatch.
 
 ---
 
@@ -79,22 +83,23 @@ Note: `nasa_hwhap_ep425` (`8,440` tokens, ~21.6% of corpus) is pinned by retriev
 | `source_text_sha256` | `0` | PASS |
 | `exact_cue_sha256` | `0` | PASS |
 | `normalized_cue_sha256` | `0` | PASS |
-| `normalized_ngram8_sha256` (incl. cross-cue adjacent boundary) | `0` | PASS |
+| `normalized_ngram8_sha256` (full-source token stream across cue breaks) | `0` | PASS |
 | `normalized_ngram5_sha256_diagnostic` | `0` | PASS (0 diagnostic hits) |
 
 ---
 
 ## 4. Compliance Policy Hardening & Automated Checks
 
-Policy: [compliance_policy.json](../../tool/f3_eval/config/compliance_policy.json) (SHA-256 `0332e81ac6b546b7c4bac4c68d384ffeb78347ffc13265b0760c0c65196217d5`)
+Policy: [compliance_policy.json](../../tool/f3_eval/config/compliance_policy.json) (SHA-256 `81a370605408926226ff1f0f7b77bcea8730899d4c21d86f8e57f67d435d9178`)
 
-Two independent third-party blind compliance reviews (`group/deepseek-group`, `group/architect`) flagged potential evasion paths; the following were hardened immediately with regression tests:
+Two independent third-party blind compliance reviews (`group/deepseek-group`, `group/architect`) and a two-axis code review (`Standards` + `Spec`) flagged potential evasion paths; the following were hardened with regression tests:
 1. **Octanove content-hash + zone allowlist isolation**: Rejects `octanove*` filenames *and* any renamed file matching Octanove's SHA-256 outside `isolated_cc_by_sa/octanove/`, and rejects any unapproved file placed inside `isolated_cc_by_sa/octanove/` or `upstream_dir`.
-2. **Pre-existing legacy asset SHA-256 pin**: `apps/echo_app/assets/dict/en_core_dict.sqlite` (Stage-1 F1/F2 asset, untouched) is pinned to its `9503b46` baseline SHA-256 (`0462055c6b93dbf66d65f08c45864a2136f7a6b38de865b1d68b05d723f86e08`) rather than granted a blanket exemption; all `apps/*/pubspec.yaml` and `packages/*/pubspec.yaml` asset entries are scanned.
-3. **Deep gloss-DB scan**: Covers text/JSONL/XML/CSV/TSV/SQL *and* SQLite (`.sqlite`/`.sqlite3`/`.db` read-only dump), namespaced XML `<(?:[a-z0-9_]+:)?pronunciation\b`, `cc_cedict`, and token-bounded short terms (`evp` catches `evp_level`).
+2. **Pre-existing legacy asset SHA-256 pin**: `apps/echo_app/assets/dict/en_core_dict.sqlite` (Stage-1 F1/F2 asset, untouched) is pinned to its `9503b46` baseline SHA-256 (`0462055c6b93dbf66d65f08c45864a2136f7a6b38de865b1d68b05d723f86e08`) rather than granted a blanket exemption; all `apps/*/pubspec.yaml` and `packages/*/pubspec.yaml` asset entries (including files inside directory asset entries like `assets/demo/`) are scanned.
+3. **Deep gloss-DB scan**: Covers text/JSONL/XML/CSV/TSV/SQL *and* SQLite (`.sqlite`/`.sqlite3`/`.db` read-only dump including `PRAGMA table_info` column names), namespaced XML `<(?:[a-z0-9_]+:)?pronunciation\b`, spaced JSON `"(?:pronunciation|pinyin|pronunciation_ipa)"\s*:`, `cc_cedict`, and token-bounded short terms (`evp` catches `evp_level`). Note: `apps/`, `packages/`, and `corpus/` receive path/pubspec/Octanove-hash checks; deep content scanning runs when `--gloss-db-dir` is supplied (Phase B output).
 4. **Corpus attribution drift check**: `license_audit` verifies `corpus/CORPUS_NOTICE.md` retains every `id`, `license`, and `source_url` from `corpus_sources.json`.
 5. **Explicit verification mode**: Harness JSON report explicitly emits `verification_mode: "full_with_upstream_hashes"` vs `"clean_checkout_offline_manifest_only"` plus `upstream_bytes_verified: bool` so CI/reviewers cannot conflate offline clean-checkout checks with full tarball hash verification.
-6. **Cross-cue 8-gram disjointness**: Checks adjacent cue pairs within each source to catch overlaps spanning subtitle splits.
+6. **Full-stream 8-gram disjointness**: Checks 8-grams across each source's entire normalized token stream to catch overlaps spanning 2, 3, or more short subtitle cues.
+7. **Full verbatim warranty disclaimers**: Both PWN 3.0 and COW v1.1 entries in `upstream_sources.json` and `NOTICE` preserve full warranty disclaimers and title-preservation clauses (including Princeton's publicity restriction).
 
 ---
 
@@ -102,9 +107,9 @@ Two independent third-party blind compliance reviews (`group/deepseek-group`, `g
 
 | Command | Result |
 | :--- | :--- |
-| `py -3.12 -m unittest discover -s tool/f3_eval/tests -v` | **19/19 PASS** (`2.420s`) |
-| `py -3.12 -m f3_eval.harness run --require-upstream-files --blind-gold-git-ref 69582ea --output build/f3_eval/phase_a1_report.json` | **EXIT 0** (`overall_passed=True`, `mode=full_with_upstream_hashes`, `findings=0`, `upstream_bytes_verified=True`, `tokens=39034`, `hard_overlap=0`, `ngram5_diag=0`, `live_match=True`) |
-| `py -3.12 -m f3_eval.harness run --upstream-dir <empty_temp_dir> --output build/f3_eval/phase_a1_clean_checkout_report.json` | **EXIT 0** (`overall_passed=True`, `mode=clean_checkout_offline_manifest_only`, `findings=0`, `upstream_bytes_verified=False`, `tokens=39034`, `hard_overlap=0`) |
+| `py -3.12 -m unittest discover -s tool/f3_eval/tests -v` | **21/21 PASS** (`2.503s`) |
+| `py -3.12 -m f3_eval.harness run --require-upstream-files --blind-gold-git-ref 69582ea --output build/f3_eval/phase_a1_report.json` | **EXIT 0** (`overall_passed=True`, `mode=full_with_upstream_hashes`, `findings=0`, `upstream_bytes_verified=True`, `tokens=39032`, `cues=3811`, `hard_overlap=0`, `ngram5_diag=0`, `live_match=True`) |
+| `py -3.12 -m f3_eval.harness run --upstream-dir <empty_temp_dir> --output build/f3_eval/phase_a1_clean_checkout_report.json` | **EXIT 0** (`overall_passed=True`, `mode=clean_checkout_offline_manifest_only`, `findings=0`, `upstream_bytes_verified=False`, `tokens=39032`, `hard_overlap=0`) |
 | `py -3.12 -m f3_eval.notice_gen --check` | **EXIT 0** (`OK`) |
 | `dart run tool/check_architecture.dart` | **EXIT 0** (`Architecture guard passed: 0 violations.`) |
 
