@@ -3,13 +3,750 @@ import 'dart:io';
 import 'package:test/test.dart';
 
 import 'arch_guard.dart';
+import 'ast_arch_guard.dart';
+import 'check_architecture.dart';
+
+const Set<String> _expectedEnabledRuleIds = <String>{
+  'core-foundation-self-guard',
+  'no-cross-engine-type-bypass',
+  'no-hardcoded-color',
+  'no-style-id-branch',
+  'engine-dep-direction',
+  'engine-no-ui-or-feature-import',
+  'feature-no-sibling-dep',
+  'feature-no-sibling-import',
+};
 
 void main() {
-  group('ArchitectureGuard', () {
+  group('AstArchitectureGuard ratchet registry', () {
+    test('registers all 16 production rules, 2 test rules, and 4 legacy AST rules with unique IDs', () {
+      final ids = architectureRuleRegistry.map((r) => r.id).toList();
+      expect(ids.toSet(), hasLength(ids.length));
+
+      final catalogIds =
+          architectureRuleRegistry.map((r) => r.catalogId).toSet();
+      for (var i = 1; i <= 16; i++) {
+        expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
+      }
+      expect(catalogIds, containsAll(<String>['T1', 'T2']));
+      expect(
+        catalogIds,
+        containsAll(<String>[
+          'legacy-engine-dep',
+          'legacy-engine-import',
+          'legacy-feature-dep',
+          'legacy-feature-import',
+        ]),
+      );
+    });
+
+    test('enables only F1-02 cleared rules and requires evaluators strictly for enabled rules', () {
+      final enabledIds = architectureRuleRegistry
+          .where((r) => r.status == ArchRuleStatus.enabled)
+          .map((r) => r.id)
+          .toSet();
+
+      expect(enabledIds, equals(_expectedEnabledRuleIds));
+
+      for (final rule in architectureRuleRegistry) {
+        if (rule.status == ArchRuleStatus.enabled) {
+          expect(
+            rule.evaluator,
+            isNotNull,
+            reason: 'Enabled rule ${rule.id} must provide an AST evaluator',
+          );
+        } else {
+          expect(
+            rule.evaluator,
+            isNull,
+            reason: 'Pending rule ${rule.id} must not run before its migration PR',
+          );
+          expect(rule.targetTicket, isNotEmpty);
+        }
+      }
+    });
+  });
+
+  group('AstArchitectureGuard bidirectional rule fixtures', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_ast_arch_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('rule #13 core-foundation-self-guard positive passes', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/pubspec.yaml',
+        '''
+name: core_foundation
+dependencies:
+  meta: ^1.15.0
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/lib/core_foundation.dart',
+        "export 'src/model.dart';\n",
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/lib/src/model.dart',
+        '''
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:meta/meta.dart';
+
+@immutable
+final class ContractValue {
+  const ContractValue(this.name);
+  final String name;
+  String get sep => Platform.pathSeparator;
+  Future<List<int>> encode() async => utf8.encode(name);
+}
+''',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #13 core-foundation-self-guard negative catches deps, dev_deps allowlist, overrides, YAML rename, percent-encoded escapes, and forbidden directives', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/pubspec.yaml',
+        '''
+name: disguised_contract
+dependencies:
+  meta: ^1.15.0
+  drift: ^2.26.0
+  engine_media:
+    path: ../engine_media
+dev_dependencies:
+  drift_dev: ^2.26.0
+  flutter_test:
+    sdk: flutter
+dependency_overrides:
+  http: ^1.2.0
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/lib/src/bad.dart',
+        '''
+import 'dart:ui';
+import 'dart:ffi';
+import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' if (dart.library.io) 'package:engine_media/engine_media.dart';
+import '../../engine_vfs/lib/engine_vfs.dart';
+import 'package:core_foundation/../feature_library/lib/library.dart';
+import 'package:core_foundation/src/%2e%2e/%2e%2e/engine_media/lib/x.dart';
+export 'package:core_database/core_database.dart';
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations.every((v) => v.ruleId == 'core-foundation-self-guard'),
+        isTrue,
+        reason: 'Unexpected rules: $violations',
+      );
+      expect(
+        violations
+            .where((v) => v.path == 'packages/core_foundation/pubspec.yaml')
+            .map((v) => v.line),
+        equals(<int>[4, 5, 8, 9, 12]),
+      );
+      expect(
+        violations
+            .where((v) => v.path == 'packages/core_foundation/lib/src/bad.dart')
+            .map((v) => v.line),
+        equals(<int>[1, 2, 3, 4, 4, 5, 6, 7, 8]),
+      );
+    });
+
+    test('rule #14 no-cross-engine-type-bypass positive passes', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/lib/src/shared.dart',
+        'final class StudyLanguageCode { const StudyLanguageCode(this.code); final String code; }\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/pubspec.yaml',
+        'name: engine_alpha\ndependencies:\n  core_foundation:\n    path: ../core_foundation\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/engine_alpha.dart',
+        '''
+import 'package:core_foundation/core_foundation.dart';
+
+final class AlphaPayload {}
+final class LocalEntry {}
+class _PrivateHelper {}
+
+StudyLanguageCode convertAlpha(AlphaPayload input, _PrivateHelper h) =>
+    const StudyLanguageCode('en');
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_beta/pubspec.yaml',
+        '''
+name: engine_beta
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+  http: ^1.2.0
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_beta/lib/engine_beta.dart',
+        '''
+import 'package:core_foundation/core_foundation.dart';
+import 'package:http/http.dart' as http;
+
+final class LocalEntry {}
+final class BetaService {
+  StudyLanguageCode run(LocalEntry entry, http.Client client) =>
+      const StudyLanguageCode('en');
+}
+''',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #14 no-cross-engine-type-bypass negative catches direct, conditional, relative, pubspec, override, show, alias, and inferred type leakage', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/pubspec.yaml',
+        'name: engine_alpha\ndependencies:\n  core_foundation:\n    path: ../core_foundation\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/engine_alpha.dart',
+        '''
+final class AlphaToken {}
+enum AlphaMode { fast, slow }
+typedef AlphaCallback = void Function(AlphaToken token);
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_beta/pubspec.yaml',
+        '''
+name: engine_beta
+dependencies:
+  engine_alpha:
+    path: ../engine_alpha
+dependency_overrides:
+  engine_alpha:
+    path: ../engine_alpha
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_beta/lib/engine_beta.dart',
+        '''
+import 'package:engine_alpha/engine_alpha.dart';
+import 'dart:async' if (dart.library.io) 'package:engine_alpha/src/extra.dart';
+import '../../engine_alpha/lib/internal.dart';
+export 'package:bridge/bridge.dart' show AlphaToken;
+
+abstract interface class BetaPort {
+  AlphaMode resolve(AlphaCallback cb);
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_gamma/pubspec.yaml',
+        'name: engine_gamma\ndependencies:\n  core_foundation:\n    path: ../core_foundation\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_gamma/lib/engine_gamma.dart',
+        '''
+import 'package:core_database/reexport.dart';
+
+final class GammaBridge {
+  AlphaToken? lastToken;
+  final inferred = AlphaToken();
+  void accept(List<AlphaMode> modes) {}
+}
+class GammaAlias = Object with AlphaMode;
+createAlpha() => AlphaToken();
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      final r14 = violations
+          .where((v) => v.ruleId == 'no-cross-engine-type-bypass')
+          .toList();
+      expect(
+        r14
+            .where((v) => v.path == 'packages/engine_beta/pubspec.yaml')
+            .map((v) => v.line),
+        equals(<int>[3, 6]),
+      );
+      expect(
+        r14
+            .where((v) => v.path == 'packages/engine_beta/lib/engine_beta.dart')
+            .map((v) => v.line),
+        containsAll(<int>[1, 2, 3, 4, 7]),
+      );
+      expect(
+        r14
+            .where((v) => v.path == 'packages/engine_gamma/lib/engine_gamma.dart')
+            .map((v) => v.line),
+        containsAll(<int>[4, 5, 6, 8, 9]),
+      );
+    });
+
+    test('rule #12 no-hardcoded-color positive ignores transparent, comments, strings, core_style, and l10n', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_style/lib/tokens.dart',
+        'const surface = Color(0xFFFFFFFF);\nconst ink = Colors.black;\n',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/l10n/app_localizations.dart',
+        'const badInGenerated = Color(0xFF000000);\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_library/lib/view.dart',
+        '''
+// Color(0xFF123456) and Colors.red in comments are ignored
+const transparent = Colors.transparent;
+const docText = 'Color(0xFF123456) Colors.red Color.fromARGB(255, 0, 0, 0)';
+''',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #12 no-hardcoded-color negative catches hex, decimal, parenthesized, factories, const, multi-line, prefixed Color and Colors.*', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/panel.dart',
+        '''
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart' as material;
+
+final a = Color(0xFF2563EB);
+const b = const Color(0xFF111111);
+final c = ui.Color(
+  0xFF222222,
+);
+final d = Colors.red;
+final e = material.Colors.blue;
+final f = Color.fromARGB(255, 1, 2, 3);
+final g = ui.Color.fromRGBO(1, 2, 3, 1);
+final h = Color((4294901760));
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/theme_leak.dart',
+        'final i = Color(0xABCDEF01);\n',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations.every((v) => v.ruleId == 'no-hardcoded-color'),
+        isTrue,
+      );
+      expect(
+        violations
+            .where((v) => v.path == 'packages/feature_player/lib/panel.dart')
+            .map((v) => v.line),
+        equals(<int>[4, 5, 6, 9, 10, 11, 12, 13]),
+      );
+      expect(
+        violations
+            .where((v) => v.path == 'apps/echo_app/lib/theme_leak.dart')
+            .map((v) => v.line),
+        equals(<int>[1]),
+      );
+    });
+
+    test('rule #16 no-style-id-branch positive ignores non-branch identifiers, named args, comments, and strings', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_settings/lib/settings.dart',
+        '''
+// if (styleId == 'washi')
+const label = "styleId != 'ink'";
+String? savedStyleId;
+bool hasStyle() => savedStyleId != null && savedStyleId!.isNotEmpty;
+const String styleId = 'washi';
+void apply({required String styleId}) {}
+void call() => apply(styleId: styleId);
+''',
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+
+    test('rule #16 no-style-id-branch negative catches equality, parens, bang, switch, if-case, and object patterns', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/player.dart',
+        '''
+String pick(String styleId, dynamic cfg) {
+  if (styleId == 'washi') return 'a';
+  if ('ink' != (styleId)) return 'b';
+  if (cfg.styleId! == 'paper') return 'c';
+  switch (styleId) {
+    case 'dusk':
+      return 'd';
+  }
+  if (styleId case 'night') return 'e';
+  if (cfg case _Cfg(styleId: 'mist')) return 'f';
+  return switch (cfg.styleId) {
+    _ => 'g',
+  };
+}
+class _Cfg { const _Cfg(this.styleId); final String styleId; }
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations.every((v) => v.ruleId == 'no-style-id-branch'),
+        isTrue,
+      );
+      expect(
+        violations.map((v) => v.line),
+        equals(<int>[2, 3, 4, 5, 9, 10, 11]),
+      );
+    });
+
+    test('legacy AST rules engine-dep-direction and engine-no-ui-or-feature-import work bidirectionally', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_ok/pubspec.yaml',
+        'name: engine_ok\ndependencies:\n  core_foundation:\n    path: ../core_foundation\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_ok/lib/ok.dart',
+        '''
+// import 'package:flutter/material.dart';
+import 'package:core_foundation/core_foundation.dart';
+const sample = "import 'package:feature_player/player.dart';";
+''',
+      );
+      expect(guard.check(tempRoot), isEmpty);
+
+      _writeFile(
+        tempRoot,
+        'packages/engine_bad/pubspec.yaml',
+        '''
+name: engine_bad
+dependencies:
+  feature_player:
+    path: ../feature_player
+  core_style:
+    path: ../core_style
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_ui: ^1.1.0
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_bad/lib/bad.dart',
+        '''
+import 'package:flutter/material.dart';
+export 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:core_style/core_style.dart';
+import 'dart:core' if (dart.library.io) 'package:feature_player/player.dart';
+import '../../feature_library/lib/library.dart';
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations
+            .where((v) => v.ruleId == 'engine-dep-direction')
+            .map((v) => v.line),
+        equals(<int>[3, 5, 7, 9, 10]),
+      );
+      expect(
+        violations
+            .where((v) => v.ruleId == 'engine-no-ui-or-feature-import')
+            .map((v) => v.line),
+        equals(<int>[1, 2, 3, 4, 5, 6, 7]),
+      );
+    });
+
+    test('legacy AST rules feature-no-sibling-dep and feature-no-sibling-import work bidirectionally', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_alpha/pubspec.yaml',
+        'name: feature_alpha\ndependencies:\n  core_style:\n    path: ../core_style\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_alpha/lib/alpha.dart',
+        '''
+import 'package:feature_alpha/src/local.dart';
+// import 'package:feature_beta/beta.dart';
+const note = "import 'package:feature_beta/beta.dart';";
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_alpha/lib/src/local.dart',
+        'class Local {}\n',
+      );
+      expect(guard.check(tempRoot), isEmpty);
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_beta/pubspec.yaml',
+        '''
+name: feature_beta
+dependencies:
+  feature_alpha:
+    path: ../feature_alpha
+dependency_overrides:
+  feature_gamma:
+    path: ../feature_gamma
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_beta/lib/beta.dart',
+        '''
+import 'package:feature_alpha/alpha.dart';
+export 'package:feature_gamma/gamma.dart';
+import '../../feature_delta/lib/delta.dart';
+import 'dart:core' if (dart.library.io) 'package:feature_alpha/other.dart';
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations
+            .where((v) => v.ruleId == 'feature-no-sibling-dep')
+            .map((v) => v.line),
+        equals(<int>[3, 6]),
+      );
+      expect(
+        violations
+            .where((v) => v.ruleId == 'feature-no-sibling-import')
+            .map((v) => v.line),
+        equals(<int>[1, 2, 3, 4]),
+      );
+    });
+
+    test('scans packages/*/lib/, apps/*/lib/, tool/, and packages/feature_*/test/ and fails on syntax errors', () {
+      _writeFile(tempRoot, 'packages/core_foundation/lib/broken.dart', 'class {\n');
+      _writeFile(tempRoot, 'apps/echo_app/lib/broken.dart', 'void f( {\n');
+      _writeFile(tempRoot, 'tool/broken.dart', 'final x = ;\n');
+      _writeFile(tempRoot, 'packages/feature_library/test/broken_test.dart', 'int (\n');
+      _writeFile(tempRoot, 'packages/engine_bad/pubspec.yaml', 'not: [valid: yaml\n');
+
+      final violations = guard.check(tempRoot);
+      expect(
+        violations
+            .where((v) => v.ruleId == 'ast-parse-error')
+            .map((v) => v.path)
+            .toSet(),
+        equals(<String>{
+          'packages/core_foundation/lib/broken.dart',
+          'apps/echo_app/lib/broken.dart',
+          'tool/broken.dart',
+          'packages/feature_library/test/broken_test.dart',
+        }),
+      );
+      expect(
+        violations
+            .where((v) => v.ruleId == 'pubspec-parse-error')
+            .map((v) => v.path)
+            .toList(),
+        equals(<String>['packages/engine_bad/pubspec.yaml']),
+      );
+    });
+
+    test('still scans repository when repo root itself lives inside a build/ directory', () {
+      final nestedBuildRoot = Directory('${tempRoot.path}${Platform.pathSeparator}build${Platform.pathSeparator}repo');
+      _writeFile(
+        nestedBuildRoot,
+        'packages/feature_library/lib/leak.dart',
+        'final c = Color(0xFF112233);\n',
+      );
+      final violations = guard.check(nestedBuildRoot);
+      expect(violations, hasLength(1));
+      expect(violations.single.ruleId, 'no-hardcoded-color');
+      expect(violations.single.path, 'packages/feature_library/lib/leak.dart');
+      expect(violations.single.line, 1);
+    });
+
+    test('enforces zero waivers: ignore comments and baseline files never suppress violations', () {
+      _writeFile(
+        tempRoot,
+        'arch_baseline.json',
+        '{"waivers": ["packages/feature_player/lib/panel.dart"]}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/panel.dart',
+        '''
+// arch-ignore
+// arch-ignore: no-hardcoded-color
+// ignore: no-hardcoded-color
+const c = Color(0xFF2563EB);
+''',
+      );
+
+      final violations = guard.check(tempRoot);
+      expect(violations, hasLength(1));
+      expect(violations.single.ruleId, 'no-hardcoded-color');
+      expect(violations.single.line, 4);
+    });
+
+    test('pending rules remain inactive until their migration ticket clears violations', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/view.dart',
+        "import 'package:core_database/core_database.dart';\n",
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/test/view_test.dart',
+        "import 'package:core_database/core_database.dart';\n",
+      );
+
+      expect(guard.check(tempRoot), isEmpty);
+    });
+  });
+
+  group('check_architecture CLI', () {
     late Directory tempRoot;
 
     setUp(() async {
-      tempRoot = await Directory.systemTemp.createTemp('echo_arch_guard_');
+      tempRoot = await Directory.systemTemp.createTemp('echo_arch_cli_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('rejects waiver, baseline, ignore, and unknown flags with exit code 2', () {
+      for (final flag in <String>[
+        '--allow-waivers',
+        '--baseline=arch_baseline.json',
+        '--ignore=no-hardcoded-color',
+        '--enable-pending',
+        '--unknown',
+      ]) {
+        final err = StringBuffer();
+        final code = runArchitectureGuardCli(<String>[flag], err: err);
+        expect(code, 2, reason: 'Flag $flag must exit 2');
+        expect(err.toString(), contains('zero waivers'));
+      }
+    });
+
+    test('fails cleanly for missing directory and extra positional args', () {
+      final missingErr = StringBuffer();
+      expect(
+        runArchitectureGuardCli(
+          <String>['${tempRoot.path}/does_not_exist'],
+          err: missingErr,
+        ),
+        2,
+      );
+      expect(missingErr.toString(), contains('does not exist'));
+
+      final extraErr = StringBuffer();
+      expect(
+        runArchitectureGuardCli(
+          <String>[tempRoot.path, tempRoot.path],
+          err: extraErr,
+        ),
+        2,
+      );
+      expect(extraErr.toString(), contains('at most one positional argument'));
+    });
+
+    test('exits 0 on clean repo and exits 1 with rule ID, file, and line on violation', () {
+      final out = StringBuffer();
+      final err = StringBuffer();
+      expect(
+        runArchitectureGuardCli(<String>[tempRoot.path], out: out, err: err),
+        0,
+      );
+      expect(out.toString(), contains('AST architecture guard passed'));
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_library/lib/bad.dart',
+        'const c = Color(0xFF001122);\n',
+      );
+      final failOut = StringBuffer();
+      final failErr = StringBuffer();
+      expect(
+        runArchitectureGuardCli(
+          <String>[tempRoot.path],
+          out: failOut,
+          err: failErr,
+        ),
+        1,
+      );
+      expect(
+        failErr.toString(),
+        contains('[no-hardcoded-color] packages/feature_library/lib/bad.dart:1:'),
+      );
+    });
+
+    test('dart run subprocess smoke test exits non-zero on violation', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_library/lib/bad.dart',
+        'const c = Color(0xFF001122);\n',
+      );
+      final result = Process.runSync(
+        Platform.resolvedExecutable,
+        <String>['run', 'tool/check_architecture.dart', tempRoot.path],
+      );
+      expect(result.exitCode, 1);
+      expect(
+        result.stderr.toString(),
+        contains('[no-hardcoded-color] packages/feature_library/lib/bad.dart:1:'),
+      );
+    });
+  });
+
+  group('Legacy transitional ArchitectureGuard', () {
+    late Directory tempRoot;
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_arch_guard_legacy_');
     });
 
     tearDown(() async {
