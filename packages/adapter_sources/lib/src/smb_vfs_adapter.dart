@@ -3,42 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 
 import 'smb_connect_transport.dart';
-import 'vfs_models.dart';
-
-/// Pluggable low-level SMB transport contract separating protocol I/O from [SmbVfsAdapter].
-abstract interface class SmbTransport {
-  Future<Result<void, EchoError>> probe(
-    SmbEndpoint endpoint, {
-    VfsCredentials? credentials,
-    CancelToken? cancelToken,
-  });
-
-  Future<Result<List<VfsEntry>, EchoError>> list(
-    SmbEndpoint endpoint,
-    String dirPath, {
-    VfsCredentials? credentials,
-    CancelToken? cancelToken,
-  });
-
-  Future<Result<VfsByteSlice, EchoError>> readRange(
-    SmbEndpoint endpoint,
-    String remotePath, {
-    required int offset,
-    required int length,
-    VfsCredentials? credentials,
-    CancelToken? cancelToken,
-  });
-
-  Future<Result<Uint8List, EchoError>> readFile(
-    SmbEndpoint endpoint,
-    String remotePath, {
-    required int maxBytes,
-    VfsCredentials? credentials,
-    CancelToken? cancelToken,
-  });
-}
 
 /// Deterministic in-memory [SmbTransport] used by unit, widget, and E2E tests.
 final class InMemorySmbTransport implements SmbTransport {
@@ -157,7 +124,8 @@ final class InMemorySmbTransport implements SmbTransport {
         ),
       );
     }
-    final end = (offset + length) > bytes.length ? bytes.length : offset + length;
+    final end =
+        (offset + length) > bytes.length ? bytes.length : offset + length;
     return Ok<VfsByteSlice, EchoError>(
       VfsByteSlice(
         offset: offset,
@@ -242,7 +210,6 @@ final class TcpAndUncSmbTransport implements SmbTransport {
         return const Ok<void, EchoError>(null);
       }
       final errText = '${result.stderr} ${result.stdout}'.toLowerCase();
-      // Error 1219 / already connected means an active session already exists.
       if (RegExp(r'(?:error|错误)\s*1219\b').hasMatch(errText) ||
           errText.contains('already')) {
         return const Ok<void, EchoError>(null);
@@ -538,7 +505,7 @@ final class TcpAndUncSmbTransport implements SmbTransport {
   }
 }
 
-/// Pure-Dart SMB VFS adapter implementing [VfsAdapter] for unified L1/L2 UI reuse.
+/// Concrete SMB VFS adapter implementing [VfsAdapter] for unified L1/L2 UI reuse.
 final class SmbVfsAdapter implements VfsAdapter {
   SmbVfsAdapter({
     required this.config,
@@ -564,7 +531,8 @@ final class SmbVfsAdapter implements VfsAdapter {
   @override
   Map<String, String> buildPlaybackHeaders() => const <String, String>{};
 
-  Result<SmbEndpoint, EchoError> _endpoint() => validateSmbUrl(config.endpointUrl);
+  Result<SmbEndpoint, EchoError> _endpoint() =>
+      validateSmbUrl(config.endpointUrl);
 
   /// Formats a playable URI (Windows UNC `\\host\share\...` or `smb://...`).
   String buildPlaybackUri(String remotePath, {bool? isWindows}) {
@@ -576,7 +544,9 @@ final class SmbVfsAdapter implements VfsAdapter {
   }
 
   @override
-  Future<Result<void, EchoError>> testConnection({CancelToken? cancelToken}) async {
+  Future<Result<void, EchoError>> testConnection({
+    CancelToken? cancelToken,
+  }) async {
     final epRes = _endpoint();
     if (epRes.isErr) return Err<void, EchoError>(epRes.errorOrNull!);
     return _transport.probe(

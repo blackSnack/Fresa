@@ -18,6 +18,7 @@ class SeriesDetailView extends ConsumerWidget {
     this.onAddEpisodes,
     this.onScrapeCover,
     this.onRefreshPodcast,
+    this.onRelinkRssConnection,
     this.onSmartDelete,
   });
 
@@ -28,6 +29,7 @@ class SeriesDetailView extends ConsumerWidget {
   final VoidCallback? onScrapeCover;
   final Future<Result<int, EchoError>> Function(String containerId)?
       onRefreshPodcast;
+  final ValueChanged<String>? onRelinkRssConnection;
   final ValueChanged<String>? onSmartDelete;
 
   @override
@@ -64,6 +66,7 @@ class SeriesDetailView extends ConsumerWidget {
           onAddEpisodes: onAddEpisodes,
           onScrapeCover: onScrapeCover,
           onRefreshPodcast: onRefreshPodcast,
+          onRelinkRssConnection: onRelinkRssConnection,
           onSmartDelete: onSmartDelete,
         ),
       ),
@@ -79,6 +82,7 @@ class _SeriesDetailBody extends StatefulWidget {
     this.onAddEpisodes,
     this.onScrapeCover,
     this.onRefreshPodcast,
+    this.onRelinkRssConnection,
     this.onSmartDelete,
   });
 
@@ -89,6 +93,7 @@ class _SeriesDetailBody extends StatefulWidget {
   final VoidCallback? onScrapeCover;
   final Future<Result<int, EchoError>> Function(String containerId)?
       onRefreshPodcast;
+  final ValueChanged<String>? onRelinkRssConnection;
   final ValueChanged<String>? onSmartDelete;
 
   @override
@@ -101,6 +106,7 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
   bool get _canRefreshPodcast =>
       widget.series.kind == 'podcast' &&
       widget.series.rssConnId != null &&
+      !widget.series.isRssConnectionMissing &&
       widget.onRefreshPodcast != null;
 
   Future<void> _handleRefreshPodcast() async {
@@ -157,6 +163,12 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
             : ((ep.lastPositionMs / ep.durationMs) * 100).clamp(0, 100).round();
         final source = ep.sourceLabel.isEmpty ? sourceLabel : ep.sourceLabel;
         final isMissing = ep.sourceStatus != MediaSourceStatus.available;
+        final statusSuffix = switch (ep.sourceStatus) {
+          MediaSourceStatus.available => '',
+          MediaSourceStatus.missing => ' · 文件缺失',
+          MediaSourceStatus.offline => ' · 离线',
+          MediaSourceStatus.sourceUnavailable => ' · 来源不可用',
+        };
         return _SeriesSurface(
           key: ValueKey<String>('series_episode_${ep.id}'),
           onTap: () => widget.onOpenEpisode(ep.id),
@@ -197,7 +209,7 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '$source · ${_fmtMs(ep.durationMs)}${isMissing ? ' · 文件缺失' : ''}',
+                      '$source · ${_fmtMs(ep.durationMs)}$statusSuffix',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -381,7 +393,43 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
                                             ? null
                                             : _handleRefreshPodcast,
                                       ),
-                                    if (widget.onAddEpisodes != null)
+                                    if (series.isRssConnectionMissing &&
+                                        widget.onRelinkRssConnection != null)
+                                      _SeriesActionChip(
+                                        key: const ValueKey<String>(
+                                          'series_relink_rss_btn',
+                                        ),
+                                        label: '重新关联连接',
+                                        icon: EchoV6IconKind.refresh,
+                                        onTap: () => widget
+                                            .onRelinkRssConnection!(series.id),
+                                      ),
+                                    if (series.isRssConnectionMissing)
+                                      Container(
+                                        key: const ValueKey<String>(
+                                          'series_source_unavailable_badge',
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: tokens.dangerSoft,
+                                          borderRadius: BorderRadius.circular(
+                                            tokens.pillRadius,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '来源不可用',
+                                          style: TextStyle(
+                                            color: tokens.danger,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    if (widget.onAddEpisodes != null &&
+                                        series.kind != 'podcast')
                                       _SeriesActionChip(
                                         key: const ValueKey<String>(
                                           'series_add_episodes_btn',

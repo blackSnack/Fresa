@@ -5,11 +5,11 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:path/path.dart' as p;
 
 import 'local_media_scanner.dart';
 import 'natural_sort.dart';
-import 'security_bookmark_service.dart';
 
 /// File selection payload returned by desktop/mobile pickers or drag-and-drop.
 final class PickedLocalFiles {
@@ -394,6 +394,159 @@ final class ImportRepository {
         EchoError(
           code: EchoErrorCode.storageError,
           message: '更新安全书签失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Re-associates a remote media item whose global connection was removed to
+  /// an existing live connection [connectionId] of matching protocol.
+  Future<Result<void, EchoError>> relinkMediaConnection({
+    required String mediaId,
+    required String connectionId,
+  }) async {
+    try {
+      final item = await (db.select(db.mediaItems)
+            ..where((t) => t.id.equals(mediaId) & t.isDeleted.equals(false)))
+          .getSingleOrNull();
+      if (item == null) {
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.notFound, message: '媒体条目不存在'),
+        );
+      }
+      final conn = await (db.select(db.remoteConnections)
+            ..where((t) => t.id.equals(connectionId)))
+          .getSingleOrNull();
+      if (conn == null) {
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.notFound, message: '所选远程连接不存在'),
+        );
+      }
+      if (conn.protocol != item.sourceScheme) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '所选连接协议与该媒体来源不匹配',
+          ),
+        );
+      }
+      if (item.sourceScheme == 'webdav') {
+        final itemUri = Uri.tryParse(item.sourceUri);
+        final connUri = Uri.tryParse(conn.endpointUrl);
+        if (itemUri == null ||
+            connUri == null ||
+            itemUri.scheme.toLowerCase() != connUri.scheme.toLowerCase() ||
+            itemUri.host.toLowerCase() != connUri.host.toLowerCase() ||
+            itemUri.port != connUri.port) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '所选 WebDAV 连接的协议、主机或端口与原媒体地址不一致',
+            ),
+          );
+        }
+      } else if (item.sourceScheme == 'smb') {
+        final itemEp = validateSmbUrl(item.sourceUri).valueOrNull;
+        final connEp = validateSmbUrl(conn.endpointUrl).valueOrNull;
+        if (itemEp == null ||
+            connEp == null ||
+            itemEp.host != connEp.host ||
+            itemEp.port != connEp.port ||
+            itemEp.share != connEp.share) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '所选 SMB 连接的主机、端口或共享名与原媒体地址不一致',
+            ),
+          );
+        }
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await (db.update(db.mediaItems)..where((t) => t.id.equals(mediaId)))
+          .write(
+        MediaItemsCompanion(
+          sourceConnId: Value(conn.id),
+          updatedAt: Value(now),
+        ),
+      );
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          mediaId: mediaId,
+          reason: 'relink_connection',
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '重新关联远程连接失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Re-associates a podcast container (and its RSS episodes) to [connectionId].
+  Future<Result<void, EchoError>> relinkPodcastConnection({
+    required String containerId,
+    required String connectionId,
+  }) async {
+    try {
+      final container = await (db.select(db.mediaContainers)
+            ..where((t) => t.id.equals(containerId)))
+          .getSingleOrNull();
+      if (container == null || container.kind != 'podcast') {
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.invalidInput, message: '目标不是有效的播客订阅'),
+        );
+      }
+      final conn = await (db.select(db.remoteConnections)
+            ..where((t) => t.id.equals(connectionId)))
+          .getSingleOrNull();
+      if (conn == null || conn.protocol != 'rss') {
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.invalidInput, message: '请选择有效的 RSS 订阅连接'),
+        );
+      }
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.transaction(() async {
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(containerId)))
+            .write(
+          MediaContainersCompanion(
+            rssConnId: Value(conn.id),
+            updatedAt: Value(now),
+          ),
+        );
+        await (db.update(db.mediaItems)
+              ..where(
+                (t) =>
+                    t.containerId.equals(containerId) &
+                    t.sourceScheme.equals('rss'),
+              ))
+            .write(
+          MediaItemsCompanion(
+            sourceConnId: Value(conn.id),
+            updatedAt: Value(now),
+          ),
+        );
+      });
+      eventBus?.emit(
+        MediaLibraryChangedEvent(
+          containerId: containerId,
+          reason: 'relink_podcast_connection',
+        ),
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '重新关联 RSS 连接失败',
           cause: e,
         ),
       );

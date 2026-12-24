@@ -14,6 +14,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-width-as-device-identity',
   'no-style-id-branch',
   'f2-dual-channel-isolation',
+  'engine-vfs-no-sdk',
   'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
@@ -32,7 +33,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -1162,6 +1163,187 @@ const c = Color(0xFF2563EB);
         isTrue,
       );
     });
+  });
+
+  group('F1-08 engine-vfs-no-sdk bidirectional rule fixtures', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_vfs_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('positive allows pure core_foundation/riverpod/meta and dart stdlib', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/pubspec.yaml',
+        '''
+name: engine_vfs
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+  meta: ^1.15.0
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.25.0
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/lib/engine_vfs.dart',
+        "export 'src/port.dart';\n",
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/lib/src/port.dart',
+        '''
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:meta/meta.dart';
+
+@immutable
+final class PurePortValue {
+  const PurePortValue(this.bytes, this.file);
+  final Uint8List bytes;
+  final File file;
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'engine-vfs-no-sdk')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test(
+      'negative catches smb_connect, http, xml, core_database, drift, overrides, dart:ui/ffi, and escaped relative imports',
+      () {
+        _writeFile(
+          tempRoot,
+          'packages/engine_vfs/pubspec.yaml',
+          '''
+name: engine_vfs
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+  smb_connect: ^0.0.9
+  http: ^1.2.0
+  xml: ^7.0.0
+  core_database:
+    path: ../core_database
+  drift: ^2.26.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+dependency_overrides:
+  sqlite3: ^2.0.0
+''',
+        );
+        _writeFile(
+          tempRoot,
+          'packages/engine_vfs/lib/src/bad_vfs.dart',
+          '''
+import 'dart:ui';
+import 'dart:ffi';
+
+import 'package:smb_connect/smb_connect.dart';
+import 'package:http/http.dart' as http;
+import 'package:xml/xml.dart';
+import 'package:core_database/core_database.dart';
+import 'package:engine_vfs/../adapter_sources/lib/adapter_sources.dart';
+import '../../../adapter_sources/lib/adapter_sources.dart';
+''',
+        );
+
+        final violations = guard
+            .check(tempRoot)
+            .where((v) => v.ruleId == 'engine-vfs-no-sdk')
+            .toList();
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('smb_connect')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('http')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('xml')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('core_database')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('drift')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('flutter_test')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/pubspec.yaml' &&
+              v.detail.contains('sqlite3')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/lib/src/bad_vfs.dart' &&
+              v.detail.contains('dart:ui')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/lib/src/bad_vfs.dart' &&
+              v.detail.contains('dart:ffi')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/lib/src/bad_vfs.dart' &&
+              v.detail.contains('smb_connect')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/lib/src/bad_vfs.dart' &&
+              v.detail.contains('adapter_sources') &&
+              v.detail.contains('../../../adapter_sources/lib/adapter_sources.dart')),
+          isTrue,
+        );
+        expect(
+          violations.any((v) =>
+              v.path == 'packages/engine_vfs/lib/src/bad_vfs.dart' &&
+              v.detail.contains('escape its package boundary')),
+          isTrue,
+        );
+      },
+    );
   });
 }
 

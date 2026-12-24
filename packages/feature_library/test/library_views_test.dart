@@ -441,6 +441,160 @@ To take on board our new dark matter cartographer.
     });
 
     testWidgets(
+        'SeriesDetailView hides + 添加分集 for podcast containers and keeps it for regular series',
+        (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.remoteConnections).insert(
+            RemoteConnectionsCompanion.insert(
+              id: 'rss_conn_hide',
+              protocol: 'rss',
+              name: 'Podcast Feed',
+              endpointUrl: 'https://cast.example.com/hide.xml',
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: 'pod_hide_1',
+              kind: 'podcast',
+              title: 'Podcast Only',
+              rssConnId: const Value('rss_conn_hide'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaContainers).insert(
+            MediaContainersCompanion.insert(
+              id: 'ser_keep_1',
+              kind: 'series',
+              title: 'Regular Series',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+
+      await tester.pumpWidget(
+        buildHarness(
+          existsCheck: (_, __) async => true,
+          child: SeriesDetailView(
+            containerId: 'pod_hide_1',
+            onBack: () {},
+            onOpenEpisode: (_) {},
+            onAddEpisodes: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('series_add_episodes_btn')),
+        findsNothing,
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          existsCheck: (_, __) async => true,
+          child: SeriesDetailView(
+            containerId: 'ser_keep_1',
+            onBack: () {},
+            onOpenEpisode: (_) {},
+            onAddEpisodes: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('series_add_episodes_btn')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'Deleting global connection marks remote items 来源不可用 at read time and disables play until relinked',
+        (tester) async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.remoteConnections).insert(
+            RemoteConnectionsCompanion.insert(
+              id: 'conn_to_delete',
+              protocol: 'webdav',
+              name: 'Temp DAV',
+              endpointUrl: 'https://dav.example.com',
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'rem_orphan_1',
+              mediaType: 'video',
+              title: 'Orphan WebDAV Video',
+              sourceScheme: 'webdav',
+              sourceUri: 'https://dav.example.com/orphan.mp4',
+              sourceConnId: const Value('conn_to_delete'),
+              updatedAt: now,
+            ),
+          );
+      // Delete the global connection (ON DELETE SET NULL on legacy single DB).
+      await (db.delete(db.remoteConnections)
+            ..where((t) => t.id.equals('conn_to_delete')))
+          .go();
+
+      final repo = LibraryRepository(
+        db: db,
+        sourceExistsCheck: (_, __) async => true,
+      );
+      final entriesRes = await repo.loadLibraryEntries();
+      expect(entriesRes.isOk, isTrue);
+      expect(
+        entriesRes.valueOrNull!.single.sourceStatus,
+        MediaSourceStatus.sourceUnavailable,
+      );
+      final detailRes = await repo.loadMediaDetail('rem_orphan_1');
+      expect(
+        detailRes.valueOrNull!.sourceStatus,
+        MediaSourceStatus.sourceUnavailable,
+      );
+      expect(detailRes.valueOrNull!.canPlay, isFalse);
+
+      var relinkedId = '';
+      await tester.pumpWidget(
+        buildHarness(
+          existsCheck: (_, __) async => true,
+          child: MediaDetailView(
+            mediaId: 'rem_orphan_1',
+            onBack: () {},
+            onOpenPlayer: (_, {initialPositionMs = 0}) {},
+            onRelinkSource: (id) => relinkedId = id,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('来源不可用'), findsWidgets);
+      expect(find.text('重新关联'), findsOneWidget);
+      await tester.tap(find.text('重新关联'));
+      await tester.pump();
+      expect(relinkedId, 'rem_orphan_1');
+
+      // Re-inserting and relinking connection restores availability immediately.
+      await db.into(db.remoteConnections).insert(
+            RemoteConnectionsCompanion.insert(
+              id: 'conn_restored',
+              protocol: 'webdav',
+              name: 'Restored DAV',
+              endpointUrl: 'https://dav.example.com',
+              updatedAt: now,
+            ),
+          );
+      await (db.update(db.mediaItems)
+            ..where((t) => t.id.equals('rem_orphan_1')))
+          .write(const MediaItemsCompanion(sourceConnId: Value('conn_restored')));
+      final restoredDetail = await repo.loadMediaDetail('rem_orphan_1');
+      expect(
+        restoredDetail.valueOrNull!.sourceStatus,
+        MediaSourceStatus.available,
+      );
+      expect(restoredDetail.valueOrNull!.canPlay, isTrue);
+    });
+
+    testWidgets(
         'MediaDetailView and SeriesDetailView render CAS cover images and inherit series poster',
         (tester) async {
       final png1x1 = Uint8List.fromList(<int>[

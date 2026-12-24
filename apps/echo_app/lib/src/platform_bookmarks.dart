@@ -27,6 +27,10 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
       const LocalPathBookmarkService();
   late final DelegatedSecurityBookmarkService _iosDelegate;
 
+  int get activeAccessCount => _iosDelegate.activeAccessCount;
+  int activeAccessCountFor(String resolvedPath) =>
+      _iosDelegate.activeAccessCountFor(resolvedPath);
+
   Future<String?> _nativeCreate(String path) async {
     try {
       return await _channel.invokeMethod<String>(
@@ -82,6 +86,17 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
       return _localFallback.resolveBookmark(storedReference);
     }
     return _iosDelegate.resolveBookmark(storedReference);
+  }
+
+  @override
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
+    String storedReference,
+  ) {
+    if (!_isIos &&
+        !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
+      return _localFallback.acquireAccess(storedReference);
+    }
+    return _iosDelegate.acquireAccess(storedReference);
   }
 
   @override

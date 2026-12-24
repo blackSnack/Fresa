@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_sources/adapter_sources.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:smb_connect/smb_connect.dart';
@@ -9,39 +10,39 @@ import 'package:test/test.dart';
 void main() {
   group('SmbConnectTransport.buildConnectConfiguration', () {
     test(
-        'blank or null credentials use empty USER logon so the server maps them to Guest',
-        () {
-      for (final creds in <VfsCredentials?>[
-        null,
-        const VfsCredentials(username: '', password: ''),
-        const VfsCredentials(username: '   ', password: ''),
-      ]) {
-        final config = SmbConnectTransport.buildConnectConfiguration(creds);
-        // Explicit ANONYMOUS/NULL sessions are rejected by Windows servers that
-        // negotiate signing; an empty USER logon is mapped to Guest instead.
-        expect(config.credentials.isAnonymous(), isFalse);
-        expect(config.credentials.isGuest(), isFalse);
-        expect(config.credentials.getUserDomain(), '');
-        expect(config.username, '');
-        expect(config.password, '');
-        expect(config.domain, '');
-      }
-    });
+      'blank or null credentials use empty USER logon so the server maps them to Guest',
+      () {
+        for (final creds in <VfsCredentials?>[
+          null,
+          const VfsCredentials(username: '', password: ''),
+          const VfsCredentials(username: '   ', password: ''),
+        ]) {
+          final config = SmbConnectTransport.buildConnectConfiguration(creds);
+          expect(config.credentials.isAnonymous(), isFalse);
+          expect(config.credentials.isGuest(), isFalse);
+          expect(config.credentials.getUserDomain(), '');
+          expect(config.username, '');
+          expect(config.password, '');
+          expect(config.domain, '');
+        }
+      },
+    );
 
     test(
-        'named credentials select USER auth and preserve split domain/user/password',
-        () {
-      final config = SmbConnectTransport.buildConnectConfiguration(
-        const VfsCredentials(username: r' CORP\alice ', password: 'secret'),
-      );
-      expect(config.credentials.isAnonymous(), isFalse);
-      expect(config.credentials.isGuest(), isFalse);
-      expect(config.credentials.getUserDomain(), 'CORP');
-      expect(config.credentials.toString(), r'CORP\alice');
-      expect(config.username, 'alice');
-      expect(config.password, 'secret');
-      expect(config.domain, 'CORP');
-    });
+      'named credentials select USER auth and preserve split domain/user/password',
+      () {
+        final config = SmbConnectTransport.buildConnectConfiguration(
+          const VfsCredentials(username: r' CORP\alice ', password: 'secret'),
+        );
+        expect(config.credentials.isAnonymous(), isFalse);
+        expect(config.credentials.isGuest(), isFalse);
+        expect(config.credentials.getUserDomain(), 'CORP');
+        expect(config.credentials.toString(), r'CORP\alice');
+        expect(config.username, 'alice');
+        expect(config.password, 'secret');
+        expect(config.domain, 'CORP');
+      },
+    );
 
     test('user@domain credentials retain smb_connect domain parsing', () {
       final config = SmbConnectTransport.buildConnectConfiguration(
@@ -53,25 +54,27 @@ void main() {
     });
 
     test(
-        'blank username with non-empty password remains authenticated USER mode',
-        () {
-      final config = SmbConnectTransport.buildConnectConfiguration(
-        const VfsCredentials(username: '', password: 'secret'),
-      );
-      expect(config.credentials.isAnonymous(), isFalse);
-      expect(config.credentials.isGuest(), isFalse);
-    });
+      'blank username with non-empty password remains authenticated USER mode',
+      () {
+        final config = SmbConnectTransport.buildConnectConfiguration(
+          const VfsCredentials(username: '', password: 'secret'),
+        );
+        expect(config.credentials.isAnonymous(), isFalse);
+        expect(config.credentials.isGuest(), isFalse);
+      },
+    );
 
     test(
-        'guest username uses USER mode to avoid smb_connect GUEST null-domain crash',
-        () {
-      final config = SmbConnectTransport.buildConnectConfiguration(
-        const VfsCredentials(username: 'Guest', password: ''),
-      );
-      expect(config.credentials.isAnonymous(), isFalse);
-      expect(config.credentials.isGuest(), isFalse);
-      expect(config.username, 'Guest');
-    });
+      'guest username uses USER mode to avoid smb_connect GUEST null-domain crash',
+      () {
+        final config = SmbConnectTransport.buildConnectConfiguration(
+          const VfsCredentials(username: 'Guest', password: ''),
+        );
+        expect(config.credentials.isAnonymous(), isFalse);
+        expect(config.credentials.isGuest(), isFalse);
+        expect(config.username, 'Guest');
+      },
+    );
   });
 
   group('TcpAndUncSmbTransport anonymous guard', () {
@@ -204,35 +207,6 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
   }) async {
     openCalls++;
     return _InMemoryRandomAccessFile(_bytes);
-  }
-
-  @override
-  Future<Stream<Uint8List>> openRead(
-    SmbFile file, [
-    int? start,
-    int? end,
-  ]) async {
-    openReadCalls++;
-    final from = start ?? 0;
-    final to = end ?? _bytes.length;
-    final length = to - from;
-    final buff = Uint8List(length < 0xFFF ? length : 0xFFF);
-    Stream<Uint8List> legacyStream() async* {
-      var position = 0;
-      while (position < length) {
-        final remain = length - position;
-        final readLen = buff.length < remain ? buff.length : remain;
-        for (var i = 0; i < readLen; i++) {
-          buff[i] = _bytes[from + position + i];
-        }
-        yield readLen == buff.length
-            ? buff
-            : Uint8List.view(buff.buffer, 0, readLen);
-        position += readLen;
-      }
-    }
-
-    return legacyStream();
   }
 
   @override

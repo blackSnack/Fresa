@@ -6,6 +6,7 @@ enum MediaSourceStatus {
   available,
   missing,
   offline,
+  sourceUnavailable,
 }
 
 /// Polymorphic target type inside `custom_group_members`.
@@ -172,6 +173,7 @@ final class SeriesDetailSnapshot {
     this.kind = 'series',
     this.rssConnId,
     this.coverBlobHash,
+    this.isRssConnectionMissing = false,
   });
 
   final String id;
@@ -179,6 +181,7 @@ final class SeriesDetailSnapshot {
   final String kind;
   final String? rssConnId;
   final String? coverBlobHash;
+  final bool isRssConnectionMissing;
   final List<SeriesEpisodeSummary> episodes;
   final int resumeEpisodeIndex;
   final List<MediaVocabItem> words;

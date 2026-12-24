@@ -123,10 +123,12 @@ public final class SecurityBookmarkPlugin: NSObject, FlutterPlugin, UIDocumentPi
     do {
       let url = try URL(
         resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
-      activate(url)
+      let started = activeUrls[url.path] == nil && url.startAccessingSecurityScopedResource()
       guard FileManager.default.fileExists(atPath: url.path) else {
+        if started { url.stopAccessingSecurityScopedResource() }
         return ["status": "fileMoved"]
       }
+      if started { activeUrls[url.path] = url }
       if isStale {
         return [
           "status": "staleRefreshed",

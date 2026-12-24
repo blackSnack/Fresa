@@ -1,5 +1,5 @@
 name: adapter_sources
-description: Concrete SMB, WebDAV, RSS, and direct stream source adapters (Stage 2.95 F1-01 skeleton).
+description: Concrete SMB, WebDAV, RSS, loopback proxy, and direct stream source adapters enforcing OutboundUrlPolicy SSRF boundaries.
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -10,6 +10,11 @@ environment:
 dependencies:
   core_foundation:
     path: ../core_foundation
+  engine_vfs:
+    path: ../engine_vfs
+  http: ^1.2.0
+  smb_connect: ^0.0.9
+  xml: ^7.0.0
 
 dev_dependencies:
   lints: ^6.0.0

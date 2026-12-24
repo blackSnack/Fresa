@@ -33,6 +33,31 @@ final class LibraryRepository {
     return true;
   }
 
+  Future<Set<String>> _loadLiveConnectionIds() async {
+    final rows = await db.select(db.remoteConnections).get();
+    return rows.map((r) => r.id).toSet();
+  }
+
+  Future<MediaSourceStatus> _resolveStatus(
+    MediaItem item,
+    Set<String> liveConnIds,
+  ) async {
+    final connId = item.sourceConnId;
+    final requiresConn =
+        item.sourceScheme == 'smb' || item.sourceScheme == 'webdav';
+    if (requiresConn && (connId == null || connId.isEmpty)) {
+      return MediaSourceStatus.sourceUnavailable;
+    }
+    if (connId != null && connId.isNotEmpty && !liveConnIds.contains(connId)) {
+      return MediaSourceStatus.sourceUnavailable;
+    }
+    final exists = await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
+    if (exists) return MediaSourceStatus.available;
+    return item.sourceScheme == 'local'
+        ? MediaSourceStatus.missing
+        : MediaSourceStatus.offline;
+  }
+
   /// Loads Unified Media Library entries without ever hiding items by language.
   Future<Result<List<LibraryEntry>, EchoError>> loadLibraryEntries({
     MediaFilter filter = MediaFilter.all,
@@ -41,6 +66,7 @@ final class LibraryRepository {
     String searchQuery = '',
   }) async {
     try {
+      final liveConnIds = await _loadLiveConnectionIds();
       final items = await (db.select(db.mediaItems)
             ..where((t) => t.isDeleted.equals(false)))
           .get();
@@ -147,13 +173,7 @@ final class LibraryRepository {
             ftsMatchedMediaIds != null && ftsMatchedMediaIds.contains(item.id);
         if (!titleMatches && !cueMatches) continue;
 
-        final exists =
-            await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
-        final status = exists
-            ? MediaSourceStatus.available
-            : (item.sourceScheme == 'local'
-                ? MediaSourceStatus.missing
-                : MediaSourceStatus.offline);
+        final status = await _resolveStatus(item, liveConnIds);
 
         entries.add(
           LibraryEntry(
@@ -459,13 +479,8 @@ final class LibraryRepository {
         );
       }
 
-      final exists =
-          await _sourceExistsCheck(item.sourceScheme, item.sourceUri);
-      final status = exists
-          ? MediaSourceStatus.available
-          : (item.sourceScheme == 'local'
-              ? MediaSourceStatus.missing
-              : MediaSourceStatus.offline);
+      final liveConnIds = await _loadLiveConnectionIds();
+      final status = await _resolveStatus(item, liveConnIds);
 
       final bindings = await (db.select(db.subtitleBindings)
             ..where((t) => t.mediaId.equals(mediaId)))
@@ -670,19 +685,18 @@ final class LibraryRepository {
             ]))
           .get();
 
+      final liveConnIds = await _loadLiveConnectionIds();
+      final isRssConnMissing = container.kind == 'podcast' &&
+          (container.rssConnId == null ||
+              container.rssConnId!.isEmpty ||
+              !liveConnIds.contains(container.rssConnId));
       final episodes = <SeriesEpisodeSummary>[];
       var resumeIdx = 0;
       var latestUpdate = -1;
 
       for (var i = 0; i < episodeRows.length; i++) {
         final row = episodeRows[i];
-        final exists =
-            await _sourceExistsCheck(row.sourceScheme, row.sourceUri);
-        final status = exists
-            ? MediaSourceStatus.available
-            : (row.sourceScheme == 'local'
-                ? MediaSourceStatus.missing
-                : MediaSourceStatus.offline);
+        final status = await _resolveStatus(row, liveConnIds);
         final primaryBinding = await (db.select(db.subtitleBindings)
               ..where(
                 (t) =>
@@ -732,6 +746,7 @@ final class LibraryRepository {
           kind: container.kind,
           rssConnId: container.rssConnId,
           coverBlobHash: container.coverBlobHash,
+          isRssConnectionMissing: isRssConnMissing,
           episodes: episodes,
           resumeEpisodeIndex: resumeIdx,
           words: wordRows

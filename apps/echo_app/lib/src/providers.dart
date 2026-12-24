@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_sources/adapter_sources.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
@@ -39,6 +40,7 @@ Future<bool> _backfillLibraryEntryMetadata({
   required MediaMetadataProbe probe,
   required CasAssetStore casStore,
   required LibraryEntry entry,
+  SecurityBookmarkService? bookmarkService,
   CoverScraperService? scraper,
   CoverScraperSettings? scraperSettings,
 }) async {
@@ -48,6 +50,7 @@ Future<bool> _backfillLibraryEntryMetadata({
       probe: probe,
       casStore: casStore,
       entry: entry,
+      bookmarkService: bookmarkService,
       scraper: scraper,
       scraperSettings: scraperSettings,
     );
@@ -62,7 +65,16 @@ Future<bool> _backfillLibraryEntryMetadata({
   final needsCover = entry.mediaType == 'video' && !hasCoverBytes;
   if (!needsDuration && !needsCover) return false;
 
-  final result = await probe.probe(uri, mediaType: entry.mediaType);
+  final result = (bookmarkService != null &&
+          uri.startsWith(SecurityBookmarkService.schemePrefix))
+      ? await bookmarkService.withAccess<MediaMetadata>(
+          uri,
+          (access) => probe.probe(
+            access.resolvedPath,
+            mediaType: entry.mediaType,
+          ),
+        )
+      : await probe.probe(uri, mediaType: entry.mediaType);
   final metadata = result.valueOrNull;
   if (metadata == null) return false;
 
@@ -96,6 +108,7 @@ Future<bool> _backfillSeriesContainerMetadata({
   required MediaMetadataProbe probe,
   required CasAssetStore casStore,
   required LibraryEntry entry,
+  SecurityBookmarkService? bookmarkService,
   CoverScraperService? scraper,
   CoverScraperSettings? scraperSettings,
 }) async {
@@ -167,7 +180,16 @@ Future<bool> _backfillSeriesContainerMetadata({
     final needsCover = !hasContainerCover && ep.mediaType == 'video';
     if (!needsDuration && !needsCover) continue;
 
-    final result = await probe.probe(ep.sourceUri, mediaType: ep.mediaType);
+    final result = (bookmarkService != null &&
+            ep.sourceUri.startsWith(SecurityBookmarkService.schemePrefix))
+        ? await bookmarkService.withAccess<MediaMetadata>(
+            ep.sourceUri,
+            (access) => probe.probe(
+              access.resolvedPath,
+              mediaType: ep.mediaType,
+            ),
+          )
+        : await probe.probe(ep.sourceUri, mediaType: ep.mediaType);
     final metadata = result.valueOrNull;
     if (metadata == null) continue;
 
@@ -456,6 +478,7 @@ List<Override> buildRootProviderOverrides({
   StudyPlaybackSettings? initialStudyPlayback,
   bool onboardingCompleted = true,
   bool seedBundledDemo = true,
+  Future<List<InternetAddress>> Function(String host)? outboundDnsLookup,
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
@@ -663,6 +686,7 @@ List<Override> buildRootProviderOverrides({
             probe: effectiveMetadataProbe,
             casStore: casStore,
             entry: entry,
+            bookmarkService: effectiveBookmarks,
             scraper: ref.read(coverScraperServiceProvider),
             scraperSettings: ref.read(coverScraperSettingsProvider),
           );
@@ -675,6 +699,38 @@ List<Override> buildRootProviderOverrides({
     importCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
     importMediaMetadataProbeProvider.overrideWithValue(effectiveMetadataProbe),
+    vfsAdapterFactoryProvider.overrideWith((ref) {
+      final client = ref.watch(vfsHttpClientProvider);
+      final injectedSmb = ref.watch(smbTransportProvider);
+      final isWindows = ref.watch(smbEnableWindowsUncProvider);
+      return (config, credentials) {
+        if (config.protocol == VfsProtocol.smb) {
+          return SmbVfsAdapter(
+            config: config,
+            credentials: credentials,
+            transport: injectedSmb,
+            isWindows: isWindows,
+          );
+        }
+        return WebDavVfsAdapter(
+          config: config,
+          credentials: credentials,
+          httpClient: client,
+        );
+      };
+    }),
+    streamUrlValidatorProvider.overrideWith(
+      (ref) => HttpStreamUrlValidator(
+        httpClient: ref.watch(vfsHttpClientProvider),
+        dnsLookup: outboundDnsLookup,
+      ),
+    ),
+    rssFeedClientProvider.overrideWith(
+      (ref) => HttpRssFeedClient(
+        httpClient: ref.watch(vfsHttpClientProvider),
+        dnsLookup: outboundDnsLookup,
+      ),
+    ),
     // Player
     playerDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
@@ -811,13 +867,33 @@ List<Override> buildRootProviderOverrides({
     playerComputeOsdbHashProvider.overrideWith(
       (ref) => (mediaId, sourceScheme, sourceUri) async {
         if (sourceScheme.toLowerCase() == 'local' && sourceUri.isNotEmpty) {
-          final file = File(sourceUri);
-          if (await file.exists()) {
-            final size = await file.length();
-            final res = await OsdbFileHasher.hashFile(file);
-            if (res.isOk) {
-              return (hash: res.valueOrNull, fileSize: size);
-            }
+          final hashRes = await effectiveBookmarks
+              .withAccess<({String? hash, int? fileSize})>(
+            sourceUri,
+            (access) async {
+              final file = File(access.resolvedPath);
+              if (!await file.exists()) {
+                return const Err<({String? hash, int? fileSize}), EchoError>(
+                  EchoError(
+                    code: EchoErrorCode.fileMoved,
+                    message: '原文件已移动或丢失',
+                  ),
+                );
+              }
+              final size = await file.length();
+              final res = await OsdbFileHasher.hashFile(file);
+              if (res.isErr) {
+                return Err<({String? hash, int? fileSize}), EchoError>(
+                  res.errorOrNull!,
+                );
+              }
+              return Ok<({String? hash, int? fileSize}), EchoError>(
+                (hash: res.valueOrNull, fileSize: size),
+              );
+            },
+          );
+          if (hashRes.isOk) {
+            return hashRes.valueOrNull!;
           }
         }
         return (hash: null, fileSize: null);

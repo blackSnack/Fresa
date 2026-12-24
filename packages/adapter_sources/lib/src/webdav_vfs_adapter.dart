@@ -1,20 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpDate;
+import 'dart:io' show HttpDate, InternetAddress;
 import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_vfs/engine_vfs.dart';
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
-import 'vfs_models.dart';
+import 'outbound_http_helper.dart';
 
-/// Pure-Dart WebDAV VFS adapter (`PROPFIND` directory listing + HTTP `Range`).
+/// Concrete WebDAV VFS adapter (`PROPFIND` directory listing + HTTP `Range`)
+/// enforcing [OutboundUrlPolicy] and same-origin redirect credential guards.
+///
+/// [allowPrivateNetwork] defaults to `true` because WebDAV servers are
+/// commonly user-confirmed LAN endpoints; callers targeting untrusted public
+/// hosts should explicitly pass `allowPrivateNetwork: false`.
 final class WebDavVfsAdapter implements VfsAdapter {
   WebDavVfsAdapter({
     required this.config,
     this.credentials,
     http.Client? httpClient,
+    this.allowPrivateNetwork = true,
+    this.dnsLookup,
     this.maxXmlBytes = 10 * 1024 * 1024,
     this.requestTimeout = const Duration(seconds: 10),
   })  : _client = httpClient ?? http.Client(),
@@ -22,6 +30,8 @@ final class WebDavVfsAdapter implements VfsAdapter {
 
   final VfsConnectionConfig config;
   final VfsCredentials? credentials;
+  final bool allowPrivateNetwork;
+  final Future<List<InternetAddress>> Function(String host)? dnsLookup;
   final int maxXmlBytes;
   final Duration requestTimeout;
   final http.Client _client;
@@ -60,15 +70,19 @@ final class WebDavVfsAdapter implements VfsAdapter {
     }
   }
 
-  Result<Uri, EchoError> _resolveUri(String remotePath, {bool trailingSlash = false}) {
+  Result<Uri, EchoError> _resolveUri(
+    String remotePath, {
+    bool trailingSlash = false,
+  }) {
     final baseRes = validateHttpUrl(config.endpointUrl);
     if (baseRes.isErr) return baseRes;
     final baseUri = baseRes.valueOrNull!;
     final normBasePath = normalizeRemotePath(baseUri.path);
     final normRel = normalizeRemotePath(remotePath);
 
-    final baseSegs =
-        normBasePath == '/' ? const <String>[] : normBasePath.substring(1).split('/');
+    final baseSegs = normBasePath == '/'
+        ? const <String>[]
+        : normBasePath.substring(1).split('/');
     final relSegs =
         normRel == '/' ? const <String>[] : normRel.substring(1).split('/');
 
@@ -87,8 +101,10 @@ final class WebDavVfsAdapter implements VfsAdapter {
     );
   }
 
-  Future<Result<({int statusCode, Map<String, String> headers, Uint8List bodyBytes}), EchoError>>
-      _sendRequest({
+  Future<
+      Result<
+          ({int statusCode, Map<String, String> headers, Uint8List bodyBytes}),
+          EchoError>> _sendRequest({
     required String method,
     required Uri uri,
     Map<String, String> extraHeaders = const <String, String>{},
@@ -103,72 +119,52 @@ final class WebDavVfsAdapter implements VfsAdapter {
     }
 
     try {
-      var currentUri = uri;
-      for (var hop = 0; hop < 4; hop++) {
-        final req = http.Request(method, currentUri);
-        req.followRedirects = false;
-        req.headers.addAll(buildPlaybackHeaders());
-        req.headers.addAll(extraHeaders);
-        if (textBody != null) {
-          req.body = textBody;
-        }
+      final sendRes = await sendWithOutboundPolicy(
+        client: _client,
+        method: method,
+        startUri: uri,
+        headers: <String, String>{
+          ...buildPlaybackHeaders(),
+          ...extraHeaders,
+        },
+        textBody: textBody,
+        allowPrivateNetwork: allowPrivateNetwork,
+        sameOriginOnly: true,
+        maxRedirects: 3,
+        requestTimeout: requestTimeout,
+        dnsLookup: dnsLookup,
+        cancelToken: cancelToken,
+        cancelMessage: '操作已取消',
+        tooManyRedirectsMessage: 'WebDAV 重定向次数过多',
+      );
+      if (sendRes.isErr) {
+        return Err(sendRes.errorOrNull!);
+      }
+      final streamed = sendRes.valueOrNull!.response;
 
-        final streamed = await _client.send(req).timeout(requestTimeout);
+      final collected = <int>[];
+      await for (final chunk in streamed.stream) {
         if (cancelToken?.isCancelled ?? false) {
-          await streamed.stream.drain<void>().catchError((_) {});
           return const Err(
             EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
           );
         }
-
-        // Only follow same-origin redirects so credentials are never leaked.
-        if (streamed.statusCode >= 300 && streamed.statusCode < 400) {
-          await streamed.stream.drain<void>().catchError((_) {});
-          final loc = streamed.headers['location'];
-          if (loc == null || loc.isEmpty) break;
-          final nextUri = currentUri.resolve(loc);
-          if (nextUri.scheme != currentUri.scheme ||
-              nextUri.host != currentUri.host ||
-              nextUri.port != currentUri.port) {
-            return const Err(
-              EchoError(
-                code: EchoErrorCode.authFailed,
-                message: '已阻止跨源重定向携带凭据',
-              ),
-            );
-          }
-          currentUri = nextUri;
-          continue;
+        collected.addAll(chunk);
+        if (maxBodyBytes != null && collected.length > maxBodyBytes) {
+          return Err(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '响应大小超过上限 (${maxBodyBytes ~/ (1024 * 1024)} MB)',
+            ),
+          );
         }
-
-        final collected = <int>[];
-        await for (final chunk in streamed.stream) {
-          if (cancelToken?.isCancelled ?? false) {
-            return const Err(
-              EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
-            );
-          }
-          collected.addAll(chunk);
-          if (maxBodyBytes != null && collected.length > maxBodyBytes) {
-            return Err(
-              EchoError(
-                code: EchoErrorCode.invalidInput,
-                message: '响应大小超过上限 (${maxBodyBytes ~/ (1024 * 1024)} MB)',
-              ),
-            );
-          }
-        }
-
-        return Ok((
-          statusCode: streamed.statusCode,
-          headers: streamed.headers,
-          bodyBytes: Uint8List.fromList(collected),
-        ));
       }
 
-      return const Err(
-        EchoError(code: EchoErrorCode.networkError, message: 'WebDAV 重定向次数过多'),
-      );
+      return Ok((
+        statusCode: streamed.statusCode,
+        headers: streamed.headers,
+        bodyBytes: Uint8List.fromList(collected),
+      ));
     } on TimeoutException {
       return Err(
         EchoError(
@@ -188,7 +184,9 @@ final class WebDavVfsAdapter implements VfsAdapter {
   }
 
   @override
-  Future<Result<void, EchoError>> testConnection({CancelToken? cancelToken}) async {
+  Future<Result<void, EchoError>> testConnection({
+    CancelToken? cancelToken,
+  }) async {
     final uriRes = _resolveUri('/', trailingSlash: true);
     if (uriRes.isErr) return Err(uriRes.errorOrNull!);
     final targetUri = uriRes.valueOrNull!;
@@ -229,12 +227,18 @@ final class WebDavVfsAdapter implements VfsAdapter {
     final status = response.statusCode;
     if (status == 401) {
       return const Err(
-        EchoError(code: EchoErrorCode.authFailed, message: 'WebDAV 认证失败，请检查用户名或密码'),
+        EchoError(
+          code: EchoErrorCode.authFailed,
+          message: 'WebDAV 认证失败，请检查用户名或密码',
+        ),
       );
     }
     if (status == 403) {
       return const Err(
-        EchoError(code: EchoErrorCode.authFailed, message: 'WebDAV 拒绝访问，请检查账号权限或目录路径'),
+        EchoError(
+          code: EchoErrorCode.authFailed,
+          message: 'WebDAV 拒绝访问，请检查账号权限或目录路径',
+        ),
       );
     }
     if (status == 404) {
@@ -244,7 +248,10 @@ final class WebDavVfsAdapter implements VfsAdapter {
     }
     if (status == 405) {
       return const Err(
-        EchoError(code: EchoErrorCode.invalidInput, message: '目标地址不支持 WebDAV PROPFIND，请确认服务路径'),
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '目标地址不支持 WebDAV PROPFIND，请确认服务路径',
+        ),
       );
     }
     if (status != 207 && status != 200) {
@@ -257,7 +264,8 @@ final class WebDavVfsAdapter implements VfsAdapter {
     }
 
     try {
-      final doc = XmlDocument.parse(utf8.decode(response.bodyBytes, allowMalformed: true));
+      final doc =
+          XmlDocument.parse(utf8.decode(response.bodyBytes, allowMalformed: true));
       final rootName = doc.rootElement.localName.toLowerCase();
       if (rootName != 'multistatus') {
         return const Err(
@@ -351,27 +359,33 @@ final class WebDavVfsAdapter implements VfsAdapter {
         final relSegs = _stripPrefixSegments(entryAllSegs, basePrefixSegs);
         final relPath = relSegs.isEmpty ? '/' : '/${relSegs.join('/')}';
         if (relPath == requestedRelPath) {
-          // Exclude the queried directory itself.
           continue;
         }
 
         final prop = _findPropElement(node);
-        final resType = prop == null ? null : _firstChildByLocalName(prop, 'resourcetype');
+        final resType =
+            prop == null ? null : _firstChildByLocalName(prop, 'resourcetype');
         final hasCollection = resType != null &&
             resType.descendants
                 .whereType<XmlElement>()
                 .any((e) => e.localName.toLowerCase() == 'collection');
         final isDirectory = hasCollection || rawHref.endsWith('/');
 
-        final lenText =
-            prop == null ? null : _firstChildByLocalName(prop, 'getcontentlength')?.innerText.trim();
+        final lenText = prop == null
+            ? null
+            : _firstChildByLocalName(prop, 'getcontentlength')
+                ?.innerText
+                .trim();
         final sizeBytes = lenText == null ? null : int.tryParse(lenText);
-        final contentType =
-            prop == null ? null : _firstChildByLocalName(prop, 'getcontenttype')?.innerText.trim();
-        final etag =
-            prop == null ? null : _firstChildByLocalName(prop, 'getetag')?.innerText.trim();
-        final modRaw =
-            prop == null ? null : _firstChildByLocalName(prop, 'getlastmodified')?.innerText.trim();
+        final contentType = prop == null
+            ? null
+            : _firstChildByLocalName(prop, 'getcontenttype')?.innerText.trim();
+        final etag = prop == null
+            ? null
+            : _firstChildByLocalName(prop, 'getetag')?.innerText.trim();
+        final modRaw = prop == null
+            ? null
+            : _firstChildByLocalName(prop, 'getlastmodified')?.innerText.trim();
         DateTime? modifiedAt;
         if (modRaw != null && modRaw.isNotEmpty) {
           try {
@@ -402,7 +416,7 @@ final class WebDavVfsAdapter implements VfsAdapter {
         if (a.isDirectory != b.isDirectory) {
           return a.isDirectory ? -1 : 1;
         }
-        return _naturalCompare(a.name, b.name);
+        return compareRemoteNamesNaturally(a.name, b.name);
       });
       return Ok<List<VfsEntry>, EchoError>(entries);
     } catch (e) {
@@ -456,7 +470,8 @@ final class WebDavVfsAdapter implements VfsAdapter {
     }
 
     if (response.statusCode == 206) {
-      final total = _parseTotalSizeFromContentRange(response.headers['content-range']);
+      final total =
+          _parseTotalSizeFromContentRange(response.headers['content-range']);
       final slice = response.bodyBytes.length > length
           ? response.bodyBytes.sublist(0, length)
           : response.bodyBytes;
@@ -482,7 +497,8 @@ final class WebDavVfsAdapter implements VfsAdapter {
           ),
         );
       }
-      final safeEnd = (offset + length) > totalLen ? totalLen : (offset + length);
+      final safeEnd =
+          (offset + length) > totalLen ? totalLen : (offset + length);
       return Ok<VfsByteSlice, EchoError>(
         VfsByteSlice(
           offset: offset,
@@ -596,23 +612,5 @@ final class WebDavVfsAdapter implements VfsAdapter {
     final totalStr = header.substring(slash + 1).trim();
     if (totalStr == '*') return null;
     return int.tryParse(totalStr);
-  }
-
-  static int _naturalCompare(String a, String b) {
-    final regex = RegExp(r'(\d+)|(\D+)');
-    final aTokens = regex.allMatches(a).map((m) => m.group(0)!).toList();
-    final bTokens = regex.allMatches(b).map((m) => m.group(0)!).toList();
-    final minLen = aTokens.length < bTokens.length ? aTokens.length : bTokens.length;
-    for (var i = 0; i < minLen; i++) {
-      final sa = aTokens[i];
-      final sb = bTokens[i];
-      final na = int.tryParse(sa);
-      final nb = int.tryParse(sb);
-      final cmp = (na != null && nb != null)
-          ? na.compareTo(nb)
-          : sa.toLowerCase().compareTo(sb.toLowerCase());
-      if (cmp != 0) return cmp;
-    }
-    return aTokens.length.compareTo(bTokens.length);
   }
 }

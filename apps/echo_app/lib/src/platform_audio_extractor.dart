@@ -105,6 +105,7 @@ final class PlatformAudioExtractor implements AudioExtractor {
 
     File? tempSourceFile;
     File? tempOutputFile;
+    BookmarkAccessHandle? bookmarkHandle;
     try {
       onProgress?.call(
         const TaskProgress(completed: 1, total: 3, message: '正在准备媒体源'),
@@ -130,11 +131,12 @@ final class PlatformAudioExtractor implements AudioExtractor {
         effectivePath = tempSourceFile.path;
       } else if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix) &&
           _bookmarkService != null) {
-        final resolved = await _bookmarkService.resolveBookmark(sourceUri);
-        if (resolved.isErr) {
-          return Err<ExtractedClipMedia, EchoError>(resolved.errorOrNull!);
+        final accessRes = await _bookmarkService.acquireAccess(sourceUri);
+        if (accessRes.isErr) {
+          return Err<ExtractedClipMedia, EchoError>(accessRes.errorOrNull!);
         }
-        effectivePath = resolved.valueOrNull!.resolvedPath;
+        bookmarkHandle = accessRes.valueOrNull!;
+        effectivePath = bookmarkHandle.resolvedPath;
       } else if (!sourceUri.startsWith('http://') &&
           !sourceUri.startsWith('https://')) {
         if (!File(sourceUri).existsSync()) {
@@ -256,6 +258,9 @@ final class PlatformAudioExtractor implements AudioExtractor {
         ),
       );
     } finally {
+      if (bookmarkHandle != null) {
+        await bookmarkHandle.release();
+      }
       try {
         if (tempSourceFile != null && tempSourceFile.existsSync()) {
           tempSourceFile.deleteSync();
@@ -372,186 +377,194 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
-    var effectivePath = sourceUri;
-    if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix) &&
-        _bookmarkService != null) {
-      final resolved = await _bookmarkService.resolveBookmark(sourceUri);
-      if (resolved.isErr) {
-        return Err(resolved.errorOrNull!);
-      }
-      effectivePath = resolved.valueOrNull!.resolvedPath;
-    }
-
-    if (effectivePath.startsWith('asset:///') ||
-        effectivePath.startsWith('assets/')) {
-      return const Err(
-        EchoError(
-          code: EchoErrorCode.invalidInput,
-          message: '内置演示资源暂不支持音频对齐，请手动微调延迟',
-        ),
-      );
-    }
-    final isHttp = effectivePath.startsWith('http://') ||
-        effectivePath.startsWith('https://');
-    if (!isHttp && !File(effectivePath).existsSync()) {
-      return const Err(
-        EchoError(
-          code: EchoErrorCode.fileMoved,
-          message: '找不到原视频文件，无法执行音频对齐',
-        ),
-      );
-    }
-
-    final cacheDir = _resolveCacheDir();
-    final cacheFile = (!isHttp && maxDurationMs == 0)
-        ? File(
-            '${cacheDir.path}${Platform.pathSeparator}'
-            'vad_${_cacheKeyFor(effectivePath, frameMs)}.json',
-          )
-        : null;
-    if (cacheFile != null) {
-      final cached = _loadCachedEnvelope(cacheFile, frameMs);
-      if (cached != null) {
-        onProgress?.call(
-          const TaskProgress(completed: 3, total: 3, message: '已命中人声缓存，正在对齐…'),
-        );
-        return Ok(cached);
-      }
-    }
-
-    // Step 1: Full-format 16 kHz mono PCM decode + Step 2: Offline Silero VAD.
-    File? tempPcm;
-    String? lastNativeError;
+    BookmarkAccessHandle? bookmarkHandle;
     try {
-      onProgress?.call(
-        const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
-      );
-      tempPcm = File(
-        '${cacheDir.path}${Platform.pathSeparator}'
-        'align_pcm_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.pcm',
-      );
-      var pcmReady = false;
-      try {
-        final pcmRes = await _channel.invokeMapMethod<String, Object?>(
-          'extractPcm16ToFile',
-          <String, Object?>{
-            'sourcePath': effectivePath,
-            'outputPath': tempPcm.path,
-            'sampleRate': 16000,
-            'maxDurationMs': maxDurationMs,
-          },
-        );
-        final byteLen = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
-        pcmReady = tempPcm.existsSync() && byteLen > 0;
-      } on MissingPluginException {
-        pcmReady = false;
-      } on PlatformException catch (e) {
-        lastNativeError = _localizeNativeError(e);
-        pcmReady = false;
+      var effectivePath = sourceUri;
+      if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix) &&
+          _bookmarkService != null) {
+        final accessRes = await _bookmarkService.acquireAccess(sourceUri);
+        if (accessRes.isErr) {
+          return Err(accessRes.errorOrNull!);
+        }
+        bookmarkHandle = accessRes.valueOrNull!;
+        effectivePath = bookmarkHandle.resolvedPath;
       }
 
-      if (cancelToken?.isCancelled ?? false) {
+      if (effectivePath.startsWith('asset:///') ||
+          effectivePath.startsWith('assets/')) {
         return const Err(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-        );
-      }
-
-      if (!pcmReady &&
-          (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
-        pcmReady = await _tryFfmpegPcm16File(
-          effectivePath,
-          outputPath: tempPcm.path,
-          maxDurationMs: maxDurationMs,
-          cancelToken: cancelToken,
-        );
-      }
-
-      if (cancelToken?.isCancelled ?? false) {
-        return const Err(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-        );
-      }
-
-      if (pcmReady) {
-        onProgress?.call(
-          const TaskProgress(
-            completed: 2,
-            total: 3,
-            message: '正在识别纯人声区间（Silero VAD）…',
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '内置演示资源暂不支持音频对齐，请手动微调延迟',
           ),
         );
-        try {
-          final modelFile = await ensureSileroVadModelFile(
-            modelCacheDir: cacheDir,
-          );
-          final env = await runSileroVadOnPcm16File(
-            pcmPath: tempPcm.path,
-            modelPath: modelFile.path,
-            isWindows: Platform.isWindows,
-            sampleRate: 16000,
-            frameMs: frameMs,
-          );
-          if (cancelToken?.isCancelled ?? false) {
-            return const Err(
-              EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-            );
-          }
-          if (env.levels.isNotEmpty) {
-            if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
-            onProgress?.call(
-              const TaskProgress(
-                completed: 3,
-                total: 3,
-                message: '人声识别完成，正在动态对齐…',
-                isDone: true,
-              ),
-            );
-            return Ok(env);
-          }
-        } catch (_) {
-          // Fall through to legacy dB envelope if ONNX runtime cannot load.
-        }
       }
-    } finally {
-      try {
-        if (tempPcm != null && tempPcm.existsSync()) {
-          tempPcm.deleteSync();
-        }
-      } catch (_) {}
-    }
-
-    // Fallback: native dB-scale energy envelope.
-    try {
-      final raw = await _channel.invokeMapMethod<String, Object?>(
-        'extractAudioEnvelope',
-        <String, Object?>{
-          'sourcePath': effectivePath,
-          'frameMs': frameMs,
-          'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
-        },
-      );
-      if (cancelToken?.isCancelled ?? false) {
+      final isHttp = effectivePath.startsWith('http://') ||
+          effectivePath.startsWith('https://');
+      if (!isHttp && !File(effectivePath).existsSync()) {
         return const Err(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+          EchoError(
+            code: EchoErrorCode.fileMoved,
+            message: '找不到原视频文件，无法执行音频对齐',
+          ),
         );
       }
-      final levels = raw?['levels'];
-      final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
-      if (levels is Uint8List && levels.isNotEmpty) {
-        return Ok(AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels));
-      }
-    } on MissingPluginException {
-      // Fall through to error message.
-    } on PlatformException catch (e) {
-      lastNativeError ??= _localizeNativeError(e);
-    }
 
-    return Err(
-      EchoError(
-        code: EchoErrorCode.unknown,
-        message: lastNativeError ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
-      ),
-    );
+      final cacheDir = _resolveCacheDir();
+      final cacheFile = (!isHttp && maxDurationMs == 0)
+          ? File(
+              '${cacheDir.path}${Platform.pathSeparator}'
+              'vad_${_cacheKeyFor(effectivePath, frameMs)}.json',
+            )
+          : null;
+      if (cacheFile != null) {
+        final cached = _loadCachedEnvelope(cacheFile, frameMs);
+        if (cached != null) {
+          onProgress?.call(
+            const TaskProgress(completed: 3, total: 3, message: '已命中人声缓存，正在对齐…'),
+          );
+          return Ok(cached);
+        }
+      }
+
+      // Step 1: Full-format 16 kHz mono PCM decode + Step 2: Offline Silero VAD.
+      File? tempPcm;
+      String? lastNativeError;
+      try {
+        onProgress?.call(
+          const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
+        );
+        tempPcm = File(
+          '${cacheDir.path}${Platform.pathSeparator}'
+          'align_pcm_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.pcm',
+        );
+        var pcmReady = false;
+        try {
+          final pcmRes = await _channel.invokeMapMethod<String, Object?>(
+            'extractPcm16ToFile',
+            <String, Object?>{
+              'sourcePath': effectivePath,
+              'outputPath': tempPcm.path,
+              'sampleRate': 16000,
+              'maxDurationMs': maxDurationMs,
+            },
+          );
+          final byteLen = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+          pcmReady = tempPcm.existsSync() && byteLen > 0;
+        } on MissingPluginException {
+          pcmReady = false;
+        } on PlatformException catch (e) {
+          lastNativeError = _localizeNativeError(e);
+          pcmReady = false;
+        }
+
+        if (cancelToken?.isCancelled ?? false) {
+          return const Err(
+            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+          );
+        }
+
+        if (!pcmReady &&
+            (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+          pcmReady = await _tryFfmpegPcm16File(
+            effectivePath,
+            outputPath: tempPcm.path,
+            maxDurationMs: maxDurationMs,
+            cancelToken: cancelToken,
+          );
+        }
+
+        if (cancelToken?.isCancelled ?? false) {
+          return const Err(
+            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+          );
+        }
+
+        if (pcmReady) {
+          onProgress?.call(
+            const TaskProgress(
+              completed: 2,
+              total: 3,
+              message: '正在识别纯人声区间（Silero VAD）…',
+            ),
+          );
+          try {
+            final modelFile = await ensureSileroVadModelFile(
+              modelCacheDir: cacheDir,
+            );
+            final env = await runSileroVadOnPcm16File(
+              pcmPath: tempPcm.path,
+              modelPath: modelFile.path,
+              isWindows: Platform.isWindows,
+              sampleRate: 16000,
+              frameMs: frameMs,
+            );
+            if (cancelToken?.isCancelled ?? false) {
+              return const Err(
+                EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+              );
+            }
+            if (env.levels.isNotEmpty) {
+              if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
+              onProgress?.call(
+                const TaskProgress(
+                  completed: 3,
+                  total: 3,
+                  message: '人声识别完成，正在动态对齐…',
+                  isDone: true,
+                ),
+              );
+              return Ok(env);
+            }
+          } catch (_) {
+            // Fall through to legacy dB envelope if ONNX runtime cannot load.
+          }
+        }
+      } finally {
+        try {
+          if (tempPcm != null && tempPcm.existsSync()) {
+            tempPcm.deleteSync();
+          }
+        } catch (_) {}
+      }
+
+      // Fallback: native dB-scale energy envelope.
+      try {
+        final raw = await _channel.invokeMapMethod<String, Object?>(
+          'extractAudioEnvelope',
+          <String, Object?>{
+            'sourcePath': effectivePath,
+            'frameMs': frameMs,
+            'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
+          },
+        );
+        if (cancelToken?.isCancelled ?? false) {
+          return const Err(
+            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+          );
+        }
+        final levels = raw?['levels'];
+        final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
+        if (levels is Uint8List && levels.isNotEmpty) {
+          return Ok(AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels));
+        }
+      } on MissingPluginException {
+        // Fall through to error message.
+      } on PlatformException catch (e) {
+        lastNativeError ??= _localizeNativeError(e);
+      }
+
+      return Err(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: lastNativeError ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+        ),
+      );
+    } finally {
+      if (bookmarkHandle != null) {
+        await bookmarkHandle.release();
+      }
+    }
   }
 
   static String? _localizeNativeError(PlatformException e) => switch (e.code) {
