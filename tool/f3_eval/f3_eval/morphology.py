@@ -208,7 +208,6 @@ _IRREGULAR_LEMMAS: dict[str, tuple[str, ...]] = {
     "bitten": ("bite",),
     "blew": ("blow",),
     "blown": ("blow",),
-    "built": ("build",),
     "burnt": ("burn",),
     "dealt": ("deal",),
     "dug": ("dig",),
@@ -233,7 +232,6 @@ _IRREGULAR_LEMMAS: dict[str, tuple[str, ...]] = {
     "swam": ("swim",),
     "swum": ("swim",),
     "swung": ("swing",),
-    "understood": ("understand",),
     "withdrew": ("withdraw",),
     "withdrawn": ("withdraw",),
     "men": ("man",),
@@ -338,7 +336,6 @@ GENERIC_SINGLE_CHAR_STOPWORDS = frozenset(
         "右",
         "老",
         "新",
-        "老",
         "快",
         "慢",
         "头",
@@ -515,6 +512,16 @@ class CoarseMergeResult:
     exact_shared_cluster_count: int
     shared_core_glosses: tuple[str, ...]
     clusters: tuple[tuple[str, ...], ...]
+
+    def is_strict_monosemy(self) -> bool:
+        return self.synset_count == 1 and self.all_synsets_covered
+
+    def is_tier1_merged(self, *, require_full_intersection: bool = False) -> bool:
+        if self.synset_count <= 1 or not self.all_synsets_covered:
+            return False
+        if require_full_intersection:
+            return self.full_intersection_is_one
+        return self.full_intersection_is_one or self.exact_shared_cluster_count == 1
 
 
 def merge_coarse_senses(

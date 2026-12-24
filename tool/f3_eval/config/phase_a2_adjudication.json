@@ -1,0 +1,475 @@
+{
+  "schema_version": "1.0",
+  "policy_ref": "issue #161 / spec #140 / decision #136 §1, §3",
+  "status": "PRE_ASSESSMENT_PENDING_F3_04_HUMAN_SIGN_OFF",
+  "human_sign_off_completed": false,
+  "note": "Pre-assessment verdicts combining COW v1.1 + PWN 3.0 + offline reference check and two independent blind model audits. Contains zero third-party CC BY-SA gloss strings. Does NOT substitute for F3-04 (#163) human sign-off.",
+  "verdicts": {
+    "electron": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "电子精确对应负电荷粒子；Kaikki 亦以粒子为核心义（含 1 古义）。"
+    },
+    "interact": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "交互作用/互相影响准确但偏书面；语境宜精炼为互动（Kaikki 另有罕用名词）。"
+    },
+    "complexity": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "archaic_or_register"
+      ],
+      "note": "复杂度可用，但同义词含贬义繁琐，且 complexity science 宜作复杂性。"
+    },
+    "solar": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [],
+      "note": "太阳的精确对应 solar system；需选带「的」形容词形式而非光杆太阳。"
+    },
+    "microscope": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "显微镜精确匹配（Kaikki 含罕用动词义）。"
+    },
+    "concept": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "概念精确自然，覆盖 concept art 语境。"
+    },
+    "ant": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "蚂蚁精确自然。"
+    },
+    "incredible": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [],
+      "note": "难以置信/不可思议覆盖核心义；口语赞叹语境可另补惊人/了不起。"
+    },
+    "obviously": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "显然/明显自然准确。"
+    },
+    "specifically": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "专门/专偏窄；例句语篇副词宜润色为具体来说/特别是。"
+    },
+    "artist": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "艺术家精确自然。"
+    },
+    "awesome": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "archaic_or_register"
+      ],
+      "note": "惊艳/令人惊异覆盖核心，但并列词敬畏偏古旧/书面，现代口语宜作超棒/了不起。"
+    },
+    "consumer": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "消费者精确自然。"
+    },
+    "huge": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "archaic_or_register"
+      ],
+      "note": "巨大精确；次要同义词极广大略陈旧，Phase B 择主词时剥离。"
+    },
+    "inspirational": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "给予灵感的/带有灵感的偏翻译腔；自然短释宜润色为鼓舞人心的。"
+    },
+    "environment": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "2 个 synset 均归并至环境，精确自然。"
+    },
+    "feedback": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "specialist_noise"
+      ],
+      "note": "2 个 synset 归并至反馈；次要词回授属控制论术语，择主词可剔。"
+    },
+    "climate": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "archaic_or_register"
+      ],
+      "note": "2 个 synset 归并至气候；次要词风土偏旧，择主词气候精确。"
+    },
+    "technological": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "共享交集词为副词状技术上；须择用技术的/科技的。"
+    },
+    "reliable": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "3 个 synset 均归并至可靠/可信赖，精确自然。"
+    },
+    "colleague": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "pos_or_lemma_collision"
+      ],
+      "note": "共享交集词同行，例句宜选同事（仅存在于 09936215-n）。"
+    },
+    "emerge": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "5 个 synset 均归并至出现，覆盖 emerging paradigm。"
+    },
+    "donation": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "2 个 synset 均归并至捐赠/捐助，精确自然。"
+    },
+    "constantly": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "grammar_awkward",
+        "archaic_or_register"
+      ],
+      "note": "共享词无时无刻单用不合现代汉语语法（需配「不」）；须润色为不断/一直，且无不/陆续偏离。"
+    },
+    "diverse": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "fail",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "词条本身含各种各样可用，但跨 synset 交集词不一样偏弱/失焦（严苛口径计 fail）。"
+    },
+    "agenda": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "2 个 synset 均归并至议程，精确自然。"
+    },
+    "crucial": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "3 个 synset 均归并至至关重要，精确自然。"
+    },
+    "dozen": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "pos_or_lemma_collision"
+      ],
+      "note": "共享交集词十二；例句 a dozen men 宜润色为一打/十几个。"
+    },
+    "environmental": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "2 个 synset 均归并至环境/环境的，精确自然。"
+    },
+    "evolution": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "2 个 synset 均归并至演变/进化，精确覆盖网络演变。"
+    },
+    "network": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "网络精确覆盖通信网络例句；另 4 个 synset（网织/电路/动词等）缺失。"
+    },
+    "mission": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "fail",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "仅覆盖代表团/代理人(1/5)；Artemis 核心义任务/使命缺失，盲选会严重误导。"
+    },
+    "data": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "fail",
+      "flags": [
+        "missing_all"
+      ],
+      "note": "COW v1.1 对 data 与 datum 均 0 覆盖，须第一方补写。"
+    },
+    "scan": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "pos_or_lemma_collision",
+        "missing_core_sense"
+      ],
+      "note": "例句 SCaN 为 NASA 缩写，且名词扫描图缺失；动词扫描/略读本身准确。"
+    },
+    "beam": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "fail",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "11428379-n 电磁/电子束缺失，仅覆盖光束/横梁/平衡木等(6/13)。"
+    },
+    "element": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "archaic_or_register",
+        "specialist_noise"
+      ],
+      "note": "元素/组成部分覆盖例句；但次要义项含古义四行及偏门数学词形状的母线。"
+    },
+    "interaction": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "minor_polish",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "grammar_awkward"
+      ],
+      "note": "相互作用准确，但人际实时交流宜润色为互动（物理义 11516113-n 缺失）。"
+    },
+    "signal": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "11447319-n 电子/GPS 信号缺失，仅覆盖手势信号 06791372-n（中文同形可用；严格 synset 对齐口径计 fail）。"
+    },
+    "able": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "4/4 synset 全覆盖，能/有能力精确自然。"
+    },
+    "project": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "minor_polish",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "mistranslation"
+      ],
+      "note": "名词项目覆盖例句；但次要动词义 01632897-v 误译为弹射、01638368-v 译算偏生硬。"
+    },
+    "complex": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "复杂的精确覆盖例句（缺心理情结义项）。"
+    },
+    "term": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "specialist_noise"
+      ],
+      "note": "术语/词精确覆盖例句；次要义足月偏窄，缺学期义项。"
+    },
+    "capability": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "仅覆盖 14530836-n（能力/容量/性能），两个通用能力 synset 缺失（严格 synset 对齐口径计 fail）。"
+    },
+    "surface": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "missing_core_sense",
+        "grammar_awkward"
+      ],
+      "note": "地表/海面义项 09451517-n 缺失，04362025-n 仅译皮偏生硬（表面通用可用；严格 synset 口径计 fail）。"
+    },
+    "means": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "pos_or_lemma_collision",
+        "missing_core_sense"
+      ],
+      "note": "例句 means 为动词 mean 三单（意味着），名词手段/方法 3/3 本身准确。"
+    },
+    "organization": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [],
+      "note": "组织/团体/机构精确覆盖例句（次要义立项偏狭）。"
+    },
+    "current": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "当前的精确覆盖例句；缺水流/气流与潮流义项。"
+    },
+    "theory": {
+      "adjudicated_in_cue": "minor_polish",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "minor_polish",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "科学实证理论 05989479-n 缺失，仅覆盖假说/试验性见解 05888929-n（严格 synset 口径计 fail）。"
+    },
+    "sort": {
+      "adjudicated_in_cue": "direct_ok",
+      "strict_synset_alignment": "direct_ok",
+      "blind_deepseek_group": "direct_ok",
+      "blind_architect": "direct_ok",
+      "flags": [
+        "missing_core_sense"
+      ],
+      "note": "种类/类精确覆盖 sort of thing；缺动词分类义项。"
+    },
+    "working": {
+      "adjudicated_in_cue": "fail",
+      "strict_synset_alignment": "fail",
+      "blind_deepseek_group": "fail",
+      "blind_architect": "fail",
+      "flags": [
+        "missing_all",
+        "pos_or_lemma_collision"
+      ],
+      "note": "COW v1.1 对 working 0/6 全缺，且例句实为 A1 动词 work 的 -ing 形式。"
+    }
+  }
+}

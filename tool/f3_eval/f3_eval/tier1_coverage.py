@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 from typing import Any, Sequence
 
-from f3_eval.common import tokenize_words
+from f3_eval.common import TOKEN_RE, normalize_for_tokens, tokenize_words
 from f3_eval.lexicon_loader import CEFR_RANK, Layer0Table, LexiconData
 from f3_eval.morphology import candidate_lemmas, classify_and_expand_token, merge_coarse_senses
+
+_SENTENCE_BREAK_RE = re.compile(r"[.!?…]|\n|(?:^|\s)[-—–]\s*$")
+_TIER1_METRIC_KEYS = (
+    "strict_monosemy",
+    "monosemy_plus_full_intersection",
+    "monosemy_plus_exact_shared",
+    "cow_covered_only_diag",
+)
 
 EVAL_LEVELS = ("A2", "B1", "B2", "C1")
 
@@ -174,9 +183,9 @@ def _evaluate_synsets_tier1(
         }
     gloss_map = {sid: lex.cow_lemmas(sid, exclude_rescued=exclude_rescued) for sid in synset_ids}
     res = merge_coarse_senses(synset_ids, gloss_map)
-    strict_mono = res.synset_count == 1 and res.all_synsets_covered
-    plus_full = strict_mono or (res.all_synsets_covered and res.full_intersection_is_one)
-    plus_exact = strict_mono or (res.all_synsets_covered and res.exact_shared_cluster_count == 1)
+    strict_mono = res.is_strict_monosemy()
+    plus_full = strict_mono or res.is_tier1_merged(require_full_intersection=True)
+    plus_exact = strict_mono or res.is_tier1_merged(require_full_intersection=False)
 
     # Diagnostic only: what naive evaluation would report if ignoring uncovered PWN synsets.
     covered_only_gloss = {sid: g for sid, g in gloss_map.items() if g}
@@ -199,7 +208,26 @@ def _evaluate_synsets_tier1(
     }
 
 
-def _collect_corpus_tokens(
+def _tokenize_with_sentence_starts(text: str) -> list[tuple[str, bool]]:
+    """Return (token, is_sentence_initial) pairs so mid-cue sentence starts aren't flagged as proper nouns."""
+    norm = normalize_for_tokens(text)
+    out: list[tuple[str, bool]] = []
+    prev_end = 0
+    for idx, m in enumerate(TOKEN_RE.finditer(norm)):
+        between = norm[prev_end : m.start()]
+        is_sent_start = idx == 0 or bool(_SENTENCE_BREAK_RE.search(between))
+        out.append((m.group(0), is_sent_start))
+        prev_end = m.end()
+    return out
+
+
+def _inc_tier1_flags(bucket: dict[str, int], ev: dict[str, Any]) -> None:
+    for k in _TIER1_METRIC_KEYS:
+        if ev[k]:
+            bucket[k] += 1
+
+
+def collect_corpus_tokens(
     cues: Sequence[dict[str, Any]],
     layer0: Layer0Table,
     lex: LexiconData,
@@ -213,16 +241,16 @@ def _collect_corpus_tokens(
     proper_noun_candidate_tokens = 0
     content_tokens: list[dict[str, Any]] = []
 
-    # Track mid-sentence capitalization ratio per lowercase token (excluding Layer 0 words).
+    # Track mid-sentence capitalization ratio per lowercase token (excluding Layer 0 words
+    # and sentence-initial tokens inside multi-sentence cues).
     mid_cap_counts: Counter[str] = Counter()
     mid_total_counts: Counter[str] = Counter()
     for cue in cues:
         cid = cue.get("id", "")
         if cid in FRENCH_MOJIBAKE_CUE_IDS or cid in NON_DIALOGUE_CREDIT_CUE_IDS:
             continue
-        toks = tokenize_words(cue.get("text", ""))
-        for idx, tok in enumerate(toks):
-            if idx == 0:
+        for tok, is_sent_start in _tokenize_with_sentence_starts(cue.get("text", "")):
+            if is_sent_start:
                 continue
             low = tok.casefold()
             if low in layer0.by_lemma or low in _BASIC_FUNCTION_WORDS:
@@ -234,7 +262,7 @@ def _collect_corpus_tokens(
     proper_noun_words = {
         w
         for w, tot in mid_total_counts.items()
-        if tot >= 1 and (mid_cap_counts[w] / tot) >= 0.8
+        if (mid_cap_counts[w] / tot) >= 0.8
     }
 
     for cue in cues:
@@ -323,7 +351,7 @@ def measure_tier1_coverage(
     lex: LexiconData,
 ) -> dict[str, Any]:
     """Measure A2/B1/B2/C1 Tier-1 coverage on real subtitle tokens across strict & sensitivity views."""
-    content_tokens, corpus_summary = _collect_corpus_tokens(cues, layer0, lex)
+    content_tokens, corpus_summary = collect_corpus_tokens(cues, layer0, lex)
 
     # Precompute Tier-1 evaluations per lemma (cross-POS) and per (lemma, pos) for speed & determinism.
     cross_pos_cache: dict[tuple[str, bool], dict[str, Any]] = {}
@@ -415,9 +443,7 @@ def measure_tier1_coverage(
                     ev = _eval_cross_pos(lemma, excl)
                     b = mode_stats[mode_name]["layer0_all_pos_strict_denominator"]
                     b["total"] += 1
-                    for k in ("strict_monosemy", "monosemy_plus_full_intersection", "monosemy_plus_exact_shared", "cow_covered_only_diag"):
-                        if ev[k]:
-                            b[k] += 1
+                    _inc_tier1_flags(b, ev)
 
             if is_known_any:
                 continue
@@ -439,17 +465,13 @@ def measure_tier1_coverage(
                 b_cp["total"] += 1
                 b_g = gb[mode_name]
                 b_g["total"] += 1
-                for k in ("strict_monosemy", "monosemy_plus_full_intersection", "monosemy_plus_exact_shared", "cow_covered_only_diag"):
-                    if ev_cp[k]:
-                        b_cp[k] += 1
-                        b_g[k] += 1
+                _inc_tier1_flags(b_cp, ev_cp)
+                _inc_tier1_flags(b_g, ev_cp)
 
                 if l0_all_pos_map:
                     b_l0 = mode_stats[mode_name]["cross_pos_safe_layer0_only"]
                     b_l0["total"] += 1
-                    for k in ("strict_monosemy", "monosemy_plus_full_intersection", "monosemy_plus_exact_shared", "cow_covered_only_diag"):
-                        if ev_cp[k]:
-                            b_l0[k] += 1
+                    _inc_tier1_flags(b_l0, ev_cp)
 
                     if len(unknown_pos_tuple) == 1:
                         ev_or = _eval_single_pos(lemma, unknown_pos_tuple[0], excl)
@@ -459,9 +481,7 @@ def measure_tier1_coverage(
                         ev_or = ev_cp
                     b_or = mode_stats[mode_name]["unknown_layer0_pos_oracle"]
                     b_or["total"] += 1
-                    for k in ("strict_monosemy", "monosemy_plus_full_intersection", "monosemy_plus_exact_shared", "cow_covered_only_diag"):
-                        if ev_or[k]:
-                            b_or[k] += 1
+                    _inc_tier1_flags(b_or, ev_or)
 
                 if (
                     mode_name == "quarantine_clean"

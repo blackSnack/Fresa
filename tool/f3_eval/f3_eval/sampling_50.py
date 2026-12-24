@@ -7,7 +7,7 @@ from typing import Any, Sequence
 
 from f3_eval.lexicon_loader import CEFR_RANK, Layer0Table, LexiconData
 from f3_eval.morphology import merge_coarse_senses
-from f3_eval.tier1_coverage import _collect_corpus_tokens
+from f3_eval.tier1_coverage import collect_corpus_tokens
 
 DEFAULT_QUOTAS: dict[str, int] = {
     "strict_monosemy": 15,
@@ -28,14 +28,14 @@ def select_b1b2_sample50(
     Pool rule:
     - Evaluated content tokens from Phase A English corpus (6 French mojibake cues +
       1 credit line excluded; contractions expanded; fillers/function/proper-noun candidates skipped).
-    - Minimum non-function Layer 0 CEFR level for the lemma is strictly B1 or B2
+    - Minimum Layer 0 CEFR level across all POS (including func) is strictly B1 or B2
       (so no A1/A2 known words leak into the blind-listening sample).
     - Classified across all PWN POS of the lemma (zero-POS-tagger honesty).
     """
     eff_quotas = dict(DEFAULT_QUOTAS if quotas is None else quotas)
     target_total = sum(eff_quotas.values())
 
-    content_tokens, _summary = _collect_corpus_tokens(cues, layer0, lex)
+    content_tokens, _summary = collect_corpus_tokens(cues, layer0, lex)
     cue_text_by_id = {c["id"]: c.get("text", "") for c in cues}
 
     freq: Counter[str] = Counter()
@@ -79,13 +79,13 @@ def select_b1b2_sample50(
         merge_rel = merge_coarse_senses(all_ss, gloss_map_rel)
         merge_clean = merge_coarse_senses(all_ss, gloss_map_clean)
 
-        if merge_rel.synset_count == 1 and merge_rel.all_synsets_covered:
+        if merge_rel.is_strict_monosemy():
             bucket = "strict_monosemy"
             merge_rule = "strict_monosemy"
-        elif merge_rel.synset_count > 1 and merge_rel.all_synsets_covered and merge_rel.full_intersection_is_one:
+        elif merge_rel.is_tier1_merged(require_full_intersection=True):
             bucket = "coarse_mergeable"
             merge_rule = "full_intersection"
-        elif merge_rel.synset_count > 1 and merge_rel.all_synsets_covered and merge_rel.exact_shared_cluster_count == 1:
+        elif merge_rel.is_tier1_merged(require_full_intersection=False):
             bucket = "coarse_mergeable"
             merge_rule = "exact_shared_component"
         else:
@@ -132,12 +132,7 @@ def select_b1b2_sample50(
             "shared_core_glosses": list(merge_rel.shared_core_glosses),
             "exact_shared_cluster_count": merge_rel.exact_shared_cluster_count,
             "quarantine_clean_still_tier1": bool(
-                (merge_clean.synset_count == 1 and merge_clean.all_synsets_covered)
-                or (
-                    merge_clean.synset_count > 1
-                    and merge_clean.all_synsets_covered
-                    and (merge_clean.full_intersection_is_one or merge_clean.exact_shared_cluster_count == 1)
-                )
+                merge_clean.is_strict_monosemy() or merge_clean.is_tier1_merged(require_full_intersection=False)
             ),
             "has_rescued_add_sense": has_rescued,
             "rescued_add_senses": rescued_senses,

@@ -197,6 +197,28 @@ class TestTier1Coverage(unittest.TestCase):
         self.assertEqual(q_clean["strict_monosemy"]["count"], 1)
         self.assertEqual(q_clean["monosemy_plus_full_intersection"]["count"], 2)
 
+    def test_mid_cue_sentence_initial_capital_is_not_dropped_as_proper_noun(self) -> None:
+        layer0 = Layer0Table(entries={}, source_by_entry={}, by_lemma={}, data_quality_notes=[], stats={})
+        lex = LexiconData(
+            synsets={"00000001-n": SynsetRecord("00000001-n", "n", "n", "study of stars", ("astrophysics",))},
+            lemma_pos_synsets={("astrophysics", "n"): ["00000001-n"]},
+            lemma_all_pos={"astrophysics": ("n",)},
+            cow_lemmas_by_synset={"00000001-n": ("天体物理学",)},
+            cow_zh_defs_by_synset={},
+            rescued_add_pairs=frozenset(),
+        )
+        cues = [
+            {
+                "id": "sent:0001",
+                "genre": "science_talk",
+                "text": "Done. Astrophysics in Paris.",
+            }
+        ]
+        report = measure_tier1_coverage(cues, layer0, lex)
+        # "Astrophysics" starts a new sentence -> kept! "Paris" is mid-sentence capitalized -> skipped!
+        self.assertEqual(report["corpus_summary"]["proper_noun_candidate_tokens_skipped"], 1)
+        self.assertEqual(report["levels"]["A2"]["unknown_content_tokens"], 2)  # done + astrophysics
+
 
 if __name__ == "__main__":
     unittest.main()

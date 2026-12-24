@@ -135,6 +135,23 @@ class TestSampling50(unittest.TestCase):
                     lvl_data["unknown_content_tokens"],
                 )
 
+            rep_out = Path(td) / "metrics.json"
+            proc_rep = subprocess.run(
+                [sys.executable, "-m", "f3_eval.phase_a2", "report", "--output", str(rep_out)],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_rep.returncode, 0, msg=proc_rep.stderr)
+            rep_json = json.loads(rep_out.read_text(encoding="utf-8"))
+            adj = rep_json["sample_50_evaluation"]["summary_adjudicated_in_cue"]
+            self.assertEqual(adj["total"], 50)
+            self.assertIn("sample_token_weighted_pass_rate", adj)
+            self.assertIn("pool_token_weighted_pass_rate_estimate", adj)
+            self.assertIn(f"{adj['pass_rate']*100:.1f}%", rep_json["decision_recommendation"]["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

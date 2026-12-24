@@ -8,13 +8,13 @@
   "decision_recommendation": {
     "phase_a_50word_quality_gate": "PASS_PRE_AUDIT_PENDING_HUMAN_SIGNOFF",
     "phase_b_coverage_risk_warning": "HIGH_RISK_CURRENT_STRICT_TIER1_BELOW_40PCT",
-    "summary": "All evaluators clear the Phase A >=70% COW v1.1 quality bar (84.0%-90.0%; strict synset-alignment worst-case floor 76.0%). However, strict fail-closed Tier-1 token coverage on the 39k corpus is only 12.54%-16.58% (cross_pos_safe, quarantine_clean), 23-27 pp below Phase B's 40% Tier-1 launch gate due to uncovered PWN synsets (~20-22 pp gap). Recommend CONDITIONAL GO pending F3-04 human sign-off, NOT automatic launch of Phase B."
+    "summary": "Stratified unweighted 50-word pass rates clear the Phase A >=70% bar (88.0%-90.0%; strict synset-alignment floor 78.0%). Token-weighted rates over the 50 items are lower due to polysemous word frequency skew: 73.2% adjudicated / 61.3% strict (pool-weighted estimate: 73.4% / 55.5%). Strict fail-closed Tier-1 token coverage on the 39k corpus is 12.44%-15.78% (cross_pos_safe, quarantine_clean), below Phase B's 40% Tier-1 target due to uncovered PWN synsets. Recommend CONDITIONAL GO pending F3-04 human sign-off."
   },
   "environment": {
     "python_version": "3.12.10",
     "platform": "Windows-11-10.0.26300-SP0",
     "stdlib_only": true,
-    "git_head": "f4abdb6f5d1f77cd28c21feebb6fbef792ade8d4",
+    "git_head": "a7512ec647eddb14ea51327d170a01e3860a9dba",
     "corpus_path": "tool/f3_eval/corpus/phase_a_corpus.jsonl",
     "corpus_sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4",
     "upstream_manifest_sha256": "75c40ad2d2102b91323889feb82df7f1f3cc396cfd515240cee7d05c74a49152"
@@ -24,6 +24,7 @@
     "compliance_policy_json_sha256": "dd16410a0571ab6bf08c6ab918e1706e0cbb09a22f719d224e7305ec2df3a576",
     "corpus_sources_json_sha256": "4aee7dffd468b6342e9a50223f18648e318fa3887948900e70805549f66ad6c3",
     "phase_a_corpus_jsonl_sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4",
+    "phase_a2_adjudication_json_sha256": "5053e7f86ca64cd5a9100dd46ef8f65d1421be0d2e0f0b76f3ad3b15749a7911",
     "notice_sha256": "8ff31c9f5c8d2379d0d91043a3ab65c1f12bb40df4d99356ff8f80e835623563",
     "corpus_notice_sha256": "71537385f41589ee3f9f41285dd8ae2338bb63ff60da9b3d0929f91244cb02e3"
   },
@@ -33,8 +34,7 @@
     "sense_level_objective_level_populated": false,
     "kaikki_loaded_into_pipeline": false,
     "octanove_isolated_dir_read_only": true,
-    "kaikki_text_committed_to_repo": false,
-    "kaikki_offline_cache_location": "build/f3_eval/offline_kaikki_ref/ (gitignored, 50/50 fetched)",
+    "offline_ref_text_committed_to_repo": false,
     "rescued_add_senses_in_sample_50": 0
   },
   "layer0_stats": {
@@ -116,39 +116,39 @@
       "contraction_tokens_expanded": 1336,
       "filler_tokens_skipped": 299,
       "function_or_clitic_tokens_skipped": 21690,
-      "proper_noun_candidate_tokens_skipped": 1136,
-      "content_tokens_evaluated": 17185
+      "proper_noun_candidate_tokens_skipped": 1077,
+      "content_tokens_evaluated": 17244
     },
     "levels": {
       "A2": {
-        "known_any_pos_tokens": 12177,
-        "known_all_pos_tokens": 8964,
-        "unknown_content_tokens": 5008,
+        "known_any_pos_tokens": 12180,
+        "known_all_pos_tokens": 8966,
+        "unknown_content_tokens": 5064,
         "unknown_layer0_tracked_tokens": 3717,
-        "unknown_oov_tokens": 1291,
-        "unknown_all_pos_extra_mixed_pos_tokens": 3213,
+        "unknown_oov_tokens": 1347,
+        "unknown_all_pos_extra_mixed_pos_tokens": 3214,
         "as_released": {
           "cross_pos_safe": {
-            "total": 5008,
+            "total": 5064,
             "strict_monosemy": {
-              "count": 479,
-              "denominator": 5008,
-              "rate": 0.095647
+              "count": 480,
+              "denominator": 5064,
+              "rate": 0.094787
             },
             "monosemy_plus_full_intersection": {
-              "count": 634,
-              "denominator": 5008,
-              "rate": 0.126597
+              "count": 636,
+              "denominator": 5064,
+              "rate": 0.125592
             },
             "monosemy_plus_exact_shared": {
-              "count": 640,
-              "denominator": 5008,
-              "rate": 0.127796
+              "count": 642,
+              "denominator": 5064,
+              "rate": 0.126777
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1713,
-              "denominator": 5008,
-              "rate": 0.342053
+              "count": 1716,
+              "denominator": 5064,
+              "rate": 0.338863
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -198,51 +198,51 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 8221,
+            "total": 8278,
             "strict_monosemy": {
-              "count": 506,
-              "denominator": 8221,
-              "rate": 0.06155
+              "count": 507,
+              "denominator": 8278,
+              "rate": 0.061247
             },
             "monosemy_plus_full_intersection": {
-              "count": 665,
-              "denominator": 8221,
-              "rate": 0.08089
+              "count": 667,
+              "denominator": 8278,
+              "rate": 0.080575
             },
             "monosemy_plus_exact_shared": {
-              "count": 671,
-              "denominator": 8221,
-              "rate": 0.08162
+              "count": 673,
+              "denominator": 8278,
+              "rate": 0.0813
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1882,
-              "denominator": 8221,
-              "rate": 0.228926
+              "count": 1885,
+              "denominator": 8278,
+              "rate": 0.227712
             }
           }
         },
         "quarantine_clean": {
           "cross_pos_safe": {
-            "total": 5008,
+            "total": 5064,
             "strict_monosemy": {
-              "count": 473,
-              "denominator": 5008,
-              "rate": 0.094449
+              "count": 474,
+              "denominator": 5064,
+              "rate": 0.093602
             },
             "monosemy_plus_full_intersection": {
-              "count": 628,
-              "denominator": 5008,
-              "rate": 0.125399
+              "count": 630,
+              "denominator": 5064,
+              "rate": 0.124408
             },
             "monosemy_plus_exact_shared": {
-              "count": 634,
-              "denominator": 5008,
-              "rate": 0.126597
+              "count": 636,
+              "denominator": 5064,
+              "rate": 0.125592
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1705,
-              "denominator": 5008,
-              "rate": 0.340455
+              "count": 1708,
+              "denominator": 5064,
+              "rate": 0.337283
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -292,171 +292,171 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 8221,
+            "total": 8278,
             "strict_monosemy": {
-              "count": 497,
-              "denominator": 8221,
-              "rate": 0.060455
+              "count": 498,
+              "denominator": 8278,
+              "rate": 0.060159
             },
             "monosemy_plus_full_intersection": {
-              "count": 656,
-              "denominator": 8221,
-              "rate": 0.079796
+              "count": 658,
+              "denominator": 8278,
+              "rate": 0.079488
             },
             "monosemy_plus_exact_shared": {
-              "count": 662,
-              "denominator": 8221,
-              "rate": 0.080525
+              "count": 664,
+              "denominator": 8278,
+              "rate": 0.080213
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1862,
-              "denominator": 8221,
-              "rate": 0.226493
+              "count": 1865,
+              "denominator": 8278,
+              "rate": 0.225296
             }
           }
         },
         "by_genre_cross_pos_safe": {
           "drama_dialogue": {
             "as_released": {
-              "total": 790,
+              "total": 841,
               "strict_monosemy": {
-                "count": 59,
-                "denominator": 790,
-                "rate": 0.074684
+                "count": 60,
+                "denominator": 841,
+                "rate": 0.071344
               },
               "monosemy_plus_full_intersection": {
-                "count": 73,
-                "denominator": 790,
-                "rate": 0.092405
+                "count": 75,
+                "denominator": 841,
+                "rate": 0.08918
               },
               "monosemy_plus_exact_shared": {
-                "count": 74,
-                "denominator": 790,
-                "rate": 0.093671
+                "count": 76,
+                "denominator": 841,
+                "rate": 0.090369
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 223,
-                "denominator": 790,
-                "rate": 0.282278
+                "count": 225,
+                "denominator": 841,
+                "rate": 0.267539
               }
             },
             "quarantine_clean": {
-              "total": 790,
+              "total": 841,
               "strict_monosemy": {
-                "count": 58,
-                "denominator": 790,
-                "rate": 0.073418
+                "count": 59,
+                "denominator": 841,
+                "rate": 0.070155
               },
               "monosemy_plus_full_intersection": {
-                "count": 72,
-                "denominator": 790,
-                "rate": 0.091139
+                "count": 74,
+                "denominator": 841,
+                "rate": 0.08799
               },
               "monosemy_plus_exact_shared": {
-                "count": 73,
-                "denominator": 790,
-                "rate": 0.092405
+                "count": 75,
+                "denominator": 841,
+                "rate": 0.08918
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 222,
-                "denominator": 790,
-                "rate": 0.281013
+                "count": 224,
+                "denominator": 841,
+                "rate": 0.26635
               }
             }
           },
           "podcast_interview": {
             "as_released": {
-              "total": 1601,
+              "total": 1602,
               "strict_monosemy": {
                 "count": 154,
-                "denominator": 1601,
-                "rate": 0.09619
+                "denominator": 1602,
+                "rate": 0.09613
               },
               "monosemy_plus_full_intersection": {
                 "count": 193,
-                "denominator": 1601,
-                "rate": 0.12055
+                "denominator": 1602,
+                "rate": 0.120474
               },
               "monosemy_plus_exact_shared": {
                 "count": 195,
-                "denominator": 1601,
-                "rate": 0.121799
+                "denominator": 1602,
+                "rate": 0.121723
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 560,
-                "denominator": 1601,
-                "rate": 0.349781
+                "denominator": 1602,
+                "rate": 0.349563
               }
             },
             "quarantine_clean": {
-              "total": 1601,
+              "total": 1602,
               "strict_monosemy": {
                 "count": 153,
-                "denominator": 1601,
-                "rate": 0.095565
+                "denominator": 1602,
+                "rate": 0.095506
               },
               "monosemy_plus_full_intersection": {
                 "count": 192,
-                "denominator": 1601,
-                "rate": 0.119925
+                "denominator": 1602,
+                "rate": 0.11985
               },
               "monosemy_plus_exact_shared": {
                 "count": 194,
-                "denominator": 1601,
-                "rate": 0.121174
+                "denominator": 1602,
+                "rate": 0.121099
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 559,
-                "denominator": 1601,
-                "rate": 0.349157
+                "denominator": 1602,
+                "rate": 0.348939
               }
             }
           },
           "science_talk": {
             "as_released": {
-              "total": 2617,
+              "total": 2621,
               "strict_monosemy": {
                 "count": 266,
-                "denominator": 2617,
-                "rate": 0.101643
+                "denominator": 2621,
+                "rate": 0.101488
               },
               "monosemy_plus_full_intersection": {
                 "count": 368,
-                "denominator": 2617,
-                "rate": 0.140619
+                "denominator": 2621,
+                "rate": 0.140404
               },
               "monosemy_plus_exact_shared": {
                 "count": 371,
-                "denominator": 2617,
-                "rate": 0.141765
+                "denominator": 2621,
+                "rate": 0.141549
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 930,
-                "denominator": 2617,
-                "rate": 0.355369
+                "count": 931,
+                "denominator": 2621,
+                "rate": 0.355208
               }
             },
             "quarantine_clean": {
-              "total": 2617,
+              "total": 2621,
               "strict_monosemy": {
                 "count": 262,
-                "denominator": 2617,
-                "rate": 0.100115
+                "denominator": 2621,
+                "rate": 0.099962
               },
               "monosemy_plus_full_intersection": {
                 "count": 364,
-                "denominator": 2617,
-                "rate": 0.139091
+                "denominator": 2621,
+                "rate": 0.138878
               },
               "monosemy_plus_exact_shared": {
                 "count": 367,
-                "denominator": 2617,
-                "rate": 0.140237
+                "denominator": 2621,
+                "rate": 0.140023
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 924,
-                "denominator": 2617,
-                "rate": 0.353076
+                "count": 925,
+                "denominator": 2621,
+                "rate": 0.352919
               }
             }
           }
@@ -567,34 +567,34 @@
         ]
       },
       "B1": {
-        "known_any_pos_tokens": 14594,
-        "known_all_pos_tokens": 12774,
-        "unknown_content_tokens": 2591,
+        "known_any_pos_tokens": 14597,
+        "known_all_pos_tokens": 12777,
+        "unknown_content_tokens": 2647,
         "unknown_layer0_tracked_tokens": 1300,
-        "unknown_oov_tokens": 1291,
+        "unknown_oov_tokens": 1347,
         "unknown_all_pos_extra_mixed_pos_tokens": 1820,
         "as_released": {
           "cross_pos_safe": {
-            "total": 2591,
+            "total": 2647,
             "strict_monosemy": {
-              "count": 298,
-              "denominator": 2591,
-              "rate": 0.115014
+              "count": 299,
+              "denominator": 2647,
+              "rate": 0.112958
             },
             "monosemy_plus_full_intersection": {
-              "count": 396,
-              "denominator": 2591,
-              "rate": 0.152837
+              "count": 398,
+              "denominator": 2647,
+              "rate": 0.150359
             },
             "monosemy_plus_exact_shared": {
-              "count": 401,
-              "denominator": 2591,
-              "rate": 0.154766
+              "count": 403,
+              "denominator": 2647,
+              "rate": 0.152248
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 925,
-              "denominator": 2591,
-              "rate": 0.357005
+              "count": 928,
+              "denominator": 2647,
+              "rate": 0.350586
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -644,51 +644,51 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 4411,
+            "total": 4467,
             "strict_monosemy": {
-              "count": 303,
-              "denominator": 4411,
-              "rate": 0.068692
+              "count": 304,
+              "denominator": 4467,
+              "rate": 0.068055
             },
             "monosemy_plus_full_intersection": {
-              "count": 404,
-              "denominator": 4411,
-              "rate": 0.091589
+              "count": 406,
+              "denominator": 4467,
+              "rate": 0.090889
             },
             "monosemy_plus_exact_shared": {
-              "count": 409,
-              "denominator": 4411,
-              "rate": 0.092723
+              "count": 411,
+              "denominator": 4467,
+              "rate": 0.092008
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1065,
-              "denominator": 4411,
-              "rate": 0.241442
+              "count": 1068,
+              "denominator": 4467,
+              "rate": 0.239087
             }
           }
         },
         "quarantine_clean": {
           "cross_pos_safe": {
-            "total": 2591,
+            "total": 2647,
             "strict_monosemy": {
-              "count": 293,
-              "denominator": 2591,
-              "rate": 0.113084
+              "count": 294,
+              "denominator": 2647,
+              "rate": 0.111069
             },
             "monosemy_plus_full_intersection": {
-              "count": 391,
-              "denominator": 2591,
-              "rate": 0.150907
+              "count": 393,
+              "denominator": 2647,
+              "rate": 0.14847
             },
             "monosemy_plus_exact_shared": {
-              "count": 396,
-              "denominator": 2591,
-              "rate": 0.152837
+              "count": 398,
+              "denominator": 2647,
+              "rate": 0.150359
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 918,
-              "denominator": 2591,
-              "rate": 0.354303
+              "count": 921,
+              "denominator": 2647,
+              "rate": 0.347941
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -738,171 +738,171 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 4411,
+            "total": 4467,
             "strict_monosemy": {
-              "count": 295,
-              "denominator": 4411,
-              "rate": 0.066878
+              "count": 296,
+              "denominator": 4467,
+              "rate": 0.066264
             },
             "monosemy_plus_full_intersection": {
-              "count": 396,
-              "denominator": 4411,
-              "rate": 0.089776
+              "count": 398,
+              "denominator": 4467,
+              "rate": 0.089098
             },
             "monosemy_plus_exact_shared": {
-              "count": 401,
-              "denominator": 4411,
-              "rate": 0.090909
+              "count": 403,
+              "denominator": 4467,
+              "rate": 0.090217
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 1056,
-              "denominator": 4411,
-              "rate": 0.239401
+              "count": 1059,
+              "denominator": 4467,
+              "rate": 0.237072
             }
           }
         },
         "by_genre_cross_pos_safe": {
           "drama_dialogue": {
             "as_released": {
-              "total": 484,
+              "total": 535,
               "strict_monosemy": {
-                "count": 38,
-                "denominator": 484,
-                "rate": 0.078512
+                "count": 39,
+                "denominator": 535,
+                "rate": 0.072897
               },
               "monosemy_plus_full_intersection": {
-                "count": 44,
-                "denominator": 484,
-                "rate": 0.090909
+                "count": 46,
+                "denominator": 535,
+                "rate": 0.085981
               },
               "monosemy_plus_exact_shared": {
-                "count": 45,
-                "denominator": 484,
-                "rate": 0.092975
+                "count": 47,
+                "denominator": 535,
+                "rate": 0.08785
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 135,
-                "denominator": 484,
-                "rate": 0.278926
+                "count": 137,
+                "denominator": 535,
+                "rate": 0.256075
               }
             },
             "quarantine_clean": {
-              "total": 484,
+              "total": 535,
               "strict_monosemy": {
-                "count": 38,
-                "denominator": 484,
-                "rate": 0.078512
+                "count": 39,
+                "denominator": 535,
+                "rate": 0.072897
               },
               "monosemy_plus_full_intersection": {
-                "count": 44,
-                "denominator": 484,
-                "rate": 0.090909
+                "count": 46,
+                "denominator": 535,
+                "rate": 0.085981
               },
               "monosemy_plus_exact_shared": {
-                "count": 45,
-                "denominator": 484,
-                "rate": 0.092975
+                "count": 47,
+                "denominator": 535,
+                "rate": 0.08785
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 135,
-                "denominator": 484,
-                "rate": 0.278926
+                "count": 137,
+                "denominator": 535,
+                "rate": 0.256075
               }
             }
           },
           "podcast_interview": {
             "as_released": {
-              "total": 828,
+              "total": 829,
               "strict_monosemy": {
                 "count": 102,
-                "denominator": 828,
-                "rate": 0.123188
+                "denominator": 829,
+                "rate": 0.12304
               },
               "monosemy_plus_full_intersection": {
                 "count": 130,
-                "denominator": 828,
-                "rate": 0.157005
+                "denominator": 829,
+                "rate": 0.156815
               },
               "monosemy_plus_exact_shared": {
                 "count": 132,
-                "denominator": 828,
-                "rate": 0.15942
+                "denominator": 829,
+                "rate": 0.159228
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 296,
-                "denominator": 828,
-                "rate": 0.357488
+                "denominator": 829,
+                "rate": 0.357057
               }
             },
             "quarantine_clean": {
-              "total": 828,
+              "total": 829,
               "strict_monosemy": {
                 "count": 101,
-                "denominator": 828,
-                "rate": 0.121981
+                "denominator": 829,
+                "rate": 0.121834
               },
               "monosemy_plus_full_intersection": {
                 "count": 129,
-                "denominator": 828,
-                "rate": 0.155797
+                "denominator": 829,
+                "rate": 0.155609
               },
               "monosemy_plus_exact_shared": {
                 "count": 131,
-                "denominator": 828,
-                "rate": 0.158213
+                "denominator": 829,
+                "rate": 0.158022
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 294,
-                "denominator": 828,
-                "rate": 0.355072
+                "denominator": 829,
+                "rate": 0.354644
               }
             }
           },
           "science_talk": {
             "as_released": {
-              "total": 1279,
+              "total": 1283,
               "strict_monosemy": {
                 "count": 158,
-                "denominator": 1279,
-                "rate": 0.123534
+                "denominator": 1283,
+                "rate": 0.123149
               },
               "monosemy_plus_full_intersection": {
                 "count": 222,
-                "denominator": 1279,
-                "rate": 0.173573
+                "denominator": 1283,
+                "rate": 0.173032
               },
               "monosemy_plus_exact_shared": {
                 "count": 224,
-                "denominator": 1279,
-                "rate": 0.175137
+                "denominator": 1283,
+                "rate": 0.174591
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 494,
-                "denominator": 1279,
-                "rate": 0.386239
+                "count": 495,
+                "denominator": 1283,
+                "rate": 0.385814
               }
             },
             "quarantine_clean": {
-              "total": 1279,
+              "total": 1283,
               "strict_monosemy": {
                 "count": 154,
-                "denominator": 1279,
-                "rate": 0.120407
+                "denominator": 1283,
+                "rate": 0.120031
               },
               "monosemy_plus_full_intersection": {
                 "count": 218,
-                "denominator": 1279,
-                "rate": 0.170446
+                "denominator": 1283,
+                "rate": 0.169914
               },
               "monosemy_plus_exact_shared": {
                 "count": 220,
-                "denominator": 1279,
-                "rate": 0.172009
+                "denominator": 1283,
+                "rate": 0.171473
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 489,
-                "denominator": 1279,
-                "rate": 0.38233
+                "count": 490,
+                "denominator": 1283,
+                "rate": 0.381917
               }
             }
           }
@@ -1016,34 +1016,34 @@
         ]
       },
       "B2": {
-        "known_any_pos_tokens": 15698,
-        "known_all_pos_tokens": 15540,
-        "unknown_content_tokens": 1487,
+        "known_any_pos_tokens": 15701,
+        "known_all_pos_tokens": 15543,
+        "unknown_content_tokens": 1543,
         "unknown_layer0_tracked_tokens": 196,
-        "unknown_oov_tokens": 1291,
+        "unknown_oov_tokens": 1347,
         "unknown_all_pos_extra_mixed_pos_tokens": 158,
         "as_released": {
           "cross_pos_safe": {
-            "total": 1487,
+            "total": 1543,
             "strict_monosemy": {
-              "count": 199,
-              "denominator": 1487,
-              "rate": 0.133826
+              "count": 200,
+              "denominator": 1543,
+              "rate": 0.129618
             },
             "monosemy_plus_full_intersection": {
-              "count": 235,
-              "denominator": 1487,
-              "rate": 0.158036
+              "count": 237,
+              "denominator": 1543,
+              "rate": 0.153597
             },
             "monosemy_plus_exact_shared": {
-              "count": 240,
-              "denominator": 1487,
-              "rate": 0.161399
+              "count": 242,
+              "denominator": 1543,
+              "rate": 0.156837
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 495,
-              "denominator": 1487,
-              "rate": 0.332885
+              "count": 498,
+              "denominator": 1543,
+              "rate": 0.322748
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -1093,51 +1093,51 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 1645,
+            "total": 1701,
             "strict_monosemy": {
-              "count": 199,
-              "denominator": 1645,
-              "rate": 0.120973
+              "count": 200,
+              "denominator": 1701,
+              "rate": 0.117578
             },
             "monosemy_plus_full_intersection": {
-              "count": 235,
-              "denominator": 1645,
-              "rate": 0.142857
+              "count": 237,
+              "denominator": 1701,
+              "rate": 0.13933
             },
             "monosemy_plus_exact_shared": {
-              "count": 240,
-              "denominator": 1645,
-              "rate": 0.145897
+              "count": 242,
+              "denominator": 1701,
+              "rate": 0.142269
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 535,
-              "denominator": 1645,
-              "rate": 0.325228
+              "count": 538,
+              "denominator": 1701,
+              "rate": 0.316285
             }
           }
         },
         "quarantine_clean": {
           "cross_pos_safe": {
-            "total": 1487,
+            "total": 1543,
             "strict_monosemy": {
-              "count": 196,
-              "denominator": 1487,
-              "rate": 0.131809
+              "count": 197,
+              "denominator": 1543,
+              "rate": 0.127673
             },
             "monosemy_plus_full_intersection": {
-              "count": 232,
-              "denominator": 1487,
-              "rate": 0.156019
+              "count": 234,
+              "denominator": 1543,
+              "rate": 0.151653
             },
             "monosemy_plus_exact_shared": {
-              "count": 237,
-              "denominator": 1487,
-              "rate": 0.159381
+              "count": 239,
+              "denominator": 1543,
+              "rate": 0.154893
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 491,
-              "denominator": 1487,
-              "rate": 0.330195
+              "count": 494,
+              "denominator": 1543,
+              "rate": 0.320156
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -1187,171 +1187,171 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 1645,
+            "total": 1701,
             "strict_monosemy": {
-              "count": 196,
-              "denominator": 1645,
-              "rate": 0.119149
+              "count": 197,
+              "denominator": 1701,
+              "rate": 0.115814
             },
             "monosemy_plus_full_intersection": {
-              "count": 232,
-              "denominator": 1645,
-              "rate": 0.141033
+              "count": 234,
+              "denominator": 1701,
+              "rate": 0.137566
             },
             "monosemy_plus_exact_shared": {
-              "count": 237,
-              "denominator": 1645,
-              "rate": 0.144073
+              "count": 239,
+              "denominator": 1701,
+              "rate": 0.140506
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 531,
-              "denominator": 1645,
-              "rate": 0.322796
+              "count": 534,
+              "denominator": 1701,
+              "rate": 0.313933
             }
           }
         },
         "by_genre_cross_pos_safe": {
           "drama_dialogue": {
             "as_released": {
-              "total": 321,
+              "total": 372,
               "strict_monosemy": {
-                "count": 32,
-                "denominator": 321,
-                "rate": 0.099688
+                "count": 33,
+                "denominator": 372,
+                "rate": 0.08871
               },
               "monosemy_plus_full_intersection": {
-                "count": 35,
-                "denominator": 321,
-                "rate": 0.109034
+                "count": 37,
+                "denominator": 372,
+                "rate": 0.099462
               },
               "monosemy_plus_exact_shared": {
-                "count": 36,
-                "denominator": 321,
-                "rate": 0.11215
+                "count": 38,
+                "denominator": 372,
+                "rate": 0.102151
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 79,
-                "denominator": 321,
-                "rate": 0.246106
+                "count": 81,
+                "denominator": 372,
+                "rate": 0.217742
               }
             },
             "quarantine_clean": {
-              "total": 321,
+              "total": 372,
               "strict_monosemy": {
-                "count": 32,
-                "denominator": 321,
-                "rate": 0.099688
+                "count": 33,
+                "denominator": 372,
+                "rate": 0.08871
               },
               "monosemy_plus_full_intersection": {
-                "count": 35,
-                "denominator": 321,
-                "rate": 0.109034
+                "count": 37,
+                "denominator": 372,
+                "rate": 0.099462
               },
               "monosemy_plus_exact_shared": {
-                "count": 36,
-                "denominator": 321,
-                "rate": 0.11215
+                "count": 38,
+                "denominator": 372,
+                "rate": 0.102151
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 79,
-                "denominator": 321,
-                "rate": 0.246106
+                "count": 81,
+                "denominator": 372,
+                "rate": 0.217742
               }
             }
           },
           "podcast_interview": {
             "as_released": {
-              "total": 425,
+              "total": 426,
               "strict_monosemy": {
                 "count": 70,
-                "denominator": 425,
-                "rate": 0.164706
+                "denominator": 426,
+                "rate": 0.164319
               },
               "monosemy_plus_full_intersection": {
                 "count": 79,
-                "denominator": 425,
-                "rate": 0.185882
+                "denominator": 426,
+                "rate": 0.185446
               },
               "monosemy_plus_exact_shared": {
                 "count": 81,
-                "denominator": 425,
-                "rate": 0.190588
+                "denominator": 426,
+                "rate": 0.190141
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 139,
-                "denominator": 425,
-                "rate": 0.327059
+                "denominator": 426,
+                "rate": 0.326291
               }
             },
             "quarantine_clean": {
-              "total": 425,
+              "total": 426,
               "strict_monosemy": {
                 "count": 69,
-                "denominator": 425,
-                "rate": 0.162353
+                "denominator": 426,
+                "rate": 0.161972
               },
               "monosemy_plus_full_intersection": {
                 "count": 78,
-                "denominator": 425,
-                "rate": 0.183529
+                "denominator": 426,
+                "rate": 0.183099
               },
               "monosemy_plus_exact_shared": {
                 "count": 80,
-                "denominator": 425,
-                "rate": 0.188235
+                "denominator": 426,
+                "rate": 0.187793
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 137,
-                "denominator": 425,
-                "rate": 0.322353
+                "denominator": 426,
+                "rate": 0.321596
               }
             }
           },
           "science_talk": {
             "as_released": {
-              "total": 741,
+              "total": 745,
               "strict_monosemy": {
                 "count": 97,
-                "denominator": 741,
-                "rate": 0.130904
+                "denominator": 745,
+                "rate": 0.130201
               },
               "monosemy_plus_full_intersection": {
                 "count": 121,
-                "denominator": 741,
-                "rate": 0.163293
+                "denominator": 745,
+                "rate": 0.162416
               },
               "monosemy_plus_exact_shared": {
                 "count": 123,
-                "denominator": 741,
-                "rate": 0.165992
+                "denominator": 745,
+                "rate": 0.165101
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 277,
-                "denominator": 741,
-                "rate": 0.373819
+                "count": 278,
+                "denominator": 745,
+                "rate": 0.373154
               }
             },
             "quarantine_clean": {
-              "total": 741,
+              "total": 745,
               "strict_monosemy": {
                 "count": 95,
-                "denominator": 741,
-                "rate": 0.128205
+                "denominator": 745,
+                "rate": 0.127517
               },
               "monosemy_plus_full_intersection": {
                 "count": 119,
-                "denominator": 741,
-                "rate": 0.160594
+                "denominator": 745,
+                "rate": 0.159732
               },
               "monosemy_plus_exact_shared": {
                 "count": 121,
-                "denominator": 741,
-                "rate": 0.163293
+                "denominator": 745,
+                "rate": 0.162416
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 275,
-                "denominator": 741,
-                "rate": 0.37112
+                "count": 276,
+                "denominator": 745,
+                "rate": 0.37047
               }
             }
           }
@@ -1390,6 +1390,15 @@
               "类似"
             ],
             "token_count": 2
+          },
+          {
+            "lemma": "fibrous",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "纤维",
+              "纤维性"
+            ],
+            "token_count": 1
           },
           {
             "lemma": "des",
@@ -1451,46 +1460,38 @@
               "标准化"
             ],
             "token_count": 1
-          },
-          {
-            "lemma": "criticality",
-            "synset_count": 2,
-            "shared_core_glosses": [
-              "临界状态"
-            ],
-            "token_count": 1
           }
         ]
       },
       "C1": {
-        "known_any_pos_tokens": 15828,
-        "known_all_pos_tokens": 15820,
-        "unknown_content_tokens": 1357,
+        "known_any_pos_tokens": 15831,
+        "known_all_pos_tokens": 15823,
+        "unknown_content_tokens": 1413,
         "unknown_layer0_tracked_tokens": 66,
-        "unknown_oov_tokens": 1291,
+        "unknown_oov_tokens": 1347,
         "unknown_all_pos_extra_mixed_pos_tokens": 8,
         "as_released": {
           "cross_pos_safe": {
-            "total": 1357,
+            "total": 1413,
             "strict_monosemy": {
-              "count": 190,
-              "denominator": 1357,
-              "rate": 0.140015
+              "count": 191,
+              "denominator": 1413,
+              "rate": 0.135173
             },
             "monosemy_plus_full_intersection": {
-              "count": 224,
-              "denominator": 1357,
-              "rate": 0.16507
+              "count": 226,
+              "denominator": 1413,
+              "rate": 0.159943
             },
             "monosemy_plus_exact_shared": {
-              "count": 228,
-              "denominator": 1357,
-              "rate": 0.168018
+              "count": 230,
+              "denominator": 1413,
+              "rate": 0.162774
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 458,
-              "denominator": 1357,
-              "rate": 0.337509
+              "count": 461,
+              "denominator": 1413,
+              "rate": 0.326256
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -1540,51 +1541,51 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 1365,
+            "total": 1421,
             "strict_monosemy": {
-              "count": 190,
-              "denominator": 1365,
-              "rate": 0.139194
+              "count": 191,
+              "denominator": 1421,
+              "rate": 0.134412
             },
             "monosemy_plus_full_intersection": {
-              "count": 224,
-              "denominator": 1365,
-              "rate": 0.164103
+              "count": 226,
+              "denominator": 1421,
+              "rate": 0.159043
             },
             "monosemy_plus_exact_shared": {
-              "count": 228,
-              "denominator": 1365,
-              "rate": 0.167033
+              "count": 230,
+              "denominator": 1421,
+              "rate": 0.161858
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 465,
-              "denominator": 1365,
-              "rate": 0.340659
+              "count": 468,
+              "denominator": 1421,
+              "rate": 0.329346
             }
           }
         },
         "quarantine_clean": {
           "cross_pos_safe": {
-            "total": 1357,
+            "total": 1413,
             "strict_monosemy": {
-              "count": 187,
-              "denominator": 1357,
-              "rate": 0.137804
+              "count": 188,
+              "denominator": 1413,
+              "rate": 0.13305
             },
             "monosemy_plus_full_intersection": {
-              "count": 221,
-              "denominator": 1357,
-              "rate": 0.162859
+              "count": 223,
+              "denominator": 1413,
+              "rate": 0.15782
             },
             "monosemy_plus_exact_shared": {
-              "count": 225,
-              "denominator": 1357,
-              "rate": 0.165807
+              "count": 227,
+              "denominator": 1413,
+              "rate": 0.160651
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 454,
-              "denominator": 1357,
-              "rate": 0.334562
+              "count": 457,
+              "denominator": 1413,
+              "rate": 0.323425
             }
           },
           "cross_pos_safe_layer0_only": {
@@ -1634,171 +1635,171 @@
             }
           },
           "layer0_all_pos_strict_denominator": {
-            "total": 1365,
+            "total": 1421,
             "strict_monosemy": {
-              "count": 187,
-              "denominator": 1365,
-              "rate": 0.136996
+              "count": 188,
+              "denominator": 1421,
+              "rate": 0.132301
             },
             "monosemy_plus_full_intersection": {
-              "count": 221,
-              "denominator": 1365,
-              "rate": 0.161905
+              "count": 223,
+              "denominator": 1421,
+              "rate": 0.156932
             },
             "monosemy_plus_exact_shared": {
-              "count": 225,
-              "denominator": 1365,
-              "rate": 0.164835
+              "count": 227,
+              "denominator": 1421,
+              "rate": 0.159747
             },
             "cow_covered_only_diag_do_not_use_as_headline": {
-              "count": 461,
-              "denominator": 1365,
-              "rate": 0.337729
+              "count": 464,
+              "denominator": 1421,
+              "rate": 0.326531
             }
           }
         },
         "by_genre_cross_pos_safe": {
           "drama_dialogue": {
             "as_released": {
-              "total": 305,
+              "total": 356,
               "strict_monosemy": {
-                "count": 32,
-                "denominator": 305,
-                "rate": 0.104918
+                "count": 33,
+                "denominator": 356,
+                "rate": 0.092697
               },
               "monosemy_plus_full_intersection": {
-                "count": 35,
-                "denominator": 305,
-                "rate": 0.114754
+                "count": 37,
+                "denominator": 356,
+                "rate": 0.103933
               },
               "monosemy_plus_exact_shared": {
-                "count": 36,
-                "denominator": 305,
-                "rate": 0.118033
+                "count": 38,
+                "denominator": 356,
+                "rate": 0.106742
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 76,
-                "denominator": 305,
-                "rate": 0.24918
+                "count": 78,
+                "denominator": 356,
+                "rate": 0.219101
               }
             },
             "quarantine_clean": {
-              "total": 305,
+              "total": 356,
               "strict_monosemy": {
-                "count": 32,
-                "denominator": 305,
-                "rate": 0.104918
+                "count": 33,
+                "denominator": 356,
+                "rate": 0.092697
               },
               "monosemy_plus_full_intersection": {
-                "count": 35,
-                "denominator": 305,
-                "rate": 0.114754
+                "count": 37,
+                "denominator": 356,
+                "rate": 0.103933
               },
               "monosemy_plus_exact_shared": {
-                "count": 36,
-                "denominator": 305,
-                "rate": 0.118033
+                "count": 38,
+                "denominator": 356,
+                "rate": 0.106742
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 76,
-                "denominator": 305,
-                "rate": 0.24918
+                "count": 78,
+                "denominator": 356,
+                "rate": 0.219101
               }
             }
           },
           "podcast_interview": {
             "as_released": {
-              "total": 386,
+              "total": 387,
               "strict_monosemy": {
                 "count": 66,
-                "denominator": 386,
-                "rate": 0.170984
+                "denominator": 387,
+                "rate": 0.170543
               },
               "monosemy_plus_full_intersection": {
                 "count": 74,
-                "denominator": 386,
-                "rate": 0.19171
+                "denominator": 387,
+                "rate": 0.191214
               },
               "monosemy_plus_exact_shared": {
                 "count": 76,
-                "denominator": 386,
-                "rate": 0.196891
+                "denominator": 387,
+                "rate": 0.196382
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 128,
-                "denominator": 386,
-                "rate": 0.331606
+                "denominator": 387,
+                "rate": 0.330749
               }
             },
             "quarantine_clean": {
-              "total": 386,
+              "total": 387,
               "strict_monosemy": {
                 "count": 65,
-                "denominator": 386,
-                "rate": 0.168394
+                "denominator": 387,
+                "rate": 0.167959
               },
               "monosemy_plus_full_intersection": {
                 "count": 73,
-                "denominator": 386,
-                "rate": 0.189119
+                "denominator": 387,
+                "rate": 0.18863
               },
               "monosemy_plus_exact_shared": {
                 "count": 75,
-                "denominator": 386,
-                "rate": 0.194301
+                "denominator": 387,
+                "rate": 0.193798
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
                 "count": 126,
-                "denominator": 386,
-                "rate": 0.326425
+                "denominator": 387,
+                "rate": 0.325581
               }
             }
           },
           "science_talk": {
             "as_released": {
-              "total": 666,
+              "total": 670,
               "strict_monosemy": {
                 "count": 92,
-                "denominator": 666,
-                "rate": 0.138138
+                "denominator": 670,
+                "rate": 0.137313
               },
               "monosemy_plus_full_intersection": {
                 "count": 115,
-                "denominator": 666,
-                "rate": 0.172673
+                "denominator": 670,
+                "rate": 0.171642
               },
               "monosemy_plus_exact_shared": {
                 "count": 116,
-                "denominator": 666,
-                "rate": 0.174174
+                "denominator": 670,
+                "rate": 0.173134
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 254,
-                "denominator": 666,
-                "rate": 0.381381
+                "count": 255,
+                "denominator": 670,
+                "rate": 0.380597
               }
             },
             "quarantine_clean": {
-              "total": 666,
+              "total": 670,
               "strict_monosemy": {
                 "count": 90,
-                "denominator": 666,
-                "rate": 0.135135
+                "denominator": 670,
+                "rate": 0.134328
               },
               "monosemy_plus_full_intersection": {
                 "count": 113,
-                "denominator": 666,
-                "rate": 0.16967
+                "denominator": 670,
+                "rate": 0.168657
               },
               "monosemy_plus_exact_shared": {
                 "count": 114,
-                "denominator": 666,
-                "rate": 0.171171
+                "denominator": 670,
+                "rate": 0.170149
               },
               "cow_covered_only_diag_do_not_use_as_headline": {
-                "count": 252,
-                "denominator": 666,
-                "rate": 0.378378
+                "count": 253,
+                "denominator": 670,
+                "rate": 0.377612
               }
             }
           }
@@ -1837,6 +1838,15 @@
               "类似"
             ],
             "token_count": 2
+          },
+          {
+            "lemma": "fibrous",
+            "synset_count": 2,
+            "shared_core_glosses": [
+              "纤维",
+              "纤维性"
+            ],
+            "token_count": 1
           },
           {
             "lemma": "des",
@@ -1895,14 +1905,6 @@
             "synset_count": 2,
             "shared_core_glosses": [
               "临界状态"
-            ],
-            "token_count": 1
-          },
-          {
-            "lemma": "urbanization",
-            "synset_count": 2,
-            "shared_core_glosses": [
-              "都市化"
             ],
             "token_count": 1
           }
@@ -2456,6 +2458,10 @@
       "fail": 6,
       "pass_count": 44,
       "pass_rate": 0.88,
+      "sample_tokens_total": 876,
+      "sample_pass_tokens": 641,
+      "sample_token_weighted_pass_rate": 0.7317,
+      "pool_token_weighted_pass_rate_estimate": 0.7341,
       "by_bucket": {
         "strict_monosemy": {
           "total": 15,
@@ -2463,7 +2469,10 @@
           "minor_polish": 5,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 136,
+          "sample_pass_tokens": 136,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "coarse_mergeable": {
           "total": 15,
@@ -2471,7 +2480,10 @@
           "minor_polish": 5,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 97,
+          "sample_pass_tokens": 97,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "polysemous": {
           "total": 20,
@@ -2479,7 +2491,10 @@
           "minor_polish": 6,
           "fail": 6,
           "pass_count": 14,
-          "pass_rate": 0.7
+          "pass_rate": 0.7,
+          "sample_tokens": 643,
+          "sample_pass_tokens": 408,
+          "sample_token_weighted_pass_rate": 0.6345
         }
       }
     },
@@ -2490,6 +2505,10 @@
       "fail": 11,
       "pass_count": 39,
       "pass_rate": 0.78,
+      "sample_tokens_total": 876,
+      "sample_pass_tokens": 537,
+      "sample_token_weighted_pass_rate": 0.613,
+      "pool_token_weighted_pass_rate_estimate": 0.5545,
       "by_bucket": {
         "strict_monosemy": {
           "total": 15,
@@ -2497,7 +2516,10 @@
           "minor_polish": 5,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 136,
+          "sample_pass_tokens": 136,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "coarse_mergeable": {
           "total": 15,
@@ -2505,7 +2527,10 @@
           "minor_polish": 4,
           "fail": 1,
           "pass_count": 14,
-          "pass_rate": 0.9333
+          "pass_rate": 0.9333,
+          "sample_tokens": 97,
+          "sample_pass_tokens": 94,
+          "sample_token_weighted_pass_rate": 0.9691
         },
         "polysemous": {
           "total": 20,
@@ -2513,7 +2538,10 @@
           "minor_polish": 2,
           "fail": 10,
           "pass_count": 10,
-          "pass_rate": 0.5
+          "pass_rate": 0.5,
+          "sample_tokens": 643,
+          "sample_pass_tokens": 307,
+          "sample_token_weighted_pass_rate": 0.4774
         }
       }
     },
@@ -2524,6 +2552,10 @@
       "fail": 6,
       "pass_count": 44,
       "pass_rate": 0.88,
+      "sample_tokens_total": 876,
+      "sample_pass_tokens": 641,
+      "sample_token_weighted_pass_rate": 0.7317,
+      "pool_token_weighted_pass_rate_estimate": 0.7341,
       "by_bucket": {
         "strict_monosemy": {
           "total": 15,
@@ -2531,7 +2563,10 @@
           "minor_polish": 4,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 136,
+          "sample_pass_tokens": 136,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "coarse_mergeable": {
           "total": 15,
@@ -2539,7 +2574,10 @@
           "minor_polish": 1,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 97,
+          "sample_pass_tokens": 97,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "polysemous": {
           "total": 20,
@@ -2547,7 +2585,10 @@
           "minor_polish": 1,
           "fail": 6,
           "pass_count": 14,
-          "pass_rate": 0.7
+          "pass_rate": 0.7,
+          "sample_tokens": 643,
+          "sample_pass_tokens": 408,
+          "sample_token_weighted_pass_rate": 0.6345
         }
       }
     },
@@ -2558,6 +2599,10 @@
       "fail": 5,
       "pass_count": 45,
       "pass_rate": 0.9,
+      "sample_tokens_total": 876,
+      "sample_pass_tokens": 704,
+      "sample_token_weighted_pass_rate": 0.8037,
+      "pool_token_weighted_pass_rate_estimate": 0.8204,
       "by_bucket": {
         "strict_monosemy": {
           "total": 15,
@@ -2565,7 +2610,10 @@
           "minor_polish": 6,
           "fail": 0,
           "pass_count": 15,
-          "pass_rate": 1.0
+          "pass_rate": 1.0,
+          "sample_tokens": 136,
+          "sample_pass_tokens": 136,
+          "sample_token_weighted_pass_rate": 1.0
         },
         "coarse_mergeable": {
           "total": 15,
@@ -2573,7 +2621,10 @@
           "minor_polish": 4,
           "fail": 1,
           "pass_count": 14,
-          "pass_rate": 0.9333
+          "pass_rate": 0.9333,
+          "sample_tokens": 97,
+          "sample_pass_tokens": 94,
+          "sample_token_weighted_pass_rate": 0.9691
         },
         "polysemous": {
           "total": 20,
@@ -2581,7 +2632,10 @@
           "minor_polish": 4,
           "fail": 4,
           "pass_count": 16,
-          "pass_rate": 0.8
+          "pass_rate": 0.8,
+          "sample_tokens": 643,
+          "sample_pass_tokens": 474,
+          "sample_token_weighted_pass_rate": 0.7372
         }
       }
     },
@@ -2627,19 +2681,19 @@
             "电子"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "电子精确对应负电荷粒子；Kaikki 亦以粒子为核心义（含 1 古义）。"
+        "note": "电子精确对应负电荷粒子；Kaikki 亦以粒子为核心义（含 1 古义）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 2,
@@ -2676,14 +2730,6 @@
             "互相影响"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "verb": 2,
-            "noun": 3
-          },
-          "en_senses_total": 5,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -2691,7 +2737,15 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "交互作用/互相影响准确但偏书面；语境宜精炼为互动（Kaikki 另有罕用名词）。"
+        "note": "交互作用/互相影响准确但偏书面；语境宜精炼为互动（Kaikki 另有罕用名词）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "verb": 2,
+            "noun": 3
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 3,
@@ -2727,13 +2781,6 @@
             "繁琐"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 3
-          },
-          "en_senses_total": 3,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -2741,7 +2788,14 @@
         "flags": [
           "archaic_or_register"
         ],
-        "note": "复杂度可用，但同义词含贬义繁琐，且 complexity science 宜作复杂性。"
+        "note": "复杂度可用，但同义词含贬义繁琐，且 complexity science 宜作复杂性。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 4,
@@ -2777,20 +2831,20 @@
             "太阳"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "minor_polish",
+        "flags": [],
+        "note": "太阳的精确对应 solar system；需选带「的」形容词形式而非光杆太阳。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "adj": 5,
             "noun": 3
           },
           "en_senses_total": 8,
           "archaic_or_obsolete_sense_count": 2
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "minor_polish",
-        "flags": [],
-        "note": "太阳的精确对应 solar system；需选带「的」形容词形式而非光杆太阳。"
+        }
       },
       {
         "index": 5,
@@ -2824,20 +2878,20 @@
             "显微镜"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "显微镜精确匹配（Kaikki 含罕用动词义）。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "noun": 2,
             "verb": 1
           },
           "en_senses_total": 3,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "显微镜精确匹配（Kaikki 含罕用动词义）。"
+        }
       },
       {
         "index": 6,
@@ -2876,20 +2930,20 @@
             "设想"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "概念精确自然，覆盖 concept art 语境。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "noun": 3,
             "verb": 1
           },
           "en_senses_total": 4,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "概念精确自然，覆盖 concept art 语境。"
+        }
       },
       {
         "index": 7,
@@ -2923,20 +2977,20 @@
             "蚂蚁"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "蚂蚁精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "noun": 2,
             "verb": 1
           },
           "en_senses_total": 3,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "蚂蚁精确自然。"
+        }
       },
       {
         "index": 8,
@@ -2975,19 +3029,19 @@
             "难以置信的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 3
-          },
-          "en_senses_total": 3,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "minor_polish",
         "flags": [],
-        "note": "难以置信/不可思议覆盖核心义；口语赞叹语境可另补惊人/了不起。"
+        "note": "难以置信/不可思议覆盖核心义；口语赞叹语境可另补惊人/了不起。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 9,
@@ -3030,19 +3084,19 @@
             "明显地"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adv": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "显然/明显自然准确。"
+        "note": "显然/明显自然准确。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 10,
@@ -3079,13 +3133,6 @@
             "专"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adv": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -3093,7 +3140,14 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "专门/专偏窄；例句语篇副词宜润色为具体来说/特别是。"
+        "note": "专门/专偏窄；例句语篇副词宜润色为具体来说/特别是。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 11,
@@ -3133,20 +3187,20 @@
             "工艺师"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "艺术家精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "noun": 5,
             "adj": 1
           },
           "en_senses_total": 6,
           "archaic_or_obsolete_sense_count": 1
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "艺术家精确自然。"
+        }
       },
       {
         "index": 12,
@@ -3188,14 +3242,6 @@
             "惊艳"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 2,
-            "noun": 2
-          },
-          "en_senses_total": 4,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "direct_ok",
@@ -3203,7 +3249,15 @@
         "flags": [
           "archaic_or_register"
         ],
-        "note": "惊艳/令人惊异覆盖核心，但并列词敬畏偏古旧/书面，现代口语宜作超棒/了不起。"
+        "note": "惊艳/令人惊异覆盖核心，但并列词敬畏偏古旧/书面，现代口语宜作超棒/了不起。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 2,
+            "noun": 2
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 13,
@@ -3238,19 +3292,19 @@
             "消费者"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 4
-          },
-          "en_senses_total": 4,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "消费者精确自然。"
+        "note": "消费者精确自然。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 14,
@@ -3292,13 +3346,6 @@
             "庞大的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 3
-          },
-          "en_senses_total": 3,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -3306,7 +3353,14 @@
         "flags": [
           "archaic_or_register"
         ],
-        "note": "巨大精确；次要同义词极广大略陈旧，Phase B 择主词时剥离。"
+        "note": "巨大精确；次要同义词极广大略陈旧，Phase B 择主词时剥离。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 15,
@@ -3345,14 +3399,6 @@
             "给予灵感"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 1,
-            "noun": 1
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -3360,7 +3406,15 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "给予灵感的/带有灵感的偏翻译腔；自然短释宜润色为鼓舞人心的。"
+        "note": "给予灵感的/带有灵感的偏翻译腔；自然短释宜润色为鼓舞人心的。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 1,
+            "noun": 1
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 16,
@@ -3401,19 +3455,19 @@
             "四周围"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 7
-          },
-          "en_senses_total": 7,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "2 个 synset 均归并至环境，精确自然。"
+        "note": "2 个 synset 均归并至环境，精确自然。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7
+          },
+          "en_senses_total": 7,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 17,
@@ -3454,14 +3508,6 @@
             "反馈"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 3,
-            "verb": 3
-          },
-          "en_senses_total": 6,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -3469,7 +3515,15 @@
         "flags": [
           "specialist_noise"
         ],
-        "note": "2 个 synset 归并至反馈；次要词回授属控制论术语，择主词可剔。"
+        "note": "2 个 synset 归并至反馈；次要词回授属控制论术语，择主词可剔。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 3,
+            "verb": 3
+          },
+          "en_senses_total": 6,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 18,
@@ -3507,14 +3561,6 @@
             "气候"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 4,
-            "verb": 1
-          },
-          "en_senses_total": 5,
-          "archaic_or_obsolete_sense_count": 3
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -3522,7 +3568,15 @@
         "flags": [
           "archaic_or_register"
         ],
-        "note": "2 个 synset 归并至气候；次要词风土偏旧，择主词气候精确。"
+        "note": "2 个 synset 归并至气候；次要词风土偏旧，择主词气候精确。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4,
+            "verb": 1
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 3
+        }
       },
       {
         "index": 19,
@@ -3566,13 +3620,6 @@
             "技术上"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 1
-          },
-          "en_senses_total": 1,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "direct_ok",
@@ -3580,7 +3627,14 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "共享交集词为副词状技术上；须择用技术的/科技的。"
+        "note": "共享交集词为副词状技术上；须择用技术的/科技的。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 1
+          },
+          "en_senses_total": 1,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 20,
@@ -3634,20 +3688,20 @@
             "可信赖的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "3 个 synset 均归并至可靠/可信赖，精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "adj": 2,
             "noun": 1
           },
           "en_senses_total": 3,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "3 个 synset 均归并至可靠/可信赖，精确自然。"
+        }
       },
       {
         "index": 21,
@@ -3688,14 +3742,6 @@
             "同行"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 1,
-            "verb": 1
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "direct_ok",
@@ -3703,7 +3749,15 @@
         "flags": [
           "pos_or_lemma_collision"
         ],
-        "note": "共享交集词同行，例句宜选同事（仅存在于 09936215-n）。"
+        "note": "共享交集词同行，例句宜选同事（仅存在于 09936215-n）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 1,
+            "verb": 1
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 22,
@@ -3753,20 +3807,20 @@
             "暴露"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "5 个 synset 均归并至出现，覆盖 emerging paradigm。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "verb": 3,
             "noun": 1
           },
           "en_senses_total": 4,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "5 个 synset 均归并至出现，覆盖 emerging paradigm。"
+        }
       },
       {
         "index": 23,
@@ -3813,19 +3867,19 @@
             "捐资"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "2 个 synset 均归并至捐赠/捐助，精确自然。"
+        "note": "2 个 synset 均归并至捐赠/捐助，精确自然。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 24,
@@ -3864,13 +3918,6 @@
             "无时无刻"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adv": 4
-          },
-          "en_senses_total": 4,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -3879,7 +3926,14 @@
           "grammar_awkward",
           "archaic_or_register"
         ],
-        "note": "共享词无时无刻单用不合现代汉语语法（需配「不」）；须润色为不断/一直，且无不/陆续偏离。"
+        "note": "共享词无时无刻单用不合现代汉语语法（需配「不」）；须润色为不断/一直，且无不/陆续偏离。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adv": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 25,
@@ -3925,15 +3979,6 @@
             "不同的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 8,
-            "adv": 1,
-            "verb": 3
-          },
-          "en_senses_total": 12,
-          "archaic_or_obsolete_sense_count": 5
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "direct_ok",
@@ -3941,7 +3986,16 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "词条本身含各种各样可用，但跨 synset 交集词不一样偏弱/失焦（严苛口径计 fail）。"
+        "note": "词条本身含各种各样可用，但跨 synset 交集词不一样偏弱/失焦（严苛口径计 fail）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 8,
+            "adv": 1,
+            "verb": 3
+          },
+          "en_senses_total": 12,
+          "archaic_or_obsolete_sense_count": 5
+        }
       },
       {
         "index": 26,
@@ -3980,20 +4034,20 @@
             "应办事项"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至议程，精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "noun": 6,
             "verb": 1
           },
           "en_senses_total": 7,
           "archaic_or_obsolete_sense_count": 2
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "2 个 synset 均归并至议程，精确自然。"
+        }
       },
       {
         "index": 27,
@@ -4036,19 +4090,19 @@
             "非常重要"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "adj": 3
-          },
-          "en_senses_total": 3,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "3 个 synset 均归并至至关重要，精确自然。"
+        "note": "3 个 synset 均归并至至关重要，精确自然。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "adj": 3
+          },
+          "en_senses_total": 3,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 28,
@@ -4087,13 +4141,6 @@
             "打"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 5
-          },
-          "en_senses_total": 5,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "direct_ok",
@@ -4101,7 +4148,14 @@
         "flags": [
           "pos_or_lemma_collision"
         ],
-        "note": "共享交集词十二；例句 a dozen men 宜润色为一打/十几个。"
+        "note": "共享交集词十二；例句 a dozen men 宜润色为一打/十几个。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 29,
@@ -4145,20 +4199,20 @@
             "有关环境的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "2 个 synset 均归并至环境/环境的，精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "adj": 2,
             "noun": 1
           },
           "en_senses_total": 3,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "2 个 synset 均归并至环境/环境的，精确自然。"
+        }
       },
       {
         "index": 30,
@@ -4202,19 +4256,19 @@
             "演变"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 10
-          },
-          "en_senses_total": 10,
-          "archaic_or_obsolete_sense_count": 3
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "2 个 synset 均归并至演变/进化，精确覆盖网络演变。"
+        "note": "2 个 synset 均归并至演变/进化，精确覆盖网络演变。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 10
+          },
+          "en_senses_total": 10,
+          "archaic_or_obsolete_sense_count": 3
+        }
       },
       {
         "index": 31,
@@ -4250,14 +4304,6 @@
             "广播网"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 5,
-            "verb": 4
-          },
-          "en_senses_total": 9,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -4265,7 +4311,15 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "网络精确覆盖通信网络例句；另 4 个 synset（网织/电路/动词等）缺失。"
+        "note": "网络精确覆盖通信网络例句；另 4 个 synset（网织/电路/动词等）缺失。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5,
+            "verb": 4
+          },
+          "en_senses_total": 9,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 32,
@@ -4300,14 +4354,6 @@
             "代表"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 11,
-            "verb": 3
-          },
-          "en_senses_total": 14,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -4315,7 +4361,15 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "仅覆盖代表团/代理人(1/5)；Artemis 核心义任务/使命缺失，盲选会严重误导。"
+        "note": "仅覆盖代表团/代理人(1/5)；Artemis 核心义任务/使命缺失，盲选会严重误导。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 11,
+            "verb": 3
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 33,
@@ -4344,13 +4398,6 @@
         "shared_core_glosses": [],
         "has_rescued_add_sense": false,
         "primary_cow_gloss_sample": [],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 4
-          },
-          "en_senses_total": 4,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -4358,7 +4405,14 @@
         "flags": [
           "missing_all"
         ],
-        "note": "COW v1.1 对 data 与 datum 均 0 覆盖，须第一方补写。"
+        "note": "COW v1.1 对 data 与 datum 均 0 覆盖，须第一方补写。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4
+          },
+          "en_senses_total": 4,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 34,
@@ -4403,14 +4457,6 @@
             "放眼"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "verb": 9,
-            "noun": 5
-          },
-          "en_senses_total": 14,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -4419,7 +4465,15 @@
           "pos_or_lemma_collision",
           "missing_core_sense"
         ],
-        "note": "例句 SCaN 为 NASA 缩写，且名词扫描图缺失；动词扫描/略读本身准确。"
+        "note": "例句 SCaN 为 NASA 缩写，且名词扫描图缺失；动词扫描/略读本身准确。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "verb": 9,
+            "noun": 5
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 35,
@@ -4461,14 +4515,6 @@
             "平衡木"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 20,
-            "verb": 9
-          },
-          "en_senses_total": 29,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -4476,7 +4522,15 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "11428379-n 电磁/电子束缺失，仅覆盖光束/横梁/平衡木等(6/13)。"
+        "note": "11428379-n 电磁/电子束缺失，仅覆盖光束/横梁/平衡木等(6/13)。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 20,
+            "verb": 9
+          },
+          "en_senses_total": 29,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 36,
@@ -4520,14 +4574,6 @@
             "元素"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 23,
-            "verb": 2
-          },
-          "en_senses_total": 25,
-          "archaic_or_obsolete_sense_count": 4
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -4536,7 +4582,15 @@
           "archaic_or_register",
           "specialist_noise"
         ],
-        "note": "元素/组成部分覆盖例句；但次要义项含古义四行及偏门数学词形状的母线。"
+        "note": "元素/组成部分覆盖例句；但次要义项含古义四行及偏门数学词形状的母线。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 23,
+            "verb": 2
+          },
+          "en_senses_total": 25,
+          "archaic_or_obsolete_sense_count": 4
+        }
       },
       {
         "index": 37,
@@ -4569,13 +4623,6 @@
             "相互作用"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "minor_polish",
@@ -4583,7 +4630,14 @@
         "flags": [
           "grammar_awkward"
         ],
-        "note": "相互作用准确，但人际实时交流宜润色为互动（物理义 11516113-n 缺失）。"
+        "note": "相互作用准确，但人际实时交流宜润色为互动（物理义 11516113-n 缺失）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 38,
@@ -4618,15 +4672,6 @@
             "信号"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 11,
-            "verb": 2,
-            "adj": 1
-          },
-          "en_senses_total": 14,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "direct_ok",
@@ -4634,7 +4679,16 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "11447319-n 电子/GPS 信号缺失，仅覆盖手势信号 06791372-n（中文同形可用；严格 synset 对齐口径计 fail）。"
+        "note": "11447319-n 电子/GPS 信号缺失，仅覆盖手势信号 06791372-n（中文同形可用；严格 synset 对齐口径计 fail）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 11,
+            "verb": 2,
+            "adj": 1
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 39,
@@ -4685,7 +4739,13 @@
             "富有能力的"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "4/4 synset 全覆盖，能/有能力精确自然。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "adj": 10,
             "verb": 6,
@@ -4693,13 +4753,7 @@
           },
           "en_senses_total": 17,
           "archaic_or_obsolete_sense_count": 10
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "4/4 synset 全覆盖，能/有能力精确自然。"
+        }
       },
       {
         "index": 40,
@@ -4746,14 +4800,6 @@
             "投射"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 6,
-            "verb": 12
-          },
-          "en_senses_total": 18,
-          "archaic_or_obsolete_sense_count": 2
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "minor_polish",
         "verdict_blind_deepseek": "direct_ok",
@@ -4761,7 +4807,15 @@
         "flags": [
           "mistranslation"
         ],
-        "note": "名词项目覆盖例句；但次要动词义 01632897-v 误译为弹射、01638368-v 译算偏生硬。"
+        "note": "名词项目覆盖例句；但次要动词义 01632897-v 误译为弹射、01638368-v 译算偏生硬。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 6,
+            "verb": 12
+          },
+          "en_senses_total": 18,
+          "archaic_or_obsolete_sense_count": 2
+        }
       },
       {
         "index": 41,
@@ -4803,7 +4857,13 @@
             "建筑群"
           ]
         ],
-        "offline_kaikki_metadata_only": {
+        "verdict_adjudicated_in_cue": "direct_ok",
+        "verdict_strict_synset_alignment": "direct_ok",
+        "verdict_blind_deepseek": "direct_ok",
+        "verdict_blind_architect": "direct_ok",
+        "flags": [],
+        "note": "复杂的精确覆盖例句（缺心理情结义项）。",
+        "offline_ref_metadata_only": {
           "en_pos_sense_counts": {
             "adj": 6,
             "noun": 11,
@@ -4811,13 +4871,7 @@
           },
           "en_senses_total": 19,
           "archaic_or_obsolete_sense_count": 0
-        },
-        "verdict_adjudicated_in_cue": "direct_ok",
-        "verdict_strict_synset_alignment": "direct_ok",
-        "verdict_blind_deepseek": "direct_ok",
-        "verdict_blind_architect": "direct_ok",
-        "flags": [],
-        "note": "复杂的精确覆盖例句（缺心理情结义项）。"
+        }
       },
       {
         "index": 42,
@@ -4860,15 +4914,6 @@
             "条件"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 22,
-            "verb": 3,
-            "adj": 1
-          },
-          "en_senses_total": 26,
-          "archaic_or_obsolete_sense_count": 2
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -4876,7 +4921,16 @@
         "flags": [
           "specialist_noise"
         ],
-        "note": "术语/词精确覆盖例句；次要义足月偏窄，缺学期义项。"
+        "note": "术语/词精确覆盖例句；次要义足月偏窄，缺学期义项。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 22,
+            "verb": 3,
+            "adj": 1
+          },
+          "en_senses_total": 26,
+          "archaic_or_obsolete_sense_count": 2
+        }
       },
       {
         "index": 43,
@@ -4912,13 +4966,6 @@
             "性能"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 2
-          },
-          "en_senses_total": 2,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "direct_ok",
@@ -4926,7 +4973,14 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "仅覆盖 14530836-n（能力/容量/性能），两个通用能力 synset 缺失（严格 synset 对齐口径计 fail）。"
+        "note": "仅覆盖 14530836-n（能力/容量/性能），两个通用能力 synset 缺失（严格 synset 对齐口径计 fail）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 2
+          },
+          "en_senses_total": 2,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 44,
@@ -4967,14 +5021,6 @@
             "表面"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 7,
-            "verb": 7
-          },
-          "en_senses_total": 14,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "direct_ok",
@@ -4983,7 +5029,15 @@
           "missing_core_sense",
           "grammar_awkward"
         ],
-        "note": "地表/海面义项 09451517-n 缺失，04362025-n 仅译皮偏生硬（表面通用可用；严格 synset 口径计 fail）。"
+        "note": "地表/海面义项 09451517-n 缺失，04362025-n 仅译皮偏生硬（表面通用可用；严格 synset 口径计 fail）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7,
+            "verb": 7
+          },
+          "en_senses_total": 14,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 45,
@@ -5028,14 +5082,6 @@
             "大量的资产"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 4,
-            "verb": 1
-          },
-          "en_senses_total": 5,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -5044,7 +5090,15 @@
           "pos_or_lemma_collision",
           "missing_core_sense"
         ],
-        "note": "例句 means 为动词 mean 三单（意味着），名词手段/方法 3/3 本身准确。"
+        "note": "例句 means 为动词 mean 三单（意味着），名词手段/方法 3/3 本身准确。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 4,
+            "verb": 1
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 46,
@@ -5086,19 +5140,19 @@
             "组织"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 5
-          },
-          "en_senses_total": 5,
-          "archaic_or_obsolete_sense_count": 0
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
         "verdict_blind_architect": "direct_ok",
         "flags": [],
-        "note": "组织/团体/机构精确覆盖例句（次要义立项偏狭）。"
+        "note": "组织/团体/机构精确覆盖例句（次要义立项偏狭）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5
+          },
+          "en_senses_total": 5,
+          "archaic_or_obsolete_sense_count": 0
+        }
       },
       {
         "index": 47,
@@ -5138,14 +5192,6 @@
             "电流"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 5,
-            "adj": 4
-          },
-          "en_senses_total": 9,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -5153,7 +5199,15 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "当前的精确覆盖例句；缺水流/气流与潮流义项。"
+        "note": "当前的精确覆盖例句；缺水流/气流与潮流义项。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 5,
+            "adj": 4
+          },
+          "en_senses_total": 9,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 48,
@@ -5188,13 +5242,6 @@
             "论"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 8
-          },
-          "en_senses_total": 8,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "minor_polish",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "direct_ok",
@@ -5202,7 +5249,14 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "科学实证理论 05989479-n 缺失，仅覆盖假说/试验性见解 05888929-n（严格 synset 口径计 fail）。"
+        "note": "科学实证理论 05989479-n 缺失，仅覆盖假说/试验性见解 05888929-n（严格 synset 口径计 fail）。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 8
+          },
+          "en_senses_total": 8,
+          "archaic_or_obsolete_sense_count": 1
+        }
       },
       {
         "index": 49,
@@ -5253,14 +5307,6 @@
             "分拣"
           ]
         ],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 13,
-            "verb": 10
-          },
-          "en_senses_total": 23,
-          "archaic_or_obsolete_sense_count": 8
-        },
         "verdict_adjudicated_in_cue": "direct_ok",
         "verdict_strict_synset_alignment": "direct_ok",
         "verdict_blind_deepseek": "direct_ok",
@@ -5268,7 +5314,15 @@
         "flags": [
           "missing_core_sense"
         ],
-        "note": "种类/类精确覆盖 sort of thing；缺动词分类义项。"
+        "note": "种类/类精确覆盖 sort of thing；缺动词分类义项。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 13,
+            "verb": 10
+          },
+          "en_senses_total": 23,
+          "archaic_or_obsolete_sense_count": 8
+        }
       },
       {
         "index": 50,
@@ -5298,15 +5352,6 @@
         "shared_core_glosses": [],
         "has_rescued_add_sense": false,
         "primary_cow_gloss_sample": [],
-        "offline_kaikki_metadata_only": {
-          "en_pos_sense_counts": {
-            "noun": 7,
-            "verb": 1,
-            "adj": 7
-          },
-          "en_senses_total": 15,
-          "archaic_or_obsolete_sense_count": 1
-        },
         "verdict_adjudicated_in_cue": "fail",
         "verdict_strict_synset_alignment": "fail",
         "verdict_blind_deepseek": "fail",
@@ -5315,7 +5360,16 @@
           "missing_all",
           "pos_or_lemma_collision"
         ],
-        "note": "COW v1.1 对 working 0/6 全缺，且例句实为 A1 动词 work 的 -ing 形式。"
+        "note": "COW v1.1 对 working 0/6 全缺，且例句实为 A1 动词 work 的 -ing 形式。",
+        "offline_ref_metadata_only": {
+          "en_pos_sense_counts": {
+            "noun": 7,
+            "verb": 1,
+            "adj": 7
+          },
+          "en_senses_total": 15,
+          "archaic_or_obsolete_sense_count": 1
+        }
       }
     ]
   }
