@@ -34,6 +34,14 @@ py -3.12 -m f3_eval.phase_a2 run --output build/f3_eval/phase_a2_report.json
 
 # 8. Reproduce committed Phase A-2 metrics JSON (unweighted + token-weighted rates; zero CC BY-SA gloss text)
 py -3.12 -m f3_eval.phase_a2 report --output docs/qa/f3-phase-a2-metrics.json
+
+# 9. Verify Phase B-1 (#162) sealed >=300-occurrence golden set & 3-way zero overlap
+py -3.12 -m f3_eval.golden_isolation verify --blind-gold-git-ref 69582ea
+
+# 10. Rebuild Pareto 3k-5k unreviewed prescreen pack & 200-item random blind audit sampler
+py -3.12 -m f3_eval.pareto_prescreen --target-count 4600
+py -3.12 -m f3_eval.blind_audit_200 sample
+py -3.12 -m f3_eval.license_audit --require-upstream-files --gloss-db-dir tool/f3_eval/artifacts
 ```
 
 ## Key Compliance Isolation Guarantees

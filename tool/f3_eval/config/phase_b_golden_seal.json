@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "phase": "F3 Phase B-1 (Issue #162 / Spec #140)",
+  "status": "SEALED_PENDING_F3_04_HUMAN_REVIEW",
+  "human_sign_off_completed": false,
+  "occurrence_count": 360,
+  "golden_set_path": "tool/f3_eval/corpus/phase_b_golden_set.jsonl",
+  "golden_set_sha256": "a59f09a10076bf571d6ff3062fb72401c444b8b8ab5cfa1de444d40803c93efc",
+  "golden_set_bytes": 472974,
+  "golden_sources_sha256": "5edb741ac6013aac6b18830dae7a0e0e3e11b708335b2ebbba288bcb5cf70e17",
+  "tuning_corpus_sha256": "d5a2be45b4aabebbb6b777b46668c18439a583e17e5e75b52095daeee56d6ef4",
+  "tuning_sources_sha256": "ec9cf66b4d5d90f96553dc141136b6a60eee442b62d451eddd5fedf3ebf87de6",
+  "phase_a_corpus_sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4",
+  "stage295_exclusions_sha256": "e419b875fcf8f33226db8cc0ca52f261b4b09727ecae39f72a24bd511e2ccbc6",
+  "coarse_sense_rules_sha256": "7ab15b6ad9e3f4d2af8395e5ca664f4d6b77bbf4d6ad0379426699a28e7e8bf6",
+  "category_counts": {
+    "homograph": 65,
+    "inflected": 55,
+    "must_reject_abbreviation": 30,
+    "must_reject_filler": 35,
+    "must_reject_proper_noun": 40,
+    "polysemous": 75,
+    "regular": 60
+  },
+  "genre_counts": {
+    "drama_dialogue": 141,
+    "podcast_interview": 114,
+    "science_talk": 105
+  },
+  "source_occurrence_counts": {
+    "computing_responsibly_pqc": 62,
+    "his_girl_friday_1940": 82,
+    "leahy_vietnam_forum": 54,
+    "nist_pqc_leap": 43,
+    "obama_attenborough_interview": 17,
+    "sherlock_holmes_1943": 30,
+    "the_stranger_1946": 29,
+    "wh_press_briefing_2010": 43
+  },
+  "high_risk_for_human_review_count": 245,
+  "tuning_pool_summary": {
+    "source_count": 7,
+    "cue_count": 2460,
+    "token_count": 20953
+  },
+  "golden_raw_pool_summary": {
+    "source_count": 8,
+    "cue_count": 7929,
+    "token_count": 63740
+  }
+}
