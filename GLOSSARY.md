@@ -52,6 +52,9 @@ Canonical vocabulary for Echo Speak specs, issues, code identifiers, UI copy, an
 | **领域模型** (Domain Model) | `core_foundation` 纯 Dart 类 | 跨端口传递的不可变值对象，不带数据库注解与表语义。 | 数据类（Drift 生成类）, 实体 |
 | **端口占位** (Port Placeholder) | 端口模块内的占位 provider | 端口模块声明的默认可注入点；未在组合根覆盖时必须抛错，绝不提供可用默认实现。 | 默认实现, 兜底实现 |
 | **表写所有权** (Table Write Ownership) | `adapter_storage` 与 `core_database` | 只有存储适配器可写表；其它模块只能经端口表达意图，不得出现插入、更新、删除或原生 SQL。 | 仓储直接写库, 就地更新 |
+| **粗粒度义项** (Coarse-Grained Sense) | `CoarseSense` (`engine_language`) | 面向学习者的归并义项：同一词元与词性下，核心短释相同或无感知差异的细粒度词网义项合为一项，明显跨义分支保留拆分。 | 原始细粒度 synset, 词典全部义项 |
+| **零模型单义快路径** (Monosemy Fast Path) | Tier-1 (`engine_language`) | 不调用神经网络，仅对单义词或粗粒度诸义同释词直接输出已审校盲听语境短释的确定性路径。 | 规则选义, 首义兜底 |
+| **词元难度过滤表** (Lemma-POS Difficulty List) | 第 0 层难度表 (`engine_language`) | 按「词元 + 词性」标注客观等级（A1–C2）的独立过滤表，用于跳过低于用户等级的常见已知词；不写入义项自身客观难度（义项级缺失仍为未知）。 | 义项级 CEFR, 个人熟悉度 |
 | **有效字幕快照** (Effective Subtitle Snapshot) | `SubtitleSnapshotPort` (`engine_subtitle`) | 经非破坏性字幕补丁、时间轴映射、轨道偏移、双轨对齐与带回指分段后，供普通播放、全屏、单句精学、剪辑与听写共用的唯一字幕与时间视图。 | 原始字幕缓存, 各自拼装字幕 |
 | **音频通道仲裁** (Audio Focus Coordinator) | `AudioFocusCoordinator` (`engine_audio_shadow` / `engine_playback`) | 协调主播放、CAS 回放、跟读录音、听写音效与离线词典发音五条通道互斥、后台/切页停止、失败回滚与中断响应的纯规则层。 | 各页面各自停播, 假音频会话 |
 | **库内资产引用账本** (Per-Library Asset Reference Ledger) | `asset_blob_refs` (`core_database`) | 各学习语库内按实体显式登记派生资产引用的账本，用于单事务智能删除与零误删清理，取代手工整型计数。 | 全局 CAS 计数, 手工 ref_count |
