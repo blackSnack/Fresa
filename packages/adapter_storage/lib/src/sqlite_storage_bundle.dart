@@ -6,6 +6,7 @@ import 'package:engine_library/engine_library.dart';
 
 import 'database_connection_pool.dart';
 import 'sqlite_asset_ledger_adapter.dart';
+import 'sqlite_blind_gloss_adapters.dart';
 import 'sqlite_container_group_adapter.dart';
 import 'sqlite_global_storage_adapter.dart';
 import 'sqlite_learning_record_adapter.dart';
@@ -26,6 +27,8 @@ final class SqliteStorageBundle {
     required this.learningRecords,
     required this.assetLedger,
     required this.smartDelete,
+    required this.personalFamiliarity,
+    required this.cueGlossCache,
   }) : _pool = pool;
 
   /// Creates a storage bundle rooted at [rootDir] hosting `global.sqlite`,
@@ -72,6 +75,8 @@ final class SqliteStorageBundle {
         eventBus: eventBus,
         persistFiles: persistFiles,
       ),
+      personalFamiliarity: SqlitePersonalFamiliarityAdapter(pool: pool),
+      cueGlossCache: SqliteCueGlossCacheAdapter(pool: pool),
     );
   }
 
@@ -84,6 +89,8 @@ final class SqliteStorageBundle {
   final LearningRecordPort learningRecords;
   final AssetLedgerPort assetLedger;
   final SmartDeletePort smartDelete;
+  final PersonalFamiliarityStorePort personalFamiliarity;
+  final CueGlossCachePort cueGlossCache;
 
   StoragePaths get paths => _pool.paths;
 

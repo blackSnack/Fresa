@@ -13,6 +13,7 @@ enum EchoErrorCode {
   authFailed,
   notFound,
   staleTarget,
+  resourceUnavailable,
   cancelled,
   unknown,
 }

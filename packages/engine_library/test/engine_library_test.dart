@@ -17,6 +17,8 @@ void main() {
         learningRecordPortProvider,
         assetLedgerPortProvider,
         smartDeletePortProvider,
+        personalFamiliarityStorePortProvider,
+        cueGlossCachePortProvider,
       ];
 
       for (final provider in providers) {

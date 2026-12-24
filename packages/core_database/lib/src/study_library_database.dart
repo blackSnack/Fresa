@@ -382,6 +382,64 @@ class StudyLibrarySettings extends Table {
   Set<Column<Object>> get primaryKey => {key};
 }
 
+/// Per-library personal familiarity table driven strictly by learning behaviors.
+///
+/// Layer 0 lemma+POS CEFR filters must NEVER write `mastered` here (ADR-0009).
+@DataClassName('StudyPersonalFamiliarityRow')
+class StudyPersonalFamiliarities extends Table {
+  @override
+  String get tableName => 'personal_familiarity';
+
+  TextColumn get languageCode => text()();
+  TextColumn get lemma => text()();
+  TextColumn get state => text()(); // 'unknown' | 'learning' | 'mastered'
+  TextColumn get source =>
+      text()(); // 'user_explicit' | 'card_created' | 'fsrs_review' | 'dictation'
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {languageCode, lemma};
+
+  @override
+  List<String> get customConstraints => const <String>[
+        'CHECK (length(trim(language_code)) > 0)',
+        'CHECK (length(trim(lemma)) > 0)',
+        'CHECK (lemma = lower(lemma))',
+        "CHECK (state IN ('unknown', 'learning', 'mastered'))",
+        "CHECK (source IN ('user_explicit', 'card_created', 'fsrs_review', 'dictation'))",
+      ];
+}
+
+/// Per-library derived cache of immutable [CueGlossSnapshot] payloads keyed by
+/// the canonical length-prefixed 6-tuple `revision_key` and `cue_id` (ADR-0009).
+@DataClassName('StudyCueGlossCacheRow')
+class StudyCueGlossCache extends Table {
+  @override
+  String get tableName => 'cue_gloss_cache';
+
+  TextColumn get revisionKey => text()();
+  TextColumn get cueId => text()();
+  TextColumn get studyLanguage => text()();
+  TextColumn get mediaId => text()();
+  TextColumn get primaryTrackBindingId => text()();
+  TextColumn get effectiveSubtitleDigest => text()();
+  TextColumn get glossLanguage => text()();
+  TextColumn get activeResourcePackVersion => text().nullable()();
+  TextColumn get snapshotJson => text()();
+  IntColumn get computedAt => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {revisionKey, cueId};
+
+  @override
+  List<String> get customConstraints => const <String>[
+        'CHECK (length(trim(revision_key)) > 0)',
+        'CHECK (length(trim(cue_id)) > 0)',
+        'CHECK (length(trim(study_language)) > 0)',
+        'CHECK (length(trim(media_id)) > 0)',
+      ];
+}
+
 /// Reserved Stage 3 sync operation log scoped to a single study library.
 @DataClassName('StudySyncOpRow')
 class StudySyncOps extends Table {
@@ -422,6 +480,8 @@ class StudySyncOps extends Table {
     StudyReviewLogs,
     StudyLanguageProfiles,
     StudyLibrarySettings,
+    StudyPersonalFamiliarities,
+    StudyCueGlossCache,
     StudySyncOps,
   ],
 )
@@ -474,6 +534,18 @@ class StudyLibraryDatabase extends _$StudyLibraryDatabase {
           await customStatement(
             'CREATE INDEX idx_review_logs_target '
             'ON review_logs(target_kind, reviewed_at DESC);',
+          );
+          await customStatement(
+            'CREATE INDEX idx_personal_familiarity_state '
+            'ON personal_familiarity(language_code, state);',
+          );
+          await customStatement(
+            'CREATE INDEX idx_cue_gloss_cache_media '
+            'ON cue_gloss_cache(study_language, media_id);',
+          );
+          await customStatement(
+            'CREATE INDEX idx_cue_gloss_cache_pack '
+            'ON cue_gloss_cache(study_language, active_resource_pack_version);',
           );
           await customStatement(
             'CREATE VIRTUAL TABLE subtitle_fts USING fts5('

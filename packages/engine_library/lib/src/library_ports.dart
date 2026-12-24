@@ -499,3 +499,68 @@ abstract interface class SmartDeletePort {
     SmartDeleteMode mode,
   );
 }
+
+/// Storage port owning each library's `personal_familiarity` table (ADR-0009).
+///
+/// Only learning behaviors ([FamiliaritySource]) may write records; Layer 0
+/// CEFR difficulty filters are never permitted to auto-write `mastered`.
+abstract interface class PersonalFamiliarityStorePort {
+  Future<Result<PersonalFamiliarityRecord?, EchoError>> getFamiliarity(
+    StudyLibraryId libraryId,
+    String lemma,
+  );
+
+  Future<Result<Map<String, PersonalFamiliarityState>, EchoError>>
+      getFamiliarityMap(
+    StudyLibraryId libraryId,
+    Iterable<String> lemmas,
+  );
+
+  Future<Result<List<PersonalFamiliarityRecord>, EchoError>> listFamiliarities(
+    StudyLibraryId libraryId, {
+    PersonalFamiliarityState? state,
+  });
+
+  Future<Result<void, EchoError>> upsertFamiliarity(
+    StudyLibraryId libraryId,
+    PersonalFamiliarityRecord record,
+  );
+
+  Future<Result<void, EchoError>> deleteFamiliarity(
+    StudyLibraryId libraryId,
+    String lemma,
+  );
+}
+
+/// Storage port owning each library's derived `cue_gloss_cache` table (ADR-0009).
+abstract interface class CueGlossCachePort {
+  Future<Result<void, EchoError>> putSnapshot(
+    StudyLibraryId libraryId,
+    CueGlossSnapshot snapshot,
+  );
+
+  Future<Result<CueGlossSnapshot?, EchoError>> getSnapshot(
+    StudyLibraryId libraryId,
+    SubtitleRevision revision,
+    String cueId,
+  );
+
+  Future<Result<int, EchoError>> deleteByRevision(
+    StudyLibraryId libraryId,
+    SubtitleRevision revision,
+  );
+
+  Future<Result<int, EchoError>> deleteByMedia(
+    StudyLibraryId libraryId,
+    String mediaId,
+  );
+
+  Future<Result<int, EchoError>> deleteByResourcePackVersion(
+    StudyLibraryId libraryId,
+    String? packVersion,
+  );
+
+  Future<Result<int, EchoError>> deleteAllForLibrary(
+    StudyLibraryId libraryId,
+  );
+}
