@@ -1,0 +1,195 @@
+{
+  "schema_version": "1.0",
+  "policy_ref": "issue #160 / spec #140 / decision #136 §2",
+  "locked_at_utc": "2026-12-24T18:17:23Z",
+  "sources": [
+    {
+      "id": "pwn-3.0",
+      "name": "Princeton WordNet 3.0 Database",
+      "role": "english_synset_and_definition_backbone",
+      "upstream_repo_or_site": "https://wordnetcode.princeton.edu/3.0/",
+      "release_tag": "3.0",
+      "commit_sha": null,
+      "release_date": "2007-05-07",
+      "download_url": "https://wordnetcode.princeton.edu/3.0/WNdb-3.0.tar.gz",
+      "local_rel_path": "pwn30/WNdb-3.0.tar.gz",
+      "size_bytes": 10518425,
+      "sha256": "658b1ba191f5f98c2e9bae3e25c186013158f30ef779f191d2a44e5d25046dc8",
+      "license_spdx": "WordNet",
+      "license_name": "Princeton WordNet 3.0 License",
+      "share_alike": false,
+      "commercial_use_allowed": true,
+      "copyright_notice": "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.",
+      "attribution_required": true,
+      "attribution_text": "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved. The name of Princeton University or Princeton may not be used in advertising or publicity pertaining to distribution of the software and/or database.",
+      "warranty_disclaimer_required": true,
+      "warranty_disclaimer_excerpt": "THIS SOFTWARE AND DATABASE IS PROVIDED \"AS IS\" AND PRINCETON UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED.",
+      "isolation_zone": "permissive_lexicon",
+      "allowed_in_gloss_db": true,
+      "allowed_in_app_base_bundle": false,
+      "metadata_measured": {
+        "index_noun_lemmas": 117798,
+        "index_verb_lemmas": 11529,
+        "index_adj_lemmas": 21479,
+        "index_adv_lemmas": 4481
+      },
+      "auxiliary_files": []
+    },
+    {
+      "id": "cow-1.1",
+      "name": "Chinese Open Wordnet (COW) v1.1",
+      "role": "chinese_short_gloss_prefill_base",
+      "upstream_repo_or_site": "https://github.com/bond-lab/cow",
+      "release_tag": "v1.1",
+      "commit_sha": "75d76e52c80895052e181ee22859c405474015ff",
+      "release_date": "2026-10-24T11:03:01Z",
+      "download_url": "https://github.com/bond-lab/cow/releases/download/v1.1/cow-1.1.tar.xz",
+      "local_rel_path": "cow11/cow-1.1.tar.xz",
+      "size_bytes": 2902528,
+      "sha256": "93e9357dda50a38ce626904c2229479afa177df74d9c504aebfeba06ff2f241e",
+      "license_spdx": "WordNet",
+      "license_name": "WordNet-style permissive license (COW docs/LICENSE)",
+      "share_alike": false,
+      "commercial_use_allowed": true,
+      "copyright_notice": "Chinese Open Wordnet Copyright 2013,2014 by Francis Bond and Shan Wang; 2015-2022 by Francis Bond and Luís Morgado da Costa; 2023-2026 by Francis Bond. All rights reserved.",
+      "attribution_required": true,
+      "attribution_text": "Chinese Open Wordnet Copyright 2013,2014 by Francis Bond and Shan Wang; 2015-2022 by Francis Bond and Luís Morgado da Costa; 2023-2026 by Francis Bond. All rights reserved. Citation: Shan Wang and Francis Bond (2013), Building the Chinese Open Wordnet (COW): Starting from Core Synsets, ALR-11, IJCNLP 2013, pp 10-18.",
+      "warranty_disclaimer_required": true,
+      "warranty_disclaimer_excerpt": "THIS SOFTWARE AND DATABASE IS PROVIDED \"AS IS\" AND WE MAKE NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED.",
+      "isolation_zone": "permissive_lexicon",
+      "allowed_in_gloss_db": true,
+      "allowed_in_app_base_bundle": false,
+      "build_time_llm_cleaning_accepted": true,
+      "build_time_llm_cleaning_note": "Per #136 §2 and #160, upstream build-time LLM-reviewed cleaning (Claude Haiku triage + two blind Claude Opus runs + Opus adjudicator documented in corrections/README.md) is explicitly accepted. Runtime remains strictly zero-cloud and zero-LLM.",
+      "provenance_audit_flags": {
+        "cc_cedict_pinyin_present_in_raw_xml": true,
+        "cc_cedict_pinyin_element_count": 82506,
+        "cc_cedict_stripping_rule": "MUST strip all <Pronunciation> (pinyin) elements during any Phase B gloss extraction; ZERO CC-CEDICT pinyin may enter any shipping gloss database.",
+        "rescued_senses_add_count": 1078,
+        "rescued_senses_sources": {
+          "rescue: 2 blind opus": 1062,
+          "rescue: 2 blind opus (adjudicated)": 16
+        },
+        "rescued_senses_rule": "COW XML has no per-sense dc:source attribute. Cross-reference corrections/senses.tsv (action=='add') to quarantine all 1,078 rescued senses (originating from BOW/SEW/Wiktionary) for human compliance review in F3-04 (#163) or exclude prior to Phase B packaging.",
+        "upstream_requires": "omw-en:2.0"
+      },
+      "metadata_measured": {
+        "xml_bytes": 31024330,
+        "synsets": 46189,
+        "lexical_entries": 82660,
+        "senses": 105175,
+        "definitions_total": 7858,
+        "definitions_zh": 6534,
+        "definitions_en": 1324,
+        "examples": 614,
+        "pronunciations_pinyin_to_strip": 82506,
+        "corrections_remove": 4932,
+        "corrections_add": 1078,
+        "corrections_rename": 539,
+        "corrections_lower": 120,
+        "readme_vs_tsv_note": "Upstream README summary reports 4,948 removed senses, whereas both the README bullet breakdown (4,185 + 705 + 42 = 4,932) and corrections/senses.tsv (3,156 + 1,030 + 661 + 85 = 4,932) contain exactly 4,932 remove rows (delta = 16; note adjudicated rescue add rows = 16, recorded for F3-04 awareness)."
+      },
+      "auxiliary_files": [
+        {
+          "name": "LICENSE.txt",
+          "download_url": "https://raw.githubusercontent.com/bond-lab/cow/75d76e52c80895052e181ee22859c405474015ff/docs/LICENSE",
+          "local_rel_path": "cow11/LICENSE.txt",
+          "size_bytes": 1614,
+          "sha256": "83057684550fb35f34125f49bc5027dd419b856b9347ed76fd53fdc632a33b2b"
+        },
+        {
+          "name": "citation.bib",
+          "download_url": "https://raw.githubusercontent.com/bond-lab/cow/75d76e52c80895052e181ee22859c405474015ff/data/citation.bib",
+          "local_rel_path": "cow11/citation.bib",
+          "size_bytes": 3536,
+          "sha256": "84061cb131713a8fc60ec2ee831765f65bbbbe6c6f15159acc91a618a0695895"
+        },
+        {
+          "name": "corrections_senses.tsv",
+          "download_url": "https://raw.githubusercontent.com/bond-lab/cow/75d76e52c80895052e181ee22859c405474015ff/corrections/senses.tsv",
+          "local_rel_path": "cow11/corrections_senses.tsv",
+          "size_bytes": 770647,
+          "sha256": "a5d880fdcec98b440add18efa4eb6329cf0a1a09bbd379e6c6a852f89ef77ce6"
+        }
+      ]
+    },
+    {
+      "id": "cefrj-vocabulary-profile-1.5",
+      "name": "CEFR-J Wordlist / Vocabulary Profile v1.5 (A1-B2)",
+      "role": "layer0_lemma_pos_difficulty_a1_b2",
+      "upstream_repo_or_site": "https://github.com/openlanguageprofiles/olp-en-cefrj",
+      "release_tag": "1.5",
+      "commit_sha": "d4e45b75b38f27b30dfc5c44d8c571aec7e7092f",
+      "release_date": "2020-03-25T23:58:04Z",
+      "download_url": "https://raw.githubusercontent.com/openlanguageprofiles/olp-en-cefrj/d4e45b75b38f27b30dfc5c44d8c571aec7e7092f/cefrj-vocabulary-profile-1.5.csv",
+      "local_rel_path": "cefrj15/cefrj-vocabulary-profile-1.5.csv",
+      "size_bytes": 233214,
+      "sha256": "b0dd3c635f1c9a4fdf1490c7e5b7c48e8bbe55b652ad0c9860a95f98e10ae498",
+      "license_spdx": "LicenseRef-CEFR-J-Free-Commercial",
+      "license_name": "CEFR-J Terms of Use (free for research and commercial use with attribution)",
+      "share_alike": false,
+      "commercial_use_allowed": true,
+      "copyright_notice": "© Tono Laboratory, TUFS (Tokyo University of Foreign Studies).",
+      "attribution_required": true,
+      "attribution_text": "The CEFR-J Wordlist Version 1.5. Compiled by Yukio Tono, Tokyo University of Foreign Studies. © Tono Laboratory, TUFS. Retrieved via openlanguageprofiles/olp-en-cefrj (commit d4e45b75b38f27b30dfc5c44d8c571aec7e7092f).",
+      "warranty_disclaimer_required": true,
+      "warranty_disclaimer_excerpt": "Neither CEFR-J nor Open Language Profiles is responsible or liable for any inaccuracies in the dataset or any damage resulting from using the dataset.",
+      "isolation_zone": "layer0_wordlist_permissive",
+      "allowed_in_gloss_db": false,
+      "allowed_in_app_base_bundle": false,
+      "layer0_policy_note": "Used exclusively for Layer 0 lemma+POS filtering (A1-B2). Must NEVER be written into sense-level objectiveLevel.",
+      "metadata_measured": {
+        "rows": 7799,
+        "levels": {
+          "A1": 1164,
+          "A2": 1411,
+          "B1": 2446,
+          "B2": 2778
+        }
+      },
+      "auxiliary_files": [
+        {
+          "name": "README.md",
+          "download_url": "https://raw.githubusercontent.com/openlanguageprofiles/olp-en-cefrj/d4e45b75b38f27b30dfc5c44d8c571aec7e7092f/README.md",
+          "local_rel_path": "cefrj15/README.md",
+          "size_bytes": 1956,
+          "sha256": "8b69f7366fa3c7be328cb9ba02ceb7b3725697f36125bb75b85131d664b5e359"
+        }
+      ]
+    },
+    {
+      "id": "octanove-vocabulary-profile-c1c2-1.0",
+      "name": "Octanove Vocabulary Profile C1/C2 v1.0",
+      "role": "layer0_lemma_pos_difficulty_c1_c2_isolated",
+      "upstream_repo_or_site": "https://github.com/openlanguageprofiles/olp-en-cefrj",
+      "release_tag": "1.0",
+      "commit_sha": "d4e45b75b38f27b30dfc5c44d8c571aec7e7092f",
+      "release_date": "2020-03-25T23:58:04Z",
+      "download_url": "https://raw.githubusercontent.com/openlanguageprofiles/olp-en-cefrj/d4e45b75b38f27b30dfc5c44d8c571aec7e7092f/octanove-vocabulary-profile-c1c2-1.0.csv",
+      "local_rel_path": "isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv",
+      "size_bytes": 46462,
+      "sha256": "18c33a407f2f89f7b8de9671c6d45fe3ea0bce45e7d2d7dcaab48d73e0f7b380",
+      "license_spdx": "CC-BY-SA-4.0",
+      "license_name": "Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0)",
+      "share_alike": true,
+      "commercial_use_allowed": true,
+      "copyright_notice": "Octanove Vocabulary Profile C1/C2 (ver 1.0) created by Octanove Labs, licensed under CC BY-SA 4.0.",
+      "attribution_required": true,
+      "attribution_text": "Octanove Vocabulary Profile C1/C2 (ver 1.0), created by Octanove Labs (http://www.octanove.com/), distributed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/) as a strictly separate standalone data file.",
+      "warranty_disclaimer_required": false,
+      "warranty_disclaimer_excerpt": null,
+      "isolation_zone": "isolated_cc_by_sa/octanove",
+      "allowed_in_gloss_db": false,
+      "allowed_in_app_base_bundle": false,
+      "physical_isolation_rule": "MUST be distributed and stored strictly as an independent standalone data file inside isolated_cc_by_sa/octanove/. MUST NEVER be merged into App source code, CEFR-J CSV, or the independent Chinese gloss database.",
+      "metadata_measured": {
+        "rows": 2136,
+        "levels": {
+          "C1": 1111,
+          "C2": 1025
+        }
+      },
+      "auxiliary_files": []
+    }
+  ]
+}

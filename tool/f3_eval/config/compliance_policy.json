@@ -1,0 +1,84 @@
+{
+  "schema_version": "1.0",
+  "allowed_upstream_source_ids": [
+    "pwn-3.0",
+    "cow-1.1",
+    "cefrj-vocabulary-profile-1.5",
+    "octanove-vocabulary-profile-c1c2-1.0"
+  ],
+  "allowed_corpus_licenses": [
+    "Public domain",
+    "CC0",
+    "CC BY 3.0",
+    "CC BY 4.0"
+  ],
+  "forbidden_source_terms": [
+    "oxford",
+    "lexicala",
+    "collins",
+    "evp",
+    "english vocabulary profile",
+    "cefr-annotated-wordnet",
+    "cefr_annotated_wordnet",
+    "ecdict",
+    "cc-cedict",
+    "cc_cedict",
+    "cedict",
+    "kaikki",
+    "wiktionary",
+    "babelnet"
+  ],
+  "forbidden_artifact_filename_patterns": [
+    "oxford",
+    "lexicala",
+    "collins",
+    "ecdict",
+    "cc-cedict",
+    "cedict",
+    "kaikki",
+    "wiktionary",
+    "babelnet",
+    "evp",
+    "cefr-annotated-wordnet",
+    "cefr_annotated_wordnet"
+  ],
+  "copyleft_markers": [
+    "cc by-sa",
+    "cc-by-sa",
+    "sharealike",
+    "share-alike",
+    "nc-sa",
+    "by-nc"
+  ],
+  "isolated_cc_by_sa_source_id": "octanove-vocabulary-profile-c1c2-1.0",
+  "isolated_cc_by_sa_dir_name": "isolated_cc_by_sa/octanove",
+  "isolated_cc_by_sa_filename": "octanove-vocabulary-profile-c1c2-1.0.csv",
+  "isolated_cc_by_sa_sha256": "18c33a407f2f89f7b8de9671c6d45fe3ea0bce45e7d2d7dcaab48d73e0f7b380",
+  "cow_forbidden_gloss_db_tags": [
+    "\"pronunciation\":",
+    "\"pinyin\":",
+    "\"pronunciation_ipa\":"
+  ],
+  "cow_forbidden_xml_tag_regex": "<(?:[a-z0-9_]+:)?pronunciation\\b",
+  "preexisting_legacy_app_assets_pinned_sha256": {
+    "assets/dict/en_core_dict.sqlite": "0462055c6b93dbf66d65f08c45864a2136f7a6b38de865b1d68b05d723f86e08"
+  },
+  "forbidden_app_bundle_patterns": [
+    "phase_a_corpus",
+    "cow-1.1",
+    "cow_1.1",
+    "wndb-3.0",
+    "pwn30",
+    "cefrj",
+    "octanove",
+    "kaikki",
+    "wiktionary",
+    "cc-cedict",
+    "ecdict",
+    "evp",
+    "oxford",
+    "lexicala",
+    "collins",
+    "babelnet"
+  ]
+}
