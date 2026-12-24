@@ -12,6 +12,7 @@ enum EchoErrorCode {
   networkError,
   authFailed,
   notFound,
+  staleTarget,
   cancelled,
   unknown,
 }

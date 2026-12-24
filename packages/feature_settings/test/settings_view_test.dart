@@ -331,6 +331,13 @@ void main() {
         find.byKey(const ValueKey<String>('settings_clean_cache_confirm')),
       );
       await tester.pumpAndSettle();
+      for (var i = 0; i < 20 && tempCacheFile.existsSync(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
       expect(tempCacheFile.existsSync(), isFalse);
     });
 

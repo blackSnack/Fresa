@@ -1,5 +1,8 @@
-/// Pure-Dart domain ports for Unified Media Library queries, virtual series
-/// containers, custom groups, asset references, and Smart Delete (ADR-0007).
-///
-/// Populated incrementally in subsequent Stage 2.95 F1 tickets.
+/// Pure-Dart domain ports for Unified Media Library, global/per-library
+/// storage, containers, groups, asset reference ledger, and Smart Delete
+/// (ADR-0007, ADR-0008).
 library;
+
+export 'src/library_models.dart';
+export 'src/library_port_providers.dart';
+export 'src/library_ports.dart';
