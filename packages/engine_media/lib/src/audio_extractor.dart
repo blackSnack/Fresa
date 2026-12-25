@@ -49,6 +49,11 @@ abstract interface class AudioExtractor {
     required String sourceUri,
     required int startMs,
     required int endMs,
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+    bool preventClipping = true,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   });
@@ -62,6 +67,11 @@ final class StubM4aAudioExtractor implements AudioExtractor {
     required String sourceUri,
     required int startMs,
     required int endMs,
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+    bool preventClipping = true,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {

@@ -15,6 +15,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-style-id-branch',
   'f2-dual-channel-isolation',
   'engine-vfs-no-sdk',
+  'feature-player-no-media-kit',
   'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
@@ -33,7 +34,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -1344,6 +1345,164 @@ import '../../../adapter_sources/lib/adapter_sources.dart';
         );
       },
     );
+  });
+
+  group('Rule F1-10 feature-player-no-media-kit', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_player_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('positive allows engine_playback opaque VideoRenderSurface without media_kit', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/pubspec.yaml',
+        '''
+name: feature_player
+dependencies:
+  core_foundation:
+    path: ../core_foundation
+  engine_media:
+    path: ../engine_media
+  engine_playback:
+    path: ../engine_playback
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/feature_player.dart',
+        '''
+import 'package:engine_playback/engine_playback.dart';
+
+VideoRenderSurface? pickSurface(PlaybackTransportPort port) => port.renderSurface;
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/test/sample_test.dart',
+        '''
+import 'package:engine_playback/engine_playback.dart';
+
+void main() {
+  final surface = FakeVideoRenderSurface();
+  assert(surface.surfaceId.isNotEmpty);
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-player-no-media-kit')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('negative catches media_kit/adapter_media deps, directives, escapes, and concrete symbols', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/pubspec.yaml',
+        '''
+name: feature_player
+dependencies:
+  media_kit: ^1.2.5
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+dev_dependencies:
+  adapter_media:
+    path: ../adapter_media
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/bad_player.dart',
+        '''
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:feature_player/../adapter_media/lib/adapter_media.dart';
+import '../../../adapter_media/lib/adapter_media.dart';
+
+void bad(MediaKitEngineAdapter a, VideoController c, VideoState s) {}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/test/bad_player_test.dart',
+        '''
+import 'package:media_kit/media_kit.dart';
+void main() {}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-player-no-media-kit')
+          .toList();
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/pubspec.yaml' &&
+            v.detail.contains('media_kit')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/pubspec.yaml' &&
+            v.detail.contains('adapter_media')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('media_kit_video')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('MediaKitEngineAdapter')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('VideoController')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('VideoState')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('escape its boundary')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/lib/src/bad_player.dart' &&
+            v.detail.contains('forbidden package "adapter_media"')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/feature_player/test/bad_player_test.dart' &&
+            v.detail.contains('media_kit')),
+        isTrue,
+      );
+    });
   });
 }
 

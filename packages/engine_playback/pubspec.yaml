@@ -1,5 +1,5 @@
 name: engine_playback
-description: Pure-Dart domain ports for playback transport, render surface handle, frame thumbnails, and audio extraction (Stage 2.95 F1-01 skeleton).
+description: Pure-Dart domain ports for playback transport, opaque render surface handle, frame thumbnails, and audio extraction (ADR-0007).
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -10,6 +10,8 @@ environment:
 dependencies:
   core_foundation:
     path: ../core_foundation
+  meta: ^1.15.0
+  riverpod: ^2.6.1
 
 dev_dependencies:
   lints: ^6.0.0

@@ -8,6 +8,8 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
+  adapter_media:
+    path: ../../packages/adapter_media
   adapter_sources:
     path: ../../packages/adapter_sources
   adapter_storage:
@@ -28,6 +30,8 @@ dependencies:
     path: ../../packages/engine_library
   engine_media:
     path: ../../packages/engine_media
+  engine_playback:
+    path: ../../packages/engine_playback
   engine_srs:
     path: ../../packages/engine_srs
   engine_subtitle:
