@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:core_database/core_database.dart' hide Clip;
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'application/library_port.dart';
 import 'library_models.dart';
 import 'library_providers.dart';
 
@@ -99,10 +99,16 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     final tokens = EchoStyleTokens.of(context);
     final filter = ref.watch(libraryFilterProvider);
     final selectedGroup = ref.watch(librarySelectedGroupIdProvider);
+    final searchQuery = ref.watch(librarySearchQueryProvider);
     final sort = ref.watch(librarySortProvider);
     final isGrid = ref.watch(libraryIsGridViewProvider);
+    final activeLangName = ref.watch(libraryActiveLanguageNameProvider);
+    final activeLevelLabel = ref.watch(libraryActiveLevelLabelProvider);
     final groupsAsync = ref.watch(libraryCustomGroupsProvider);
     final entriesAsync = ref.watch(libraryEntriesProvider);
+    final isUnfilteredLibrary = filter == MediaFilter.all &&
+        selectedGroup == null &&
+        searchQuery.trim().isEmpty;
     final inputBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(12),
       borderSide: tokens.subtleBorderSide,
@@ -122,18 +128,57 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                       constraints.maxWidth >= 600 ? 192.0 : 144.0;
                   return Row(
                     children: <Widget>[
-                      Text(
-                        '资料库',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontFamily: tokens.uiFontFamily,
-                          fontFamilyFallback: tokens.uiFontFamilyFallback,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.3,
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              '资料库',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontFamily: tokens.uiFontFamily,
+                                fontFamilyFallback: tokens.uiFontFamilyFallback,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Container(
+                                key: const ValueKey<String>(
+                                  'library_active_library_badge',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: tokens.bgElevated,
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.pillRadius,
+                                  ),
+                                  border: Border.fromBorderSide(
+                                    tokens.subtleBorderSide,
+                                  ),
+                                ),
+                                child: Text(
+                                  '$activeLangName · $activeLevelLabel',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: tokens.textSecondary,
+                                    fontFamily: tokens.monoFontFamily,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       SizedBox(
                         width: searchWidth,
                         height: 34,
@@ -234,7 +279,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                 loading: () => _LibraryFilterRow(
                   filter: filter,
                   selectedGroup: selectedGroup,
-                  groups: const <CustomGroup>[],
+                  groups: const <LibraryCustomGroup>[],
                   onFilter: (value) {
                     ref.read(librarySelectedGroupIdProvider.notifier).state =
                         null;
@@ -245,7 +290,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                 error: (_, __) => _LibraryFilterRow(
                   filter: filter,
                   selectedGroup: selectedGroup,
-                  groups: const <CustomGroup>[],
+                  groups: const <LibraryCustomGroup>[],
                   onFilter: (value) {
                     ref.read(librarySelectedGroupIdProvider.notifier).state =
                         null;
@@ -269,32 +314,60 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                   _scheduleBackfillIfNeeded(entries);
                   if (entries.isEmpty) {
                     return Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text(
-                            '当前筛选条件下暂无资源',
-                            style: TextStyle(
-                              color: tokens.textSecondary,
-                              fontSize: 14,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Column(
+                          key: isUnfilteredLibrary
+                              ? const ValueKey<String>(
+                                  'library_empty_onboarding',
+                                )
+                              : null,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              isUnfilteredLibrary
+                                  ? '当前$activeLangName学习语库暂无资源'
+                                  : '当前筛选条件下暂无资源',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: isUnfilteredLibrary
+                                    ? tokens.textPrimary
+                                    : tokens.textSecondary,
+                                fontSize: isUnfilteredLibrary ? 15 : 14,
+                                fontWeight: isUnfilteredLibrary
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
                             ),
-                          ),
-                          if (widget.onNavigateImport != null) ...<Widget>[
-                            const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: widget.onNavigateImport,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: tokens.textPrimary,
-                                side: tokens.subtleBorderSide,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(
-                                      tokens.controlRadius),
+                            if (isUnfilteredLibrary) ...<Widget>[
+                              const SizedBox(height: 8),
+                              Text(
+                                '可导入视频、音频、剧集，或通过 SMB、WebDAV、RSS 播客、在线视频链接添加。',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 12.5,
+                                  height: 1.45,
                                 ),
                               ),
-                              child: const Text('前往导入中心'),
-                            ),
+                            ],
+                            if (widget.onNavigateImport != null) ...<Widget>[
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                onPressed: widget.onNavigateImport,
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: tokens.textPrimary,
+                                  side: tokens.subtleBorderSide,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                        tokens.controlRadius),
+                                  ),
+                                ),
+                                child: const Text('前往导入中心'),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     );
                   }
@@ -470,7 +543,7 @@ class _LibraryRenameDialogState extends ConsumerState<_LibraryRenameDialog> {
       _saving = true;
       _errorText = null;
     });
-    final result = await ref.read(libraryRepositoryProvider).renameLibraryEntry(
+    final result = await ref.read(libraryDataPortProvider).renameLibraryEntry(
           entryId: widget.entry.id,
           isContainer: widget.entry.isContainer,
           title: title,
@@ -674,7 +747,7 @@ class _LibraryFilterRow extends StatelessWidget {
 
   final MediaFilter filter;
   final String? selectedGroup;
-  final List<CustomGroup> groups;
+  final List<LibraryCustomGroup> groups;
   final ValueChanged<MediaFilter> onFilter;
   final ValueChanged<String> onGroup;
 
@@ -795,9 +868,8 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
                       ),
                     ),
                     onPressed: () async {
-                      final repo = ref.read(libraryRepositoryProvider);
-                      final res =
-                          await repo.createCustomGroup(_controller.text);
+                      final port = ref.read(libraryDataPortProvider);
+                      final res = await port.createCustomGroup(_controller.text);
                       if (!mounted) return;
                       if (res.isErr) {
                         setState(() => _errText = res.errorOrNull!.message);

@@ -5,6 +5,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
 import 'language_models.dart';
+import 'language_pack.dart';
 
 /// Persists isolated `language_profiles`, per-language [VocabRecognitionPrefs],
 /// and manual `word` flashcards in [EchoDatabase].
@@ -17,7 +18,8 @@ final class LanguageProfileService {
   final EchoDatabase db;
   final DomainEventBus? eventBus;
 
-  /// Loads or initializes the isolated profile for [languageCode] (default `B1`).
+  /// Loads or initializes the isolated profile for [languageCode] using that
+  /// language pack's lowest starting level (e.g. CEFR `A1` per D3).
   Future<Result<LanguageProfile, EchoError>> loadProfile(
     String languageCode,
   ) async {
@@ -31,10 +33,15 @@ final class LanguageProfileService {
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final isEn = languageCode == 'en';
+      final startCefr = BaseLanguagePacks.byCode(languageCode)
+              ?.startingLevel
+              .cefrLevel
+              .label ??
+          CefrLevel.a1.label;
       await db.into(db.languageProfiles).insert(
             LanguageProfilesCompanion.insert(
               languageCode: languageCode,
-              cefrLevel: const Value('B1'),
+              cefrLevel: Value(startCefr),
               packInstalled: Value(isEn),
               packVersion: Value(isEn ? 'core-en-1.0' : null),
               updatedAt: now,

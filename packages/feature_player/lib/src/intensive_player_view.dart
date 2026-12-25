@@ -190,7 +190,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         initialQuery: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
         sourceUri: currentRequest.sourceUri,
-        onRequestAiSubtitles: () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始'),
+        onRequestAiSubtitles: () => _showSnack('AI 生成字幕：未安装 / 本阶段不提供'),
         onBound: (aligned) => _applyAlignedTrack(
           controller,
           currentRequest,
@@ -273,7 +273,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             : () =>
                 _openDefaultOnlineSearch(controller, uiState.launchRequest));
     final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
-        () => _showSnack('AI 生成字幕将在端侧离线识别引擎接入后开始');
+        () => _showSnack('AI 生成字幕：未安装 / 本阶段不提供');
 
     return Shortcuts(
       shortcuts: const <ShortcutActivator, Intent>{

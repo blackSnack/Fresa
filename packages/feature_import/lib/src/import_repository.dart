@@ -3,78 +3,25 @@ import 'dart:io';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:path/path.dart' as p;
 
+import 'application/import_port.dart';
 import 'local_media_scanner.dart';
 import 'natural_sort.dart';
 
-/// File selection payload returned by desktop/mobile pickers or drag-and-drop.
-final class PickedLocalFiles {
-  const PickedLocalFiles({required this.filePaths});
-
-  final List<String> filePaths;
-}
-
-/// Summary returned after importing a batch of individually selected media files.
-final class SingleBatchImportResult {
-  const SingleBatchImportResult({
-    required this.importedMediaIds,
-    required this.duplicatePaths,
-    this.autoBoundSubtitleCount = 0,
-  });
-
-  final List<String> importedMediaIds;
-  final List<String> duplicatePaths;
-  final int autoBoundSubtitleCount;
-}
-
-/// Editable episode item queued for virtual series creation or append.
-final class SeriesEpisodeDraft {
-  const SeriesEpisodeDraft({
-    required this.filePath,
-    required this.title,
-    required this.mediaType,
-    this.sidecarSubtitlePath,
-    this.sourceScheme = 'local',
-    this.sourceConnId,
-    this.durationMs = 0,
-    this.preloadedSubtitleBytes,
-    this.preloadedSubtitleFileName,
-  });
-
-  factory SeriesEpisodeDraft.fromScanned(ScannedMediaFile scanned) {
-    return SeriesEpisodeDraft(
-      filePath: scanned.filePath,
-      title: scanned.title,
-      mediaType: scanned.mediaType,
-      sidecarSubtitlePath: scanned.sidecarSubtitlePath,
-    );
-  }
-
-  final String filePath;
-  final String title;
-  final String mediaType;
-  final String? sidecarSubtitlePath;
-  final String sourceScheme;
-  final String? sourceConnId;
-  final int durationMs;
-  final Uint8List? preloadedSubtitleBytes;
-  final String? preloadedSubtitleFileName;
-}
-
-/// Result returned when appending episodes to an existing virtual series.
-final class AppendEpisodesResult {
-  const AppendEpisodesResult({
-    required this.addedCount,
-    required this.skippedDuplicateCount,
-  });
-
-  final int addedCount;
-  final int skippedDuplicateCount;
-}
+export 'application/import_port.dart'
+    show
+        AppendEpisodesResult,
+        ExistingSeriesSummary,
+        ImportDataPort,
+        ImportTrackMatchPreview,
+        PickedLocalFiles,
+        SeriesEpisodeDraft,
+        SingleBatchImportResult;
 
 final class _ResolvedLocalMetadata {
   const _ResolvedLocalMetadata({
@@ -88,7 +35,7 @@ final class _ResolvedLocalMetadata {
 
 /// Handles zero-copy local & remote media import, duplicate protection,
 /// auto same-stem subtitle binding, missing-file relink, and hybrid series.
-final class ImportRepository {
+final class ImportRepository implements ImportDataPort {
   ImportRepository({
     required this.db,
     this.eventBus,
@@ -108,6 +55,7 @@ final class ImportRepository {
   final CasAssetStore _casStore;
 
   /// Imports one local video or audio file by path/bookmark reference without copying bytes.
+  @override
   Future<Result<String, EchoError>> importSingleMedia({
     required String filePath,
     required String mediaType,
@@ -186,6 +134,7 @@ final class ImportRepository {
 
   /// Imports a remote WebDAV / RSS / direct stream media item with deduplication
   /// on `(sourceScheme, sourceUri)` and optional downloaded sidecar subtitle bytes.
+  @override
   Future<Result<String, EchoError>> importRemoteMedia({
     required String sourceScheme,
     required String sourceUri,
@@ -264,9 +213,11 @@ final class ImportRepository {
 
   /// Imports individually selected files, automatically pairing co-selected
   /// same-stem subtitle files with their corresponding media files.
+  @override
   Future<Result<SingleBatchImportResult, EchoError>> importPickedFiles(
     PickedLocalFiles picked, {
     String? fallbackMediaType,
+    String? targetLanguageCode,
   }) async {
     final mediaPaths = <String>[];
     final subtitlePaths = <String>[];
@@ -280,8 +231,10 @@ final class ImportRepository {
       }
     }
 
+    final targetPack = BaseLanguagePacks.requireByCode(targetLanguageCode);
     final importedIds = <String>[];
     final duplicatePaths = <String>[];
+    final previews = <ImportTrackMatchPreview>[];
     var boundSubs = 0;
 
     for (final mediaPath in mediaPaths) {
@@ -302,7 +255,23 @@ final class ImportRepository {
       res.fold(
         onOk: (id) {
           importedIds.add(id);
+          final sidecarName = sidecar == null ? null : p.basename(sidecar);
+          final subLang = sidecarName == null
+              ? null
+              : BaseLanguagePacks.inferKnownLanguageTagFromFileName(sidecarName);
+          final subMatched =
+              subLang != null && targetPack.matchesSubtitleTag(subLang);
           if (sidecar != null) boundSubs++;
+          previews.add(
+            ImportTrackMatchPreview(
+              mediaTitle: p.basenameWithoutExtension(mediaPath),
+              selectedAudioLabel: '默认音轨（未检测到语种元数据）',
+              audioMatchedLanguage: false,
+              primarySubtitleLabel: sidecarName,
+              primarySubtitleLanguageCode: subLang,
+              primarySubtitleMatched: subMatched,
+            ),
+          );
         },
         onErr: (err) {
           if (err.code == EchoErrorCode.duplicatePath) {
@@ -317,6 +286,7 @@ final class ImportRepository {
         importedMediaIds: importedIds,
         duplicatePaths: duplicatePaths,
         autoBoundSubtitleCount: boundSubs,
+        matchPreviews: previews,
       ),
     );
   }
@@ -553,37 +523,35 @@ final class ImportRepository {
     }
   }
 
-  /// Checks whether [title] collides with an existing virtual container title.
-  Future<bool> isSeriesNameTaken(String title) async {
+  /// Checks whether [title] collides with an existing container of [kind]
+  /// (`'series'` or `'podcast'`) within the current library (D27).
+  @override
+  Future<bool> isContainerNameTaken(
+    String title, {
+    String kind = 'series',
+  }) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return false;
     final existing = await (db.select(db.mediaContainers)
-          ..where((t) => t.title.equals(trimmed)))
+          ..where((t) => t.kind.equals(kind) & t.title.equals(trimmed)))
         .getSingleOrNull();
     return existing != null;
   }
 
+  /// Checks whether [title] collides with an existing virtual series title.
+  Future<bool> isSeriesNameTaken(String title) =>
+      isContainerNameTaken(title, kind: 'series');
+
   /// Lists existing virtual series containers with active episode count and
   /// `(scheme|uri)` keys for deduplication preview in the import wizard.
-  Future<
-      List<
-          ({
-            String id,
-            String title,
-            int episodeCount,
-            Set<String> sourceKeys,
-          })>> listExistingSeries() async {
+  @override
+  Future<List<ExistingSeriesSummary>> listExistingSeries() async {
     final containers = await (db.select(db.mediaContainers)
           ..where((t) => t.kind.equals('series'))
           ..orderBy([(t) => OrderingTerm(expression: t.title)]))
         .get();
     if (containers.isEmpty) {
-      return const <({
-        String id,
-        String title,
-        int episodeCount,
-        Set<String> sourceKeys,
-      })>[];
+      return const <ExistingSeriesSummary>[];
     }
     final activeItems = await (db.select(db.mediaItems)
           ..where((t) => t.isDeleted.equals(false)))
@@ -599,7 +567,7 @@ final class ImportRepository {
     }
     return containers
         .map(
-          (c) => (
+          (c) => ExistingSeriesSummary(
             id: c.id,
             title: c.title,
             episodeCount: countByContainer[c.id] ?? 0,
@@ -621,6 +589,7 @@ final class ImportRepository {
   /// When [deferMetadataProbe] is true, duration and video-frame extraction are
   /// skipped during import so large series appear immediately in the Library
   /// while background backfill resolves metadata sequentially.
+  @override
   Future<Result<String, EchoError>> createVirtualSeries({
     required String title,
     required List<SeriesEpisodeDraft> episodes,
@@ -753,6 +722,7 @@ final class ImportRepository {
   }
 
   /// Appends new episodes (local or remote) to [containerId], skipping existing `(scheme, uri)`.
+  @override
   Future<Result<AppendEpisodesResult, EchoError>> appendEpisodesToSeries({
     required String containerId,
     required List<SeriesEpisodeDraft> candidates,
@@ -973,10 +943,12 @@ final class ImportRepository {
     }
 
     final subRepo = SubtitleRepository(db: db);
+    final inferredLang =
+        BaseLanguagePacks.inferKnownLanguageTagFromFileName(resolvedName);
     await subRepo.bindLocalSubtitle(
       mediaId: mediaId,
       slot: SubtitleSlot.primaryTarget,
-      languageCode: 'en',
+      languageCode: inferredLang,
       bytes: resolvedBytes,
       fileName: resolvedName,
       splitBilingual: true,

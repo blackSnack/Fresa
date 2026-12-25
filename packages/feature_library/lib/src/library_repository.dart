@@ -6,13 +6,14 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 
+import 'application/library_port.dart';
 import 'library_models.dart';
 
 typedef SourceExistsCheck = Future<bool> Function(String scheme, String uri);
 
 /// Unified Media Library repository querying standalone items, virtual series,
 /// custom groups, FTS5 subtitle matches, and Single Media Detail assets.
-final class LibraryRepository {
+final class LibraryRepository implements LibraryDataPort {
   LibraryRepository({
     required this.db,
     SubtitlePayloadStore? payloadStore,
@@ -59,6 +60,7 @@ final class LibraryRepository {
   }
 
   /// Loads Unified Media Library entries without ever hiding items by language.
+  @override
   Future<Result<List<LibraryEntry>, EchoError>> loadLibraryEntries({
     MediaFilter filter = MediaFilter.all,
     String? customGroupId,
@@ -222,6 +224,7 @@ final class LibraryRepository {
   ///
   /// This deliberately updates only the database title and timestamp. The
   /// source URI is never changed, so a local disk filename remains untouched.
+  @override
   Future<Result<void, EchoError>> renameLibraryEntry({
     required String entryId,
     required bool isContainer,
@@ -257,14 +260,18 @@ final class LibraryRepository {
         final conflict = await (db.select(db.mediaContainers)
               ..where(
                 (t) =>
-                    t.title.equals(trimmed) & t.id.isNotIn(<String>[entryId]),
+                    t.kind.equals(container.kind) &
+                    t.title.equals(trimmed) &
+                    t.id.isNotIn(<String>[entryId]),
               ))
             .getSingleOrNull();
         if (conflict != null) {
-          return const Err<void, EchoError>(
+          return Err<void, EchoError>(
             EchoError(
               code: EchoErrorCode.duplicateSeriesName,
-              message: '已存在同名剧集，请修改名称',
+              message: container.kind == 'podcast'
+                  ? '已存在同名播客，请修改名称'
+                  : '已存在同名剧集，请修改名称',
             ),
           );
         }
@@ -347,7 +354,8 @@ final class LibraryRepository {
   }
 
   /// Lists all user-created custom groups ordered by `sortOrder` then `createdAt`.
-  Future<Result<List<CustomGroup>, EchoError>> loadCustomGroups() async {
+  @override
+  Future<Result<List<LibraryCustomGroup>, EchoError>> loadCustomGroups() async {
     try {
       final groups = await (db.select(db.customGroups)
             ..orderBy([
@@ -355,9 +363,19 @@ final class LibraryRepository {
               (t) => OrderingTerm(expression: t.createdAt),
             ]))
           .get();
-      return Ok<List<CustomGroup>, EchoError>(groups);
+      return Ok<List<LibraryCustomGroup>, EchoError>(
+        groups
+            .map(
+              (g) => LibraryCustomGroup(
+                id: g.id,
+                title: g.title,
+                sortOrder: g.sortOrder,
+              ),
+            )
+            .toList(growable: false),
+      );
     } catch (e) {
-      return Err<List<CustomGroup>, EchoError>(
+      return Err<List<LibraryCustomGroup>, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
           message: 'Failed to load custom groups',
@@ -368,10 +386,13 @@ final class LibraryRepository {
   }
 
   /// Creates a uniquely named custom group.
-  Future<Result<CustomGroup, EchoError>> createCustomGroup(String title) async {
+  @override
+  Future<Result<LibraryCustomGroup, EchoError>> createCustomGroup(
+    String title,
+  ) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) {
-      return const Err<CustomGroup, EchoError>(
+      return const Err<LibraryCustomGroup, EchoError>(
         EchoError(
           code: EchoErrorCode.invalidInput,
           message: '分组名称不能为空',
@@ -383,7 +404,7 @@ final class LibraryRepository {
             ..where((t) => t.title.equals(trimmed)))
           .getSingleOrNull();
       if (existing != null) {
-        return const Err<CustomGroup, EchoError>(
+        return const Err<LibraryCustomGroup, EchoError>(
           EchoError(
             code: EchoErrorCode.invalidInput,
             message: '已存在同名自定义分组',
@@ -404,9 +425,15 @@ final class LibraryRepository {
       final created = await (db.select(db.customGroups)
             ..where((t) => t.id.equals(id)))
           .getSingle();
-      return Ok<CustomGroup, EchoError>(created);
+      return Ok<LibraryCustomGroup, EchoError>(
+        LibraryCustomGroup(
+          id: created.id,
+          title: created.title,
+          sortOrder: created.sortOrder,
+        ),
+      );
     } catch (e) {
-      return Err<CustomGroup, EchoError>(
+      return Err<LibraryCustomGroup, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
           message: 'Failed to create custom group',
@@ -417,6 +444,7 @@ final class LibraryRepository {
   }
 
   /// Deletes a custom group without deleting its member media or series.
+  @override
   Future<Result<void, EchoError>> deleteCustomGroup(String groupId) async {
     try {
       await (db.delete(db.customGroups)..where((t) => t.id.equals(groupId)))
@@ -434,6 +462,7 @@ final class LibraryRepository {
   }
 
   /// Assigns either a standalone media item or virtual container to a custom group.
+  @override
   Future<Result<void, EchoError>> assignToCustomGroup({
     required String groupId,
     required CustomGroupMemberKind memberKind,
@@ -463,6 +492,7 @@ final class LibraryRepository {
   }
 
   /// Loads Single Media Detail including subtitle stream, saved words, and clips.
+  @override
   Future<Result<MediaDetailSnapshot, EchoError>> loadMediaDetail(
     String mediaId,
   ) async {
@@ -658,6 +688,7 @@ final class LibraryRepository {
   }
 
   /// Loads virtual series overview, ordered episodes, and aggregated words/clips.
+  @override
   Future<Result<SeriesDetailSnapshot, EchoError>> loadSeriesDetail(
     String containerId,
   ) async {

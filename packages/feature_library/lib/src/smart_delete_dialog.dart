@@ -78,7 +78,7 @@ class _SmartDeleteDialogBody extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         Text(
-          '不会删除设备上的原文件',
+          '仅从当前学习语库移除，不会删除设备上的原文件',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: tokens.textSecondary,

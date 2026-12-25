@@ -924,6 +924,20 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     libraryCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    libraryActiveLanguageCodeProvider.overrideWith(
+      (ref) => ref.watch(settingsActiveLanguageProvider),
+    ),
+    libraryActiveLanguageNameProvider.overrideWith(
+      (ref) => BaseLanguagePacks.displayNameFor(
+        ref.watch(settingsActiveLanguageProvider),
+      ),
+    ),
+    libraryActiveLevelLabelProvider.overrideWith((ref) {
+      final code = ref.watch(settingsActiveLanguageProvider);
+      final cefr = ref.watch(activeCefrLevelProvider);
+      return BaseLanguagePacks.requireByCode(code)
+          .displayLabelForCefr(cefr.label);
+    }),
     seedBundledDemoProvider.overrideWithValue(seedBundledDemo),
     libraryMetadataBackfillerProvider.overrideWith((ref) {
       final db = ref.watch(echoDatabaseProvider);
@@ -952,6 +966,14 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     importCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    importActiveLanguageCodeProvider.overrideWith(
+      (ref) => ref.watch(settingsActiveLanguageProvider),
+    ),
+    importActiveLanguageNameProvider.overrideWith(
+      (ref) => BaseLanguagePacks.displayNameFor(
+        ref.watch(settingsActiveLanguageProvider),
+      ),
+    ),
     importMediaMetadataProbeProvider.overrideWith((ref) {
       if (hasExplicitMetadataProbe) return fallbackMetadataProbe;
       if (mediaEngine == null) {

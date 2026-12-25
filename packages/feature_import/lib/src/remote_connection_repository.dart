@@ -304,7 +304,7 @@ final class DriftPodcastLibraryStore implements PodcastLibraryStore {
   Future<Result<bool, EchoError>> hasContainerNamed(String title) async {
     try {
       final dup = await (db.select(db.mediaContainers)
-            ..where((t) => t.title.equals(title)))
+            ..where((t) => t.kind.equals('podcast') & t.title.equals(title)))
           .getSingleOrNull();
       return Ok<bool, EchoError>(dup != null);
     } catch (e) {

@@ -99,7 +99,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(cacheFile.existsSync(), isTrue);
 
-    // Navigate to Languages -> verify embedded CEFR ladder & Japanese aliases.
+    // Navigate to Languages -> verify embedded CEFR ladder, read-only inactive badge,
+    // single confirmation dialog, and Japanese starting level N5.
     await tester.ensureVisible(
       find.byKey(const ValueKey<String>('settings_nav_langs_btn')),
     );
@@ -107,10 +108,22 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('settings_nav_langs_btn')));
     await tester.pumpAndSettle();
     expect(find.byType(EchoCefrLadderCard), findsOneWidget);
+    // Inactive badge tap is read-only and does NOT switch.
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_lang_level_ja')));
+    await tester.pumpAndSettle();
+    expect(find.text('切换学习语言？'), findsNothing);
+    expect(container.read(settingsActiveLanguageProvider), 'en');
+    // Tapping inactive row opens single confirmation dialog (no level picker).
     await tester
         .tap(find.byKey(const ValueKey<String>('settings_lang_row_ja')));
     await tester.pumpAndSettle();
-    expect(find.text('N5'), findsOneWidget);
+    expect(find.text('切换学习语言？'), findsOneWidget);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_switch_lang_confirm')));
+    await tester.pumpAndSettle();
+    expect(container.read(settingsActiveLanguageProvider), 'ja');
+    expect(find.text('N5'), findsWidgets);
     await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
     await tester.pumpAndSettle();
 

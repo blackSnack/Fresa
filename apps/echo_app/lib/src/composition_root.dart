@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'platform_bookmarks.dart';
 import 'providers.dart';
+import 'study_library_switcher.dart';
 
 /// Default physical study library opened on a clean install (no active pointer
 /// persisted in `global.sqlite`).
@@ -828,35 +829,70 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
         transitionalDatabase ?? (ownedTransitionalDb = EchoDatabase.inMemory());
 
     container = ProviderContainer(
-      overrides: buildRootProviderOverrides(
-        database: effectiveLegacyDb,
-        storageBundle: bundle,
-        initialActiveLibraryId: activeLibraryId,
-        eventBus: effectiveEventBus,
-        storageRoot: storageRoot,
-        coreEnDictionary: coreEnDictionary,
-        logger: logger,
-        mediaEngine: mediaEngine,
-        securityBookmarkService: effectiveBookmarks,
-        subtitleGatewayClient: subtitleGatewayClient,
-        smbTransport: smbTransport,
-        hostOs: hostOs,
-        hostFormFactor: hostFormFactor,
-        initialDebugDeviceOverride: initialDebugDeviceOverride,
-        animateDictationBreathing: animateDictationBreathing,
-        initialThemeMode: startupPrefs.themeMode,
-        initialStyleId: startupPrefs.styleId,
-        initialLocale: startupPrefs.locale,
-        initialNativeLanguageCode: startupPrefs.nativeLanguageCode,
-        initialDictationSfx: startupPrefs.dictationSfx,
-        initialCefrLevel: startupPrefs.cefrLevel,
-        initialVocabPrefs: startupPrefs.vocabPrefs,
-        initialSubtitleGatewayBaseUrl: startupPrefs.subtitleGatewayBaseUrl,
-        initialCoverScraperSettings: startupPrefs.coverScraperSettings,
-        initialStudyPlayback: startupPrefs.studyPlayback,
-        onboardingCompleted: startupPrefs.onboardingCompleted,
-        seedBundledDemo: false,
-      ),
+      overrides: <Override>[
+        ...buildRootProviderOverrides(
+          database: effectiveLegacyDb,
+          storageBundle: bundle,
+          initialActiveLibraryId: activeLibraryId,
+          eventBus: effectiveEventBus,
+          storageRoot: storageRoot,
+          coreEnDictionary: coreEnDictionary,
+          logger: logger,
+          mediaEngine: mediaEngine,
+          securityBookmarkService: effectiveBookmarks,
+          subtitleGatewayClient: subtitleGatewayClient,
+          smbTransport: smbTransport,
+          hostOs: hostOs,
+          hostFormFactor: hostFormFactor,
+          initialDebugDeviceOverride: initialDebugDeviceOverride,
+          animateDictationBreathing: animateDictationBreathing,
+          initialThemeMode: startupPrefs.themeMode,
+          initialStyleId: startupPrefs.styleId,
+          initialLocale: startupPrefs.locale,
+          initialNativeLanguageCode: startupPrefs.nativeLanguageCode,
+          initialDictationSfx: startupPrefs.dictationSfx,
+          initialCefrLevel: startupPrefs.cefrLevel,
+          initialVocabPrefs: startupPrefs.vocabPrefs,
+          initialSubtitleGatewayBaseUrl: startupPrefs.subtitleGatewayBaseUrl,
+          initialCoverScraperSettings: startupPrefs.coverScraperSettings,
+          initialStudyPlayback: startupPrefs.studyPlayback,
+          onboardingCompleted: startupPrefs.onboardingCompleted,
+          seedBundledDemo: false,
+        ),
+        settingsActiveLanguageProvider
+            .overrideWith((_) => activeLibraryId.value),
+        settingsLanguageLevelMirrorsProvider.overrideWith((ref) async {
+          final res =
+              await ref.read(globalStoragePortProvider).listLevelMirrors();
+          return res.fold(
+            onOk: (mirrors) => <String, String>{
+              for (final m in mirrors) m.languageCode: m.levelLabel,
+            },
+            onErr: (_) => const <String, String>{},
+          );
+        }),
+        settingsOnSwitchStudyLanguageProvider.overrideWith(
+          (ref) => (String languageCode) async {
+            final parsed = StudyLibraryId.parse(languageCode);
+            if (parsed.isErr) {
+              return Err<StudyLanguageSwitchOutcome, EchoError>(
+                parsed.errorOrNull!,
+              );
+            }
+            final switchRes = await ref
+                .read(studyLibrarySwitcherProvider.notifier)
+                .switchTo(parsed.valueOrNull!);
+            return switchRes.map(
+              (result) => StudyLanguageSwitchOutcome(
+                languageCode: result.activeLibraryId.value,
+                levelLabel: result.levelLabel,
+                cefrLevel: result.cefrLevel,
+                vocabPrefs: result.vocabPrefs,
+              ),
+            );
+          },
+        ),
+      ],
     );
 
     verifyCompositionRootPorts(container);

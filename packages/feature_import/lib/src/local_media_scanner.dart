@@ -2,22 +2,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Discovered local media file alongside an optional paired sidecar subtitle.
-final class ScannedMediaFile {
-  const ScannedMediaFile({
-    required this.filePath,
-    required this.fileName,
-    required this.title,
-    required this.mediaType,
-    this.sidecarSubtitlePath,
-  });
+import 'application/import_port.dart';
 
-  final String filePath;
-  final String fileName;
-  final String title;
-  final String mediaType; // 'video' | 'audio'
-  final String? sidecarSubtitlePath;
-}
+export 'application/import_port.dart' show ScannedMediaFile;
 
 /// Classifies local media/subtitle files and performs strictly non-recursive
 /// directory scans and same-stem sidecar subtitle detection.

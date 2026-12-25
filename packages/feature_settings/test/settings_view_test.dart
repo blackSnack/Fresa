@@ -561,8 +561,6 @@ void main() {
         find.byKey(const ValueKey<String>('settings_gateway_card')),
         findsNothing,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
-      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
       );

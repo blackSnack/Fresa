@@ -1,3 +1,4 @@
+export 'src/application/settings_port.dart';
 export 'src/application/task_center_use_case.dart';
 export 'src/onboarding_flow_view.dart';
 export 'src/profile_home_view.dart';

@@ -26,9 +26,6 @@ enum _SettingsSubView {
   dictation,
   dictationSfx,
   subtitles,
-  subtitleProviders,
-  translationProviders,
-  models,
   audio,
   scraper,
   diagnostics,
@@ -57,42 +54,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     (code: 'es', label: 'Español'),
   ];
 
-  static const Map<String, String> _languageNames = <String, String>{
-    'en': '英语',
-    'es': '西班牙语',
-    'ja': '日语',
-    'zh': '中文',
-    'ko': '韩语',
-  };
-
-  static const Map<String, Map<String, String>> _languageLevelNames =
-      <String, Map<String, String>>{
-    'ja': <String, String>{
-      'A1': 'N5',
-      'A2': 'N4',
-      'B1': 'N3',
-      'B2': 'N2',
-      'C1': 'N1',
-      'C2': 'N1+',
-    },
-    'zh': <String, String>{
-      'A1': 'HSK1',
-      'A2': 'HSK2',
-      'B1': 'HSK3-4',
-      'B2': 'HSK5',
-      'C1': 'HSK6',
-      'C2': 'HSK7-9',
-    },
-    'ko': <String, String>{
-      'A1': 'TOPIK 1',
-      'A2': 'TOPIK 2',
-      'B1': 'TOPIK 3',
-      'B2': 'TOPIK 4',
-      'C1': 'TOPIK 5',
-      'C2': 'TOPIK 6',
-    },
-  };
-
   static const Map<String, String> _cefrNames = <String, String>{
     'A1': '入门级',
     'A2': '初级',
@@ -112,19 +73,16 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   };
 
   _SettingsSubView _subView = _SettingsSubView.root;
+  int _subtitleTabIndex = 0;
   String? _cefrPickerLanguageCode;
   CefrLevel? _cefrTempLevel;
+  bool _isSwitchingLanguage = false;
   final Map<String, CefrLevel> _languageLevels = <String, CefrLevel>{
-    'en': CefrLevel.b1,
-    'es': CefrLevel.b1,
-    'ja': CefrLevel.b1,
-    'zh': CefrLevel.b1,
-    'ko': CefrLevel.b1,
+    for (final pack in BaseLanguagePacks.all)
+      pack.code: pack.startingLevel.cefrLevel,
   };
   bool _hydrated = false;
   bool _tmdbHasSecret = false;
-  bool _englishModelDownloaded = false;
-  bool _multilingualModelDownloaded = false;
   StreamSubscription<Int16List>? _micTestPcmSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
@@ -159,27 +117,38 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Future<void> _hydrateInitial() async {
     if (_hydrated) return;
     _hydrated = true;
-    final repository = ref.read(settingsRepositoryProvider);
+    final port = ref.read(settingsPortProvider);
     final activeLanguage = ref.read(settingsActiveLanguageProvider);
-    final profileResult = await repository.loadLanguageProfile(activeLanguage);
-    final prefsResult = await repository.loadVocabPrefs(activeLanguage);
-    final savedStyleId = await repository.loadStyleId();
-    final savedNativeLang = await repository.loadNativeLanguageCode();
-    final savedDictationSfx = await repository.loadDictationSfx();
-    final savedGatewayUrl = await repository.loadSubtitleGatewayBaseUrl();
-    final savedExitBehavior = await repository.loadExitBehavior();
-    final savedShadowAutoCompare = await repository.loadShadowAutoCompare();
-    final savedClipMaxDurationSec = await repository.loadClipMaxDurationSec();
-    final savedShadowingConfig = await repository.loadShadowingConfig();
-    final savedStudyPlayback = await repository.loadStudyPlaybackSettings();
-    final savedCoverScraper = await repository.loadCoverScraperSettings();
-    final providerStore = ref.read(settingsServiceProviderStoreProvider);
-    await providerStore.ensureSeededAndMigrated();
-    final tmdbRow = (await providerStore.getById('builtin_cover_tmdb')).valueOrNull;
+    final profileResult = await port.loadLanguageProfile(activeLanguage);
+    final prefsResult = await port.loadVocabPrefs(activeLanguage);
+    final savedStyleId = await port.loadStyleId();
+    final savedNativeLang = await port.loadNativeLanguageCode();
+    final savedSubtitleAutoAlign = await port.loadSubtitleAutoAlign();
+    final savedDictationSfx = await port.loadDictationSfx();
+    final savedGatewayUrl = await port.loadSubtitleGatewayBaseUrl();
+    final savedExitBehavior = await port.loadExitBehavior();
+    final savedShadowAutoCompare = await port.loadShadowAutoCompare();
+    final savedClipMaxDurationSec = await port.loadClipMaxDurationSec();
+    final savedShadowingConfig = await port.loadShadowingConfig();
+    final savedStudyPlayback = await port.loadStudyPlaybackSettings();
+    final savedCoverScraper = await port.loadCoverScraperSettings();
+    final tmdbHasSecret = await port.hasTmdbCredential();
+    final mirrors =
+        await ref.read(settingsLanguageLevelMirrorsProvider.future);
     if (!mounted) return;
-    setState(() => _tmdbHasSecret = tmdbRow?.hasCredential == true);
+    setState(() {
+      _tmdbHasSecret = tmdbHasSecret;
+      for (final pack in BaseLanguagePacks.all) {
+        final mirrorLabel = mirrors[pack.code];
+        if (mirrorLabel != null && mirrorLabel.trim().isNotEmpty) {
+          _languageLevels[pack.code] = pack.toCefrLevel(mirrorLabel);
+        }
+      }
+    });
 
     ref.read(settingsNativeLanguageProvider.notifier).state = savedNativeLang;
+    ref.read(settingsSubtitleAutoAlignProvider.notifier).state =
+        savedSubtitleAutoAlign;
     ref.read(settingsDictationSfxProvider.notifier).state = savedDictationSfx;
     ref.read(settingsOnDictationSfxChangedProvider)?.call(savedDictationSfx);
     ref.read(settingsOnStudyPlaybackChangedProvider)?.call(savedStudyPlayback);
@@ -212,7 +181,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedGatewayUrl);
     profileResult.fold(
       onOk: (profile) {
-        final level = CefrLevel.parse(profile.cefrLevel);
+        final pack = BaseLanguagePacks.requireByCode(activeLanguage);
+        final level = pack.toCefrLevel(profile.levelLabel);
         _languageLevels[activeLanguage] = level;
         ref.read(settingsCefrLevelProvider.notifier).state = level;
         ref.read(settingsOnCefrChangedProvider)?.call(level);
@@ -230,37 +200,136 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   }
 
   Future<void> _selectLanguage(String languageCode) async {
-    if (ref.read(settingsActiveLanguageProvider) == languageCode) {
+    if (_isSwitchingLanguage) return;
+    final currentLanguage = ref.read(settingsActiveLanguageProvider);
+    if (currentLanguage == languageCode) {
       _openCefrPicker(languageCode);
       return;
     }
-    ref.read(settingsActiveLanguageProvider.notifier).state = languageCode;
-    final repository = ref.read(settingsRepositoryProvider);
-    final profileResult = await repository.loadLanguageProfile(languageCode);
-    final prefsResult = await repository.loadVocabPrefs(languageCode);
-    if (!mounted) return;
-    profileResult.fold(
-      onOk: (profile) {
-        final level = CefrLevel.parse(profile.cefrLevel);
-        _languageLevels[languageCode] = level;
-        ref.read(settingsCefrLevelProvider.notifier).state = level;
-        ref.read(settingsOnCefrChangedProvider)?.call(level);
+
+    final targetPack = BaseLanguagePacks.requireByCode(languageCode);
+    final confirmed = await showEchoModal<bool>(
+      context: context,
+      maxWidth: 380,
+      contentPadding: const EdgeInsets.all(20),
+      builder: (modalContext) {
+        final tokens = EchoStyleTokens.of(modalContext);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '切换学习语言？',
+              centered: false,
+              onClose: () => Navigator.of(modalContext).pop(false),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '确认后将切换至「${targetPack.displayNameZh}」学习语库并停留在设置页，资料库将原地刷新；你可以在右侧等级阶梯调整该语种等级。',
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 13,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: EchoPillButton(
+                    key: const ValueKey<String>('settings_switch_lang_cancel'),
+                    label: '取消',
+                    onTap: () => Navigator.of(modalContext).pop(false),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: EchoPillButton(
+                    key: const ValueKey<String>('settings_switch_lang_confirm'),
+                    label: '继续',
+                    primary: true,
+                    onTap: () => Navigator.of(modalContext).pop(true),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
       },
-      onErr: (_) {},
     );
-    prefsResult.fold(
-      onOk: (prefs) {
-        ref.read(settingsVocabPrefsProvider.notifier).state = prefs;
-        ref.read(settingsOnVocabPrefsChangedProvider)?.call(prefs);
-      },
-      onErr: (_) {},
-    );
-    setState(() {});
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isSwitchingLanguage = true);
+    try {
+      final switchHandler = ref.read(settingsOnSwitchStudyLanguageProvider);
+      if (switchHandler != null) {
+        final switchRes = await switchHandler(languageCode);
+        if (!mounted) return;
+        switchRes.fold(
+          onOk: (outcome) {
+            final level = targetPack.toCefrLevel(outcome.levelLabel);
+            _languageLevels[outcome.languageCode] = level;
+            // Production StudyLibrarySwitchController commits these providers
+            // and refresh ticks before returning; only sync when a standalone
+            // port handler has not already flipped the active language.
+            if (ref.read(settingsActiveLanguageProvider) !=
+                outcome.languageCode) {
+              ref.read(settingsActiveLanguageProvider.notifier).state =
+                  outcome.languageCode;
+              ref.read(settingsCefrLevelProvider.notifier).state = level;
+              ref.read(settingsOnCefrChangedProvider)?.call(level);
+              ref.read(settingsVocabPrefsProvider.notifier).state =
+                  outcome.vocabPrefs;
+              ref
+                  .read(settingsOnVocabPrefsChangedProvider)
+                  ?.call(outcome.vocabPrefs);
+              ref.read(settingsRefreshTickProvider.notifier).state++;
+            }
+          },
+          onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(error.message)),
+          ),
+        );
+        return;
+      }
+
+      final port = ref.read(settingsPortProvider);
+      final profileResult = await port.loadLanguageProfile(languageCode);
+      if (!mounted) return;
+      if (profileResult.isErr) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(profileResult.errorOrNull!.message)),
+        );
+        return;
+      }
+      final prefsResult = await port.loadVocabPrefs(languageCode);
+      if (!mounted) return;
+      if (prefsResult.isErr) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(prefsResult.errorOrNull!.message)),
+        );
+        return;
+      }
+      final profile = profileResult.valueOrNull!;
+      final prefs = prefsResult.valueOrNull!;
+      final level = targetPack.toCefrLevel(profile.levelLabel);
+      _languageLevels[languageCode] = level;
+      ref.read(settingsActiveLanguageProvider.notifier).state = languageCode;
+      ref.read(settingsCefrLevelProvider.notifier).state = level;
+      ref.read(settingsOnCefrChangedProvider)?.call(level);
+      ref.read(settingsVocabPrefsProvider.notifier).state = prefs;
+      ref.read(settingsOnVocabPrefsChangedProvider)?.call(prefs);
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    } finally {
+      if (mounted) {
+        setState(() => _isSwitchingLanguage = false);
+      }
+    }
   }
 
   Future<void> _selectCefr(String languageCode, CefrLevel level) async {
     final result = await ref
-        .read(settingsRepositoryProvider)
+        .read(settingsPortProvider)
         .updateCefrLevel(languageCode, level);
     if (!mounted) return;
     result.fold(
@@ -279,12 +348,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   }
 
   void _openCefrPicker(String languageCode) {
+    final activeLanguage = ref.read(settingsActiveLanguageProvider);
+    // D2 / #120 ruling 15: only the currently active study language badge may
+    // edit proficiency level inside Settings.
+    if (languageCode != activeLanguage) return;
+    final pack = BaseLanguagePacks.requireByCode(languageCode);
     final level = _languageLevels[languageCode] ??
-        (languageCode == ref.read(settingsActiveLanguageProvider)
-            ? ref.read(settingsCefrLevelProvider)
-            : CefrLevel.b1);
+        ref.read(settingsCefrLevelProvider);
     setState(() {
-      _cefrPickerLanguageCode = languageCode;
+      _cefrPickerLanguageCode = pack.code;
       _cefrTempLevel = level;
       _subView = _SettingsSubView.cefrPicker;
     });
@@ -293,36 +365,36 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Future<void> _updateThemeMode(ThemeMode mode) async {
     ref.read(settingsThemeModeProvider.notifier).state = mode;
     ref.read(settingsOnThemeModeChangedProvider)?.call(mode);
-    await ref.read(settingsRepositoryProvider).saveThemeModeName(mode.name);
+    await ref.read(settingsPortProvider).saveThemeModeName(mode.name);
   }
 
   Future<void> _updateStylePreset(String presetId) async {
     ref.read(settingsStyleIdProvider.notifier).state = presetId;
     ref.read(settingsOnStyleIdChangedProvider)?.call(presetId);
-    await ref.read(settingsRepositoryProvider).saveStyleId(presetId);
+    await ref.read(settingsPortProvider).saveStyleId(presetId);
   }
 
   Future<void> _selectNativeLanguage(String code) async {
+    // #120 ruling 7 / #146: native/gloss language is decoupled from UI locale.
     ref.read(settingsNativeLanguageProvider.notifier).state = code;
-    final uiLocale =
-        code.startsWith('zh') ? const Locale('zh') : const Locale('en');
-    ref.read(settingsLocaleProvider.notifier).state = uiLocale;
-    ref.read(settingsOnLocaleChangedProvider)?.call(uiLocale);
-    final repo = ref.read(settingsRepositoryProvider);
-    await repo.saveNativeLanguageCode(code);
-    await repo.saveLocaleCode(uiLocale.languageCode);
+    await ref.read(settingsPortProvider).saveNativeLanguageCode(code);
+  }
+
+  Future<void> _updateSubtitleAutoAlign(bool enabled) async {
+    ref.read(settingsSubtitleAutoAlignProvider.notifier).state = enabled;
+    await ref.read(settingsPortProvider).saveSubtitleAutoAlign(enabled);
   }
 
   Future<void> _updateVocabPrefs(VocabRecognitionPrefs next) async {
     final languageCode = ref.read(settingsActiveLanguageProvider);
     ref.read(settingsVocabPrefsProvider.notifier).state = next;
     ref.read(settingsOnVocabPrefsChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveVocabPrefs(languageCode, next);
+    await ref.read(settingsPortProvider).saveVocabPrefs(languageCode, next);
   }
 
   Future<void> _updateDictationConfig(DictationDeckSettings next) async {
     final languageCode = ref.read(settingsActiveLanguageProvider);
-    await ref.read(settingsRepositoryProvider).saveDictationConfig(
+    await ref.read(settingsPortProvider).saveDictationConfig(
           languageCode,
           next,
         );
@@ -331,7 +403,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
 
   Future<void> _updateStudyPlayback(StudyPlaybackSettings next) async {
     ref.read(settingsOnStudyPlaybackChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveStudyPlaybackSettings(next);
+    await ref.read(settingsPortProvider).saveStudyPlaybackSettings(next);
     if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
   }
 
@@ -507,26 +579,26 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Future<void> _updateExitBehavior(SettingsExitBehavior next) async {
     ref.read(settingsExitBehaviorProvider.notifier).state = next;
     ref.read(settingsOnExitBehaviorChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveExitBehavior(next);
+    await ref.read(settingsPortProvider).saveExitBehavior(next);
   }
 
   Future<void> _updateShadowAutoCompare(bool enabled) async {
     ref.read(settingsShadowAutoCompareProvider.notifier).state = enabled;
     ref.read(settingsOnShadowAutoCompareChangedProvider)?.call(enabled);
-    await ref.read(settingsRepositoryProvider).saveShadowAutoCompare(enabled);
+    await ref.read(settingsPortProvider).saveShadowAutoCompare(enabled);
   }
 
   Future<void> _updateClipMaxDurationSec(int seconds) async {
     if (!SettingsRepository.clipMaxDurationOptions.contains(seconds)) return;
     ref.read(settingsClipMaxDurationSecProvider.notifier).state = seconds;
     ref.read(settingsOnClipMaxDurationSecChangedProvider)?.call(seconds);
-    await ref.read(settingsRepositoryProvider).saveClipMaxDurationSec(seconds);
+    await ref.read(settingsPortProvider).saveClipMaxDurationSec(seconds);
   }
 
   Future<void> _updateShadowingConfig(ShadowingConfig next) async {
     ref.read(settingsShadowingConfigProvider.notifier).state = next;
     ref.read(settingsOnShadowingConfigChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveShadowingConfig(next);
+    await ref.read(settingsPortProvider).saveShadowingConfig(next);
   }
 
   ShadowingConfig _shadowingConfigWithDevicePrefs(
@@ -550,7 +622,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
     ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
     ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
-    await ref.read(settingsRepositoryProvider).saveAudioDevicePrefs(next);
+    await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
     await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
           inputDeviceId: next.preferredInputDeviceId,
           outputDeviceId: next.preferredOutputDeviceId,
@@ -615,7 +687,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 borderRadius: BorderRadius.circular(tokens.controlRadius),
               ),
               child: Text(
-                '100% 完整保留：~80KB 离线切片音频、闪卡、听写题库与本地原始媒体文件。',
+                '100% 完整保留：~80KB 离线切片音频、闪卡、听写题库与本地原始媒体文件；不影响其他学习语库正在引用的下载。',
                 style: TextStyle(
                   color: tokens.textPrimary,
                   fontSize: 12,
@@ -651,8 +723,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
     if (confirmed != true || !mounted) return;
 
-    final result =
-        await ref.read(storageMaintenanceProvider).cleanCacheAndOrphans();
+    final result = await ref
+        .read(settingsStorageMaintenancePortProvider)
+        .cleanCacheAndOrphans();
     if (!mounted) return;
     result.fold(
       onOk: (report) {
@@ -667,16 +740,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  void _toggleModel(bool english) {
-    setState(() {
-      if (english) {
-        _englishModelDownloaded = !_englishModelDownloaded;
-      } else {
-        _multilingualModelDownloaded = !_multilingualModelDownloaded;
-      }
-    });
-  }
-
   String _coverScraperSourceLabel(CoverScraperSource source) {
     return switch (source) {
       CoverScraperSource.auto => '自动推荐',
@@ -687,18 +750,17 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   }
 
   String _titleForSubView() {
+    final pickerLang =
+        _cefrPickerLanguageCode ?? ref.read(settingsActiveLanguageProvider);
+    final pickerName = BaseLanguagePacks.displayNameFor(pickerLang);
     return switch (_subView) {
       _SettingsSubView.root => '设置',
       _SettingsSubView.langs => '学习语种与等级',
-      _SettingsSubView.cefrPicker =>
-        '${_languageNames[_cefrPickerLanguageCode] ?? '英语'} · 选择等级',
+      _SettingsSubView.cefrPicker => '$pickerName · 选择等级',
       _SettingsSubView.appearance => '外观与皮肤',
       _SettingsSubView.dictation => '听写配置与题库',
       _SettingsSubView.dictationSfx => '听写音效配置',
       _SettingsSubView.subtitles => '字幕',
-      _SettingsSubView.subtitleProviders => '字幕供应商',
-      _SettingsSubView.translationProviders => '翻译供应商',
-      _SettingsSubView.models => 'AI 字幕模型管理',
       _SettingsSubView.audio => '跟读与音频',
       _SettingsSubView.scraper => '刮削器',
       _SettingsSubView.diagnostics => '诊断',
@@ -712,11 +774,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       return;
     }
     setState(() {
-      if (_subView == _SettingsSubView.subtitleProviders ||
-          _subView == _SettingsSubView.translationProviders ||
-          _subView == _SettingsSubView.models) {
-        _subView = _SettingsSubView.subtitles;
-      } else if (_subView == _SettingsSubView.dictationSfx) {
+      if (_subView == _SettingsSubView.dictationSfx) {
         _subView = _SettingsSubView.dictation;
       } else {
         _subView = _SettingsSubView.root;
@@ -733,9 +791,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final activeCefr = ref.watch(settingsCefrLevelProvider);
     final themeMode = ref.watch(settingsThemeModeProvider);
     final currentStyleId = ref.watch(settingsStyleIdProvider);
-    final locale = ref.watch(settingsLocaleProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
-    final gatewayUrl = ref.watch(settingsSubtitleGatewayUrlProvider);
     final dictationConfig =
         ref.watch(settingsDictationConfigProvider).valueOrNull ??
             const DictationDeckSettings();
@@ -744,6 +800,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final storageStats = ref.watch(settingsStorageStatsProvider).valueOrNull;
     final studyPrefs = ref.watch(settingsStudyPlaybackProvider).valueOrNull ??
         const StudyPlaybackSettings();
+    final subtitleAutoAlign = ref.watch(settingsSubtitleAutoAlignProvider);
     final exitBehavior = ref.watch(settingsExitBehaviorProvider);
     final shadowAutoCompare = ref.watch(settingsShadowAutoCompareProvider);
     final clipMaxDurationSec = ref.watch(settingsClipMaxDurationSecProvider);
@@ -810,7 +867,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   activeLanguage,
                   activeCefr,
                   activePreset,
-                  locale,
                   vocabPrefs,
                   dictationConfig,
                   coverScraper,
@@ -834,18 +890,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 ),
               _SettingsSubView.dictationSfx =>
                 const DictationSfxSettingsPage(),
-              _SettingsSubView.subtitles => _buildSubtitlesHub(tokens),
-              _SettingsSubView.subtitleProviders =>
-                const SubtitleProvidersSettingsView(
-                  domain: ServiceDomains.subtitleSearch,
-                ),
-              _SettingsSubView.translationProviders =>
-                const SubtitleProvidersSettingsView(
-                  domain: ServiceDomains.subtitleTranslation,
-                ),
-              _SettingsSubView.models => _buildModels(
+              _SettingsSubView.subtitles => _buildSubtitlesHub(
                   tokens,
-                  gatewayUrl,
+                  subtitleAutoAlign,
+                  studyPrefs,
                 ),
               _SettingsSubView.audio => _buildAudioSettingsSubpage(
                   tokens,
@@ -881,12 +929,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     String activeLanguage,
     CefrLevel activeCefr,
     EchoStylePreset activePreset,
-    Locale locale,
     VocabRecognitionPrefs vocabPrefs,
     DictationDeckSettings dictationConfig,
     CoverScraperSettings coverScraper,
     StorageStats? storageStats,
   ) {
+    final activePack = BaseLanguagePacks.requireByCode(activeLanguage);
+    final activeOwnLevel = activePack.displayLabelForCefr(activeCefr.label);
     final vocabEnabled = vocabPrefs.highlightUnfamiliar;
     final blindGlossAvailability =
         ref.watch(settingsBlindGlossPackAvailabilityProvider);
@@ -901,6 +950,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final roundLabel = dictationConfig.batchSize == 0
         ? '无限'
         : '${dictationConfig.batchSize}';
+    final nativeLang = ref.watch(settingsNativeLanguageProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -910,17 +960,31 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           child: Column(
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(
                   children: <Widget>[
                     Expanded(
-                      child: Text(
-                        '母语（翻译与界面语言）',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '母语（释义语言）',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '仅影响词典短释与翻译目标语言，不改变界面语言',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 11,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -938,12 +1002,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                             'settings_native_lang_dropdown',
                           ),
                           value: _nativeLanguages.any(
-                            (e) =>
-                                e.code ==
-                                ref.watch(settingsNativeLanguageProvider),
+                            (e) => e.code == nativeLang,
                           )
-                              ? ref.watch(settingsNativeLanguageProvider)
-                              : (locale.languageCode == 'en' ? 'en' : 'zh-Hans'),
+                              ? nativeLang
+                              : 'zh-Hans',
                           isDense: true,
                           dropdownColor: tokens.bgSurface,
                           borderRadius:
@@ -975,7 +1037,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 tokens: tokens,
                 label: '学习语种与等级',
                 trailing: Text(
-                  '${_languageNames[activeLanguage] ?? '英语'} · ${activeCefr.label} ›',
+                  '${activePack.displayNameZh} · $activeOwnLevel ›',
                   style: TextStyle(color: tokens.textSecondary, fontSize: 12),
                 ),
                 onTap: () => setState(() => _subView = _SettingsSubView.langs),
@@ -1303,44 +1365,90 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     String activeLanguage,
     CefrLevel activeCefr,
   ) {
+    final activePack = BaseLanguagePacks.requireByCode(activeLanguage);
+    final mirrors =
+        ref.watch(settingsLanguageLevelMirrorsProvider).valueOrNull ??
+            const <String, String>{};
     final rows = <Widget>[];
-    var index = 0;
-    for (final entry in _languageNames.entries) {
-      final languageCode = entry.key;
-      final languageName = entry.value;
-      final level = _languageLevels[languageCode] ??
-          (languageCode == activeLanguage ? activeCefr : CefrLevel.b1);
+    for (var index = 0; index < BaseLanguagePacks.all.length; index++) {
+      final pack = BaseLanguagePacks.all[index];
+      final isSelected = pack.code == activeLanguage;
+      final mirrorLabel = mirrors[pack.code];
+      final mirrorLevel = (mirrorLabel != null && mirrorLabel.trim().isNotEmpty)
+          ? pack.toCefrLevel(mirrorLabel)
+          : null;
+      final level = _languageLevels[pack.code] ??
+          mirrorLevel ??
+          (isSelected ? activeCefr : pack.startingLevel.cefrLevel);
       if (index > 0) rows.add(_SettingsDivider(tokens: tokens));
       rows.add(
         _LanguageRow(
-          key: ValueKey<String>('settings_lang_row_$languageCode'),
+          key: ValueKey<String>('settings_lang_row_${pack.code}'),
           tokens: tokens,
-          languageCode: languageCode,
-          languageName: languageName,
+          languageCode: pack.code,
+          languageName: pack.displayNameZh,
           level: level,
-          selected: languageCode == activeLanguage,
-          onRowTap: () => _selectLanguage(languageCode),
-          onLevelTap: () => _openCefrPicker(languageCode),
-          levelName: _levelDisplayName(languageCode, level),
+          selected: isSelected,
+          onRowTap: () => _selectLanguage(pack.code),
+          onLevelTap: isSelected ? () => _openCefrPicker(pack.code) : null,
+          levelName: pack.displayLabelForCefr(level.label),
         ),
       );
-      index++;
     }
     final listCard = _V6Card(
       tokens: tokens,
       padding: EdgeInsets.zero,
       child: Column(children: rows),
     );
-    final ladderCard = EchoCefrLadderCard(
-      languageCode: activeLanguage,
-      languageLabel: _languageNames[activeLanguage] ?? '英语',
-      selectedLevel: activeCefr.label,
-      levelKeyBuilder: (code) =>
-          ValueKey<String>('settings_ladder_cefr_$code'),
-      onLevelSelected: (code) => _selectCefr(
-        activeLanguage,
-        CefrLevel.parse(code),
-      ),
+    final ladderColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        EchoCefrLadderCard(
+          languageCode: activePack.code,
+          languageLabel: activePack.displayNameZh,
+          selectedLevel: activeCefr.label,
+          levelKeyBuilder: (code) =>
+              ValueKey<String>('settings_ladder_cefr_$code'),
+          onLevelSelected: (code) => _selectCefr(
+            activePack.code,
+            CefrLevel.parse(code, fallback: activePack.startingLevel.cefrLevel),
+          ),
+        ),
+        if (!activePack.hasSemanticSupport) ...<Widget>[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey<String>(
+              'settings_lang_semantic_unavailable_notice',
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: tokens.bgElevated,
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
+              border: Border.fromBorderSide(tokens.subtleBorderSide),
+            ),
+            child: Row(
+              children: <Widget>[
+                EchoV6Icon(
+                  EchoV6IconKind.info,
+                  size: 14,
+                  color: tokens.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    activePack.semanticUnavailableNoticeZh,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 11.5,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1350,7 +1458,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             children: <Widget>[
               Expanded(flex: 5, child: listCard),
               const SizedBox(width: 16),
-              Expanded(flex: 6, child: ladderCard),
+              Expanded(flex: 6, child: ladderColumn),
             ],
           );
         }
@@ -1359,37 +1467,35 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           children: <Widget>[
             listCard,
             const SizedBox(height: 16),
-            ladderCard,
+            ladderColumn,
           ],
         );
       },
     );
   }
 
-  String _levelDisplayName(String languageCode, CefrLevel level) {
-    final extra = _languageLevelNames[languageCode]?[level.label];
-    return extra ?? '${level.label} ${level.descriptorZh}';
-  }
-
   Widget _buildCefrPicker(EchoStyleTokens tokens) {
-    final languageCode = _cefrPickerLanguageCode ?? 'en';
+    final languageCode =
+        _cefrPickerLanguageCode ?? ref.read(settingsActiveLanguageProvider);
+    final pack = BaseLanguagePacks.requireByCode(languageCode);
     final selected = _cefrTempLevel ??
         _languageLevels[languageCode] ??
         ref.read(settingsCefrLevelProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (final level in CefrLevel.values)
+        for (final entry in pack.levels)
           _CefrPickerBar(
-            key: ValueKey<String>('settings_cefr_${level.label}'),
-            level: level,
-            name: _cefrNames[level.label]!,
-            description: _cefrDescriptions[level.label]!,
-            selected: selected == level,
+            key: ValueKey<String>('settings_cefr_${entry.cefrLevel.label}'),
+            level: entry.cefrLevel,
+            displayLabel: entry.displayLabel,
+            name: _cefrNames[entry.cefrLevel.label]!,
+            description: _cefrDescriptions[entry.cefrLevel.label]!,
+            selected: selected == entry.cefrLevel,
             tokens: tokens,
             onTap: () {
-              setState(() => _cefrTempLevel = level);
-              _selectCefr(languageCode, level);
+              setState(() => _cefrTempLevel = entry.cefrLevel);
+              _selectCefr(pack.code, entry.cefrLevel);
             },
           ),
       ],
@@ -1624,77 +1730,136 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  Widget _buildSubtitlesHub(EchoStyleTokens tokens) {
-    return _V6Card(
-      tokens: tokens,
-      padding: EdgeInsets.zero,
-      child: Column(
-        children: <Widget>[
-          _SettingsRow(
-            key: const ValueKey<String>('settings_nav_subtitle_providers_btn'),
-            tokens: tokens,
-            label: '字幕供应商',
-            trailing: Text(
-              '公共源与自定义 ›',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
-            onTap: () =>
-                setState(() => _subView = _SettingsSubView.subtitleProviders),
-          ),
-          _SettingsDivider(tokens: tokens),
-          _SettingsRow(
-            key: const ValueKey<String>(
-              'settings_nav_translation_providers_btn',
-            ),
-            tokens: tokens,
-            label: '翻译供应商',
-            trailing: Text(
-              '翻译网关与 AI ›',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
-            onTap: () => setState(
-              () => _subView = _SettingsSubView.translationProviders,
-            ),
-          ),
-          _SettingsDivider(tokens: tokens),
-          _SettingsRow(
-            key: const ValueKey<String>('settings_nav_models_btn'),
-            tokens: tokens,
-            label: 'AI 字幕模型管理',
-            trailing: Text(
-              '离线模型 ›',
-              style: TextStyle(color: tokens.textSecondary, fontSize: 12),
-            ),
-            onTap: () => setState(() => _subView = _SettingsSubView.models),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildModels(
+  Widget _buildSubtitlesHub(
     EchoStyleTokens tokens,
-    String gatewayUrl,
+    bool subtitleAutoAlign,
+    StudyPlaybackSettings studyPrefs,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        _SettingsCaption(tokens: tokens, text: '通用字幕偏好'),
+        _V6Card(
+          key: const ValueKey<String>('settings_subtitles_general_prefs'),
+          tokens: tokens,
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: <Widget>[
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_subtitle_auto_align_switch',
+                ),
+                tokens: tokens,
+                title: '双轨字幕自动时间对齐',
+                helper: '合并主字幕与智能翻译副轨时自动校正微偏',
+                value: subtitleAutoAlign,
+                onChanged: _updateSubtitleAutoAlign,
+              ),
+              _SettingsDivider(tokens: tokens),
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_subtitle_auto_pause_switch',
+                ),
+                tokens: tokens,
+                title: '点词查词时自动暂停播放',
+                helper: '关闭后查释义期间音频保持播放',
+                value: studyPrefs.autoPauseOnWordTap,
+                onChanged: (value) => _updateStudyPlayback(
+                  studyPrefs.copyWith(autoPauseOnWordTap: value),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SegmentBar(
+          tokens: tokens,
+          children: <Widget>[
+            _SegmentButton(
+              key: const ValueKey<String>('settings_nav_subtitle_providers_btn'),
+              tokens: tokens,
+              label: '字幕供应商',
+              selected: _subtitleTabIndex == 0,
+              onTap: () => setState(() => _subtitleTabIndex = 0),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>(
+                'settings_nav_translation_providers_btn',
+              ),
+              tokens: tokens,
+              label: '智能翻译',
+              selected: _subtitleTabIndex == 1,
+              onTap: () => setState(() => _subtitleTabIndex = 1),
+            ),
+            _SegmentButton(
+              key: const ValueKey<String>('settings_nav_models_btn'),
+              tokens: tokens,
+              label: 'AI 字幕模型',
+              selected: _subtitleTabIndex == 2,
+              onTap: () => setState(() => _subtitleTabIndex = 2),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        switch (_subtitleTabIndex) {
+          0 => const SubtitleProvidersSettingsView(
+              domain: ServiceDomains.subtitleSearch,
+            ),
+          1 => const SubtitleProvidersSettingsView(
+              domain: ServiceDomains.subtitleTranslation,
+            ),
+          _ => _buildModels(tokens),
+        },
+      ],
+    );
+  }
+
+  Widget _buildModels(EchoStyleTokens tokens) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Container(
+          key: const ValueKey<String>('settings_models_unavailable_banner'),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: tokens.bgElevated,
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Row(
+            children: <Widget>[
+              EchoV6Icon(
+                EchoV6IconKind.info,
+                size: 14,
+                color: tokens.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '本阶段不提供端侧 ASR；下方模型状态为真实安装状态，不会出现下载或移除假动作。',
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 11.5,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         _ModelRow(
           key: const ValueKey<String>('settings_model_english_row'),
           tokens: tokens,
           title: '英语语音识别模型',
-          size: '240 MB',
-          downloaded: _englishModelDownloaded,
-          onTap: () => _toggleModel(true),
+          size: '240 MB · 本阶段不提供',
         ),
         const SizedBox(height: 10),
         _ModelRow(
           key: const ValueKey<String>('settings_model_multilingual_row'),
           tokens: tokens,
           title: '多语种通用模型 (西/日/中/韩)',
-          size: '460 MB',
-          downloaded: _multilingualModelDownloaded,
-          onTap: () => _toggleModel(false),
+          size: '460 MB · 本阶段不提供',
         ),
       ],
     );
@@ -1715,7 +1880,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   Future<void> _updateCoverScraper(CoverScraperSettings next) async {
     ref.read(settingsCoverScraperProvider.notifier).state = next;
     ref.read(settingsOnCoverScraperChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveCoverScraperSettings(next);
+    await ref.read(settingsPortProvider).saveCoverScraperSettings(next);
   }
 
   Future<void> _editTmdbApiKey(CoverScraperSettings current) async {
@@ -2587,11 +2752,70 @@ class _LanguageRow extends StatelessWidget {
   final String levelName;
   final bool selected;
   final VoidCallback onRowTap;
-  final VoidCallback onLevelTap;
+  final VoidCallback? onLevelTap;
 
   @override
   Widget build(BuildContext context) {
     final palette = EchoV6Palettes.cefrLevel(level.label);
+    final badgePill = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            levelName,
+            style: TextStyle(
+              color: palette.solid,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (selected && onLevelTap != null) ...<Widget>[
+            const SizedBox(width: 3),
+            EchoV6Icon(
+              EchoV6IconKind.chev,
+              size: 11,
+              color: palette.solid,
+            ),
+          ],
+        ],
+      ),
+    );
+    final badgeWidget = selected && onLevelTap != null
+        ? Material(
+            color: palette.softBg,
+            borderRadius: BorderRadius.circular(tokens.pillRadius),
+            child: InkWell(
+              key: ValueKey<String>('settings_lang_level_$languageCode'),
+              onTap: onLevelTap,
+              borderRadius: BorderRadius.circular(tokens.pillRadius),
+              child: badgePill,
+            ),
+          )
+        : MouseRegion(
+            cursor: SystemMouseCursors.basic,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              child: Semantics(
+                button: false,
+                enabled: false,
+                label: '$languageName $levelName 只读',
+                child: Opacity(
+                  opacity: 0.55,
+                  child: DecoratedBox(
+                    key: ValueKey<String>('settings_lang_level_$languageCode'),
+                    decoration: BoxDecoration(
+                      color: palette.softBg,
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                    child: badgePill,
+                  ),
+                ),
+              ),
+            ),
+          );
+
     return Material(
       key: _renderKey,
       color: tokens.bgSurface,
@@ -2635,40 +2859,7 @@ class _LanguageRow extends StatelessWidget {
                   ),
                 ),
               ),
-              Material(
-                color: palette.softBg,
-                borderRadius: BorderRadius.circular(tokens.pillRadius),
-                child: InkWell(
-                  key: ValueKey<String>('settings_lang_level_$languageCode'),
-                  onTap: onLevelTap,
-                  borderRadius: BorderRadius.circular(tokens.pillRadius),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 6,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          levelName,
-                          style: TextStyle(
-                            color: palette.solid,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 3),
-                        EchoV6Icon(
-                          EchoV6IconKind.chev,
-                          size: 11,
-                          color: palette.solid,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              badgeWidget,
             ],
           ),
         ),
@@ -2681,6 +2872,7 @@ class _CefrPickerBar extends StatelessWidget {
   const _CefrPickerBar({
     Key? key,
     required this.level,
+    required this.displayLabel,
     required this.name,
     required this.description,
     required this.selected,
@@ -2690,6 +2882,7 @@ class _CefrPickerBar extends StatelessWidget {
 
   final Key? _renderKey;
   final CefrLevel level;
+  final String displayLabel;
   final String name;
   final String description;
   final bool selected;
@@ -2723,7 +2916,7 @@ class _CefrPickerBar extends StatelessWidget {
                 child: Row(
                   children: <Widget>[
                     Text(
-                      level.label,
+                      displayLabel,
                       style: TextStyle(
                         color: tokens.onAccentPrimary,
                         fontFamily: tokens.monoFontFamily,
@@ -2964,16 +3157,12 @@ class _ModelRow extends StatelessWidget {
     required this.tokens,
     required this.title,
     required this.size,
-    required this.downloaded,
-    required this.onTap,
   }) : _renderKey = key;
 
   final Key? _renderKey;
   final EchoStyleTokens tokens;
   final String title;
   final String size;
-  final bool downloaded;
-  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2987,35 +3176,67 @@ class _ModelRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        title,
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.bgElevated,
+                        borderRadius: BorderRadius.circular(tokens.pillRadius),
+                      ),
+                      child: Text(
+                        '未安装',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Text(
                   size,
                   style: TextStyle(
                     color: tokens.textSecondary,
-                    fontFamily: 'monospace',
+                    fontFamily: tokens.monoFontFamily,
                     fontSize: 11,
                   ),
                 ),
               ],
             ),
           ),
-          _SmallActionButton(
-            key: ValueKey<String>(
-              downloaded ? '${title}_delete' : '${title}_download',
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: tokens.bgElevated,
+              borderRadius: BorderRadius.circular(tokens.controlRadius),
+              border: Border.fromBorderSide(tokens.subtleBorderSide),
             ),
-            tokens: tokens,
-            label: downloaded ? '删除' : '下载',
-            primary: !downloaded,
-            danger: downloaded,
-            onTap: onTap,
+            child: Text(
+              '不可用',
+              style: TextStyle(
+                color: tokens.textTertiary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ],
       ),
@@ -3105,7 +3326,6 @@ class _SmallActionButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.primary = false,
-    this.danger = false,
   }) : _renderKey = key;
 
   final Key? _renderKey;
@@ -3113,20 +3333,11 @@ class _SmallActionButton extends StatelessWidget {
   final String label;
   final VoidCallback? onTap;
   final bool primary;
-  final bool danger;
 
   @override
   Widget build(BuildContext context) {
-    final background = primary
-        ? tokens.accentPrimary
-        : danger
-            ? tokens.dangerSoft
-            : tokens.bgElevated;
-    final foreground = primary
-        ? tokens.onAccentPrimary
-        : danger
-            ? tokens.danger
-            : tokens.textPrimary;
+    final background = primary ? tokens.accentPrimary : tokens.bgElevated;
+    final foreground = primary ? tokens.onAccentPrimary : tokens.textPrimary;
     return Material(
       key: _renderKey,
       color: background,

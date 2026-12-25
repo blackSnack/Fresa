@@ -32,18 +32,13 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
   int _step = 0;
 
   Future<void> _selectNativeLanguage(String code) async {
+    // #120 ruling 7 / #146: native/gloss language never changes UI locale.
     ref.read(settingsNativeLanguageProvider.notifier).state = code;
-    final uiLocale =
-        code.startsWith('zh') ? const Locale('zh') : const Locale('en');
-    ref.read(settingsLocaleProvider.notifier).state = uiLocale;
-    ref.read(settingsOnLocaleChangedProvider)?.call(uiLocale);
-    final repo = ref.read(settingsRepositoryProvider);
-    await repo.saveNativeLanguageCode(code);
-    await repo.saveLocaleCode(uiLocale.languageCode);
+    await ref.read(settingsPortProvider).saveNativeLanguageCode(code);
   }
 
   Future<void> _completeOnboarding() async {
-    await ref.read(settingsRepositoryProvider).markOnboardingCompleted();
+    await ref.read(settingsPortProvider).markOnboardingCompleted();
     if (!mounted) return;
     widget.onFinished();
   }
@@ -51,7 +46,7 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
   Future<void> _selectCefr(CefrLevel level) async {
     final languageCode = ref.read(settingsActiveLanguageProvider);
     final result = await ref
-        .read(settingsRepositoryProvider)
+        .read(settingsPortProvider)
         .updateCefrLevel(languageCode, level);
     if (!mounted) return;
     result.fold(
@@ -69,9 +64,7 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
     final languageCode = ref.read(settingsActiveLanguageProvider);
     ref.read(settingsVocabPrefsProvider.notifier).state = next;
     ref.read(settingsOnVocabPrefsChangedProvider)?.call(next);
-    await ref
-        .read(settingsRepositoryProvider)
-        .saveVocabPrefs(languageCode, next);
+    await ref.read(settingsPortProvider).saveVocabPrefs(languageCode, next);
   }
 
   @override
@@ -171,6 +164,8 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
 
   Widget _buildStep1(EchoStyleTokens tokens, CefrLevel selected) {
     final nativeLang = ref.watch(settingsNativeLanguageProvider);
+    final activeLanguage = ref.watch(settingsActiveLanguageProvider);
+    final activePack = BaseLanguagePacks.requireByCode(activeLanguage);
     final effectiveNative = _nativeLanguages.any((e) => e.code == nativeLang)
         ? nativeLang
         : 'zh-Hans';
@@ -192,18 +187,33 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
           child: Column(
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(
                   children: <Widget>[
                     Expanded(
-                      child: Text(
-                        '母语',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 13,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '母语（释义语言）',
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 13,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '仅影响词典短释与翻译目标语言，不改变界面语言',
+                            style: TextStyle(
+                              color: tokens.textTertiary,
+                              fontSize: 10.5,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       decoration: BoxDecoration(
@@ -247,19 +257,35 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
               _OnboardingInfoRow(
                 tokens: tokens,
                 label: '首个学习语种',
-                value: '英语',
+                value: activePack.displayNameZh,
               ),
             ],
           ),
         ),
         const SizedBox(height: 14),
         EchoCefrLadderCard(
-          languageCode: 'en',
-          languageLabel: '英语',
+          languageCode: activePack.code,
+          languageLabel: activePack.displayNameZh,
           selectedLevel: selected.label,
           levelKeyBuilder: (code) => ValueKey<String>('onboarding_cefr_$code'),
-          onLevelSelected: (code) => _selectCefr(CefrLevel.parse(code)),
+          onLevelSelected: (code) => _selectCefr(
+            CefrLevel.parse(code, fallback: activePack.startingLevel.cefrLevel),
+          ),
         ),
+        if (!activePack.hasSemanticSupport) ...<Widget>[
+          const SizedBox(height: 10),
+          Text(
+            activePack.semanticUnavailableNoticeZh,
+            key: const ValueKey<String>(
+              'onboarding_semantic_unavailable_notice',
+            ),
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 11.5,
+              height: 1.35,
+            ),
+          ),
+        ],
       ],
     );
   }

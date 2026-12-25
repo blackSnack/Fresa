@@ -35,7 +35,7 @@ class _DictationSfxSettingsPageState
     _previewTimer?.cancel();
     ref.read(settingsDictationSfxProvider.notifier).state = next;
     ref.read(settingsOnDictationSfxChangedProvider)?.call(next);
-    await ref.read(settingsRepositoryProvider).saveDictationSfx(next);
+    await ref.read(settingsPortProvider).saveDictationSfx(next);
   }
 
   void _flashTag(String tag) {

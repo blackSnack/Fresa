@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,6 +105,8 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final activeLang = ref.watch(settingsActiveLanguageProvider);
+    final activePack = BaseLanguagePacks.requireByCode(activeLang);
     final activeCefr = ref.watch(settingsCefrLevelProvider);
     final installId =
         ref.watch(settingsInstallIdProvider).valueOrNull ?? 'ES-8429-V6A';
@@ -154,7 +157,7 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
                           ),
                           const SizedBox(height: 3),
                           Text(
-                            '英语 · ${activeCefr.label} ${activeCefr.descriptorZh}',
+                            '${activePack.displayNameZh} · ${activePack.displayLabelForCefr(activeCefr.label)}',
                             style: TextStyle(
                               color: tokens.textSecondary,
                               fontSize: 12,
