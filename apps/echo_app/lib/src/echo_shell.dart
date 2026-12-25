@@ -48,6 +48,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
   StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
   StreamSubscription<MediaLibraryChangedEvent>? _libSub;
   StreamSubscription<MediaPlaybackState>? _mediaStateSub;
+  StreamSubscription<EchoError>? _audioErrorSub;
   MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
   late final ActivePlaybackRegistry _playbackRegistry;
 
@@ -75,6 +76,19 @@ class _EchoShellState extends ConsumerState<EchoShell>
     _mediaStateSub = mediaEngine.stateStream.listen((next) {
       if (!mounted || ref.read(echoMiniPlayerRequestProvider) == null) return;
       setState(() => _miniPlaybackState = next);
+    });
+    final coordinator = ref.read(echoAudioFocusCoordinatorProvider);
+    _audioErrorSub = coordinator.errorStream.listen((err) {
+      unawaited(
+        ref.read(echoLoggerProvider).error('Audio focus error', err),
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger != null) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(err.message)),
+        );
+      }
     });
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
@@ -118,12 +132,15 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if ((state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden) &&
-        !ref.read(playerBackgroundPlaybackProvider)) {
-      unawaited(ref.read(playerMediaEngineProvider).pause());
-      unawaited(ref.read(casAudioBytesPlayerProvider).stop());
-    }
+    final isBackground = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden;
+    unawaited(
+      ref.read(echoAudioFocusCoordinatorProvider).handleAppLifecycleChanged(
+            isBackground: isBackground,
+            backgroundPlaybackEnabled:
+                ref.read(playerBackgroundPlaybackProvider),
+          ),
+    );
   }
 
   @override
@@ -136,6 +153,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     unawaited(_reviewSub?.cancel());
     unawaited(_libSub?.cancel());
     unawaited(_mediaStateSub?.cancel());
+    unawaited(_audioErrorSub?.cancel());
     super.dispose();
   }
 
@@ -160,9 +178,12 @@ class _EchoShellState extends ConsumerState<EchoShell>
     });
     ref.listen<EchoNavTab>(activeTabProvider, (previous, next) {
       if (previous != next) {
-        unawaited(casAudioPlayer.stop());
-        unawaited(ref.read(flashcardsPronunciationProvider).stop());
-        unawaited(ref.read(pronunciationSpeakerProvider).stop());
+        unawaited(
+          ref.read(echoAudioFocusCoordinatorProvider).handleNavigationTabChanged(
+                previousTab: previous ?? activeTab,
+                nextTab: next,
+              ),
+        );
       }
     });
 

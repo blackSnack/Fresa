@@ -84,6 +84,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _hydrated = false;
   bool _tmdbHasSecret = false;
   StreamSubscription<Int16List>? _micTestPcmSub;
+  StreamSubscription<EchoError>? _micTestErrorSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
   bool _isTestingMic = false;
@@ -93,6 +94,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _micTestIsError = false;
   String? _speakerTestStatus;
   bool _speakerTestIsError = false;
+  String? _audioRoutingError;
 
   @override
   void initState() {
@@ -106,6 +108,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     unawaited(_micTestPcmSub?.cancel());
     _micTestPcmSub = null;
+    unawaited(_micTestErrorSub?.cancel());
+    _micTestErrorSub = null;
     if (_isTestingMic) {
       unawaited(
         ref.read(settingsShadowAudioRecorderProvider)?.stopRecording(cueIndex: -1),
@@ -412,12 +416,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     await _micTestPcmSub?.cancel();
     _micTestPcmSub = null;
+    await _micTestErrorSub?.cancel();
+    _micTestErrorSub = null;
     if (_isTestingMic) {
       _isTestingMic = false;
       _micTestLevel = 0.0;
       await ref
           .read(settingsShadowAudioRecorderProvider)
-          ?.stopRecording(cueIndex: -1);
+          ?.abortRecording();
     }
   }
 
@@ -450,6 +456,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
 
     _micTestSamples.clear();
     await _micTestPcmSub?.cancel();
+    await _micTestErrorSub?.cancel();
     _micTestPcmSub = recorder.pcmChunkStream.listen((chunk) {
       if (!mounted || !_isTestingMic) return;
       _micTestSamples.addAll(chunk);
@@ -457,12 +464,27 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       final gated = rms < 0.025 ? 0.0 : ((rms - 0.025) / 0.25).clamp(0.0, 1.0);
       setState(() => _micTestLevel = gated);
     });
+    _micTestErrorSub = recorder.errorStream.listen((err) {
+      if (!mounted) return;
+      _micTestAutoStopTimer?.cancel();
+      _micTestAutoStopTimer = null;
+      unawaited(_micTestPcmSub?.cancel());
+      _micTestPcmSub = null;
+      setState(() {
+        _isTestingMic = false;
+        _micTestLevel = 0.0;
+        _micTestStatus = err.message;
+        _micTestIsError = true;
+      });
+    });
 
     final startRes = await recorder.startRecording(inputDeviceId: inputDeviceId);
     if (!mounted) return;
     if (startRes.isErr) {
       await _micTestPcmSub?.cancel();
       _micTestPcmSub = null;
+      await _micTestErrorSub?.cancel();
+      _micTestErrorSub = null;
       setState(() {
         _isTestingMic = false;
         _micTestLevel = 0.0;
@@ -495,6 +517,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     await _micTestPcmSub?.cancel();
     _micTestPcmSub = null;
+    await _micTestErrorSub?.cancel();
+    _micTestErrorSub = null;
 
     final stopRes = await recorder.stopRecording(cueIndex: -1);
     if (!mounted) return;
@@ -552,9 +576,21 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _speakerTestIsError = false;
     });
     try {
-      await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
-            outputDeviceId: outputDeviceId,
-          );
+      final selRes =
+          await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
+                outputDeviceId: outputDeviceId,
+                outputDeviceName: outputDeviceName,
+              );
+      if (selRes.isErr) {
+        if (!mounted) return;
+        setState(() {
+          _isTestingSpeaker = false;
+          _speakerTestStatus =
+              '切换输出设备失败（${selRes.errorOrNull!.message}），请改选系统默认输出';
+          _speakerTestIsError = true;
+        });
+        return;
+      }
       final chime = PcmWavEncoder.encodeTestChimeWav();
       await playTest(chime);
       if (!mounted) return;
@@ -566,11 +602,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         _speakerTestStatus = '已向「$devLabel」发送提示音，听到叮咚声即表示正常';
         _speakerTestIsError = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _isTestingSpeaker = false;
-        _speakerTestStatus = '播放试音失败，请检查输出设备是否连接';
+        _speakerTestStatus = '播放试音失败：$e';
         _speakerTestIsError = true;
       });
     }
@@ -617,21 +653,47 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  Future<void> _updateAudioDevicePrefs(AudioDevicePrefs next) async {
+  Future<void> _updateAudioDevicePrefs(
+    AudioDevicePrefs next, {
+    String? inputName,
+    String? outputName,
+  }) async {
     final currentConfig = ref.read(settingsShadowingConfigProvider);
     final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
     ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
     ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
     await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
-    await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
-          inputDeviceId: next.preferredInputDeviceId,
-          outputDeviceId: next.preferredOutputDeviceId,
-        );
-    ref.read(settingsOnAudioDevicesChangedProvider)?.call(
-          next.preferredInputDeviceId,
-          next.preferredOutputDeviceId,
-        );
-    if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
+    final selRes =
+        await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
+              inputDeviceId: next.preferredInputDeviceId,
+              inputDeviceName: inputName,
+              outputDeviceId: next.preferredOutputDeviceId,
+              outputDeviceName: outputName,
+            );
+    String? routingError = selRes.errorOrNull?.message;
+    final applier = ref.read(settingsApplyAudioDeviceSelectionProvider);
+    if (applier != null) {
+      final applyRes = await applier(
+        inputId: next.preferredInputDeviceId,
+        inputName: inputName,
+        outputId: next.preferredOutputDeviceId,
+        outputName: outputName,
+      );
+      if (applyRes.isErr) {
+        routingError = routingError == null
+            ? applyRes.errorOrNull!.message
+            : '$routingError；${applyRes.errorOrNull!.message}';
+      }
+    } else {
+      ref.read(settingsOnAudioDevicesChangedProvider)?.call(
+            next.preferredInputDeviceId,
+            next.preferredOutputDeviceId,
+          );
+    }
+    if (mounted) {
+      setState(() => _audioRoutingError = routingError);
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    }
   }
 
   String _formatStorageBytes(int bytes) {
@@ -807,8 +869,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final shadowingConfig = ref.watch(settingsShadowingConfigProvider);
     final coverScraper = ref.watch(settingsCoverScraperProvider);
     final isDesktopPlatform = ref.watch(settingsIsDesktopPlatformProvider);
-    final audioDevices = ref.watch(settingsAudioDevicesProvider).valueOrNull ??
-        const <AudioDeviceInfo>[];
+    final audioDevicesAsync = ref.watch(settingsAudioDevicesProvider);
+    final audioDevices =
+        audioDevicesAsync.valueOrNull ?? const <AudioDeviceInfo>[];
+    final audioDevicesLoadError = audioDevicesAsync.hasError
+        ? (audioDevicesAsync.error is EchoError
+            ? (audioDevicesAsync.error! as EchoError).message
+            : audioDevicesAsync.error.toString())
+        : null;
     final audioPrefs =
         ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
             const AudioDevicePrefs();
@@ -2046,8 +2114,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     AudioDeviceInfo? selectedInput,
     bool showHfpWarning,
     AudioDevicePrefs audioPrefs,
-    bool isDesktopPlatform,
-  ) {
+    bool isDesktopPlatform, {
+    String? audioDevicesLoadError,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -2273,6 +2342,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           showHfpWarning,
           audioPrefs,
           isDesktopPlatform,
+          audioDevicesLoadError: audioDevicesLoadError,
         ),
       ],
     );
@@ -2289,8 +2359,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     AudioDeviceInfo? selectedInput,
     bool showHfpWarning,
     AudioDevicePrefs audioPrefs,
-    bool isDesktopPlatform,
-  ) {
+    bool isDesktopPlatform, {
+    String? audioDevicesLoadError,
+  }) {
     AudioDeviceInfo? selectedOutput;
     for (final device in outputDevices) {
       if (device.id == effectiveOutputId) {
@@ -2331,11 +2402,26 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   settingKey: 'settings_audio_input_dropdown',
                   emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
                   devices: inputDevices,
-                  onChanged: (value) => _updateAudioDevicePrefs(
-                    value == null
-                        ? audioPrefs.copyWith(clearInput: true)
-                        : audioPrefs.copyWith(preferredInputDeviceId: value),
-                  ),
+                  onChanged: (value) {
+                    String? name;
+                    if (value != null) {
+                      for (final d in inputDevices) {
+                        if (d.id == value) {
+                          name = d.name;
+                          break;
+                        }
+                      }
+                    }
+                    unawaited(
+                      _updateAudioDevicePrefs(
+                        value == null
+                            ? audioPrefs.copyWith(clearInput: true)
+                            : audioPrefs.copyWith(preferredInputDeviceId: value),
+                        inputName: name,
+                        outputName: selectedOutput?.name,
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: 8),
@@ -2390,11 +2476,28 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   settingKey: 'settings_audio_output_dropdown',
                   emptyLabel: '跟随系统默认高音质输出',
                   devices: outputDevices,
-                  onChanged: (value) => _updateAudioDevicePrefs(
-                    value == null
-                        ? audioPrefs.copyWith(clearOutput: true)
-                        : audioPrefs.copyWith(preferredOutputDeviceId: value),
-                  ),
+                  onChanged: (value) {
+                    String? name;
+                    if (value != null) {
+                      for (final d in outputDevices) {
+                        if (d.id == value) {
+                          name = d.name;
+                          break;
+                        }
+                      }
+                    }
+                    unawaited(
+                      _updateAudioDevicePrefs(
+                        value == null
+                            ? audioPrefs.copyWith(clearOutput: true)
+                            : audioPrefs.copyWith(
+                                preferredOutputDeviceId: value,
+                              ),
+                        inputName: selectedInput?.name,
+                        outputName: name,
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: 8),
@@ -2425,6 +2528,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                         ? tokens.danger
                         : tokens.textSecondary,
                     fontSize: 11.5,
+                  ),
+                ),
+              ],
+              if (audioDevicesLoadError != null ||
+                  _audioRoutingError != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  _audioRoutingError ?? '音频设备枚举失败：$audioDevicesLoadError',
+                  key: const ValueKey<String>('settings_audio_routing_error'),
+                  style: TextStyle(
+                    color: tokens.danger,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ],

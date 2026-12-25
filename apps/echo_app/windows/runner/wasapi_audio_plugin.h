@@ -7,17 +7,25 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
-// Native Windows WASAPI audio device enumeration, Anti-HFP routing guard, and
-// real-time 16kHz mono PCM16 microphone capture.
+struct IMMDeviceEnumerator;
+struct IMMNotificationClient;
+
+// Native Windows WASAPI audio device enumeration, Anti-HFP routing guard,
+// endpoint change/disconnect notification, and real-time 16kHz mono PCM16
+// microphone capture.
 class WasapiAudioPlugin {
  public:
-  explicit WasapiAudioPlugin(flutter::BinaryMessenger* messenger);
+  using UiTaskPoster = std::function<void(std::function<void()>)>;
+
+  explicit WasapiAudioPlugin(flutter::BinaryMessenger* messenger,
+                             UiTaskPoster ui_task_poster = nullptr);
   ~WasapiAudioPlugin();
 
   WasapiAudioPlugin(const WasapiAudioPlugin&) = delete;
@@ -32,20 +40,43 @@ class WasapiAudioPlugin {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
+  void RegisterDeviceNotifications();
+  void UnregisterDeviceNotifications();
+  void PostSessionEvent(const std::string& kind,
+                        const std::string& route_reason,
+                        const std::string& code,
+                        const std::string& message);
+  void PostRecorderDisconnect(const std::string& message);
+  void SetCaptureDisconnectedError(const std::string& message);
+  bool ConsumeCaptureDisconnectedError(std::string* out_message);
+
   bool StartCapture(const std::string& requested_input_id,
+                    const std::string& requested_input_name,
                     std::string* error_message);
   std::vector<uint8_t> DrainCapturedPcmBytes();
   std::vector<uint8_t> StopCapture();
 
+  UiTaskPoster ui_task_poster_;
+  std::shared_ptr<std::atomic<bool>> alive_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       session_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       recorder_channel_;
   std::string preferred_input_id_;
+  std::string preferred_input_name_;
   std::string preferred_output_id_;
+  std::string preferred_output_name_;
+  std::mutex active_device_mutex_;
+  std::string active_capture_device_id_;
+
+  IMMDeviceEnumerator* notify_enumerator_ = nullptr;
+  IMMNotificationClient* notify_client_ = nullptr;
 
   std::mutex pcm_mutex_;
   std::vector<int16_t> pcm_samples_;
+  std::mutex error_mutex_;
+  std::string capture_error_;
+  std::atomic<bool> capture_disconnected_{false};
   std::atomic<bool> capturing_{false};
   std::thread capture_thread_;
 };

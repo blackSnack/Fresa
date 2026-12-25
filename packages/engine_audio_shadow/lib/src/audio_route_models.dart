@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:core_foundation/core_foundation.dart';
 
 /// Active Bluetooth / microphone audio routing profile.
@@ -96,13 +98,57 @@ bool isLikelyBluetoothHandsFree(String deviceName) {
       lower.contains('headset ag');
 }
 
+/// External audio session interruption, route change, or capture disconnect
+/// event surfaced by native iOS `AVAudioSession` / `AVAudioEngine` and Windows
+/// WASAPI adapters.
+enum AudioSessionEventKind {
+  interruptionBegan,
+  interruptionEnded,
+  routeChanged,
+  captureDeviceDisconnected,
+  nativeError,
+}
+
+/// Normalized route change cause aligned with iOS `AVAudioSessionRouteChangeReason`
+/// and Windows MMDevice notifications.
+enum AudioRouteChangeReason {
+  unknown,
+  oldDeviceUnavailable,
+  newDeviceAvailable,
+  categoryChange,
+  configurationChanged,
+}
+
+/// Typed event payload emitted on [AudioSessionPlatformBridge.sessionEvents].
+final class AudioSessionEvent {
+  const AudioSessionEvent({
+    required this.kind,
+    this.routeReason = AudioRouteChangeReason.unknown,
+    this.message,
+    this.error,
+    this.routeState,
+  });
+
+  final AudioSessionEventKind kind;
+  final AudioRouteChangeReason routeReason;
+  final String? message;
+  final EchoError? error;
+  final AudioRouteState? routeState;
+}
+
 /// Cross-platform audio session routing seam (iOS AVAudioSession & Windows WASAPI).
 abstract interface class AudioSessionPlatformBridge {
+  /// Broadcast stream of native interruption, route-change, disconnect, and
+  /// session error events.
+  Stream<AudioSessionEvent> get sessionEvents;
+
   Future<Result<AudioRouteState, EchoError>> configurePlaybackA2dp();
 
   Future<Result<AudioRouteState, EchoError>> enterShadowingAntiHfp({
     String? preferredInputId,
+    String? preferredInputName,
     String? preferredOutputId,
+    String? preferredOutputName,
   });
 
   Future<Result<AudioRouteState, EchoError>> exitShadowingToPlayback();
@@ -113,12 +159,14 @@ abstract interface class AudioSessionPlatformBridge {
 
   Future<Result<AudioRouteState, EchoError>> selectWindowsDevices({
     String? inputDeviceId,
+    String? inputDeviceName,
     String? outputDeviceId,
+    String? outputDeviceName,
   });
 }
 
-/// Deterministic in-memory [AudioSessionPlatformBridge] for pure-Dart/widget tests
-/// and sandboxed runs where native channels are absent.
+/// Deterministic in-memory [AudioSessionPlatformBridge] strictly for pure-Dart
+/// and widget tests. Never use as a production fallback.
 final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
   FakeAudioSessionBridge({
     this.permissionGranted = true,
@@ -156,8 +204,20 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
     ),
   ];
 
+  final StreamController<AudioSessionEvent> _eventController =
+      StreamController<AudioSessionEvent>.broadcast();
+
   bool permissionGranted;
   bool bluetoothOutputConnected;
+  EchoError? configureError;
+  EchoError? enterAntiHfpError;
+  EchoError? exitError;
+  EchoError? permissionError;
+  EchoError? listDevicesError;
+  EchoError? selectDevicesError;
+  int configureCalls = 0;
+  int enterAntiHfpCalls = 0;
+  int exitCalls = 0;
   final List<AudioDeviceInfo> _devices;
 
   String? _selectedInputId;
@@ -172,19 +232,59 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
     outputDeviceName: 'AirPods Stereo (A2DP)',
   );
 
+  @override
+  Stream<AudioSessionEvent> get sessionEvents => _eventController.stream;
+
   AudioRouteState get currentState => _state;
 
-  AudioDeviceInfo _resolveDevice({
+  void emitSessionEvent(AudioSessionEvent event) {
+    if (!_eventController.isClosed) {
+      _eventController.add(event);
+    }
+  }
+
+  Future<void> dispose() async {
+    await _eventController.close();
+  }
+
+  AudioDeviceInfo? _findDevice({
     required bool isInput,
     String? preferredId,
+    String? preferredName,
   }) {
     final candidates =
         _devices.where((d) => d.isInput == isInput).toList(growable: false);
-    if (preferredId != null) {
+    if (preferredId != null && preferredId.isNotEmpty) {
       for (final d in candidates) {
         if (d.id == preferredId) return d;
       }
     }
+    if (preferredName != null && preferredName.isNotEmpty) {
+      final lower = preferredName.toLowerCase();
+      for (final d in candidates) {
+        if (d.name.toLowerCase() == lower ||
+            d.name.toLowerCase().contains(lower) ||
+            lower.contains(d.name.toLowerCase())) {
+          return d;
+        }
+      }
+    }
+    return null;
+  }
+
+  AudioDeviceInfo _resolveDevice({
+    required bool isInput,
+    String? preferredId,
+    String? preferredName,
+  }) {
+    final matched = _findDevice(
+      isInput: isInput,
+      preferredId: preferredId,
+      preferredName: preferredName,
+    );
+    if (matched != null) return matched;
+    final candidates =
+        _devices.where((d) => d.isInput == isInput).toList(growable: false);
     for (final d in candidates) {
       if (d.isBuiltIn && isInput) return d;
     }
@@ -203,6 +303,10 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
 
   @override
   Future<Result<AudioRouteState, EchoError>> configurePlaybackA2dp() async {
+    configureCalls++;
+    if (configureError != null) {
+      return Err<AudioRouteState, EchoError>(configureError!);
+    }
     final out = _resolveDevice(isInput: false, preferredId: _selectedOutputId);
     final inp = _resolveDevice(isInput: true, preferredId: _selectedInputId);
     final hfp = inp.isHandsFree || isLikelyBluetoothHandsFree(inp.name);
@@ -222,14 +326,25 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
   @override
   Future<Result<AudioRouteState, EchoError>> enterShadowingAntiHfp({
     String? preferredInputId,
+    String? preferredInputName,
     String? preferredOutputId,
+    String? preferredOutputName,
   }) async {
+    enterAntiHfpCalls++;
+    if (enterAntiHfpError != null) {
+      return Err<AudioRouteState, EchoError>(enterAntiHfpError!);
+    }
     final requestedIn = preferredInputId ?? _selectedInputId;
     final out = _resolveDevice(
       isInput: false,
       preferredId: preferredOutputId ?? _selectedOutputId,
+      preferredName: preferredOutputName,
     );
-    var inp = _resolveDevice(isInput: true, preferredId: requestedIn);
+    var inp = _resolveDevice(
+      isInput: true,
+      preferredId: requestedIn,
+      preferredName: preferredInputName,
+    );
     if (requestedIn == null &&
         (inp.isHandsFree || isLikelyBluetoothHandsFree(inp.name))) {
       for (final d in _devices) {
@@ -254,17 +369,27 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
   }
 
   @override
-  Future<Result<AudioRouteState, EchoError>> exitShadowingToPlayback() {
+  Future<Result<AudioRouteState, EchoError>> exitShadowingToPlayback() async {
+    exitCalls++;
+    if (exitError != null) {
+      return Err<AudioRouteState, EchoError>(exitError!);
+    }
     return configurePlaybackA2dp();
   }
 
   @override
   Future<Result<bool, EchoError>> ensureMicrophonePermission() async {
+    if (permissionError != null) {
+      return Err<bool, EchoError>(permissionError!);
+    }
     return Ok<bool, EchoError>(permissionGranted);
   }
 
   @override
   Future<Result<List<AudioDeviceInfo>, EchoError>> listAudioDevices() async {
+    if (listDevicesError != null) {
+      return Err<List<AudioDeviceInfo>, EchoError>(listDevicesError!);
+    }
     return Ok<List<AudioDeviceInfo>, EchoError>(
       List<AudioDeviceInfo>.unmodifiable(_devices),
     );
@@ -273,12 +398,53 @@ final class FakeAudioSessionBridge implements AudioSessionPlatformBridge {
   @override
   Future<Result<AudioRouteState, EchoError>> selectWindowsDevices({
     String? inputDeviceId,
+    String? inputDeviceName,
     String? outputDeviceId,
+    String? outputDeviceName,
   }) async {
-    _selectedInputId = inputDeviceId;
-    _selectedOutputId = outputDeviceId;
-    final inp = _resolveDevice(isInput: true, preferredId: inputDeviceId);
-    final out = _resolveDevice(isInput: false, preferredId: outputDeviceId);
+    if (selectDevicesError != null) {
+      return Err<AudioRouteState, EchoError>(selectDevicesError!);
+    }
+    final hasInReq = (inputDeviceId != null && inputDeviceId.isNotEmpty) ||
+        (inputDeviceName != null && inputDeviceName.isNotEmpty);
+    final hasOutReq = (outputDeviceId != null && outputDeviceId.isNotEmpty) ||
+        (outputDeviceName != null && outputDeviceName.isNotEmpty);
+    final matchedIn = hasInReq
+        ? _findDevice(
+            isInput: true,
+            preferredId: inputDeviceId,
+            preferredName: inputDeviceName,
+          )
+        : null;
+    if (hasInReq && matchedIn == null) {
+      return Err<AudioRouteState, EchoError>(
+        EchoError(
+          code: EchoErrorCode.notFound,
+          message:
+              'Audio input device not found: ${inputDeviceId ?? inputDeviceName}',
+        ),
+      );
+    }
+    final matchedOut = hasOutReq
+        ? _findDevice(
+            isInput: false,
+            preferredId: outputDeviceId,
+            preferredName: outputDeviceName,
+          )
+        : null;
+    if (hasOutReq && matchedOut == null) {
+      return Err<AudioRouteState, EchoError>(
+        EchoError(
+          code: EchoErrorCode.notFound,
+          message:
+              'Audio output device not found: ${outputDeviceId ?? outputDeviceName}',
+        ),
+      );
+    }
+    _selectedInputId = matchedIn?.id;
+    _selectedOutputId = matchedOut?.id;
+    final inp = matchedIn ?? _resolveDevice(isInput: true);
+    final out = matchedOut ?? _resolveDevice(isInput: false);
     final isHfp = inp.isHandsFree || isLikelyBluetoothHandsFree(inp.name);
     _state = _state.copyWith(
       mode: isHfp ? AudioRouteMode.handsFreeCall : _state.mode,

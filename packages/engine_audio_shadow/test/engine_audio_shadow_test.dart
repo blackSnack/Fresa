@@ -171,7 +171,7 @@ void main() {
       addTearDown(engine.dispose);
 
       final deniedRes = await engine.startRecording(cueIndex: 0);
-      expect(deniedRes.errorOrNull?.code, EchoErrorCode.authFailed);
+      expect(deniedRes.errorOrNull?.code, EchoErrorCode.permissionDenied);
       expect(engine.state.hasPermissionError, isTrue);
 
       bridge.permissionGranted = true;

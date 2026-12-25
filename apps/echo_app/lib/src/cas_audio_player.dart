@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -10,7 +11,10 @@ abstract interface class CasAudioPlaybackBackend {
   Future<void> setPitch(double pitch);
   Future<void> setRate(double rate);
   Future<void> setVolume(double volume);
-  Future<void> setPreferredOutputDevice(String? deviceId, {String? deviceName});
+  Future<Result<void, EchoError>> setPreferredOutputDevice(
+    String? deviceId, {
+    String? deviceName,
+  });
   Future<void> openAndPlay(String filePath);
   Future<void> stop();
   Future<void> dispose();
@@ -34,38 +38,57 @@ final class _MediaKitCasPlaybackBackend implements CasAudioPlaybackBackend {
   Future<void> setVolume(double volume) => _player.setVolume(volume);
 
   @override
-  Future<void> setPreferredOutputDevice(
+  Future<Result<void, EchoError>> setPreferredOutputDevice(
     String? deviceId, {
     String? deviceName,
   }) async {
     try {
-      if (deviceId == null || deviceId.isEmpty) {
+      if ((deviceId == null || deviceId.isEmpty) &&
+          (deviceName == null || deviceName.isEmpty)) {
         await _player.setAudioDevice(AudioDevice.auto());
-        return;
+        return const Ok<void, EchoError>(null);
       }
       final devices = _player.state.audioDevices;
       AudioDevice? match;
-      for (final d in devices) {
-        if (d.name == deviceId || d.name.contains(deviceId)) {
-          match = d;
-          break;
-        }
-      }
-      if (match == null && deviceName != null && deviceName.isNotEmpty) {
-        final lowerTarget = deviceName.toLowerCase();
+      if (deviceId != null && deviceId.isNotEmpty) {
         for (final d in devices) {
-          if (d.description.toLowerCase() == lowerTarget ||
-              d.description.toLowerCase().contains(lowerTarget) ||
-              lowerTarget.contains(d.description.toLowerCase())) {
+          if (d.name == deviceId || d.name.contains(deviceId)) {
             match = d;
             break;
           }
         }
       }
-      if (match != null) {
-        await _player.setAudioDevice(match);
+      if (match == null && deviceName != null && deviceName.isNotEmpty) {
+        final lowerTarget = deviceName.toLowerCase();
+        for (final d in devices) {
+          final lowerDesc = d.description.toLowerCase();
+          if (lowerDesc == lowerTarget ||
+              lowerDesc.contains(lowerTarget) ||
+              lowerTarget.contains(lowerDesc)) {
+            match = d;
+            break;
+          }
+        }
       }
-    } catch (_) {}
+      if (match == null) {
+        return Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.notFound,
+            message: 'CAS 回放输出设备不可用：${deviceName ?? deviceId}',
+          ),
+        );
+      }
+      await _player.setAudioDevice(match);
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: '切换 CAS 回放输出设备失败：$e',
+          cause: e,
+        ),
+      );
+    }
   }
 
   @override
@@ -102,6 +125,9 @@ final class CasAudioBytesPlayer {
   bool _acceptingCompletion = false;
   int _playGeneration = 0;
   int _counter = 0;
+  String? _preferredOutputDeviceId;
+  String? _preferredOutputDeviceName;
+  bool _deviceApplyPending = false;
 
   ValueListenable<bool> get playingListenable => _playingNotifier;
 
@@ -178,13 +204,53 @@ final class CasAudioBytesPlayer {
   }
 
   /// Updates the preferred output device for subsequent WAV/M4A playback.
-  Future<void> setPreferredOutputDevice(
+  ///
+  /// Returns explicit [Err] when the backend is unavailable, throws, or cannot
+  /// match the requested device ID/name (never silently no-ops).
+  Future<Result<void, EchoError>> setPreferredOutputDevice(
     String? deviceId, {
     String? deviceName,
   }) async {
+    _preferredOutputDeviceId =
+        (deviceId != null && deviceId.isNotEmpty) ? deviceId : null;
+    _preferredOutputDeviceName =
+        (deviceName != null && deviceName.isNotEmpty) ? deviceName : null;
+    final hasExplicitDevice =
+        _preferredOutputDeviceId != null || _preferredOutputDeviceName != null;
+    if (!hasExplicitDevice && _backend == null) {
+      _deviceApplyPending = false;
+      return const Ok<void, EchoError>(null);
+    }
     final backend = _ensureBackend();
-    if (backend == null) return;
-    await backend.setPreferredOutputDevice(deviceId, deviceName: deviceName);
+    if (backend == null) {
+      _deviceApplyPending = hasExplicitDevice;
+      if (!hasExplicitDevice) {
+        return const Ok<void, EchoError>(null);
+      }
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'CAS 回放引擎尚未就绪，无法切换输出设备',
+        ),
+      );
+    }
+    try {
+      final res = await backend.setPreferredOutputDevice(
+        _preferredOutputDeviceId,
+        deviceName: _preferredOutputDeviceName,
+      );
+      _deviceApplyPending = res.isErr && hasExplicitDevice;
+      return res;
+    } catch (e) {
+      _deviceApplyPending = hasExplicitDevice;
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: '切换 CAS 回放输出设备失败：$e',
+          cause: e,
+        ),
+      );
+    }
   }
 
   /// Writes [audioBytes] into a temporary cache file (`.wav` for RIFF/WAVE or
@@ -238,6 +304,17 @@ final class CasAudioBytesPlayer {
     final clampedSpeed = speed.clamp(0.5, 2.0).toDouble();
     final clampedVolume = volume.clamp(0.0, 100.0).toDouble();
     try {
+      if (_deviceApplyPending &&
+          (_preferredOutputDeviceId != null ||
+              _preferredOutputDeviceName != null)) {
+        final devRes = await backend.setPreferredOutputDevice(
+          _preferredOutputDeviceId,
+          deviceName: _preferredOutputDeviceName,
+        );
+        if (devRes.isOk) {
+          _deviceApplyPending = false;
+        }
+      }
       await backend.setVolume(clampedVolume);
       await backend.setRate(clampedSpeed);
       if (_disposed || gen != _playGeneration) {

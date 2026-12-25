@@ -5,13 +5,17 @@ import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart';
 
 /// Native `MethodChannel('app.echospeak/tts')` bridge driving Windows SAPI5 COM
-/// (`NativeTtsPlugin`) and iOS `AVSpeechSynthesizer` (`AudioSessionPlugin`) with
-/// safe fallback only when native channel is absent in headless tests.
+/// (`NativeTtsPlugin`) and iOS `AVSpeechSynthesizer` (`AudioSessionPlugin`).
+///
+/// Follows the system default output device boundary; never participates in
+/// Windows playback output device switching.
 final class PlatformPronunciationSpeaker implements PronunciationSpeaker {
   PlatformPronunciationSpeaker({
     MethodChannel? channel,
     PronunciationSpeaker? fallback,
     bool? isSupportedPlatformOverride,
+    this.onBeforeSpeak,
+    this.onAfterStop,
   })  : _channel = channel ?? const MethodChannel('app.echospeak/tts'),
         _fallback = fallback ?? FakePronunciationSpeaker(),
         _supportsNative =
@@ -20,6 +24,8 @@ final class PlatformPronunciationSpeaker implements PronunciationSpeaker {
   final MethodChannel _channel;
   final PronunciationSpeaker _fallback;
   final bool _supportsNative;
+  final Future<Result<void, EchoError>> Function()? onBeforeSpeak;
+  final void Function()? onAfterStop;
 
   @override
   Future<Result<void, EchoError>> speak(
@@ -29,6 +35,10 @@ final class PlatformPronunciationSpeaker implements PronunciationSpeaker {
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
       return const Ok<void, EchoError>(null);
+    }
+    final before = onBeforeSpeak;
+    if (before != null) {
+      await before();
     }
     if (!_supportsNative) {
       return _fallback.speak(trimmed, accent: accent);
@@ -62,6 +72,7 @@ final class PlatformPronunciationSpeaker implements PronunciationSpeaker {
 
   @override
   Future<void> stop() async {
+    onAfterStop?.call();
     if (!_supportsNative) {
       await _fallback.stop();
       return;

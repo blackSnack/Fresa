@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -55,7 +56,8 @@ struct WasapiEndpointRecord {
 
 std::string WideToUtf8(const wchar_t* wide) {
   if (wide == nullptr || wide[0] == L'\0') return std::string();
-  const int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+  const int size =
+      WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
   if (size <= 1) return std::string();
   std::string out(static_cast<size_t>(size - 1), '\0');
   WideCharToMultiByte(CP_UTF8, 0, wide, -1, &out[0], size, nullptr, nullptr);
@@ -80,7 +82,8 @@ std::string ToLowerAscii(std::string text) {
   return text;
 }
 
-bool ContainsAny(const std::string& haystack, const std::vector<const char*>& needles) {
+bool ContainsAny(const std::string& haystack,
+                 const std::vector<const char*>& needles) {
   for (const char* needle : needles) {
     if (haystack.find(needle) != std::string::npos) return true;
   }
@@ -89,12 +92,32 @@ bool ContainsAny(const std::string& haystack, const std::vector<const char*>& ne
 
 bool DetectHandsFree(const std::string& name) {
   const auto lower = ToLowerAscii(name);
-  return ContainsAny(lower, {"hands-free", "handsfree", "ag audio", "headset ag", "hfp", "sco"});
+  return ContainsAny(
+      lower, {"hands-free", "handsfree", "ag audio", "headset ag", "hfp", "sco"});
 }
 
 bool DetectBluetooth(const std::string& name) {
   const auto lower = ToLowerAscii(name);
-  return ContainsAny(lower, {"bluetooth", "a2dp", "airpods", "buds", "stereo", "hands-free", "hfp"});
+  return ContainsAny(
+      lower, {"bluetooth", "a2dp", "airpods", "buds", "stereo", "hands-free", "hfp"});
+}
+
+std::string FormatHresult(HRESULT hr) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
+  return std::string(buf);
+}
+
+std::string DescribeCaptureFailure(HRESULT hr) {
+  if (hr == AUDCLNT_E_DEVICE_INVALIDATED ||
+      hr == AUDCLNT_E_RESOURCES_INVALIDATED ||
+      hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED) {
+    return "Microphone input device disconnected (AUDCLNT_E_DEVICE_INVALIDATED)";
+  }
+  if (hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
+    return "Windows audio service stopped (AUDCLNT_E_SERVICE_NOT_RUNNING)";
+  }
+  return "WASAPI microphone capture failed (" + FormatHresult(hr) + ")";
 }
 
 std::string GetDefaultDeviceId(IMMDeviceEnumerator* enumerator, EDataFlow flow) {
@@ -112,27 +135,39 @@ std::string GetDefaultDeviceId(IMMDeviceEnumerator* enumerator, EDataFlow flow) 
   return id;
 }
 
-std::vector<WasapiEndpointRecord> EnumerateWasapiEndpoints() {
-  std::vector<WasapiEndpointRecord> devices;
+bool EnumerateWasapiEndpoints(std::vector<WasapiEndpointRecord>* out_devices,
+                              std::string* out_error) {
+  out_devices->clear();
   const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   const bool should_uninit = (co_hr == S_OK || co_hr == S_FALSE);
 
   ComScopedPtr<IMMDeviceEnumerator> enumerator;
-  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                              __uuidof(IMMDeviceEnumerator),
-                              reinterpret_cast<void**>(enumerator.Put()))) ||
-      !enumerator) {
+  const HRESULT enum_hr = CoCreateInstance(
+      __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+      __uuidof(IMMDeviceEnumerator),
+      reinterpret_cast<void**>(enumerator.Put()));
+  if (FAILED(enum_hr) || !enumerator) {
+    if (out_error != nullptr) {
+      *out_error = "Failed to initialize MMDeviceEnumerator (" +
+                   FormatHresult(enum_hr) + ")";
+    }
     if (should_uninit) CoUninitialize();
-    return devices;
+    return false;
   }
 
   for (const auto flow : {eCapture, eRender}) {
     const bool is_input = (flow == eCapture);
     const std::string default_id = GetDefaultDeviceId(enumerator.Get(), flow);
     ComScopedPtr<IMMDeviceCollection> collection;
-    if (FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, collection.Put())) ||
-        !collection) {
-      continue;
+    const HRESULT col_hr = enumerator->EnumAudioEndpoints(
+        flow, DEVICE_STATE_ACTIVE, collection.Put());
+    if (FAILED(col_hr) || !collection) {
+      if (out_error != nullptr) {
+        *out_error = "Failed to enumerate WASAPI endpoints (" +
+                     FormatHresult(col_hr) + ")";
+      }
+      if (should_uninit) CoUninitialize();
+      return false;
     }
 
     UINT count = 0;
@@ -165,24 +200,53 @@ std::vector<WasapiEndpointRecord> EnumerateWasapiEndpoints() {
       rec.is_hands_free = DetectHandsFree(friendly);
       rec.is_bluetooth = DetectBluetooth(friendly);
       rec.is_default = (id == default_id);
-      devices.push_back(std::move(rec));
+      out_devices->push_back(std::move(rec));
     }
   }
 
   if (should_uninit) CoUninitialize();
-  return devices;
+  return true;
+}
+
+const WasapiEndpointRecord* FindExplicitEndpoint(
+    const std::vector<WasapiEndpointRecord>& all,
+    bool is_input,
+    const std::string& preferred_id,
+    const std::string& preferred_name) {
+  if (!preferred_id.empty()) {
+    for (const auto& d : all) {
+      if (d.is_input == is_input && d.id == preferred_id) return &d;
+    }
+  }
+  if (!preferred_name.empty()) {
+    const std::string target = ToLowerAscii(preferred_name);
+    for (const auto& d : all) {
+      if (d.is_input != is_input) continue;
+      const std::string candidate = ToLowerAscii(d.name);
+      if (candidate == target) return &d;
+    }
+    for (const auto& d : all) {
+      if (d.is_input != is_input) continue;
+      const std::string candidate = ToLowerAscii(d.name);
+      if (candidate.find(target) != std::string::npos ||
+          target.find(candidate) != std::string::npos) {
+        return &d;
+      }
+    }
+  }
+  return nullptr;
 }
 
 const WasapiEndpointRecord* ResolveEndpoint(
     const std::vector<WasapiEndpointRecord>& all,
     bool is_input,
     const std::string& preferred_id,
+    const std::string& preferred_name,
     bool avoid_hfp) {
-  if (!preferred_id.empty()) {
-    for (const auto& d : all) {
-      if (d.is_input == is_input && d.id == preferred_id) return &d;
-    }
-  }
+  const auto* explicit_match =
+      FindExplicitEndpoint(all, is_input, preferred_id, preferred_name);
+  if (explicit_match != nullptr) return explicit_match;
+
   if (avoid_hfp) {
     for (const auto& d : all) {
       if (d.is_input == is_input && !d.is_hands_free && d.is_default) return &d;
@@ -203,19 +267,25 @@ const WasapiEndpointRecord* ResolveEndpoint(
 flutter::EncodableMap BuildRouteMap(
     const std::vector<WasapiEndpointRecord>& devices,
     const std::string& preferred_input_id,
+    const std::string& preferred_input_name,
     const std::string& preferred_output_id,
+    const std::string& preferred_output_name,
     const std::string& requested_mode,
     bool avoid_hfp) {
-  const auto* in_dev = ResolveEndpoint(devices, true, preferred_input_id, avoid_hfp);
-  const auto* out_dev = ResolveEndpoint(devices, false, preferred_output_id, false);
+  const auto* in_dev = ResolveEndpoint(
+      devices, true, preferred_input_id, preferred_input_name, avoid_hfp);
+  const auto* out_dev = ResolveEndpoint(
+      devices, false, preferred_output_id, preferred_output_name, false);
   const bool in_hfp = (in_dev != nullptr && in_dev->is_hands_free);
   const bool out_bt = (out_dev != nullptr && out_dev->is_bluetooth);
 
   flutter::EncodableMap map;
   map[flutter::EncodableValue("mode")] =
       flutter::EncodableValue(in_hfp ? "handsFreeCall" : requested_mode);
-  map[flutter::EncodableValue("isHfpProtected")] = flutter::EncodableValue(!in_hfp);
-  map[flutter::EncodableValue("isBluetoothOutput")] = flutter::EncodableValue(out_bt);
+  map[flutter::EncodableValue("isHfpProtected")] =
+      flutter::EncodableValue(!in_hfp);
+  map[flutter::EncodableValue("isBluetoothOutput")] =
+      flutter::EncodableValue(out_bt);
   map[flutter::EncodableValue("inputDeviceId")] =
       flutter::EncodableValue(in_dev ? in_dev->id : "builtin_mic");
   map[flutter::EncodableValue("inputDeviceName")] =
@@ -224,11 +294,13 @@ flutter::EncodableMap BuildRouteMap(
       flutter::EncodableValue(out_dev ? out_dev->id : "default_out");
   map[flutter::EncodableValue("outputDeviceName")] =
       flutter::EncodableValue(out_dev ? out_dev->name : "System Default Output");
-  map[flutter::EncodableValue("hasHfpWarning")] = flutter::EncodableValue(in_hfp);
+  map[flutter::EncodableValue("hasHfpWarning")] =
+      flutter::EncodableValue(in_hfp);
   return map;
 }
 
-std::string ReadOptionalStringArg(const flutter::EncodableValue* args, const char* key) {
+std::string ReadOptionalStringArg(const flutter::EncodableValue* args,
+                                  const char* key) {
   if (args == nullptr) return std::string();
   const auto* map = std::get_if<flutter::EncodableMap>(args);
   if (map == nullptr) return std::string();
@@ -240,48 +312,165 @@ std::string ReadOptionalStringArg(const flutter::EncodableValue* args, const cha
 
 bool OpenCaptureEndpoint(IMMDeviceEnumerator* enumerator,
                          const std::string& requested_id,
-                         IMMDevice** out_device) {
-  if (!requested_id.empty() && requested_id != "builtin_mic") {
-    const std::wstring wid = Utf8ToWide(requested_id);
-    if (!wid.empty() &&
-        SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
-        *out_device != nullptr) {
-      return true;
+                         const std::string& requested_name,
+                         IMMDevice** out_device,
+                         std::string* out_active_id) {
+  std::vector<WasapiEndpointRecord> devices;
+  std::string enum_err;
+  const bool have_devices = EnumerateWasapiEndpoints(&devices, &enum_err);
+
+  if ((!requested_id.empty() && requested_id != "builtin_mic") ||
+      !requested_name.empty()) {
+    if (!requested_id.empty() && requested_id != "builtin_mic") {
+      const std::wstring wid = Utf8ToWide(requested_id);
+      if (!wid.empty() &&
+          SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
+          *out_device != nullptr) {
+        if (out_active_id != nullptr) *out_active_id = requested_id;
+        return true;
+      }
     }
+    if (have_devices) {
+      const auto* by_name =
+          FindExplicitEndpoint(devices, true, requested_id, requested_name);
+      if (by_name != nullptr) {
+        const std::wstring wid = Utf8ToWide(by_name->id);
+        if (!wid.empty() &&
+            SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
+            *out_device != nullptr) {
+          if (out_active_id != nullptr) *out_active_id = by_name->id;
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // Prefer Windows' actual default capture device unless it is a Bluetooth
   // Hands-Free (HFP) endpoint that would degrade playback quality.
-  const auto devices = EnumerateWasapiEndpoints();
-  const WasapiEndpointRecord* default_in = nullptr;
-  for (const auto& d : devices) {
-    if (d.is_input && d.is_default) {
-      default_in = &d;
-      break;
+  if (have_devices) {
+    const WasapiEndpointRecord* default_in = nullptr;
+    for (const auto& d : devices) {
+      if (d.is_input && d.is_default) {
+        default_in = &d;
+        break;
+      }
+    }
+    if (default_in != nullptr && !default_in->is_hands_free) {
+      const std::wstring wid = Utf8ToWide(default_in->id);
+      if (!wid.empty() &&
+          SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
+          *out_device != nullptr) {
+        if (out_active_id != nullptr) *out_active_id = default_in->id;
+        return true;
+      }
+    }
+
+    const auto* safe = ResolveEndpoint(devices, true, "", "", true);
+    if (safe != nullptr) {
+      const std::wstring wid = Utf8ToWide(safe->id);
+      if (!wid.empty() &&
+          SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
+          *out_device != nullptr) {
+        if (out_active_id != nullptr) *out_active_id = safe->id;
+        return true;
+      }
     }
   }
-  if (default_in != nullptr && !default_in->is_hands_free) {
-    const std::wstring wid = Utf8ToWide(default_in->id);
-    if (!wid.empty() &&
-        SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
-        *out_device != nullptr) {
-      return true;
+  if (SUCCEEDED(
+          enumerator->GetDefaultAudioEndpoint(eCapture, eMultimedia, out_device)) &&
+      *out_device != nullptr) {
+    LPWSTR raw_id = nullptr;
+    if (SUCCEEDED((*out_device)->GetId(&raw_id)) && raw_id != nullptr) {
+      if (out_active_id != nullptr) *out_active_id = WideToUtf8(raw_id);
+      CoTaskMemFree(raw_id);
     }
+    return true;
+  }
+  return false;
+}
+
+class EchoDeviceNotificationClient final : public IMMNotificationClient {
+ public:
+  using EventCallback = std::function<void(const std::string& kind,
+                                           const std::string& route_reason,
+                                           const std::string& code,
+                                           const std::string& device_id,
+                                           const std::string& message)>;
+
+  EchoDeviceNotificationClient(std::shared_ptr<std::atomic<bool>> alive,
+                               EventCallback callback)
+      : alive_(std::move(alive)), callback_(std::move(callback)) {}
+
+  ULONG STDMETHODCALLTYPE AddRef() override {
+    return InterlockedIncrement(&ref_count_);
   }
 
-  const auto* safe = ResolveEndpoint(devices, true, "", true);
-  if (safe != nullptr) {
-    const std::wstring wid = Utf8ToWide(safe->id);
-    if (!wid.empty() &&
-        SUCCEEDED(enumerator->GetDevice(wid.c_str(), out_device)) &&
-        *out_device != nullptr) {
-      return true;
-    }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG count = InterlockedDecrement(&ref_count_);
+    if (count == 0) delete this;
+    return count;
   }
-  return SUCCEEDED(
-      enumerator->GetDefaultAudioEndpoint(eCapture, eMultimedia, out_device)) &&
-      *out_device != nullptr;
-}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (ppv == nullptr) return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IMMNotificationClient)) {
+      *ppv = static_cast<IMMNotificationClient*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR pwstrDeviceId,
+                                                 DWORD dwNewState) override {
+    if (!alive_->load()) return S_OK;
+    const std::string id = WideToUtf8(pwstrDeviceId);
+    if (dwNewState != DEVICE_STATE_ACTIVE) {
+      callback_("routeChanged", "oldDeviceUnavailable", "", id,
+                "Audio device disconnected");
+    } else {
+      callback_("routeChanged", "newDeviceAvailable", "", id,
+                "Audio device connected");
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR pwstrDeviceId) override {
+    if (!alive_->load()) return S_OK;
+    callback_("routeChanged", "newDeviceAvailable", "",
+              WideToUtf8(pwstrDeviceId), "Audio device added");
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR pwstrDeviceId) override {
+    if (!alive_->load()) return S_OK;
+    callback_("routeChanged", "oldDeviceUnavailable", "",
+              WideToUtf8(pwstrDeviceId), "Audio device removed");
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(
+      EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) override {
+    if (!alive_->load() || role != eMultimedia) return S_OK;
+    callback_("routeChanged", "configurationChanged", "",
+              WideToUtf8(pwstrDefaultDeviceId),
+              flow == eCapture ? "Default microphone changed"
+                               : "Default output device changed");
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE
+  OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override {
+    return S_OK;
+  }
+
+ private:
+  LONG ref_count_ = 1;
+  std::shared_ptr<std::atomic<bool>> alive_;
+  EventCallback callback_;
+};
 
 int16_t FloatToInt16(float v) {
   if (v > 1.0f) v = 1.0f;
@@ -309,9 +498,7 @@ void AppendResampledTo16kMono(const BYTE* data,
     const auto* samples = reinterpret_cast<const float*>(data);
     for (UINT32 f = 0; f < num_frames; ++f) {
       float sum = 0.0f;
-      for (UINT32 c = 0; c < ch; ++c) {
-        sum += samples[f * ch + c];
-      }
+      for (UINT32 c = 0; c < ch; ++c) sum += samples[f * ch + c];
       mono[f] = sum / static_cast<float>(ch);
     }
   } else if (!is_float && fmt->wBitsPerSample == 16) {
@@ -331,9 +518,7 @@ void AppendResampledTo16kMono(const BYTE* data,
         int32_t sample = (static_cast<int32_t>(data[offset])) |
                          (static_cast<int32_t>(data[offset + 1]) << 8) |
                          (static_cast<int32_t>(data[offset + 2]) << 16);
-        if ((sample & 0x800000) != 0) {
-          sample |= ~0xFFFFFF;
-        }
+        if ((sample & 0x800000) != 0) sample |= ~0xFFFFFF;
         sum += static_cast<float>(sample) / 8388608.0f;
       }
       mono[f] = sum / static_cast<float>(ch);
@@ -353,9 +538,7 @@ void AppendResampledTo16kMono(const BYTE* data,
   }
 
   if (rate == 16000) {
-    for (float s : mono) {
-      out->push_back(FloatToInt16(s));
-    }
+    for (float s : mono) out->push_back(FloatToInt16(s));
     return;
   }
 
@@ -383,7 +566,8 @@ bool IsFloatFormat(const WAVEFORMATEX* fmt) {
   return false;
 }
 
-std::vector<uint8_t> EncodeInt16LittleEndian(const std::vector<int16_t>& samples) {
+std::vector<uint8_t> EncodeInt16LittleEndian(
+    const std::vector<int16_t>& samples) {
   std::vector<uint8_t> bytes(samples.size() * 2);
   if (!samples.empty()) {
     std::memcpy(bytes.data(), samples.data(), bytes.size());
@@ -393,25 +577,33 @@ std::vector<uint8_t> EncodeInt16LittleEndian(const std::vector<int16_t>& samples
 
 }  // namespace
 
-WasapiAudioPlugin::WasapiAudioPlugin(flutter::BinaryMessenger* messenger) {
-  session_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-      messenger, "app.echospeak/audio_session",
-      &flutter::StandardMethodCodec::GetInstance());
-  session_channel_->SetMethodCallHandler(
-      [this](const auto& call, auto result) {
-        HandleSessionMethodCall(call, std::move(result));
-      });
+WasapiAudioPlugin::WasapiAudioPlugin(flutter::BinaryMessenger* messenger,
+                                     UiTaskPoster ui_task_poster)
+    : ui_task_poster_(std::move(ui_task_poster)),
+      alive_(std::make_shared<std::atomic<bool>>(true)) {
+  session_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger, "app.echospeak/audio_session",
+          &flutter::StandardMethodCodec::GetInstance());
+  session_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    HandleSessionMethodCall(call, std::move(result));
+  });
 
-  recorder_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-      messenger, "app.echospeak/shadow_recorder",
-      &flutter::StandardMethodCodec::GetInstance());
+  recorder_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger, "app.echospeak/shadow_recorder",
+          &flutter::StandardMethodCodec::GetInstance());
   recorder_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
         HandleRecorderMethodCall(call, std::move(result));
       });
+
+  RegisterDeviceNotifications();
 }
 
 WasapiAudioPlugin::~WasapiAudioPlugin() {
+  alive_->store(false);
+  UnregisterDeviceNotifications();
   StopCapture();
   if (recorder_channel_) {
     recorder_channel_->SetMethodCallHandler(nullptr);
@@ -421,24 +613,148 @@ WasapiAudioPlugin::~WasapiAudioPlugin() {
   }
 }
 
+void WasapiAudioPlugin::RegisterDeviceNotifications() {
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                              __uuidof(IMMDeviceEnumerator),
+                              reinterpret_cast<void**>(&notify_enumerator_))) ||
+      notify_enumerator_ == nullptr) {
+    notify_enumerator_ = nullptr;
+    return;
+  }
+  auto* client = new EchoDeviceNotificationClient(
+      alive_,
+      [this](const std::string& kind, const std::string& route_reason,
+             const std::string& code, const std::string& device_id,
+             const std::string& message) {
+        if (!alive_->load()) return;
+        bool is_active_capture = false;
+        if (capturing_.load() && !device_id.empty()) {
+          std::lock_guard<std::mutex> lock(active_device_mutex_);
+          is_active_capture = (device_id == active_capture_device_id_);
+        }
+        if (route_reason == "oldDeviceUnavailable" && is_active_capture) {
+          SetCaptureDisconnectedError(message);
+          capturing_.store(false);
+          PostRecorderDisconnect(message);
+          PostSessionEvent("captureDeviceDisconnected", route_reason,
+                           "AUDIO_DEVICE_DISCONNECTED", message);
+          return;
+        }
+        PostSessionEvent(kind, route_reason, code, message);
+      });
+  if (FAILED(notify_enumerator_->RegisterEndpointNotificationCallback(client))) {
+    client->Release();
+    notify_enumerator_->Release();
+    notify_enumerator_ = nullptr;
+    return;
+  }
+  notify_client_ = client;
+}
+
+void WasapiAudioPlugin::UnregisterDeviceNotifications() {
+  if (notify_enumerator_ != nullptr && notify_client_ != nullptr) {
+    notify_enumerator_->UnregisterEndpointNotificationCallback(notify_client_);
+  }
+  if (notify_client_ != nullptr) {
+    notify_client_->Release();
+    notify_client_ = nullptr;
+  }
+  if (notify_enumerator_ != nullptr) {
+    notify_enumerator_->Release();
+    notify_enumerator_ = nullptr;
+  }
+}
+
+void WasapiAudioPlugin::PostSessionEvent(const std::string& kind,
+                                         const std::string& route_reason,
+                                         const std::string& code,
+                                         const std::string& message) {
+  auto alive = alive_;
+  auto dispatch = [this, alive, kind, route_reason, code, message]() {
+    if (!alive->load() || !session_channel_) return;
+    flutter::EncodableMap payload;
+    payload[flutter::EncodableValue("kind")] = flutter::EncodableValue(kind);
+    if (!route_reason.empty()) {
+      payload[flutter::EncodableValue("routeReason")] =
+          flutter::EncodableValue(route_reason);
+    }
+    if (!code.empty()) {
+      payload[flutter::EncodableValue("code")] = flutter::EncodableValue(code);
+    }
+    if (!message.empty()) {
+      payload[flutter::EncodableValue("message")] =
+          flutter::EncodableValue(message);
+    }
+    session_channel_->InvokeMethod(
+        "onAudioSessionEvent",
+        std::make_unique<flutter::EncodableValue>(std::move(payload)));
+  };
+  if (ui_task_poster_) {
+    ui_task_poster_(std::move(dispatch));
+  }
+}
+
+void WasapiAudioPlugin::PostRecorderDisconnect(const std::string& message) {
+  auto alive = alive_;
+  auto dispatch = [this, alive, message]() {
+    if (!alive->load() || !recorder_channel_) return;
+    flutter::EncodableMap payload;
+    payload[flutter::EncodableValue("kind")] =
+        flutter::EncodableValue("captureDisconnected");
+    payload[flutter::EncodableValue("message")] =
+        flutter::EncodableValue(message);
+    recorder_channel_->InvokeMethod(
+        "onRecorderEvent",
+        std::make_unique<flutter::EncodableValue>(std::move(payload)));
+  };
+  if (ui_task_poster_) {
+    ui_task_poster_(std::move(dispatch));
+  }
+}
+
+void WasapiAudioPlugin::SetCaptureDisconnectedError(
+    const std::string& message) {
+  std::lock_guard<std::mutex> lock(error_mutex_);
+  capture_error_ = message;
+  capture_disconnected_.store(true);
+}
+
+bool WasapiAudioPlugin::ConsumeCaptureDisconnectedError(
+    std::string* out_message) {
+  if (!capture_disconnected_.exchange(false)) return false;
+  std::lock_guard<std::mutex> lock(error_mutex_);
+  if (out_message != nullptr) *out_message = capture_error_;
+  capture_error_.clear();
+  return true;
+}
+
 void WasapiAudioPlugin::HandleSessionMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& method = call.method_name();
   if (method == "listAudioDevices") {
-    const auto devices = EnumerateWasapiEndpoints();
+    std::vector<WasapiEndpointRecord> devices;
+    std::string error;
+    if (!EnumerateWasapiEndpoints(&devices, &error)) {
+      result->Error("ENUM_DEVICES_FAILED", error);
+      return;
+    }
     flutter::EncodableList list;
     list.reserve(devices.size());
     for (const auto& d : devices) {
       flutter::EncodableMap entry;
       entry[flutter::EncodableValue("id")] = flutter::EncodableValue(d.id);
       entry[flutter::EncodableValue("name")] = flutter::EncodableValue(d.name);
-      entry[flutter::EncodableValue("isInput")] = flutter::EncodableValue(d.is_input);
-      entry[flutter::EncodableValue("isBluetooth")] = flutter::EncodableValue(d.is_bluetooth);
-      entry[flutter::EncodableValue("isHandsFree")] = flutter::EncodableValue(d.is_hands_free);
+      entry[flutter::EncodableValue("isInput")] =
+          flutter::EncodableValue(d.is_input);
+      entry[flutter::EncodableValue("isBluetooth")] =
+          flutter::EncodableValue(d.is_bluetooth);
+      entry[flutter::EncodableValue("isHandsFree")] =
+          flutter::EncodableValue(d.is_hands_free);
       entry[flutter::EncodableValue("isBuiltIn")] =
           flutter::EncodableValue(!d.is_bluetooth && !d.is_hands_free);
-      entry[flutter::EncodableValue("isDefault")] = flutter::EncodableValue(d.is_default);
+      entry[flutter::EncodableValue("isDefault")] =
+          flutter::EncodableValue(d.is_default);
       list.push_back(flutter::EncodableValue(std::move(entry)));
     }
     result->Success(flutter::EncodableValue(std::move(list)));
@@ -446,29 +762,120 @@ void WasapiAudioPlugin::HandleSessionMethodCall(
   }
 
   if (method == "selectWindowsDevices") {
-    preferred_input_id_ = ReadOptionalStringArg(call.arguments(), "inputDeviceId");
-    preferred_output_id_ = ReadOptionalStringArg(call.arguments(), "outputDeviceId");
-    const auto devices = EnumerateWasapiEndpoints();
+    const std::string in_id =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceId");
+    const std::string in_name =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceName");
+    const std::string out_id =
+        ReadOptionalStringArg(call.arguments(), "outputDeviceId");
+    const std::string out_name =
+        ReadOptionalStringArg(call.arguments(), "outputDeviceName");
+
+    std::vector<WasapiEndpointRecord> devices;
+    std::string error;
+    if (!EnumerateWasapiEndpoints(&devices, &error)) {
+      result->Error("ENUM_DEVICES_FAILED", error);
+      return;
+    }
+    if (!in_id.empty() || !in_name.empty()) {
+      const auto* match_in = FindExplicitEndpoint(devices, true, in_id, in_name);
+      if (match_in == nullptr) {
+        result->Error("DEVICE_NOT_FOUND",
+                      "Audio input device not found: " +
+                          (!in_name.empty() ? in_name : in_id));
+        return;
+      }
+      preferred_input_id_ = match_in->id;
+      preferred_input_name_ = match_in->name;
+    } else {
+      preferred_input_id_.clear();
+      preferred_input_name_.clear();
+    }
+    if (!out_id.empty() || !out_name.empty()) {
+      const auto* match_out =
+          FindExplicitEndpoint(devices, false, out_id, out_name);
+      if (match_out == nullptr) {
+        result->Error("DEVICE_NOT_FOUND",
+                      "Audio output device not found: " +
+                          (!out_name.empty() ? out_name : out_id));
+        return;
+      }
+      preferred_output_id_ = match_out->id;
+      preferred_output_name_ = match_out->name;
+    } else {
+      preferred_output_id_.clear();
+      preferred_output_name_.clear();
+    }
     result->Success(flutter::EncodableValue(BuildRouteMap(
-        devices, preferred_input_id_, preferred_output_id_, "playbackA2dp", false)));
+        devices, preferred_input_id_, preferred_input_name_,
+        preferred_output_id_, preferred_output_name_, "playbackA2dp", false)));
     return;
   }
 
-  if (method == "configurePlaybackA2dp" || method == "exitShadowingToPlayback") {
-    const auto devices = EnumerateWasapiEndpoints();
+  if (method == "configurePlaybackA2dp" ||
+      method == "exitShadowingToPlayback") {
+    std::vector<WasapiEndpointRecord> devices;
+    std::string error;
+    if (!EnumerateWasapiEndpoints(&devices, &error)) {
+      result->Error("AUDIO_SESSION_ERROR", error);
+      return;
+    }
     result->Success(flutter::EncodableValue(BuildRouteMap(
-        devices, preferred_input_id_, preferred_output_id_, "playbackA2dp", true)));
+        devices, preferred_input_id_, preferred_input_name_,
+        preferred_output_id_, preferred_output_name_, "playbackA2dp", true)));
     return;
   }
 
   if (method == "enterShadowingAntiHfp") {
-    const std::string arg_in = ReadOptionalStringArg(call.arguments(), "inputDeviceId");
-    const std::string arg_out = ReadOptionalStringArg(call.arguments(), "outputDeviceId");
+    const std::string arg_in =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceId");
+    const std::string arg_in_name =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceName");
+    const std::string arg_out =
+        ReadOptionalStringArg(call.arguments(), "outputDeviceId");
+    const std::string arg_out_name =
+        ReadOptionalStringArg(call.arguments(), "outputDeviceName");
     const std::string eff_in = arg_in.empty() ? preferred_input_id_ : arg_in;
+    const std::string eff_in_name =
+        arg_in_name.empty() ? preferred_input_name_ : arg_in_name;
     const std::string eff_out = arg_out.empty() ? preferred_output_id_ : arg_out;
-    const auto devices = EnumerateWasapiEndpoints();
+    const std::string eff_out_name =
+        arg_out_name.empty() ? preferred_output_name_ : arg_out_name;
+
+    std::vector<WasapiEndpointRecord> devices;
+    std::string error;
+    if (!EnumerateWasapiEndpoints(&devices, &error)) {
+      result->Error("ANTI_HFP_SESSION_ERROR", error);
+      return;
+    }
+    if ((!arg_in.empty() || !arg_in_name.empty()) &&
+        FindExplicitEndpoint(devices, true, arg_in, arg_in_name) == nullptr) {
+      result->Error("DEVICE_NOT_FOUND",
+                    "Requested microphone input device not found: " +
+                        (!arg_in_name.empty() ? arg_in_name : arg_in));
+      return;
+    }
+    if ((!arg_out.empty() || !arg_out_name.empty()) &&
+        FindExplicitEndpoint(devices, false, arg_out, arg_out_name) == nullptr) {
+      result->Error("DEVICE_NOT_FOUND",
+                    "Requested audio output device not found: " +
+                        (!arg_out_name.empty() ? arg_out_name : arg_out));
+      return;
+    }
+    bool has_input = false;
+    for (const auto& d : devices) {
+      if (d.is_input) {
+        has_input = true;
+        break;
+      }
+    }
+    if (!has_input) {
+      result->Error("NO_CAPTURE_DEVICE", "No active microphone input device found");
+      return;
+    }
     result->Success(flutter::EncodableValue(BuildRouteMap(
-        devices, eff_in, eff_out, "shadowingAntiHfp", eff_in.empty())));
+        devices, eff_in, eff_in_name, eff_out, eff_out_name, "shadowingAntiHfp",
+        eff_in.empty() && eff_in_name.empty())));
     return;
   }
 
@@ -485,19 +892,29 @@ void WasapiAudioPlugin::HandleRecorderMethodCall(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& method = call.method_name();
   if (method == "startPcmCapture") {
-    const std::string input_id = ReadOptionalStringArg(call.arguments(), "inputDeviceId");
+    const std::string input_id =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceId");
+    const std::string input_name =
+        ReadOptionalStringArg(call.arguments(), "inputDeviceName");
     std::string error_message;
-    if (!StartCapture(input_id, &error_message)) {
+    if (!StartCapture(input_id, input_name, &error_message)) {
       result->Error("CAPTURE_ERROR", error_message);
       return;
     }
     flutter::EncodableMap payload;
-    payload[flutter::EncodableValue("sampleRateHz")] = flutter::EncodableValue(16000);
+    payload[flutter::EncodableValue("sampleRateHz")] =
+        flutter::EncodableValue(16000);
     result->Success(flutter::EncodableValue(std::move(payload)));
     return;
   }
 
   if (method == "pollPcmCapture") {
+    std::string disconnect_error;
+    if (ConsumeCaptureDisconnectedError(&disconnect_error)) {
+      StopCapture();
+      result->Error("AUDIO_DEVICE_DISCONNECTED", disconnect_error);
+      return;
+    }
     result->Success(flutter::EncodableValue(DrainCapturedPcmBytes()));
     return;
   }
@@ -511,8 +928,14 @@ void WasapiAudioPlugin::HandleRecorderMethodCall(
 }
 
 bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
+                                     const std::string& requested_input_name,
                                      std::string* error_message) {
   StopCapture();
+  capture_disconnected_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    capture_error_.clear();
+  }
   {
     std::lock_guard<std::mutex> lock(pcm_mutex_);
     pcm_samples_.clear();
@@ -520,6 +943,9 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
 
   const std::string effective_id =
       requested_input_id.empty() ? preferred_input_id_ : requested_input_id;
+  const std::string effective_name = requested_input_name.empty()
+                                         ? preferred_input_name_
+                                         : requested_input_name;
 
   std::mutex init_mutex;
   std::condition_variable init_cv;
@@ -528,8 +954,8 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
   std::string init_error;
 
   capturing_.store(true);
-  capture_thread_ = std::thread([this, effective_id, &init_mutex, &init_cv,
-                                 &init_done, &init_ok, &init_error]() {
+  capture_thread_ = std::thread([this, effective_id, effective_name, &init_mutex,
+                                 &init_cv, &init_done, &init_ok, &init_error]() {
     const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool should_uninit = (co_hr == S_OK || co_hr == S_FALSE);
 
@@ -552,11 +978,17 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
     }
 
     ComScopedPtr<IMMDevice> device;
-    if (!OpenCaptureEndpoint(enumerator.Get(), effective_id, device.Put()) ||
+    std::string active_id;
+    if (!OpenCaptureEndpoint(enumerator.Get(), effective_id, effective_name,
+                             device.Put(), &active_id) ||
         !device) {
       notify_init(false, "No active microphone input device found");
       if (should_uninit) CoUninitialize();
       return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(active_device_mutex_);
+      active_capture_device_id_ = active_id;
     }
 
     ComScopedPtr<IAudioClient> audio_client;
@@ -597,7 +1029,8 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
 
     if (FAILED(hr)) {
       if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
-      notify_init(false, "Failed to initialize WASAPI microphone stream");
+      notify_init(false, "Failed to initialize WASAPI microphone stream (" +
+                             FormatHresult(hr) + ")");
       if (should_uninit) CoUninitialize();
       return;
     }
@@ -621,15 +1054,22 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
     }
 
     std::vector<int16_t> local_chunk;
-    auto drain_available_packets = [&](bool skip_silent_preroll) {
+    auto drain_available_packets = [&](bool skip_silent_preroll,
+                                       HRESULT* out_hr) -> bool {
       UINT32 packet_len = 0;
-      if (FAILED(capture_client->GetNextPacketSize(&packet_len))) return false;
+      HRESULT drain_hr = capture_client->GetNextPacketSize(&packet_len);
+      if (FAILED(drain_hr)) {
+        if (out_hr != nullptr) *out_hr = drain_hr;
+        return false;
+      }
       while (packet_len > 0) {
         BYTE* data = nullptr;
         UINT32 num_frames = 0;
         DWORD flags = 0;
-        if (FAILED(capture_client->GetBuffer(&data, &num_frames, &flags,
-                                             nullptr, nullptr))) {
+        drain_hr = capture_client->GetBuffer(&data, &num_frames, &flags, nullptr,
+                                             nullptr);
+        if (FAILED(drain_hr)) {
+          if (out_hr != nullptr) *out_hr = drain_hr;
           return false;
         }
         const bool is_silent =
@@ -640,9 +1080,9 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
             const UINT32 rate = active_fmt->nSamplesPerSec == 0
                                     ? 16000
                                     : active_fmt->nSamplesPerSec;
-            const size_t silent_16k = static_cast<size_t>(
-                std::max<double>(1.0, (static_cast<double>(num_frames) * 16000.0) /
-                                          static_cast<double>(rate)));
+            const size_t silent_16k = static_cast<size_t>(std::max<double>(
+                1.0, (static_cast<double>(num_frames) * 16000.0) /
+                         static_cast<double>(rate)));
             local_chunk.assign(silent_16k, 0);
           }
         } else {
@@ -656,19 +1096,37 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
           pcm_samples_.insert(pcm_samples_.end(), local_chunk.begin(),
                               local_chunk.end());
         }
-        if (FAILED(capture_client->GetNextPacketSize(&packet_len))) return false;
+        drain_hr = capture_client->GetNextPacketSize(&packet_len);
+        if (FAILED(drain_hr)) {
+          if (out_hr != nullptr) *out_hr = drain_hr;
+          return false;
+        }
       }
+      if (out_hr != nullptr) *out_hr = S_OK;
       return true;
     };
 
-    // Wait up to 180ms for the first WASAPI capture packet so the stream is
-    // warmed up before Flutter flips the UI button to active recording.
     const ULONGLONG warmup_deadline = GetTickCount64() + 180;
     while (capturing_.load() && GetTickCount64() < warmup_deadline) {
       UINT32 first_packet_len = 0;
-      if (FAILED(capture_client->GetNextPacketSize(&first_packet_len))) break;
+      const HRESULT warm_hr =
+          capture_client->GetNextPacketSize(&first_packet_len);
+      if (FAILED(warm_hr)) {
+        audio_client->Stop();
+        if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
+        notify_init(false, DescribeCaptureFailure(warm_hr));
+        if (should_uninit) CoUninitialize();
+        return;
+      }
       if (first_packet_len > 0) {
-        drain_available_packets(true);
+        HRESULT drain_hr = S_OK;
+        if (!drain_available_packets(true, &drain_hr) && FAILED(drain_hr)) {
+          audio_client->Stop();
+          if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
+          notify_init(false, DescribeCaptureFailure(drain_hr));
+          if (should_uninit) CoUninitialize();
+          return;
+        }
         break;
       }
       Sleep(5);
@@ -678,12 +1136,27 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
 
     while (capturing_.load()) {
       Sleep(8);
-      if (!drain_available_packets(false)) break;
+      HRESULT loop_hr = S_OK;
+      if (!drain_available_packets(false, &loop_hr)) {
+        if (capturing_.load() && FAILED(loop_hr)) {
+          const std::string err = DescribeCaptureFailure(loop_hr);
+          SetCaptureDisconnectedError(err);
+          capturing_.store(false);
+          PostRecorderDisconnect(err);
+          PostSessionEvent("captureDeviceDisconnected", "oldDeviceUnavailable",
+                           "AUDIO_DEVICE_DISCONNECTED", err);
+        }
+        break;
+      }
     }
 
-    // Flush any final quantum captured right before StopCapture() fired.
-    drain_available_packets(false);
+    HRESULT flush_hr = S_OK;
+    drain_available_packets(false, &flush_hr);
     audio_client->Stop();
+    {
+      std::lock_guard<std::mutex> lock(active_device_mutex_);
+      active_capture_device_id_.clear();
+    }
     if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
     if (should_uninit) CoUninitialize();
   });
@@ -719,6 +1192,10 @@ std::vector<uint8_t> WasapiAudioPlugin::StopCapture() {
   capturing_.store(false);
   if (capture_thread_.joinable()) {
     capture_thread_.join();
+  }
+  {
+    std::lock_guard<std::mutex> lock(active_device_mutex_);
+    active_capture_device_id_.clear();
   }
   return DrainCapturedPcmBytes();
 }

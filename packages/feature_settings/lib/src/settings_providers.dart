@@ -41,14 +41,30 @@ final settingsLoggerProvider = Provider<EchoLogger>((ref) {
 /// in pure in-memory environments; override on desktop/mobile and in storage tests.
 final settingsStorageRootProvider = Provider<Directory?>((ref) => null);
 
-/// Cross-platform audio routing bridge (iOS AVAudioSession / Windows WASAPI).
+/// Fail-fast cross-platform audio routing bridge seam (iOS AVAudioSession /
+/// Windows WASAPI). Must be overridden at the composition root or in tests.
 final settingsAudioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
-  (ref) => FakeAudioSessionBridge(),
+  (ref) => requirePortOverride(
+    'settingsAudioSessionBridge',
+    moduleName: 'feature_settings',
+  ),
 );
 
 /// Optional synchronization callback when audio input/output selection changes.
 final settingsOnAudioDevicesChangedProvider =
     Provider<void Function(String? inputId, String? outputId)?>((ref) => null);
+
+/// Optional strict device-routing applier forwarding both ID and friendly name
+/// to main playback and CAS playback while returning explicit errors.
+typedef AudioDeviceSelectionApplier = Future<Result<void, EchoError>> Function({
+  String? inputId,
+  String? inputName,
+  String? outputId,
+  String? outputName,
+});
+
+final settingsApplyAudioDeviceSelectionProvider =
+    Provider<AudioDeviceSelectionApplier?>((ref) => null);
 
 /// Optional microphone recorder seam used by Settings desktop mic self-test.
 final settingsShadowAudioRecorderProvider = Provider<ShadowAudioRecorder?>(
@@ -354,7 +370,7 @@ final settingsAudioDevicesProvider =
       await ref.watch(settingsAudioSessionBridgeProvider).listAudioDevices();
   return res.fold(
     onOk: (devices) => devices,
-    onErr: (_) => const <AudioDeviceInfo>[],
+    onErr: (err) => throw err,
   );
 });
 

@@ -3,8 +3,11 @@ import Flutter
 
 public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
   private var engine: AVAudioEngine?
+  private weak var channel: FlutterMethodChannel?
+  private var configObserver: NSObjectProtocol?
   private let bufferLock = NSLock()
   private var pcmBuffer = Data()
+  private var lastDisconnectError: String?
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -12,7 +15,12 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
       binaryMessenger: registrar.messenger()
     )
     let instance = ShadowRecorderPlugin()
+    instance.channel = channel
     registrar.addMethodCallDelegate(instance, channel: channel)
+  }
+
+  deinit {
+    removeConfigObserver()
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -25,7 +33,11 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
         result(FlutterError(code: "CAPTURE_ERROR", message: error.localizedDescription, details: nil))
       }
     case "pollPcmCapture":
-      result(FlutterStandardTypedData(bytes: drainPcm()))
+      if let disconnectMsg = takeDisconnectError() {
+        result(FlutterError(code: "AUDIO_DEVICE_DISCONNECTED", message: disconnectMsg, details: nil))
+      } else {
+        result(FlutterStandardTypedData(bytes: drainPcm()))
+      }
     case "stopPcmCapture":
       result(FlutterStandardTypedData(bytes: stopCapture()))
     default:
@@ -33,15 +45,45 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
     }
   }
 
+  private func takeDisconnectError() -> String? {
+    bufferLock.lock()
+    let err = lastDisconnectError
+    lastDisconnectError = nil
+    bufferLock.unlock()
+    return err
+  }
+
+  private func removeConfigObserver() {
+    if let obs = configObserver {
+      NotificationCenter.default.removeObserver(obs)
+      configObserver = nil
+    }
+  }
+
   private func startCapture() throws {
     _ = stopCapture()
+    bufferLock.lock()
+    lastDisconnectError = nil
+    bufferLock.unlock()
+
     let audioEngine = AVAudioEngine()
     let inputNode = audioEngine.inputNode
     let inputFormat = inputNode.outputFormat(forBus: 0)
+    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+      throw NSError(
+        domain: "ShadowRecorder",
+        code: -2,
+        userInfo: [NSLocalizedDescriptionKey: "No active microphone input format"]
+      )
+    }
     guard let targetFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true
     ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-      throw NSError(domain: "ShadowRecorder", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法配置 16kHz PCM 格式"])
+      throw NSError(
+        domain: "ShadowRecorder",
+        code: -1,
+        userInfo: [NSLocalizedDescriptionKey: "无法配置 16kHz PCM 格式"]
+      )
     }
 
     inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
@@ -69,6 +111,24 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
       }
     }
 
+    removeConfigObserver()
+    configObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: audioEngine,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self, self.engine != nil else { return }
+      let msg = "音频输入路由已变更或断开"
+      self.bufferLock.lock()
+      self.lastDisconnectError = msg
+      self.bufferLock.unlock()
+      _ = self.stopCapture()
+      self.channel?.invokeMethod(
+        "onRecorderEvent",
+        arguments: ["kind": "captureDisconnected", "message": msg]
+      )
+    }
+
     audioEngine.prepare()
     try audioEngine.start()
     engine = audioEngine
@@ -83,6 +143,7 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
   }
 
   private func stopCapture() -> Data {
+    removeConfigObserver()
     if let active = engine {
       active.inputNode.removeTap(onBus: 0)
       active.stop()

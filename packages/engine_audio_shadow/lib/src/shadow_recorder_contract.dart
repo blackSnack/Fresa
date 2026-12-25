@@ -26,6 +26,10 @@ final class RecordedTake {
 /// Abstract live PCM microphone recorder contract for shadowing studio.
 abstract interface class ShadowAudioRecorder {
   Stream<Int16List> get pcmChunkStream;
+
+  /// Emits explicit errors when active capture fails or the endpoint disconnects.
+  Stream<EchoError> get errorStream;
+
   bool get isRecording;
 
   Future<Result<void, EchoError>> startRecording({
@@ -36,6 +40,9 @@ abstract interface class ShadowAudioRecorder {
   Future<Result<RecordedTake, EchoError>> stopRecording({
     required int cueIndex,
   });
+
+  /// Immediately halts capture and clears buffered PCM without returning a take.
+  Future<Result<void, EchoError>> abortRecording();
 
   Future<void> dispose();
 }
@@ -55,6 +62,8 @@ final class SimulatedShadowAudioRecorder implements ShadowAudioRecorder {
 
   final StreamController<Int16List> _chunkController =
       StreamController<Int16List>.broadcast();
+  final StreamController<EchoError> _errorController =
+      StreamController<EchoError>.broadcast();
   final List<int> _capturedSamples = <int>[];
 
   Timer? _timer;
@@ -65,7 +74,20 @@ final class SimulatedShadowAudioRecorder implements ShadowAudioRecorder {
   Stream<Int16List> get pcmChunkStream => _chunkController.stream;
 
   @override
+  Stream<EchoError> get errorStream => _errorController.stream;
+
+  @override
   bool get isRecording => _recording;
+
+  /// Injects a simulated capture failure or disconnect event in tests.
+  void emitError(EchoError error) {
+    _timer?.cancel();
+    _timer = null;
+    _recording = false;
+    if (!_errorController.isClosed) {
+      _errorController.add(error);
+    }
+  }
 
   /// Injects a real or test 16-bit PCM frame while recording is active.
   void pushTestPcmChunk(Int16List samples) {
@@ -144,10 +166,20 @@ final class SimulatedShadowAudioRecorder implements ShadowAudioRecorder {
   }
 
   @override
+  Future<Result<void, EchoError>> abortRecording() async {
+    _timer?.cancel();
+    _timer = null;
+    _recording = false;
+    _capturedSamples.clear();
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
   Future<void> dispose() async {
     _timer?.cancel();
     _timer = null;
     _recording = false;
     await _chunkController.close();
+    await _errorController.close();
   }
 }
