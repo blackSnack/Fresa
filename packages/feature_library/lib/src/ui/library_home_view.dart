@@ -453,8 +453,9 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   }
 
   Future<void> _openCreateGroupDialog(BuildContext context) async {
-    await showDialog<void>(
+    await showEchoModal<void>(
       context: context,
+      maxWidth: 360,
       builder: (_) => const _NewCustomGroupDialog(),
     );
   }
@@ -496,8 +497,9 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     BuildContext context,
     LibraryEntryVm entry,
   ) async {
-    await showDialog<void>(
+    await showEchoModal<void>(
       context: context,
+      maxWidth: 360,
       barrierDismissible: true,
       builder: (_) => _LibraryRenameDialog(entry: entry),
     );
@@ -566,66 +568,56 @@ class _LibraryRenameDialogState extends ConsumerState<_LibraryRenameDialog> {
       borderRadius: BorderRadius.circular(tokens.controlRadius),
       borderSide: tokens.subtleBorderSide,
     );
-    return Dialog(
+    return SingleChildScrollView(
       key: const ValueKey<String>('library_rename_sheet'),
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                '重命名',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey<String>('library_rename_input'),
-                controller: _controller,
-                autofocus: true,
-                enabled: !_saving,
-                onSubmitted: (_) => _save(),
-                decoration: InputDecoration(
-                  errorText: _errorText,
-                  filled: true,
-                  fillColor: tokens.bgElevated,
-                  border: fieldBorder,
-                  enabledBorder: fieldBorder,
-                  focusedBorder: fieldBorder.copyWith(
-                    borderSide: BorderSide(color: tokens.accentPrimary),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton(
-                  key: const ValueKey<String>('library_rename_save'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: tokens.accentPrimary,
-                    foregroundColor: tokens.onAccentPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(tokens.controlRadius),
-                    ),
-                  ),
-                  onPressed: _saving ? null : _save,
-                  child: const Text('保存'),
-                ),
-              ),
-            ],
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '重命名',
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey<String>('library_rename_input'),
+            controller: _controller,
+            autofocus: true,
+            enabled: !_saving,
+            onSubmitted: (_) => _save(),
+            decoration: InputDecoration(
+              errorText: _errorText,
+              filled: true,
+              fillColor: tokens.bgElevated,
+              border: fieldBorder,
+              enabledBorder: fieldBorder,
+              focusedBorder: fieldBorder.copyWith(
+                borderSide: BorderSide(color: tokens.accentPrimary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton(
+              key: const ValueKey<String>('library_rename_save'),
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.accentPrimary,
+                foregroundColor: tokens.onAccentPrimary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                ),
+              ),
+              onPressed: _saving ? null : _save,
+              child: const Text('保存'),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -808,85 +800,74 @@ class _NewCustomGroupDialogState extends ConsumerState<_NewCustomGroupDialog> {
       borderRadius: BorderRadius.circular(tokens.controlRadius),
       borderSide: tokens.subtleBorderSide,
     );
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '新建自定义分组',
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey<String>('new_group_name_input'),
+            controller: _controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: '输入分组名称（如：美剧精听）',
+              errorText: _errText,
+              filled: true,
+              fillColor: tokens.bgElevated,
+              border: fieldBorder,
+              enabledBorder: fieldBorder,
+              focusedBorder: fieldBorder.copyWith(
+                borderSide: BorderSide(color: tokens.accentPrimary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
-              Text(
-                '新建自定义分组',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
               ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey<String>('new_group_name_input'),
-                controller: _controller,
-                autofocus: true,
-                decoration: InputDecoration(
-                  hintText: '输入分组名称（如：美剧精听）',
-                  errorText: _errText,
-                  filled: true,
-                  fillColor: tokens.bgElevated,
-                  border: fieldBorder,
-                  enabledBorder: fieldBorder,
-                  focusedBorder: fieldBorder.copyWith(
-                    borderSide: BorderSide(color: tokens.accentPrimary),
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const ValueKey<String>('confirm_new_group_btn'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.accentPrimary,
+                  foregroundColor: tokens.onAccentPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('confirm_new_group_btn'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tokens.accentPrimary,
-                      foregroundColor: tokens.onAccentPrimary,
-                      shape: RoundedRectangleBorder(
-                        borderRadius:
-                            BorderRadius.circular(tokens.controlRadius),
-                      ),
-                    ),
-                    onPressed: () async {
-                      final res = await ref
-                          .read(libraryUiActionsProvider)
-                          .createCustomGroup(_controller.text);
-                      if (!mounted) return;
-                      if (res.isErr) {
-                        setState(() => _errText = res.errorOrNull!.message);
-                        return;
-                      }
-                      ref.read(librarySelectedGroupIdProvider.notifier).state =
-                          res.valueOrNull!.id;
-                      ref.read(libraryRefreshTickProvider.notifier).state++;
-                      Navigator.of(context).pop();
-                    },
-                    child: const Text('创建'),
-                  ),
-                ],
+                onPressed: () async {
+                  final res = await ref
+                      .read(libraryUiActionsProvider)
+                      .createCustomGroup(_controller.text);
+                  if (!mounted) return;
+                  if (res.isErr) {
+                    setState(() => _errText = res.errorOrNull!.message);
+                    return;
+                  }
+                  ref.read(librarySelectedGroupIdProvider.notifier).state =
+                      res.valueOrNull!.id;
+                  ref.read(libraryRefreshTickProvider.notifier).state++;
+                  Navigator.of(context).pop();
+                },
+                child: const Text('创建'),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }

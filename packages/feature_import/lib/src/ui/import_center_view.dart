@@ -187,8 +187,9 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   }
 
   Future<void> _openStreamUrlDialog() async {
-    final importedId = await showDialog<String>(
+    final importedId = await showEchoModal<String>(
       context: context,
+      maxWidth: 420,
       builder: (_) => const StreamUrlImportDialog(),
     );
     if (!mounted || importedId == null) return;

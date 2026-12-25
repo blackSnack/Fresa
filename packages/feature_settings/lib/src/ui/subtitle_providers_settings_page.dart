@@ -152,8 +152,9 @@ class _SubtitleProvidersSettingsViewState
 
   Future<void> _openOfficialKeyDialog(ServiceProviderInstance item) async {
     final catalog = ref.read(settingsProviderCatalogUseCaseProvider);
-    final saved = await showDialog<_SecretEditResult>(
+    final saved = await showEchoModal<_SecretEditResult>(
       context: context,
+      maxWidth: 420,
       builder: (_) => _OfficialSecretDialog(
         item: item,
         signupHint: catalog.signupHintFor(item.typeId),
@@ -190,8 +191,9 @@ class _SubtitleProvidersSettingsViewState
     required String typeId,
     ServiceProviderInstance? existing,
   }) async {
-    final result = await showDialog<_CustomProviderFormResult>(
+    final result = await showEchoModal<_CustomProviderFormResult>(
       context: context,
+      maxWidth: 440,
       builder: (_) => _CustomProviderDialog(
         domain: widget.domain,
         typeId: typeId,
@@ -736,107 +738,97 @@ class _OfficialSecretDialogState extends State<_OfficialSecretDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          EchoModalHeader(
+            title: '配置 ${widget.item.displayName}',
+            centered: false,
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(height: 14),
+          if (widget.signupHint case final hint?) ...<Widget>[
+            Text(
+              hint,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          TextField(
+            key: const ValueKey<String>('settings_official_key_input'),
+            controller: _controller,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'API Key / Token',
+              hintText: widget.item.hasCredential ? '已保存，留空保持不变' : '粘贴密钥',
+            ),
+          ),
+          const SizedBox(height: 12),
+          EchoSegmentedControl<ProviderSyncScope>(
+            label: '多端同步',
+            value: _syncScope,
+            options: const <EchoSegmentOption<ProviderSyncScope>>[
+              EchoSegmentOption(
+                value: ProviderSyncScope.synced,
+                label: '随账号同步',
+              ),
+              EchoSegmentOption(
+                value: ProviderSyncScope.syncedWithoutSecret,
+                label: '仅同步配置',
+              ),
+              EchoSegmentOption(
+                value: ProviderSyncScope.deviceLocal,
+                label: '仅本机',
+              ),
+            ],
+            onChanged: (v) => setState(() => _syncScope = v),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
-              EchoModalHeader(
-                title: '配置 ${widget.item.displayName}',
-                centered: false,
-                onClose: () => Navigator.of(context).pop(),
-              ),
-              const SizedBox(height: 14),
-              if (widget.signupHint case final hint?) ...<Widget>[
-                Text(
-                  hint,
-                  style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-              TextField(
-                key: const ValueKey<String>('settings_official_key_input'),
-                controller: _controller,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: 'API Key / Token',
-                  hintText: widget.item.hasCredential ? '已保存，留空保持不变' : '粘贴密钥',
-                ),
-              ),
-              const SizedBox(height: 12),
-              EchoSegmentedControl<ProviderSyncScope>(
-                label: '多端同步',
-                value: _syncScope,
-                options: const <EchoSegmentOption<ProviderSyncScope>>[
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.synced,
-                    label: '随账号同步',
-                  ),
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.syncedWithoutSecret,
-                    label: '仅同步配置',
-                  ),
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.deviceLocal,
-                    label: '仅本机',
-                  ),
-                ],
-                onChanged: (v) => setState(() => _syncScope = v),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  if (widget.item.hasCredential)
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(
-                        _SecretEditResult(
-                          secretPlaintext: '',
-                          syncScope: _syncScope,
-                        ),
-                      ),
-                      style: TextButton.styleFrom(
-                        foregroundColor: tokens.danger,
-                      ),
-                      child: const Text('清除'),
+              if (widget.item.hasCredential)
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(
+                    _SecretEditResult(
+                      secretPlaintext: '',
+                      syncScope: _syncScope,
                     ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('settings_official_key_save_btn'),
-                    onPressed: () {
-                      final typed = _controller.text.trim();
-                      Navigator.of(context).pop(
-                        _SecretEditResult(
-                          secretPlaintext: typed.isEmpty ? null : typed,
-                          syncScope: _syncScope,
-                        ),
-                      );
-                    },
-                    child: const Text('保存'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: tokens.danger,
                   ),
-                ],
+                  child: const Text('清除'),
+                ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const ValueKey<String>('settings_official_key_save_btn'),
+                onPressed: () {
+                  final typed = _controller.text.trim();
+                  Navigator.of(context).pop(
+                    _SecretEditResult(
+                      secretPlaintext: typed.isEmpty ? null : typed,
+                      syncScope: _syncScope,
+                    ),
+                  );
+                },
+                child: const Text('保存'),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -960,128 +952,117 @@ class _CustomProviderDialogState extends State<_CustomProviderDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          EchoModalHeader(
+            title: widget.existing != null
+                ? '编辑供应商'
+                : (_isOpenAi ? '添加 AI 翻译' : '添加自定义供应商'),
+            centered: false,
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey<String>('settings_custom_provider_name'),
+            controller: _nameController,
+            decoration: const InputDecoration(labelText: '名称'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey<String>('settings_custom_provider_url'),
+            controller: _urlController,
+            decoration: InputDecoration(
+              labelText: '服务地址',
+              hintText: _isOpenAi
+                  ? 'https://api.openai.com/v1'
+                  : 'https://your-service.example.com',
+            ),
+          ),
+          if (_isOpenAi) ...<Widget>[
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey<String>('settings_custom_provider_model'),
+              controller: _modelController,
+              decoration: const InputDecoration(
+                labelText: '模型',
+                hintText: 'gpt-4o-mini / deepseek-chat',
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey<String>('settings_custom_provider_key'),
+            controller: _keyController,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'API Key（可选）',
+              hintText: widget.existing?.hasCredential == true
+                  ? '已保存，留空保持不变'
+                  : '留空则无鉴权',
+            ),
+          ),
+          if (widget.existing?.hasCredential == true)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('清除已保存的 Key'),
+              value: _clearExistingKey,
+              onChanged: (v) => setState(() => _clearExistingKey = v ?? false),
+            ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('允许局域网地址'),
+            value: _allowPrivate,
+            onChanged: (v) => setState(() => _allowPrivate = v),
+          ),
+          const SizedBox(height: 6),
+          EchoSegmentedControl<ProviderSyncScope>(
+            label: '多端同步',
+            value: _syncScope,
+            options: const <EchoSegmentOption<ProviderSyncScope>>[
+              EchoSegmentOption(
+                value: ProviderSyncScope.synced,
+                label: '随账号同步',
+              ),
+              EchoSegmentOption(
+                value: ProviderSyncScope.syncedWithoutSecret,
+                label: '仅同步配置',
+              ),
+              EchoSegmentOption(
+                value: ProviderSyncScope.deviceLocal,
+                label: '仅本机',
+              ),
+            ],
+            onChanged: (v) => setState(() => _syncScope = v),
+          ),
+          if (_error != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(color: tokens.danger, fontSize: 12),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: <Widget>[
-              EchoModalHeader(
-                title: widget.existing != null
-                    ? '编辑供应商'
-                    : (_isOpenAi ? '添加 AI 翻译' : '添加自定义供应商'),
-                centered: false,
-                onClose: () => Navigator.of(context).pop(),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
               ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey<String>('settings_custom_provider_name'),
-                controller: _nameController,
-                decoration: const InputDecoration(labelText: '名称'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey<String>('settings_custom_provider_url'),
-                controller: _urlController,
-                decoration: InputDecoration(
-                  labelText: '服务地址',
-                  hintText: _isOpenAi
-                      ? 'https://api.openai.com/v1'
-                      : 'https://your-service.example.com',
-                ),
-              ),
-              if (_isOpenAi) ...<Widget>[
-                const SizedBox(height: 10),
-                TextField(
-                  key: const ValueKey<String>('settings_custom_provider_model'),
-                  controller: _modelController,
-                  decoration: const InputDecoration(
-                    labelText: '模型',
-                    hintText: 'gpt-4o-mini / deepseek-chat',
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey<String>('settings_custom_provider_key'),
-                controller: _keyController,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: 'API Key（可选）',
-                  hintText: widget.existing?.hasCredential == true
-                      ? '已保存，留空保持不变'
-                      : '留空则无鉴权',
-                ),
-              ),
-              if (widget.existing?.hasCredential == true)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('清除已保存的 Key'),
-                  value: _clearExistingKey,
-                  onChanged: (v) =>
-                      setState(() => _clearExistingKey = v ?? false),
-                ),
-              const SizedBox(height: 6),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('允许局域网地址'),
-                value: _allowPrivate,
-                onChanged: (v) => setState(() => _allowPrivate = v),
-              ),
-              const SizedBox(height: 6),
-              EchoSegmentedControl<ProviderSyncScope>(
-                label: '多端同步',
-                value: _syncScope,
-                options: const <EchoSegmentOption<ProviderSyncScope>>[
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.synced,
-                    label: '随账号同步',
-                  ),
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.syncedWithoutSecret,
-                    label: '仅同步配置',
-                  ),
-                  EchoSegmentOption(
-                    value: ProviderSyncScope.deviceLocal,
-                    label: '仅本机',
-                  ),
-                ],
-                onChanged: (v) => setState(() => _syncScope = v),
-              ),
-              if (_error != null) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(
-                  _error!,
-                  style: TextStyle(color: tokens.danger, fontSize: 12),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('settings_custom_provider_save'),
-                    onPressed: _submit,
-                    child: const Text('保存'),
-                  ),
-                ],
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const ValueKey<String>('settings_custom_provider_save'),
+                onPressed: _submit,
+                child: const Text('保存'),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }

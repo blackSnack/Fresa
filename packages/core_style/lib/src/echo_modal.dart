@@ -19,6 +19,7 @@ Future<T?> showEchoModal<T>({
   bool useRootNavigator = false,
   EdgeInsetsGeometry? contentPadding,
   bool clipScrollContent = false,
+  Color? backgroundColor,
 }) {
   final deviceClass = EchoDeviceClassScope.of(context);
   final useBottomSheet = deviceClass.formFactor == DeviceFormFactor.phone;
@@ -47,7 +48,7 @@ Future<T?> showEchoModal<T>({
             width: double.infinity,
             constraints: BoxConstraints(maxHeight: maxHeight),
             decoration: BoxDecoration(
-              color: sheetTokens.bgSurface,
+              color: backgroundColor ?? sheetTokens.bgSurface,
               borderRadius: BorderRadius.vertical(
                 top: Radius.circular(sheetTokens.sheetRadius),
               ),
@@ -87,7 +88,7 @@ Future<T?> showEchoModal<T>({
       );
 
       return Dialog(
-        backgroundColor: dialogTokens.bgSurface,
+        backgroundColor: backgroundColor ?? dialogTokens.bgSurface,
         elevation: 0,
         insetPadding: const EdgeInsets.all(18),
         clipBehavior: Clip.antiAlias,

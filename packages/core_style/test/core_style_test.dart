@@ -747,6 +747,77 @@ void main() {
     });
 
     testWidgets(
+        'showEchoModal forwards custom backgroundColor for both phone sheet and desktop dialog',
+        (tester) async {
+      const customBg = Color(0xFF123456);
+      Widget buildHarness(DeviceClass deviceClass) {
+        return EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const ValueKey<String>('open_bg_modal'),
+                  onPressed: () => showEchoModal<void>(
+                    context: context,
+                    backgroundColor: customBg,
+                    builder: (_) => const SizedBox(
+                      height: 80,
+                      child: Center(child: Text('背景测试')),
+                    ),
+                  ),
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        buildHarness(
+          const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('open_bg_modal')));
+      await tester.pumpAndSettle();
+      final sheetContainer = tester
+          .widgetList<Container>(find.byType(Container))
+          .where((c) => c.decoration is BoxDecoration)
+          .firstWhere(
+            (c) => (c.decoration! as BoxDecoration).color == customBg,
+          );
+      expect((sheetContainer.decoration! as BoxDecoration).color, customBg);
+      Navigator.of(tester.element(find.text('背景测试'))).pop();
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpWidget(
+        buildHarness(
+          const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_bg_modal')));
+      await tester.pumpAndSettle();
+      final dialog = tester.widget<Dialog>(find.byType(Dialog));
+      expect(dialog.backgroundColor, customBg);
+    });
+
+    testWidgets(
         'EchoCefrLadderCard displays language aliases and selects levels across presets',
         (tester) async {
       var selected = 'B1';

@@ -67,9 +67,10 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
 
   Future<void> _openRelayPairingDialog(BuildContext context) async {
     final tokens = EchoStyleTokens.of(context);
-    await showDialog<void>(
+    await showEchoModal<void>(
       context: context,
-      barrierColor: tokens.overlayScrim,
+      maxWidth: 390,
+      backgroundColor: tokens.bgCanvas,
       builder: (_) => _RelayPairingDialog(
         devices: List<_RelayDevice>.of(_pairedDevices),
         onUnpair: (id) {
@@ -550,42 +551,27 @@ class _RelayPairingDialogState extends State<_RelayPairingDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgCanvas,
-      surfaceTintColor: tokens.bgCanvas,
-      insetPadding: const EdgeInsets.all(16),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 390),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              _RelayDialogHeader(tokens: tokens),
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: <Widget>[
-                    _RelayRoleSwitcher(
-                      tokens: tokens,
-                      isHost: _isHost,
-                      onHost: () => setState(() => _isHost = true),
-                      onJoin: () => setState(() => _isHost = false),
-                    ),
-                    const SizedBox(height: 16),
-                    if (_isHost)
-                      _buildHost(tokens)
-                    else
-                      _buildJoin(tokens),
-                  ],
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _RelayDialogHeader(tokens: tokens),
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: <Widget>[
+                _RelayRoleSwitcher(
+                  tokens: tokens,
+                  isHost: _isHost,
+                  onHost: () => setState(() => _isHost = true),
+                  onJoin: () => setState(() => _isHost = false),
                 ),
-              ),
-            ],
+                const SizedBox(height: 16),
+                if (_isHost) _buildHost(tokens) else _buildJoin(tokens),
+              ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

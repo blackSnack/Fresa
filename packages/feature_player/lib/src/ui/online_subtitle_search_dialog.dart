@@ -571,8 +571,9 @@ class _OnlineSubtitleSearchDialogState
         _bindingStage = '等待选择文件';
         _bindingProgress = 0.7;
       });
-      final picked = await showDialog<PlayerExtractedSubtitleEntry>(
+      final picked = await showEchoModal<PlayerExtractedSubtitleEntry>(
         context: context,
+        maxWidth: 440,
         useRootNavigator: false,
         builder: (ctx) {
           _registerSelectionDialog(ctx, token);
@@ -620,24 +621,53 @@ class _OnlineSubtitleSearchDialogState
           _bindingStage = '等待确认双语处理';
           _bindingProgress = 0.85;
         });
-        final confirmSplit = await showDialog<bool>(
+        final confirmSplit = await showEchoModal<bool>(
           context: context,
+          maxWidth: 380,
           useRootNavigator: false,
           builder: (ctx) {
             _registerSelectionDialog(ctx, token);
-            return AlertDialog(
-              title: const Text('检测到双语字幕'),
-              content: const Text('是否拆分为「主轨 + 副轨」？'),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('仅作单轨'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
-                  child: const Text('拆分双轨'),
-                ),
-              ],
+            final tokens = EchoStyleTokens.of(ctx);
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '检测到双语字幕',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '是否拆分为「主轨 + 副轨」？',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('仅作单轨'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('拆分双轨'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             );
           },
         );
@@ -747,35 +777,28 @@ class _OnlineSubtitleSearchDialogState
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 620),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              EchoModalHeader(
-                title: '在线检索字幕',
-                centered: false,
-                closeKey: const ValueKey<String>('online_sub_close_btn'),
-                onClose: () => Navigator.of(context).pop(),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: _initializing
-                    ? const Center(child: CircularProgressIndicator())
-                    : _needsKeylessConsent
-                        ? _buildConsentView(tokens)
-                        : _buildSearchWorkspace(tokens),
-              ),
-            ],
-          ),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 620),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '在线检索字幕',
+              centered: false,
+              closeKey: const ValueKey<String>('online_sub_close_btn'),
+              onClose: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: _initializing
+                  ? const Center(child: CircularProgressIndicator())
+                  : _needsKeylessConsent
+                      ? _buildConsentView(tokens)
+                      : _buildSearchWorkspace(tokens),
+            ),
+          ],
         ),
       ),
     );
@@ -1464,61 +1487,53 @@ class _ZipSubtitlePickerDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 480),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              EchoModalHeader(
-                title: '选择压缩包内的字幕',
-                centered: false,
-                onClose: () => Navigator.of(context).pop(),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 480),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '选择压缩包内的字幕',
+              centered: false,
+              onClose: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(height: 10),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: entries.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 4),
+                itemBuilder: (_, idx) {
+                  final entry = entries[idx];
+                  final kb = (entry.bytes.length / 1024).toStringAsFixed(1);
+                  return ListTile(
+                    key: ValueKey<String>('zip_entry_$idx'),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(tokens.controlRadius),
+                    ),
+                    title: Text(
+                      entry.fileName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      '${entry.format.toUpperCase()} · ${kb}KB${entry.isRecommended ? ' · 推荐' : ''}',
+                      style: TextStyle(
+                        color: entry.isRecommended
+                            ? tokens.accentAcoustic
+                            : tokens.textSecondary,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    onTap: () => Navigator.of(context).pop(entry),
+                  );
+                },
               ),
-              const SizedBox(height: 10),
-              Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: entries.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 4),
-                  itemBuilder: (_, idx) {
-                    final entry = entries[idx];
-                    final kb = (entry.bytes.length / 1024).toStringAsFixed(1);
-                    return ListTile(
-                      key: ValueKey<String>('zip_entry_$idx'),
-                      shape: RoundedRectangleBorder(
-                        borderRadius:
-                            BorderRadius.circular(tokens.controlRadius),
-                      ),
-                      title: Text(
-                        entry.fileName,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        '${entry.format.toUpperCase()} · ${kb}KB${entry.isRecommended ? ' · 推荐' : ''}',
-                        style: TextStyle(
-                          color: entry.isRecommended
-                              ? tokens.accentAcoustic
-                              : tokens.textSecondary,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                      onTap: () => Navigator.of(context).pop(entry),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

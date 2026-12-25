@@ -274,65 +274,54 @@ Future<bool> showEchoConfirmSeriesApplyDialog({
   String title = '应用到整个剧集',
   String confirmLabel = '确认应用',
 }) async {
-  final result = await showDialog<bool>(
+  final result = await showEchoModal<bool>(
     context: context,
+    maxWidth: 400,
     barrierDismissible: true,
     builder: (dialogContext) {
       final tokens = EchoStyleTokens.of(dialogContext);
-      return Dialog(
-        backgroundColor: tokens.bgSurface,
-        elevation: 0,
-        insetPadding: const EdgeInsets.all(20),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.sheetRadius),
-          side: tokens.subtleBorderSide,
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 400),
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      return SingleChildScrollView(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(
+              title,
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              message,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 13,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
               children: <Widget>[
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: tokens.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
+                EchoPillButton(
+                  key: cancelKey,
+                  label: '取消',
+                  onTap: () => Navigator.of(dialogContext).pop(false),
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  message,
-                  style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 13,
-                    height: 1.5,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: <Widget>[
-                    EchoPillButton(
-                      key: cancelKey,
-                      label: '取消',
-                      onTap: () => Navigator.of(dialogContext).pop(false),
-                    ),
-                    const SizedBox(width: 10),
-                    EchoPillButton(
-                      key: confirmKey,
-                      label: confirmLabel,
-                      primary: true,
-                      onTap: () => Navigator.of(dialogContext).pop(true),
-                    ),
-                  ],
+                const SizedBox(width: 10),
+                EchoPillButton(
+                  key: confirmKey,
+                  label: confirmLabel,
+                  primary: true,
+                  onTap: () => Navigator.of(dialogContext).pop(true),
                 ),
               ],
             ),
-          ),
+          ],
         ),
       );
     },
