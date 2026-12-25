@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'subtitle_models.dart';
+import 'subtitle_snapshot_port.dart';
 
 /// CEFR-aware segmentation budget for non-destructive subtitle regrouping.
 final class SubtitleSegmentConfig {
@@ -69,6 +70,7 @@ final class _TimedToken {
     required this.startMs,
     required this.endMs,
     required this.sourceCueIndex,
+    required this.rawSourceCueIndices,
     required this.sourceTranslation,
     required this.isCueFirst,
     required this.isSpeakerBreak,
@@ -78,6 +80,7 @@ final class _TimedToken {
   final int startMs;
   final int endMs;
   final int sourceCueIndex;
+  final List<int> rawSourceCueIndices;
   final String sourceTranslation;
   final bool isCueFirst;
   final bool isSpeakerBreak;
@@ -163,12 +166,37 @@ final class SubtitleSegmenter {
 
   /// Returns a non-overlapping copy of [cues] sorted stably by `startMs`.
   /// Does not mutate [cues] or any element inside it.
-  static List<ParsedSubtitleCue> deoverlap(List<ParsedSubtitleCue> cues) {
-    if (cues.isEmpty) return const <ParsedSubtitleCue>[];
+  static List<ParsedSubtitleCue> deoverlap(List<ParsedSubtitleCue> cues) =>
+      _deoverlapWithSources(cues).cues;
 
-    final indexed = List<({int origIdx, ParsedSubtitleCue cue})>.generate(
+  static ({List<ParsedSubtitleCue> cues, List<List<int>> sourceCueIndices})
+      _deoverlapWithSources(
+    List<ParsedSubtitleCue> cues, {
+    List<List<int>>? sourceCueIndicesByCue,
+  }) {
+    if (cues.isEmpty) {
+      return (
+        cues: const <ParsedSubtitleCue>[],
+        sourceCueIndices: const <List<int>>[],
+      );
+    }
+
+    final indexed = List<
+        ({
+          int origIdx,
+          ParsedSubtitleCue cue,
+          List<int> rawSources,
+        })>.generate(
       cues.length,
-      (i) => (origIdx: i, cue: cues[i]),
+      (i) => (
+        origIdx: i,
+        cue: cues[i],
+        rawSources: (sourceCueIndicesByCue != null &&
+                i < sourceCueIndicesByCue.length &&
+                sourceCueIndicesByCue[i].isNotEmpty)
+            ? List<int>.unmodifiable(sourceCueIndicesByCue[i])
+            : List<int>.unmodifiable(<int>[cues[i].index]),
+      ),
       growable: false,
     )..sort((a, b) {
         final cmp = a.cue.startMs.compareTo(b.cue.startMs);
@@ -176,6 +204,7 @@ final class SubtitleSegmenter {
       });
 
     final out = <ParsedSubtitleCue>[];
+    final outSources = <List<int>>[];
     for (var i = 0; i < indexed.length; i++) {
       final cur = indexed[i].cue;
       final safeStart = math.max(0, cur.startMs);
@@ -183,9 +212,7 @@ final class SubtitleSegmenter {
       if (i + 1 < indexed.length) {
         final nextStart = math.max(0, indexed[i + 1].cue.startMs);
         if (safeEnd > nextStart) {
-          safeEnd = nextStart > safeStart
-              ? nextStart
-              : safeStart;
+          safeEnd = nextStart > safeStart ? nextStart : safeStart;
         }
       }
       out.add(
@@ -195,8 +222,12 @@ final class SubtitleSegmenter {
           endMs: safeEnd,
         ),
       );
+      outSources.add(indexed[i].rawSources);
     }
-    return List<ParsedSubtitleCue>.unmodifiable(out);
+    return (
+      cues: List<ParsedSubtitleCue>.unmodifiable(out),
+      sourceCueIndices: List<List<int>>.unmodifiable(outSources),
+    );
   }
 
   /// De-overlaps, merges fragmented cues into complete sentences, and splits
@@ -205,21 +236,76 @@ final class SubtitleSegmenter {
     List<ParsedSubtitleCue> cues, {
     String cefrLevel = 'B1',
     SubtitleSegmentConfig? config,
+  }) =>
+      segmentWithSources(
+        cues,
+        cefrLevel: cefrLevel,
+        config: config,
+      ).map((e) => e.toParsedCue()).toList(growable: false);
+
+  /// Segments [cues] into display cues while carrying sorted unique
+  /// [EffectiveSubtitleCue.sourceCueIndices] back to the original raw cue indices.
+  static List<EffectiveSubtitleCue> segmentWithSources(
+    List<ParsedSubtitleCue> cues, {
+    String cefrLevel = 'B1',
+    SubtitleSegmentConfig? config,
+    List<List<int>>? sourceCueIndicesByCue,
   }) {
-    if (cues.isEmpty) return const <ParsedSubtitleCue>[];
+    if (cues.isEmpty) return const <EffectiveSubtitleCue>[];
 
     final cfg = config ?? SubtitleSegmentConfig.forCefr(cefrLevel);
-    final nonOverlapping = deoverlap(cues);
+    final deoverlapped = _deoverlapWithSources(
+      cues,
+      sourceCueIndicesByCue: sourceCueIndicesByCue,
+    );
+    final nonOverlapping = deoverlapped.cues;
+    final nonOverlappingSources = deoverlapped.sourceCueIndices;
 
     // Fast path: if every cue already ends cleanly with terminal punctuation,
     // stays within budget, has no mid-cue sentence boundary, and has no speaker
     // turn change, keep cues 1-to-1 so clean SRTs stay completely unaltered.
     if (_areCleanCues(nonOverlapping, cfg)) {
-      return nonOverlapping;
+      return List<EffectiveSubtitleCue>.unmodifiable(
+        List<EffectiveSubtitleCue>.generate(
+          nonOverlapping.length,
+          (i) {
+            final c = nonOverlapping[i];
+            final sources = nonOverlappingSources[i].toList()..sort();
+            return EffectiveSubtitleCue(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+              text: c.text,
+              translation: c.translation,
+              sourceCueIndices: sources,
+            );
+          },
+          growable: false,
+        ),
+      );
     }
 
-    final tokens = _projectTokens(nonOverlapping);
-    if (tokens.isEmpty) return nonOverlapping;
+    final tokens = _projectTokens(nonOverlapping, nonOverlappingSources);
+    if (tokens.isEmpty) {
+      return List<EffectiveSubtitleCue>.unmodifiable(
+        List<EffectiveSubtitleCue>.generate(
+          nonOverlapping.length,
+          (i) {
+            final c = nonOverlapping[i];
+            final sources = nonOverlappingSources[i].toList()..sort();
+            return EffectiveSubtitleCue(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+              text: c.text,
+              translation: c.translation,
+              sourceCueIndices: sources,
+            );
+          },
+          growable: false,
+        ),
+      );
+    }
 
     final sentences = _groupIntoSentences(tokens, cfg);
     final mergedTinies = _mergeTinySentences(sentences, cfg);
@@ -229,7 +315,7 @@ final class SubtitleSegmenter {
       finalGroups.addAll(_splitLongSentence(sentence, cfg));
     }
 
-    final result = <ParsedSubtitleCue>[];
+    final result = <EffectiveSubtitleCue>[];
     for (var i = 0; i < finalGroups.length; i++) {
       final group = finalGroups[i];
       if (group.isEmpty) continue;
@@ -244,13 +330,18 @@ final class SubtitleSegmenter {
       final text = group.map((t) => t.text).join(' ').trim();
       if (text.isEmpty) continue;
       final translation = _joinTranslations(group);
+      final rawSet = <int>{
+        for (final tok in group) ...tok.rawSourceCueIndices,
+      };
+      final rawList = rawSet.toList()..sort();
       result.add(
-        ParsedSubtitleCue(
+        EffectiveSubtitleCue(
           index: result.length,
           startMs: startMs,
           endMs: endMs,
           text: text,
           translation: translation,
+          sourceCueIndices: rawList,
         ),
       );
     }
@@ -264,7 +355,7 @@ final class SubtitleSegmenter {
         result[i] = result[i].copyWith(endMs: clampedEnd);
       }
     }
-    return List<ParsedSubtitleCue>.unmodifiable(result);
+    return List<EffectiveSubtitleCue>.unmodifiable(result);
   }
 
   static bool _areCleanCues(
@@ -291,9 +382,16 @@ final class SubtitleSegmenter {
     return true;
   }
 
-  static List<_TimedToken> _projectTokens(List<ParsedSubtitleCue> cues) {
+  static List<_TimedToken> _projectTokens(
+    List<ParsedSubtitleCue> cues,
+    List<List<int>> rawSourcesByCue,
+  ) {
     final out = <_TimedToken>[];
-    for (final cue in cues) {
+    for (var cueIdx = 0; cueIdx < cues.length; cueIdx++) {
+      final cue = cues[cueIdx];
+      final rawSources = cueIdx < rawSourcesByCue.length
+          ? rawSourcesByCue[cueIdx]
+          : List<int>.unmodifiable(<int>[cue.index]);
       final normalizedText = cue.text.replaceAll('\n', ' ').trim();
       if (normalizedText.isEmpty) continue;
       final hasSpeakerPrefix = _speakerPrefixRegex.hasMatch(normalizedText);
@@ -331,6 +429,7 @@ final class SubtitleSegmenter {
             startMs: tokStart,
             endMs: tokEnd,
             sourceCueIndex: cue.index,
+            rawSourceCueIndices: rawSources,
             sourceTranslation: cue.translation.trim(),
             isCueFirst: i == 0,
             isSpeakerBreak: i == 0 && hasSpeakerPrefix,

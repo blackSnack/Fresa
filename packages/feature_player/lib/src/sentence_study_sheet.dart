@@ -17,6 +17,7 @@ class SentenceStudySheet extends ConsumerWidget {
     required this.cue,
     required this.mediaId,
     required this.languageCode,
+    this.isPrimaryLanguageMismatch = false,
     this.onToggleShadowRecording,
     this.onPlayOriginal,
     this.onPlaySelfRecording,
@@ -26,6 +27,7 @@ class SentenceStudySheet extends ConsumerWidget {
   final PlayerCueItem cue;
   final String mediaId;
   final String languageCode;
+  final bool isPrimaryLanguageMismatch;
   final Future<void> Function()? onToggleShadowRecording;
   final Future<void> Function()? onPlayOriginal;
   final Future<void> Function()? onPlaySelfRecording;
@@ -44,11 +46,13 @@ class SentenceStudySheet extends ConsumerWidget {
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
 
-    final analyzed = analyzer.analyzeCue(
-      cue.text,
-      userLevel: cefrLevel,
-      prefs: prefs,
-    );
+    final analyzed = isPrimaryLanguageMismatch
+        ? const <AnalyzedToken>[]
+        : analyzer.analyzeCue(
+            cue.text,
+            userLevel: cefrLevel,
+            prefs: prefs,
+          );
     final seenLemmas = <String>{};
     final wordTokens = analyzed.where((token) {
       if (!token.isWord || token.lemma.isEmpty) return false;
@@ -241,7 +245,48 @@ class SentenceStudySheet extends ConsumerWidget {
                   Expanded(
                     child: TabBarView(
                       children: <Widget>[
-                        ListView.separated(
+                        isPrimaryLanguageMismatch
+                            ? SingleChildScrollView(
+                                padding: EdgeInsets.zero,
+                                child: Container(
+                                  key: const ValueKey<String>(
+                                    'sentence_study_mismatch_notice',
+                                  ),
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: tokens.accentAcousticSoft,
+                                    borderRadius: BorderRadius.circular(
+                                      tokens.cardRadius,
+                                    ),
+                                    border: Border.fromBorderSide(
+                                      tokens.subtleBorderSide,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Icon(
+                                        Icons.info_outline,
+                                        size: 16,
+                                        color: tokens.accentAcoustic,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡。播放、字幕与 AB 循环仍可正常使用。',
+                                          style: TextStyle(
+                                            color: tokens.textPrimary,
+                                            fontSize: 12.5,
+                                            height: 1.45,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
                           padding: EdgeInsets.zero,
                           itemCount: wordTokens.length,
                           separatorBuilder: (_, __) => const SizedBox(height: 6),

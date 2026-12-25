@@ -28,6 +28,8 @@ void main() {
     title: 'Understand FAST English in 2027 [480p]',
     sourceScheme: 'asset',
     sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+    primaryLanguageCode: 'en',
+    primaryLanguageMatchStatus: SubtitleLanguageMatchStatus.matched,
     cues: <PlayerCueItem>[
       PlayerCueItem(
         index: 0,

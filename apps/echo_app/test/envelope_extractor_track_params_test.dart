@@ -136,4 +136,76 @@ void main() {
       4,
     );
   });
+
+  test(
+      'default track params return explicit Err on extractPcm16ToFile failure and never invoke extractAudioEnvelope (#153)',
+      () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      recordedCalls.add(call);
+      if (call.method == 'extractPcm16ToFile') {
+        throw PlatformException(
+          code: 'DECODE_TYPE_FAILED',
+          message: 'codec unsupported',
+        );
+      }
+      return <String, Object?>{
+        'frameMs': 100,
+        'levels': Uint8List.fromList(<int>[10, 20, 30]),
+      };
+    });
+
+    final extractor = PlatformAudioEnvelopeExtractor(
+      channel: channel,
+      cacheDirectory: tempDir,
+    );
+
+    final res = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+    );
+
+    expect(res.isErr, isTrue);
+    expect(
+      recordedCalls.where((c) => c.method == 'extractAudioEnvelope'),
+      isEmpty,
+    );
+    expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+  });
+
+  test(
+      'default track params return explicit Err when Silero VAD fails on fake PCM and never invoke extractAudioEnvelope (#153)',
+      () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      recordedCalls.add(call);
+      if (call.method == 'extractPcm16ToFile') {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        final outPath = args['outputPath']! as String;
+        final fakePcm = List<int>.filled(64, 7);
+        await File(outPath).writeAsBytes(fakePcm, flush: true);
+        return <String, Object?>{'byteLength': fakePcm.length};
+      }
+      return <String, Object?>{
+        'frameMs': 100,
+        'levels': Uint8List.fromList(<int>[10, 20, 30]),
+      };
+    });
+
+    final extractor = PlatformAudioEnvelopeExtractor(
+      channel: channel,
+      cacheDirectory: tempDir,
+    );
+
+    final res = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+    );
+
+    expect(res.isErr, isTrue);
+    expect(res.errorOrNull?.message, contains('Silero VAD'));
+    expect(
+      recordedCalls.where((c) => c.method == 'extractAudioEnvelope'),
+      isEmpty,
+    );
+    expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+  });
 }

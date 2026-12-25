@@ -157,7 +157,7 @@ final class SubtitleTrackCandidate {
         orElse: () => SubtitleOriginType.localFile,
       ),
       label: json['label'] as String? ?? '已导入字幕',
-      languageCode: json['languageCode'] as String? ?? 'en',
+      languageCode: json['languageCode'] as String? ?? 'und',
       fileBlobHash: json['fileBlobHash'] as String? ?? '',
       addedAtMs: (json['addedAtMs'] as num?)?.toInt() ?? 0,
       isActive: isActive,

@@ -6,7 +6,6 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
-import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
@@ -1498,10 +1497,44 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
 
     final cefrLabel = ref.read(activeCefrLevelProvider).label;
-    final segmentedCues = SubtitleSegmenter.segment(
-      detail.cues
+    final snapshotPort = ref.read(playerSubtitleSnapshotPortProvider);
+    final List<PlayerCueItem> playerCues;
+    final String? primaryLanguageCode;
+    final String primarySlotLabel;
+    final String secondarySlotLabel;
+    final int secondaryOffsetMs;
+    final SubtitleLanguageMatchStatus primaryLanguageMatchStatus;
+    if (snapshotPort != null) {
+      final libraryId = ref.read(activeStudyLibraryIdProvider);
+      final snapRes = await snapshotPort.loadEffectiveSnapshot(
+        libraryId,
+        detail.id,
+        cefrLevel: cefrLabel,
+      );
+      if (!mounted) {
+        if (pendingBookmarkHandle != null) {
+          await pendingBookmarkHandle.release();
+        }
+        return;
+      }
+      if (snapRes.isErr) {
+        if (pendingBookmarkHandle != null) {
+          await pendingBookmarkHandle.release();
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(snapRes.errorOrNull!.message)),
+        );
+        return;
+      }
+      final snap = snapRes.valueOrNull!;
+      primaryLanguageCode = snap.primaryLanguageCode;
+      primarySlotLabel = snap.primarySlotLabel;
+      secondarySlotLabel = snap.secondarySlotLabel;
+      secondaryOffsetMs = snap.secondaryOffsetMs;
+      primaryLanguageMatchStatus = snap.primaryLanguageMatchStatus;
+      playerCues = snap.cues
           .map(
-            (c) => ParsedSubtitleCue(
+            (c) => PlayerCueItem(
               index: c.index,
               startMs: c.startMs,
               endMs: c.endMs,
@@ -1509,9 +1542,27 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
               translation: c.translation,
             ),
           )
-          .toList(growable: false),
-      cefrLevel: cefrLabel,
-    );
+          .toList(growable: false);
+    } else {
+      primaryLanguageCode = detail.primaryLanguageCode;
+      primarySlotLabel = detail.primaryLanguageCode != null
+          ? '主字幕 · ${detail.primaryLanguageCode}'
+          : '未绑定主字幕';
+      secondarySlotLabel = '未绑定副字幕';
+      secondaryOffsetMs = 0;
+      primaryLanguageMatchStatus = detail.primaryLanguageMatchStatus;
+      playerCues = detail.cues
+          .map(
+            (c) => PlayerCueItem(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+              text: c.text,
+              translation: c.translation,
+            ),
+          )
+          .toList(growable: false);
+    }
 
     String? containerId;
     int skipIntroMs = 0;
@@ -1541,27 +1592,18 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         sourceScheme: detail.sourceScheme,
         sourceUri: effectiveUri,
         initialPositionMs: initialPositionMs,
-        primaryLanguageCode: detail.primaryLanguageCode,
-        primarySlotLabel: detail.primaryLanguageCode != null
-            ? '主字幕 · ${detail.primaryLanguageCode}'
-            : '未绑定主字幕',
+        primaryLanguageCode: primaryLanguageCode,
+        primarySlotLabel: primarySlotLabel,
+        secondarySlotLabel: secondarySlotLabel,
+        secondaryOffsetMs: secondaryOffsetMs,
+        primaryLanguageMatchStatus: primaryLanguageMatchStatus,
         httpHeaders: playbackHeaders,
         containerId: containerId,
         skipIntroMs: skipIntroMs,
         skipOutroMs: skipOutroMs,
         nextEpisodeId: nextEpisodeId,
         autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
-        cues: segmentedCues
-            .map(
-              (c) => PlayerCueItem(
-                index: c.index,
-                startMs: c.startMs,
-                endMs: c.endMs,
-                text: c.text,
-                translation: c.translation,
-              ),
-            )
-            .toList(growable: false),
+        cues: playerCues,
       );
     });
   }

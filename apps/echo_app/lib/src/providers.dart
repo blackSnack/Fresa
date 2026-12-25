@@ -302,6 +302,13 @@ final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
   );
 });
 
+/// Shared transitional [SubtitleSnapshotPort] backed by [echoDatabaseProvider]
+/// until Library, Dictation, and Player migrate off the legacy single DB onto
+/// per-library SQLite databases (`storageBundle.subtitleSnapshot`).
+final echoSubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort>(
+  (ref) => SubtitleRepository(db: ref.watch(echoDatabaseProvider)),
+);
+
 /// Active physical study library pointer owned by the composition root.
 /// Fails fast with [UnboundPortError] if read without root override (ADR-0007).
 final activeStudyLibraryIdProvider = StateProvider<StudyLibraryId>(
@@ -1241,6 +1248,8 @@ List<Override> buildRootProviderOverrides({
     // Tab 1: Library
     libraryDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    librarySubtitleSnapshotPortProvider
+        .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
     libraryEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     libraryCasAssetStoreProvider
@@ -1345,6 +1354,10 @@ List<Override> buildRootProviderOverrides({
     // Player
     playerDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    playerSubtitleSnapshotPortProvider
+        .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
+    playerActiveLibraryIdProvider
+        .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
     playerEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     casAssetStoreProvider
@@ -1359,6 +1372,8 @@ List<Override> buildRootProviderOverrides({
     // Tab 2: Dictation
     dictationDatabaseProvider
         .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    dictationSubtitleSnapshotPortProvider
+        .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
     dictationEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     dictationCasAssetStoreProvider

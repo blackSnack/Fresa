@@ -8,4 +8,5 @@ library;
 
 export 'src/semantic_resource_pack_manager.dart';
 export 'src/sqlite_storage_bundle.dart';
+export 'src/sqlite_subtitle_snapshot_adapter.dart';
 export 'src/storage_paths.dart';

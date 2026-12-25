@@ -18,10 +18,37 @@ final class DualTrackAligner {
     required List<ParsedSubtitleCue> secondary,
     int primaryOffsetMs = 0,
     int secondaryOffsetMs = 0,
+  }) =>
+      alignWithSources(
+        primary: primary,
+        secondary: secondary,
+        primaryOffsetMs: primaryOffsetMs,
+        secondaryOffsetMs: secondaryOffsetMs,
+      ).cues;
+
+  /// Aligns [secondary] onto [primary] while retaining each output cue's
+  /// original raw cue index in [sourceCueIndices] (including secondary-only
+  /// cues when [primary] is empty).
+  ///
+  /// Raw cue indices listed in [preservePrimaryTranslationRawIndices] keep
+  /// their explicitly patched primary translation instead of being overwritten
+  /// by overlapping secondary text.
+  static ({List<ParsedSubtitleCue> cues, List<List<int>> sourceCueIndices})
+      alignWithSources({
+    required List<ParsedSubtitleCue> primary,
+    required List<ParsedSubtitleCue> secondary,
+    int primaryOffsetMs = 0,
+    int secondaryOffsetMs = 0,
+    Set<int> preservePrimaryTranslationRawIndices = const <int>{},
   }) {
     if (primary.isEmpty) {
-      if (secondary.isEmpty) return const <ParsedSubtitleCue>[];
-      return List<ParsedSubtitleCue>.generate(secondary.length, (i) {
+      if (secondary.isEmpty) {
+        return (
+          cues: const <ParsedSubtitleCue>[],
+          sourceCueIndices: const <List<int>>[],
+        );
+      }
+      final cues = List<ParsedSubtitleCue>.generate(secondary.length, (i) {
         final s = secondary[i];
         if (secondaryOffsetMs == 0) return s.copyWith(index: i);
         final shiftedStart = math.max<int>(0, s.startMs + secondaryOffsetMs);
@@ -33,6 +60,12 @@ final class DualTrackAligner {
           endMs: shiftedEnd,
         );
       }, growable: false);
+      final sources = List<List<int>>.generate(
+        secondary.length,
+        (i) => List<int>.unmodifiable(<int>[secondary[i].index]),
+        growable: false,
+      );
+      return (cues: cues, sourceCueIndices: sources);
     }
 
     ParsedSubtitleCue shiftPrimary(ParsedSubtitleCue p, int idx) {
@@ -46,22 +79,34 @@ final class DualTrackAligner {
       );
     }
 
+    final sources = List<List<int>>.generate(
+      primary.length,
+      (i) => List<int>.unmodifiable(<int>[primary[i].index]),
+      growable: false,
+    );
+
     if (secondary.isEmpty) {
-      return List<ParsedSubtitleCue>.generate(
+      final cues = List<ParsedSubtitleCue>.generate(
         primary.length,
         (i) => shiftPrimary(primary[i], i),
         growable: false,
       );
+      return (cues: cues, sourceCueIndices: sources);
     }
 
-    return List<ParsedSubtitleCue>.generate(primary.length, (i) {
-      final p = shiftPrimary(primary[i], i);
+    final cues = List<ParsedSubtitleCue>.generate(primary.length, (i) {
+      final rawPrimary = primary[i];
+      final p = shiftPrimary(rawPrimary, i);
+      if (preservePrimaryTranslationRawIndices.contains(rawPrimary.index)) {
+        return p;
+      }
       var bestOverlap = 0;
       String? bestText;
 
       for (final s in secondary) {
-        final sStart = s.startMs + secondaryOffsetMs;
-        final sEnd = s.endMs + secondaryOffsetMs;
+        if (s.text.trim().isEmpty) continue;
+        final sStart = math.max<int>(0, s.startMs + secondaryOffsetMs);
+        final sEnd = math.max<int>(sStart, s.endMs + secondaryOffsetMs);
         final overlap =
             math.min<int>(p.endMs, sEnd) - math.max<int>(p.startMs, sStart);
         if (overlap > bestOverlap) {
@@ -75,6 +120,8 @@ final class DualTrackAligner {
         translation: bestText ?? p.translation,
       );
     }, growable: false);
+
+    return (cues: cues, sourceCueIndices: sources);
   }
 
   /// Estimates the constant relative shift (in ms) added to [secondary] so its

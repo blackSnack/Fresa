@@ -1,5 +1,10 @@
+import 'package:engine_subtitle/engine_subtitle.dart'
+    show SubtitleLanguageMatchStatus;
+
 export 'package:core_foundation/core_foundation.dart'
     show LibrarySort, MediaFilter;
+export 'package:engine_subtitle/engine_subtitle.dart'
+    show SubtitleLanguageMatchStatus;
 
 /// Availability status of a media item's underlying source.
 enum MediaSourceStatus {
@@ -204,6 +209,7 @@ final class MediaDetailSnapshot {
     required this.words,
     required this.clips,
     this.primaryLanguageCode,
+    this.primaryLanguageMatchStatus = SubtitleLanguageMatchStatus.unknown,
     this.sourceConnId,
     this.coverBlobHash,
     this.hostDeviceId,
@@ -222,9 +228,13 @@ final class MediaDetailSnapshot {
   final List<MediaVocabItem> words;
   final List<MediaClipSummary> clips;
   final String? primaryLanguageCode;
+  final SubtitleLanguageMatchStatus primaryLanguageMatchStatus;
   final String? sourceConnId;
   final String? coverBlobHash;
   final String? hostDeviceId;
+
+  bool get isPrimaryLanguageMismatch =>
+      primaryLanguageMatchStatus == SubtitleLanguageMatchStatus.mismatch;
 
   bool get isHostedOnRemotePeer =>
       hostDeviceId != null && hostDeviceId!.trim().isNotEmpty;

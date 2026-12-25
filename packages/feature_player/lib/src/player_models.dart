@@ -1,3 +1,9 @@
+import 'package:engine_subtitle/engine_subtitle.dart'
+    show SubtitleLanguageMatchStatus;
+
+export 'package:engine_subtitle/engine_subtitle.dart'
+    show SubtitleLanguageMatchStatus;
+
 /// Minimal subtitle cue representation rendered inside [IntensivePlayerView].
 final class PlayerCueItem {
   const PlayerCueItem({
@@ -102,6 +108,7 @@ final class PlayerLaunchRequest {
     this.primarySlotLabel = '未绑定主字幕',
     this.secondarySlotLabel = '未绑定副字幕',
     this.secondaryOffsetMs = 0,
+    this.primaryLanguageMatchStatus = SubtitleLanguageMatchStatus.unknown,
     this.httpHeaders,
     this.containerId,
     this.skipIntroMs = 0,
@@ -120,6 +127,7 @@ final class PlayerLaunchRequest {
   final String primarySlotLabel;
   final String secondarySlotLabel;
   final int secondaryOffsetMs;
+  final SubtitleLanguageMatchStatus primaryLanguageMatchStatus;
   final Map<String, String>? httpHeaders;
   final String? containerId;
   final int skipIntroMs;
@@ -127,6 +135,8 @@ final class PlayerLaunchRequest {
   final String? nextEpisodeId;
   final bool autoAdvanceFromPreviousOutro;
 
+  bool get isPrimaryLanguageMismatch =>
+      primaryLanguageMatchStatus == SubtitleLanguageMatchStatus.mismatch;
   bool get isSeriesEpisode => containerId != null && containerId!.isNotEmpty;
   bool get hasNextEpisode => nextEpisodeId != null && nextEpisodeId!.isNotEmpty;
 
@@ -147,6 +157,11 @@ final class PlayerLaunchRequest {
           mediaId == other.mediaId &&
           sourceUri == other.sourceUri &&
           initialPositionMs == other.initialPositionMs &&
+          primaryLanguageCode == other.primaryLanguageCode &&
+          primarySlotLabel == other.primarySlotLabel &&
+          secondarySlotLabel == other.secondarySlotLabel &&
+          secondaryOffsetMs == other.secondaryOffsetMs &&
+          primaryLanguageMatchStatus == other.primaryLanguageMatchStatus &&
           containerId == other.containerId &&
           skipIntroMs == other.skipIntroMs &&
           skipOutroMs == other.skipOutroMs &&
@@ -158,6 +173,11 @@ final class PlayerLaunchRequest {
         mediaId,
         sourceUri,
         initialPositionMs,
+        primaryLanguageCode,
+        primarySlotLabel,
+        secondarySlotLabel,
+        secondaryOffsetMs,
+        primaryLanguageMatchStatus,
         containerId,
         skipIntroMs,
         skipOutroMs,

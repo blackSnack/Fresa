@@ -438,6 +438,7 @@ Dark matter cartographer.
       expect(trackBefore.secondaryOffsetMs, 300);
       expect(
         (await repo.saveCuePatch(
+          StudyLibraryId('en'),
           bindingId: trackBefore.primaryBindingId!,
           cueIndex: 1,
           editedText: 'Dark matter navigator.',
@@ -1085,6 +1086,7 @@ Track B world
       // Save text patch and confirm piecewise timestamp stays intact.
       expect(
         (await repo.saveCuePatch(
+          StudyLibraryId('en'),
           bindingId: trimmed.primaryBindingId!,
           cueIndex: trimmed.cues.first.index,
           editedText: 'Patched line',

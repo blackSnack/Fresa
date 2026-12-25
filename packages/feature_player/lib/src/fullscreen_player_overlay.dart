@@ -67,6 +67,7 @@ class _FullscreenPlayerOverlayState
   FullscreenOverlayPanel _activePanel = FullscreenOverlayPanel.none;
   int _subtitleSettingsTab = 0;
   bool _isTempSlowActive = false;
+  int _snapshotLoadGeneration = 0;
 
   static const List<double> _speedPresets = <double>[
     0.5,
@@ -317,7 +318,9 @@ class _FullscreenPlayerOverlayState
       builder: (_) => SentenceStudySheet(
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
-        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'en',
+        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
+        isPrimaryLanguageMismatch:
+            uiState.launchRequest.isPrimaryLanguageMismatch,
         onToggleShadowRecording: controller.toggleShadowRecording,
         onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
@@ -344,30 +347,151 @@ class _FullscreenPlayerOverlayState
     setState(() {});
   }
 
-  void _applyAlignedTrack(AlignedSubtitleTrack aligned) {
-    final currentRequest = widget.request;
+  static String _formatSlotLabel({
+    required String prefix,
+    required String emptyLabel,
+    required String? bindingId,
+    required String? languageCode,
+  }) {
+    if (bindingId == null || bindingId.trim().isEmpty) {
+      return emptyLabel;
+    }
+    final trimmed = languageCode?.trim() ?? '';
+    final normalized = trimmed.toLowerCase();
+    if (normalized.isEmpty || normalized == 'und' || normalized == 'unknown') {
+      return '$prefix · 未知语种';
+    }
+    return '$prefix · $trimmed';
+  }
+
+  static String _topBarLanguageLabel(String? languageCode) {
+    final trimmed = languageCode?.trim() ?? '';
+    final normalized = trimmed.toLowerCase();
+    if (normalized.isEmpty || normalized == 'und' || normalized == 'unknown') {
+      return '未知语种';
+    }
+    return trimmed.toUpperCase();
+  }
+
+  static List<AnalyzedToken> _rawTokensWithoutAnalysis(String text) {
+    final edgePunct = RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true);
+    return text
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .map((surface) {
+          final cleaned = surface.replaceAll(edgePunct, '').toLowerCase();
+          return AnalyzedToken(
+            surface: surface,
+            normalized: cleaned,
+            lemma: cleaned,
+            isWord: cleaned.isNotEmpty,
+            isUnfamiliar: false,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  void _showSnack(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _applyAlignedTrack(AlignedSubtitleTrack aligned) async {
+    if (!mounted) return;
+    final gen = ++_snapshotLoadGeneration;
+    final snapshotPort = ref.read(playerSubtitleSnapshotPortProvider);
+    final libraryId = ref.read(playerActiveLibraryIdProvider);
+    final cefrLevel = ref.read(activeCefrLevelProvider).label;
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final latestRequest =
+        ref.read(intensivePlayerControllerProvider(widget.request)).launchRequest;
+
+    if (snapshotPort != null) {
+      final snapRes = await snapshotPort.loadEffectiveSnapshot(
+        libraryId,
+        latestRequest.mediaId,
+        cefrLevel: cefrLevel,
+      );
+      if (!mounted || gen != _snapshotLoadGeneration) return;
+      if (snapRes.isErr) {
+        _showSnack(snapRes.errorOrNull!.message);
+        return;
+      }
+      final snap = snapRes.valueOrNull!;
+      controller.updateCues(
+        PlayerLaunchRequest(
+          mediaId: latestRequest.mediaId,
+          title: latestRequest.title,
+          sourceScheme: latestRequest.sourceScheme,
+          sourceUri: latestRequest.sourceUri,
+          initialPositionMs: latestRequest.initialPositionMs,
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: snap.secondaryOffsetMs,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          httpHeaders: latestRequest.httpHeaders,
+          containerId: latestRequest.containerId,
+          skipIntroMs: latestRequest.skipIntroMs,
+          skipOutroMs: latestRequest.skipOutroMs,
+          nextEpisodeId: latestRequest.nextEpisodeId,
+          autoAdvanceFromPreviousOutro:
+              latestRequest.autoAdvanceFromPreviousOutro,
+          cues: snap.cues
+              .map(
+                (c) => PlayerCueItem(
+                  index: c.index,
+                  startMs: c.startMs,
+                  endMs: c.endMs,
+                  text: c.text,
+                  translation: c.translation,
+                ),
+              )
+              .toList(growable: false),
+        ),
+      );
+      widget.onTrackUpdated?.call(aligned);
+      return;
+    }
+
     final segmented = SubtitleSegmenter.segment(
       aligned.cues,
-      cefrLevel: ref.read(activeCefrLevelProvider).label,
+      cefrLevel: cefrLevel,
+    );
+    final matchStatus = evaluateSubtitleLanguageMatch(
+      libraryId: libraryId,
+      primaryLanguageCode: aligned.primaryLanguageCode,
     );
     controller.updateCues(
       PlayerLaunchRequest(
-        mediaId: currentRequest.mediaId,
-        title: currentRequest.title,
-        sourceScheme: currentRequest.sourceScheme,
-        sourceUri: currentRequest.sourceUri,
-        initialPositionMs: currentRequest.initialPositionMs,
+        mediaId: latestRequest.mediaId,
+        title: latestRequest.title,
+        sourceScheme: latestRequest.sourceScheme,
+        sourceUri: latestRequest.sourceUri,
+        initialPositionMs: latestRequest.initialPositionMs,
         primaryLanguageCode: aligned.primaryLanguageCode,
-        primarySlotLabel: aligned.primaryLanguageCode != null
-            ? '主字幕 · ${aligned.primaryLanguageCode}'
-            : '未绑定主字幕',
-        secondarySlotLabel: aligned.secondaryLanguageCode != null
-            ? '副字幕 · ${aligned.secondaryLanguageCode}'
-            : '未绑定副字幕',
+        primarySlotLabel: _formatSlotLabel(
+          prefix: '主字幕',
+          emptyLabel: '未绑定主字幕',
+          bindingId: aligned.primaryBindingId,
+          languageCode: aligned.primaryLanguageCode,
+        ),
+        secondarySlotLabel: _formatSlotLabel(
+          prefix: '副字幕',
+          emptyLabel: '未绑定副字幕',
+          bindingId: aligned.secondaryBindingId,
+          languageCode: aligned.secondaryLanguageCode,
+        ),
         secondaryOffsetMs: aligned.secondaryOffsetMs,
-        httpHeaders: currentRequest.httpHeaders,
+        primaryLanguageMatchStatus: matchStatus,
+        httpHeaders: latestRequest.httpHeaders,
+        containerId: latestRequest.containerId,
+        skipIntroMs: latestRequest.skipIntroMs,
+        skipOutroMs: latestRequest.skipOutroMs,
+        nextEpisodeId: latestRequest.nextEpisodeId,
+        autoAdvanceFromPreviousOutro: latestRequest.autoAdvanceFromPreviousOutro,
         cues: segmented
             .map(
               (c) => PlayerCueItem(
@@ -642,6 +766,47 @@ class _FullscreenPlayerOverlayState
                 ),
               ),
 
+              if (uiState.launchRequest.isPrimaryLanguageMismatch)
+                Positioned(
+                  top: safePadding.top + (_controlsVisible ? 58 : 12),
+                  left: 14,
+                  right: 14 + rightDrawerWidth,
+                  child: Container(
+                    key: const ValueKey<String>(
+                      'fullscreen_language_mismatch_banner',
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.accentAcousticSoft,
+                      borderRadius: BorderRadius.circular(tokens.controlRadius),
+                      border: Border.fromBorderSide(tokens.subtleBorderSide),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.info_outline,
+                          size: 16,
+                          color: tokens.accentAcoustic,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '主字幕语种与当前学习语库不匹配：播放、字幕与 AB 循环仍可用，基于该字幕的词汇分析、新建闪卡与听写生成已暂停，语种匹配后恢复。',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // L1: Bottom Scrubber & Controls
               Positioned(
                 left: 0,
@@ -725,8 +890,9 @@ class _FullscreenPlayerOverlayState
 
   Widget _buildTopBar(EchoStyleTokens tokens, PlayerUiState uiState) {
     final activeLevel = ref.watch(activeCefrLevelProvider);
-    final langCode = (uiState.launchRequest.primaryLanguageCode ?? 'en')
-        .toUpperCase();
+    final langCode = _topBarLanguageLabel(
+      uiState.launchRequest.primaryLanguageCode,
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -994,10 +1160,11 @@ class _FullscreenPlayerOverlayState
     final cue = uiState.activeCue;
     if (cue == null) return const SizedBox.shrink();
 
+    final isMismatch = uiState.launchRequest.isPrimaryLanguageMismatch;
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final activeLevel = ref.watch(activeCefrLevelProvider);
     final vocabPrefs = ref.watch(vocabRecognitionPrefsProvider);
-    final blindGlossAvailable =
+    final blindGlossAvailable = !isMismatch &&
         ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
     final isRecording = uiState.shadowingState.isRecording;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
@@ -1006,11 +1173,13 @@ class _FullscreenPlayerOverlayState
 
     final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
     final secondaryTextSize = primaryTextSize * 0.74;
-    final analyzed = analyzer.analyzeCue(
-      cue.text,
-      userLevel: activeLevel,
-      prefs: vocabPrefs,
-    );
+    final analyzed = isMismatch
+        ? _rawTokensWithoutAnalysis(cue.text)
+        : analyzer.analyzeCue(
+            cue.text,
+            userLevel: activeLevel,
+            prefs: vocabPrefs,
+          );
     final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
     final showTranslation =
         uiState.displayMode == PlayerSubtitleDisplayMode.bilingual &&
@@ -1695,28 +1864,41 @@ class _FullscreenPlayerOverlayState
   }) {
     final word = uiState.popoverWord!;
     final cue = uiState.activeCue!;
+    final isMismatch = uiState.launchRequest.isPrimaryLanguageMismatch;
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
-    final entry = analyzer.lookup(word) ??
-        DictEntry(
-          lemma: analyzer.lemmatize(word),
-          cefr: CefrLevel.c1,
-          ipaUk: '',
-          ipaUs: '',
-          pos: 'word',
-          meaningZh: '离线词库暂无详释',
-          meaningEn: '',
-        );
-    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'en';
-    final savedFlashcard = ref
-            .watch(
-              wordFlashcardSavedProvider(
-                (languageCode: languageCode, lemma: entry.lemma),
-              ),
-            )
-            .valueOrNull ??
-        false;
+    final entry = isMismatch
+        ? DictEntry(
+            lemma: word,
+            cefr: CefrLevel.c1,
+            ipaUk: '',
+            ipaUs: '',
+            pos: '',
+            meaningZh: '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡',
+            meaningEn: '',
+          )
+        : (analyzer.lookup(word) ??
+            DictEntry(
+              lemma: analyzer.lemmatize(word),
+              cefr: CefrLevel.c1,
+              ipaUk: '',
+              ipaUs: '',
+              pos: 'word',
+              meaningZh: '离线词库暂无详释',
+              meaningEn: '',
+            ));
+    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'und';
+    final savedFlashcard = isMismatch
+        ? false
+        : (ref
+                .watch(
+                  wordFlashcardSavedProvider(
+                    (languageCode: languageCode, lemma: entry.lemma),
+                  ),
+                )
+                .valueOrNull ??
+            false);
     final palette = EchoV6Palettes.cefrLevel(entry.cefr.label);
 
     final availableWidth = math.max(
@@ -1751,22 +1933,23 @@ class _FullscreenPlayerOverlayState
                   ),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: palette.softBg,
-                  borderRadius: BorderRadius.circular(tokens.pillRadius),
-                ),
-                child: Text(
-                  entry.cefr.label,
-                  style: TextStyle(
-                    color: palette.solid,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+              if (!isMismatch)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: palette.softBg,
+                    borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  ),
+                  child: Text(
+                    entry.cefr.label,
+                    style: TextStyle(
+                      color: palette.solid,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
               const SizedBox(width: 6),
               EchoNavButton.close(
                 size: 28,
@@ -1802,7 +1985,9 @@ class _FullscreenPlayerOverlayState
           ),
           const SizedBox(height: 8),
           Text(
-            '${entry.pos} ${entry.meaningZh}',
+            entry.pos.isEmpty
+                ? entry.meaningZh
+                : '${entry.pos} ${entry.meaningZh}',
             style: TextStyle(
               color: tokens.textPrimary,
               fontSize: 13,
@@ -1822,34 +2007,47 @@ class _FullscreenPlayerOverlayState
           Row(
             children: <Widget>[
               Expanded(
-                child: EchoPillButton(
-                  label: savedFlashcard ? '移出闪卡' : '+ 收入闪卡',
-                  primary: !savedFlashcard,
-                  destructive: savedFlashcard,
-                  expand: true,
-                  onTap: () async {
-                    if (profileService == null) return;
-                    final res = savedFlashcard
-                        ? await profileService.deleteWordFromFlashcard(
-                            languageCode: languageCode,
-                            lemma: entry.lemma,
-                          )
-                        : await profileService.saveWordToFlashcard(
-                            languageCode: languageCode,
-                            entry: entry,
-                            contextSentence: cue.text,
-                            contextTrans: cue.translation,
-                            mediaId: uiState.launchRequest.mediaId,
-                            timestampMs: cue.startMs,
-                          );
-                    if (res.isOk && mounted) {
-                      ref.invalidate(
-                        wordFlashcardSavedProvider(
-                          (languageCode: languageCode, lemma: entry.lemma),
-                        ),
-                      );
-                    }
-                  },
+                child: Tooltip(
+                  message: isMismatch ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡' : '',
+                  child: EchoPillButton(
+                    key: const ValueKey<String>(
+                      'fullscreen_add_word_flashcard_btn',
+                    ),
+                    label: isMismatch
+                        ? '已暂停加入闪卡'
+                        : (savedFlashcard ? '移出闪卡' : '+ 收入闪卡'),
+                    primary: !isMismatch && !savedFlashcard,
+                    destructive: !isMismatch && savedFlashcard,
+                    expand: true,
+                    onTap: isMismatch
+                        ? null
+                        : () async {
+                            if (profileService == null) return;
+                            final res = savedFlashcard
+                                ? await profileService.deleteWordFromFlashcard(
+                                    languageCode: languageCode,
+                                    lemma: entry.lemma,
+                                  )
+                                : await profileService.saveWordToFlashcard(
+                                    languageCode: languageCode,
+                                    entry: entry,
+                                    contextSentence: cue.text,
+                                    contextTrans: cue.translation,
+                                    mediaId: uiState.launchRequest.mediaId,
+                                    timestampMs: cue.startMs,
+                                  );
+                            if (res.isOk && mounted) {
+                              ref.invalidate(
+                                wordFlashcardSavedProvider(
+                                  (
+                                    languageCode: languageCode,
+                                    lemma: entry.lemma,
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -2346,7 +2544,8 @@ class _FullscreenPlayerOverlayState
                           .audioTrackController,
                       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
                       embeddedInDrawer: true,
-                      onTrackUpdated: _applyAlignedTrack,
+                      onTrackUpdated: (aligned) =>
+                          unawaited(_applyAlignedTrack(aligned)),
                     )),
         ),
       ],

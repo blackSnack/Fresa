@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -96,6 +97,9 @@ class _SubtitleTrackManagerSheetState
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
   CancelToken? _alignCancelToken;
+  CancelToken? _importCancelToken;
+  Route<Object?>? _activeSelectionDialogRoute;
+  NavigatorState? _activeSelectionDialogNavigator;
   SubtitleSlot? _selectedSlot;
 
   String _selectedAiProviderId = 'local_asr';
@@ -145,11 +149,54 @@ class _SubtitleTrackManagerSheetState
     );
   }
 
+  void _registerSelectionDialog(BuildContext dialogContext) {
+    _activeSelectionDialogNavigator = Navigator.of(dialogContext);
+    _activeSelectionDialogRoute = ModalRoute.of(dialogContext);
+  }
+
+  void _clearSelectionDialog(Route<Object?>? route) {
+    if (route == null || identical(_activeSelectionDialogRoute, route)) {
+      _activeSelectionDialogRoute = null;
+      _activeSelectionDialogNavigator = null;
+    }
+  }
+
+  void _dismissActiveSelectionDialog() {
+    final route = _activeSelectionDialogRoute;
+    final navigator = _activeSelectionDialogNavigator;
+    _activeSelectionDialogRoute = null;
+    _activeSelectionDialogNavigator = null;
+    if (route == null || navigator == null || !route.isActive) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!navigator.mounted || !route.isActive) return;
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant SubtitleTrackManagerSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaId != widget.mediaId ||
+        !identical(oldWidget.repository.db, widget.repository.db)) {
+      _translateCancelToken?.cancel('media or library changed');
+      _alignCancelToken?.cancel('media or library changed');
+      _importCancelToken?.cancel('media or library changed');
+      _dismissActiveSelectionDialog();
+      unawaited(_reload());
+    }
+  }
+
   @override
   void dispose() {
     widget.slotController?.removeListener(_handleExternalSlotChange);
     _translateCancelToken?.cancel('sheet disposed');
     _alignCancelToken?.cancel('sheet disposed');
+    _importCancelToken?.cancel('sheet disposed');
+    _dismissActiveSelectionDialog();
     super.dispose();
   }
 
@@ -259,84 +306,110 @@ class _SubtitleTrackManagerSheetState
       _alignStatusText = '正在准备音轨分析…';
       _alignStatusIsError = false;
     });
-    String? extractorErr;
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
-      if (extractor != null && widget.sourceUri.isNotEmpty) {
-        final activeAudio = ref.read(playerActiveAudioTrackConfigProvider);
-        final envRes = await extractor.extractSpeechEnvelope(
-          sourceUri: widget.sourceUri,
-          maxDurationMs: 0,
-          audioTrackId: activeAudio?.trackId,
-          delayMs: activeAudio?.delayMs ?? 0,
-          gainDb: activeAudio?.gainDb ?? 0,
-          cancelToken: token,
-          onProgress: (p) {
-            if (!mounted || token.isCancelled) return;
-            setState(() {
-              _alignStatusText = p.message;
-              _alignStatusIsError = false;
-            });
-          },
-        );
-        if (!mounted || token.isCancelled) return;
-        if (envRes.isErr) {
-          extractorErr = envRes.errorOrNull?.message;
-        } else {
-          final alignRes = await widget.repository.autoAlignTrackWithAudio(
-            mediaId: widget.mediaId,
-            slot: slot,
-            envelope: envRes.valueOrNull!,
-          );
-          if (!mounted || token.isCancelled) return;
-          if (alignRes.isOk) {
-            final outcome = alignRes.valueOrNull!;
-            if (!outcome.isReliable) {
-              const msg = '音频特征不足以自动对齐，请手动微调';
-              setState(() {
-                _track = outcome.track;
-                if (!silentOnUnsupported) {
-                  _alignStatusText = msg;
-                  _alignStatusIsError = true;
-                }
-              });
-              widget.onTrackUpdated(outcome.track);
-              if (!silentOnUnsupported) {
-                showEchoToast(context, msg, isError: true);
-              }
-            } else {
-              final hasScale = (outcome.scale - 1.0).abs() > 0.0005;
-              final msg = outcome.segmentCount > 1
-                  ? '已全片分段对齐（${outcome.segmentCount} 段${hasScale ? '，已校正帧率' : ''}）'
-                  : hasScale
-                      ? '已自动校正帧率并对齐音轨'
-                      : (outcome.appliedOffsetMs == 0
-                          ? '当前字幕已与音轨对齐'
-                          : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）');
-              setState(() {
-                _track = outcome.track;
-                _alignStatusText = msg;
-                _alignStatusIsError = false;
-              });
-              widget.onTrackUpdated(outcome.track);
-              showEchoToast(context, msg);
-            }
-            return;
-          }
+      if (extractor == null || widget.sourceUri.isEmpty) {
+        if (!silentOnUnsupported && mounted) {
+          const msg = '当前视频音频编码暂不支持自动对齐，请手动微调延迟';
+          setState(() {
+            _alignStatusText = msg;
+            _alignStatusIsError = true;
+          });
+          showEchoToast(context, msg, isError: true);
         }
+        return;
       }
 
-      // Fallback: secondary track can still align against primary track when audio is unavailable.
-      final hasPrimary = _track?.primaryBindingId != null;
-      if (slot == SubtitleSlot.secondaryNative && hasPrimary) {
-        final textRes =
-            await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
-        if (!mounted || token.isCancelled) return;
-        if (textRes.isOk) {
-          final outcome = textRes.valueOrNull!;
+      final activeAudio = ref.read(playerActiveAudioTrackConfigProvider);
+      final envRes = await extractor.extractSpeechEnvelope(
+        sourceUri: widget.sourceUri,
+        maxDurationMs: 0,
+        audioTrackId: activeAudio?.trackId,
+        delayMs: activeAudio?.delayMs ?? 0,
+        gainDb: activeAudio?.gainDb ?? 0,
+        cancelToken: token,
+        onProgress: (p) {
+          if (!mounted || token.isCancelled) return;
+          setState(() {
+            _alignStatusText = p.message;
+            _alignStatusIsError = false;
+          });
+        },
+      );
+      if (!mounted || token.isCancelled) return;
+      if (envRes.isErr) {
+        final msg = envRes.errorOrNull!.message;
+        if (!silentOnUnsupported) {
+          setState(() {
+            _alignStatusText = msg;
+            _alignStatusIsError = true;
+          });
+          showEchoToast(context, msg, isError: true);
+        }
+        return;
+      }
+
+      final alignRes = await widget.repository.autoAlignTrackWithAudio(
+        mediaId: widget.mediaId,
+        slot: slot,
+        envelope: envRes.valueOrNull!,
+      );
+      if (!mounted || token.isCancelled) return;
+      if (alignRes.isErr) {
+        final msg = alignRes.errorOrNull!.message;
+        if (!silentOnUnsupported) {
+          setState(() {
+            _alignStatusText = msg;
+            _alignStatusIsError = true;
+          });
+          showEchoToast(context, msg, isError: true);
+        }
+        return;
+      }
+
+      final outcome = alignRes.valueOrNull!;
+      final hasScale = (outcome.scale - 1.0).abs() > 0.0005;
+      final msg = outcome.segmentCount > 1
+          ? '已全片分段对齐（${outcome.segmentCount} 段${hasScale ? '，已校正帧率' : ''}）'
+          : hasScale
+              ? '已自动校正帧率并对齐音轨'
+              : (outcome.appliedOffsetMs == 0
+                  ? '当前字幕已与音轨对齐'
+                  : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）');
+      setState(() {
+        _track = outcome.track;
+        _alignStatusText = msg;
+        _alignStatusIsError = false;
+      });
+      widget.onTrackUpdated(outcome.track);
+      showEchoToast(context, msg);
+    } finally {
+      if (mounted && _alignCancelToken == token) {
+        setState(() => _aligning = false);
+      }
+    }
+  }
+
+  Future<void> _estimateSecondaryOffsetFromPrimary() async {
+    if (_aligning ||
+        _track?.primaryBindingId == null ||
+        _track?.secondaryBindingId == null) {
+      return;
+    }
+    setState(() {
+      _aligning = true;
+      _alignStatusText = '正在按主轨估算偏移…';
+      _alignStatusIsError = false;
+    });
+    try {
+      final textRes =
+          await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
+      if (!mounted) return;
+      textRes.fold(
+        onOk: (outcome) {
           final msg = outcome.appliedOffsetMs == 0
-              ? '已按主轨时间轴对齐'
-              : '已按主轨自动对齐（${_formatDelay(outcome.appliedOffsetMs)}）';
+              ? '已按主轨时间轴估算偏移'
+              : '已按主轨估算偏移（${_formatDelay(outcome.appliedOffsetMs)}）';
           setState(() {
             _track = outcome.track;
             _alignStatusText = msg;
@@ -344,20 +417,17 @@ class _SubtitleTrackManagerSheetState
           });
           widget.onTrackUpdated(outcome.track);
           showEchoToast(context, msg);
-          return;
-        }
-      }
-
-      if (!silentOnUnsupported && mounted) {
-        final msg = extractorErr ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟';
-        setState(() {
-          _alignStatusText = msg;
-          _alignStatusIsError = true;
-        });
-        showEchoToast(context, msg, isError: true);
-      }
+        },
+        onErr: (error) {
+          setState(() {
+            _alignStatusText = error.message;
+            _alignStatusIsError = true;
+          });
+          showEchoToast(context, error.message, isError: true);
+        },
+      );
     } finally {
-      if (mounted && _alignCancelToken == token) {
+      if (mounted) {
         setState(() => _aligning = false);
       }
     }
@@ -409,8 +479,14 @@ class _SubtitleTrackManagerSheetState
   }
 
   Future<void> _importLocalSubtitle(SubtitleSlot targetSlot) async {
+    _importCancelToken?.cancel('superseded');
+    final token = CancelToken();
+    _importCancelToken = token;
+    final targetMediaId = widget.mediaId;
     final pick = await widget.pickLocalSubtitle();
-    if (pick == null || !mounted) return;
+    if (pick == null || !mounted || token.isCancelled || widget.mediaId != targetMediaId) {
+      return;
+    }
 
     final decoded = EncodingDetector.detectAndDecode(pick.bytes);
     if (decoded.isErr) {
@@ -431,40 +507,51 @@ class _SubtitleTrackManagerSheetState
     var splitBilingual = false;
     if (targetSlot == SubtitleSlot.primaryTarget) {
       final splitPreview = SubtitleNormalizer.detectAndSplitBilingual(normalized);
-      if (splitPreview.isBilingualDetected && mounted) {
+      if (splitPreview.isBilingualDetected && mounted && !token.isCancelled) {
+        Route<Object?>? dialogRoute;
         final confirmed = await showDialog<bool>(
           context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('检测到双语字幕'),
-            content: const Text('是否自动拆分为「主轨 + 副轨」？'),
-            actions: <Widget>[
-              TextButton(
-                key: const ValueKey<String>('bilingual_keep_single_btn'),
-                onPressed: () => Navigator.of(dialogContext).pop(false),
-                child: const Text('仅作单轨'),
-              ),
-              FilledButton(
-                key: const ValueKey<String>('bilingual_split_confirm_btn'),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('拆分双轨'),
-              ),
-            ],
-          ),
+          useRootNavigator: false,
+          builder: (dialogContext) {
+            dialogRoute = ModalRoute.of(dialogContext);
+            _registerSelectionDialog(dialogContext);
+            return AlertDialog(
+              title: const Text('检测到双语字幕'),
+              content: const Text('是否自动拆分为「主轨 + 副轨」？'),
+              actions: <Widget>[
+                TextButton(
+                  key: const ValueKey<String>('bilingual_keep_single_btn'),
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('仅作单轨'),
+                ),
+                FilledButton(
+                  key: const ValueKey<String>('bilingual_split_confirm_btn'),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: const Text('拆分双轨'),
+                ),
+              ],
+            );
+          },
         );
-        if (!mounted) return;
-        splitBilingual = confirmed ?? false;
+        _clearSelectionDialog(dialogRoute);
+        if (!mounted || token.isCancelled || confirmed == null || widget.mediaId != targetMediaId) {
+          return;
+        }
+        splitBilingual = confirmed;
       }
     }
 
+    final inferredLanguage =
+        BaseLanguagePacks.inferKnownLanguageTagFromFileName(pick.fileName);
     final result = await widget.repository.bindLocalSubtitle(
-      mediaId: widget.mediaId,
+      mediaId: targetMediaId,
       slot: targetSlot,
-      languageCode: targetSlot == SubtitleSlot.primaryTarget ? 'en' : 'zh',
+      languageCode: inferredLanguage,
       bytes: pick.bytes,
       fileName: pick.fileName,
       splitBilingual: splitBilingual,
     );
-    if (!mounted) return;
+    if (!mounted || token.isCancelled || widget.mediaId != targetMediaId) return;
     if (result.isErr) {
       showEchoToast(context, result.errorOrNull!.message, isError: true);
       return;
@@ -575,7 +662,9 @@ class _SubtitleTrackManagerSheetState
   }
 
   static String _langLabel(String code) {
-    return switch (code.trim().toLowerCase()) {
+    final normalized = code.trim().toLowerCase();
+    return switch (normalized) {
+      '' || 'und' || 'unknown' => '未知语种',
       'en' => '英语',
       'zh' => '中文',
       'ja' => '日语',
@@ -685,7 +774,7 @@ class _SubtitleTrackManagerSheetState
         ? ' · 已分段对齐(${track!.primarySegmentCount}段)'
         : '';
     final pSubtitle = track?.primaryBindingId != null
-        ? '${pActive?.label ?? _langLabel(track!.primaryLanguageCode ?? 'en')} · ${track!.cues.length} 句$pAlignedMeta'
+        ? '${pActive?.label ?? _langLabel(track!.primaryLanguageCode ?? 'und')} · ${track!.cues.length} 句$pAlignedMeta'
         : (_primaryCandidates.isNotEmpty
             ? '已暂停（${_primaryCandidates.length} 条可选）'
             : '未添加字幕');
@@ -694,7 +783,7 @@ class _SubtitleTrackManagerSheetState
         ? ' · 已分段对齐(${track!.secondarySegmentCount}段)'
         : '';
     final sSubtitle = track?.secondaryBindingId != null
-        ? '${sActive?.label ?? _langLabel(track!.secondaryLanguageCode ?? 'zh')}$sAlignedMeta'
+        ? '${sActive?.label ?? _langLabel(track!.secondaryLanguageCode ?? 'und')}$sAlignedMeta'
         : (_secondaryCandidates.isNotEmpty
             ? '已暂停（${_secondaryCandidates.length} 条可选）'
             : '未添加字幕');
@@ -792,55 +881,90 @@ class _SubtitleTrackManagerSheetState
         const EchoSectionHeader(title: '字幕延迟'),
         EchoSectionCard(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  hasActive ? '延迟时间' : '未开启',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: hasActive ? tokens.textPrimary : tokens.textTertiary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      hasActive ? '延迟时间' : '未开启',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color:
+                            hasActive ? tokens.textPrimary : tokens.textTertiary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  EchoStepperControl(
+                    valueText: offsetText,
+                    enabled: hasActive,
+                    decrementKey: const ValueKey<String>('sub_offset_minus_btn'),
+                    valueKey: const ValueKey<String>('sub_offset_value'),
+                    incrementKey: const ValueKey<String>('sub_offset_plus_btn'),
+                    onDecrement: () => _nudgeTrackOffset(slot, -100),
+                    onIncrement: () => _nudgeTrackOffset(slot, 100),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    key: const ValueKey<String>('sub_auto_align_btn'),
+                    onPressed: hasActive ? () => _autoAlignSlot(slot) : null,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: _aligning
+                        ? const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              SizedBox.square(
+                                dimension: 12,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 1.8),
+                              ),
+                              SizedBox(width: 6),
+                              Text('取消', style: TextStyle(fontSize: 12)),
+                            ],
+                          )
+                        : const Text('自动对齐', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+              if (isSecondary) ...<Widget>[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OutlinedButton(
+                    key: const ValueKey<String>(
+                      'sub_estimate_secondary_from_primary_btn',
+                    ),
+                    onPressed: (_track?.primaryBindingId != null &&
+                            _track?.secondaryBindingId != null &&
+                            !_aligning)
+                        ? _estimateSecondaryOffsetFromPrimary
+                        : null,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: const Text(
+                      '按主轨估算偏移',
+                      style: TextStyle(fontSize: 12),
+                    ),
                   ),
                 ),
-              ),
-              EchoStepperControl(
-                valueText: offsetText,
-                enabled: hasActive,
-                decrementKey: const ValueKey<String>('sub_offset_minus_btn'),
-                valueKey: const ValueKey<String>('sub_offset_value'),
-                incrementKey: const ValueKey<String>('sub_offset_plus_btn'),
-                onDecrement: () => _nudgeTrackOffset(slot, -100),
-                onIncrement: () => _nudgeTrackOffset(slot, 100),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                key: const ValueKey<String>('sub_auto_align_btn'),
-                onPressed: hasActive ? () => _autoAlignSlot(slot) : null,
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(0, 28),
-                ),
-                child: _aligning
-                    ? const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          SizedBox.square(
-                            dimension: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.8),
-                          ),
-                          SizedBox(width: 6),
-                          Text('取消', style: TextStyle(fontSize: 12)),
-                        ],
-                      )
-                    : const Text('自动对齐', style: TextStyle(fontSize: 12)),
-              ),
+              ],
             ],
           ),
         ),

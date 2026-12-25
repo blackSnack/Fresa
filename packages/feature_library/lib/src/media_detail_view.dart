@@ -302,6 +302,46 @@ class _DetailBody extends StatelessWidget {
                               ),
                             ),
                           ],
+                          if (detail.isPrimaryLanguageMismatch) ...<Widget>[
+                            const SizedBox(height: 12),
+                            Container(
+                              key: const ValueKey<String>(
+                                'detail_language_mismatch_banner',
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accentAcousticSoft,
+                                borderRadius: BorderRadius.circular(
+                                  tokens.controlRadius,
+                                ),
+                                border: Border.fromBorderSide(
+                                  tokens.subtleBorderSide,
+                                ),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  EchoV6Icon(
+                                    EchoV6IconKind.info,
+                                    size: 16,
+                                    color: tokens.accentAcoustic,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '主字幕语种${_mismatchLangSuffix(detail.primaryLanguageCode)}与当前学习语库不一致：播放、字幕与 AB 循环仍可正常使用；词汇分析、闪卡创建与听写生成已暂停，语种匹配后自动恢复。',
+                                      style: TextStyle(
+                                        color: tokens.textPrimary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -782,3 +822,14 @@ String _typeLabel(String mediaType) => switch (mediaType) {
       'audio' => '音频',
       _ => '视频',
     };
+
+String _mismatchLangSuffix(String? code) {
+  final trimmed = code?.trim();
+  if (trimmed == null ||
+      trimmed.isEmpty ||
+      trimmed.toLowerCase() == 'und' ||
+      trimmed.toLowerCase() == 'unknown') {
+    return '';
+  }
+  return '（$trimmed）';
+}

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:test/test.dart';
 
@@ -125,6 +126,92 @@ void main() {
       expect(zh, hasLength(4));
       final aligned = DualTrackAligner.align(primary: en, secondary: zh);
       expect(aligned.last.translation, '删除录音后，这份文字稿仍会保留。');
+    });
+
+    test('Cases A/C/E run identically through SubtitleSnapshotPort 5-step pipeline', () {
+      final caseAEn = _parse('case_a_dialogue.en.srt');
+      final caseAZh = _parse('case_a_dialogue.zh.srt');
+      final snapA = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId('en'),
+        mediaId: 'case-a',
+        cefrLevel: 'B1',
+        primary: RawSubtitleTrackData(
+          bindingId: 'pb-a',
+          languageCode: 'en',
+          originType: 'local_file',
+          rawCues: caseAEn,
+        ),
+        secondary: RawSubtitleTrackData(
+          bindingId: 'sb-a',
+          languageCode: 'zh',
+          originType: 'local_file',
+          rawCues: caseAZh,
+        ),
+      );
+      expect(snapA.alignedCues, hasLength(caseAEn.length));
+      expect(snapA.cues.length, greaterThanOrEqualTo(caseAEn.length));
+      expect(snapA.primaryLanguageMatchStatus, SubtitleLanguageMatchStatus.matched);
+      expect(
+        snapA.cues.expand((c) => c.sourceCueIndices).toSet(),
+        caseAEn.map((c) => c.index).toSet(),
+      );
+      expect(snapA.cues.first.sourceCueIndices, <int>[caseAEn.first.index]);
+      expect(snapA.cues.first.translation, '早上好，Maya。你带地图了吗？');
+      for (var i = 0; i < snapA.cues.length - 1; i++) {
+        expect(
+          snapA.cues[i].endMs,
+          lessThanOrEqualTo(snapA.cues[i + 1].startMs),
+        );
+      }
+
+      // Case C ASS bilingual split -> snapshot keeps split tracks & cleaned tags.
+      final assNorm = SubtitleNormalizer.normalize(
+        _parse('case_c_effects_bilingual.ass'),
+      );
+      final assSplit = SubtitleNormalizer.detectAndSplitBilingual(assNorm);
+      final snapC = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId('en'),
+        mediaId: 'case-c',
+        cefrLevel: 'B1',
+        primary: RawSubtitleTrackData(
+          bindingId: 'pb-c',
+          languageCode: 'en',
+          originType: 'local_file',
+          rawCues: assSplit.primaryCues,
+        ),
+        secondary: RawSubtitleTrackData(
+          bindingId: 'sb-c',
+          languageCode: 'zh',
+          originType: 'local_file',
+          rawCues: assSplit.secondaryCues,
+        ),
+      );
+      expect(snapC.cues, hasLength(4));
+      expect(snapC.cues.first.text, 'Hold on, the gate is open!');
+      expect(snapC.cues.first.translation, '等等，门开着！');
+
+      // Case E secondary-only podcast retains all secondary cues.
+      final caseEZh = _parse('case_e_podcast.zh.srt');
+      final snapESecOnly = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId('en'),
+        mediaId: 'case-e-sec',
+        cefrLevel: 'B1',
+        primary: null,
+        secondary: RawSubtitleTrackData(
+          bindingId: 'sb-e',
+          languageCode: 'zh',
+          originType: 'local_file',
+          offsetMs: 300,
+          rawCues: caseEZh,
+        ),
+      );
+      expect(snapESecOnly.isSecondaryOnly, isTrue);
+      expect(snapESecOnly.cues, hasLength(caseEZh.length));
+      expect(snapESecOnly.cues.first.startMs, caseEZh.first.startMs + 300);
+      expect(
+        snapESecOnly.cues.last.text,
+        '删除录音后，这份文字稿仍会保留。',
+      );
     });
   });
 }

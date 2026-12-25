@@ -62,6 +62,7 @@ final class ImportRepository implements ImportDataPort {
     String? sidecarSubtitlePath,
     List<String> companionSubtitlePaths = const <String>[],
     int durationMs = 0,
+    bool splitBilingual = false,
   }) async {
     try {
       final storedUri = await _bookmarkService.createBookmark(filePath);
@@ -112,7 +113,11 @@ final class ImportRepository implements ImportDataPort {
             filePath,
             companionSubtitlePaths: companionSubtitlePaths,
           );
-      await _bindSidecarOrBytes(mediaId: mediaId, sidecarPath: sidecar);
+      await _bindSidecarOrBytes(
+        mediaId: mediaId,
+        sidecarPath: sidecar,
+        splitBilingual: splitBilingual,
+      );
 
       eventBus?.emit(
         MediaLibraryChangedEvent(
@@ -218,6 +223,7 @@ final class ImportRepository implements ImportDataPort {
     PickedLocalFiles picked, {
     String? fallbackMediaType,
     String? targetLanguageCode,
+    bool splitBilingual = false,
   }) async {
     final mediaPaths = <String>[];
     final subtitlePaths = <String>[];
@@ -251,34 +257,39 @@ final class ImportRepository implements ImportDataPort {
         mediaType: inferred,
         sidecarSubtitlePath: sidecar,
         companionSubtitlePaths: subtitlePaths,
+        splitBilingual: splitBilingual,
       );
-      res.fold(
-        onOk: (id) {
-          importedIds.add(id);
-          final sidecarName = sidecar == null ? null : p.basename(sidecar);
-          final subLang = sidecarName == null
-              ? null
-              : BaseLanguagePacks.inferKnownLanguageTagFromFileName(sidecarName);
-          final subMatched =
-              subLang != null && targetPack.matchesSubtitleTag(subLang);
-          if (sidecar != null) boundSubs++;
-          previews.add(
-            ImportTrackMatchPreview(
-              mediaTitle: p.basenameWithoutExtension(mediaPath),
-              selectedAudioLabel: '默认音轨（未检测到语种元数据）',
-              audioMatchedLanguage: false,
-              primarySubtitleLabel: sidecarName,
-              primarySubtitleLanguageCode: subLang,
-              primarySubtitleMatched: subMatched,
-            ),
-          );
-        },
-        onErr: (err) {
-          if (err.code == EchoErrorCode.duplicatePath) {
-            duplicatePaths.add(mediaPath);
-          }
-        },
-      );
+      if (res.isOk) {
+        final id = res.valueOrNull!;
+        importedIds.add(id);
+        final boundPrimary = await (db.select(db.subtitleBindings)
+              ..where(
+                (t) =>
+                    t.mediaId.equals(id) &
+                    t.slot.equals(SubtitleSlot.primaryTarget.dbValue),
+              ))
+            .getSingleOrNull();
+        final sidecarName = sidecar == null ? null : p.basename(sidecar);
+        final subLang = boundPrimary?.languageCode;
+        final subMatched =
+            subLang != null && targetPack.matchesSubtitleTag(subLang);
+        if (boundPrimary != null) boundSubs++;
+        previews.add(
+          ImportTrackMatchPreview(
+            mediaTitle: p.basenameWithoutExtension(mediaPath),
+            selectedAudioLabel: '默认音轨（未检测到语种元数据）',
+            audioMatchedLanguage: false,
+            primarySubtitleLabel: boundPrimary != null ? sidecarName : null,
+            primarySubtitleLanguageCode: subLang,
+            primarySubtitleMatched: subMatched,
+          ),
+        );
+      } else {
+        final err = res.errorOrNull!;
+        if (err.code == EchoErrorCode.duplicatePath) {
+          duplicatePaths.add(mediaPath);
+        }
+      }
     }
 
     return Ok<SingleBatchImportResult, EchoError>(
@@ -925,6 +936,7 @@ final class ImportRepository implements ImportDataPort {
     String? sidecarPath,
     Uint8List? bytes,
     String? fileName,
+    bool splitBilingual = false,
   }) async {
     Uint8List? resolvedBytes = bytes;
     String? resolvedName = fileName;
@@ -951,7 +963,7 @@ final class ImportRepository implements ImportDataPort {
       languageCode: inferredLang,
       bytes: resolvedBytes,
       fileName: resolvedName,
-      splitBilingual: true,
+      splitBilingual: splitBilingual,
     );
   }
 }

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -44,10 +45,17 @@ final smartDeletePortProviderInLibrary = Provider<SmartDeleteDataPort>(
   (ref) => ref.watch(smartDeleteServiceProvider),
 );
 
+/// Authoritative subtitle snapshot port shared with player & dictation.
+final librarySubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort>(
+  (ref) => SubtitleRepository(db: ref.watch(libraryDatabaseProvider)),
+);
+
 final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
   return LibraryRepository(
     db: ref.watch(libraryDatabaseProvider),
-    payloadStore: ref.watch(subtitlePayloadStoreProvider),
+    snapshotPort: ref.watch(librarySubtitleSnapshotPortProvider),
+    activeLanguageCode: ref.watch(libraryActiveLanguageCodeProvider),
+    cefrLevel: ref.watch(libraryActiveLevelLabelProvider),
     sourceExistsCheck: ref.watch(sourceExistsCheckProvider),
     eventBus: ref.watch(libraryEventBusProvider),
   );
