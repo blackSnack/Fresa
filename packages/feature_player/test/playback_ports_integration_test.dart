@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
@@ -85,6 +86,9 @@ void main() {
         ProviderScope(
           overrides: [
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
+            audioSessionBridgeProvider.overrideWithValue(
+              FakeAudioSessionBridge(),
+            ),
             playerVideoRenderSurfaceProvider.overrideWithValue(fakeSurface),
             videoSurfaceWidgetBuilderProvider.overrideWithValue(
               (context, surface, overlayBuilder) {
@@ -187,6 +191,9 @@ void main() {
         ProviderScope(
           overrides: [
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
+            audioSessionBridgeProvider.overrideWithValue(
+              FakeAudioSessionBridge(),
+            ),
             frameThumbnailPortProvider.overrideWithValue(thumbPort),
             playerDatabaseProvider.overrideWithValue(db),
             audioExtractorProvider.overrideWithValue(spyExtractor),

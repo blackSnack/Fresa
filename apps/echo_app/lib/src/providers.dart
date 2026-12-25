@@ -407,8 +407,14 @@ final onboardingCompletedProvider = StateProvider<bool>((ref) => true);
 /// Dictation and Flashcards offline playback.
 final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
   final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+  final logger = ref.watch(echoLoggerProvider);
   final player = CasAudioBytesPlayer(
     storageRoot: ref.watch(appStorageRootProvider),
+    onError: (err) {
+      unawaited(
+        logger.error('CAS audio playback error: ${err.message}', err.cause),
+      );
+    },
   );
   coordinator.bindHandlers(
     onStopCasPlayback: () async {
@@ -523,15 +529,28 @@ final dictationSfxAssetPlayerProvider =
 
   return (String assetPath, int volume) async {
     if (volume <= 0 || assetPath.isEmpty) return;
-    await coordinator.requestDictationSfx();
-    final cached = cache[assetPath];
-    if (cached != null) {
-      await sfxPlayer.playWavBytes(cached, volume, cacheKey: assetPath);
+    final focusRes = await coordinator.requestDictationSfx();
+    if (focusRes.isErr) {
+      unawaited(
+        logger.error(
+          'Dictation SFX audio focus denied: ${focusRes.errorOrNull!.message}',
+          focusRes.errorOrNull!.cause,
+        ),
+      );
       return;
     }
-    final bytes = await loadAsset(assetPath);
-    if (bytes == null) return;
-    await sfxPlayer.playWavBytes(bytes, volume, cacheKey: assetPath);
+    try {
+      final cached = cache[assetPath];
+      if (cached != null) {
+        await sfxPlayer.playWavBytes(cached, volume, cacheKey: assetPath);
+        return;
+      }
+      final bytes = await loadAsset(assetPath);
+      if (bytes == null) return;
+      await sfxPlayer.playWavBytes(bytes, volume, cacheKey: assetPath);
+    } finally {
+      coordinator.releaseChannel(AudioFocusChannel.dictationSfx);
+    }
   };
 });
 
@@ -565,23 +584,40 @@ final casAudioPlayBytesProvider =
     Provider<Future<void> Function(Uint8List m4aBytes, double speed)>((ref) {
   final player = ref.watch(casAudioBytesPlayerProvider);
   final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+  final logger = ref.watch(echoLoggerProvider);
   return (bytes, speed) async {
-    await coordinator.requestCasPlayback();
+    final focusRes = await coordinator.requestCasPlayback();
+    if (focusRes.isErr) {
+      unawaited(
+        logger.error(
+          'CAS playback audio focus denied: ${focusRes.errorOrNull!.message}',
+          focusRes.errorOrNull!.cause,
+        ),
+      );
+      return;
+    }
     await player.playBytes(bytes, speed);
   };
 });
 
-/// Thin decorator routing main playback start/pause transitions through
-/// [AudioFocusCoordinator] without exposing recursion inside `onPauseMainPlayback`.
+/// Thin decorator routing main playback start/pause/natural-stop transitions
+/// through [AudioFocusCoordinator] without recursion in `onPauseMainPlayback`.
 final class _CoordinatedMediaEngine implements IMediaEngine {
   _CoordinatedMediaEngine({
     required IMediaEngine inner,
     required AudioFocusCoordinator coordinator,
   })  : _inner = inner,
-        _coordinator = coordinator;
+        _coordinator = coordinator {
+    _stateSub = _inner.stateStream.listen((next) {
+      if (!next.isPlaying) {
+        _coordinator.releaseChannel(AudioFocusChannel.mainPlayback);
+      }
+    });
+  }
 
   final IMediaEngine _inner;
   final AudioFocusCoordinator _coordinator;
+  StreamSubscription<MediaPlaybackState>? _stateSub;
 
   @override
   MediaPlaybackState get currentState => _inner.currentState;
@@ -606,7 +642,10 @@ final class _CoordinatedMediaEngine implements IMediaEngine {
 
   @override
   Future<Result<void, EchoError>> play() async {
-    await _coordinator.requestMainPlayback();
+    final focusRes = await _coordinator.requestMainPlayback();
+    if (focusRes.isErr) {
+      return focusRes;
+    }
     return _inner.play();
   }
 
@@ -641,7 +680,11 @@ final class _CoordinatedMediaEngine implements IMediaEngine {
       _inner.captureCurrentFrame(maxWidth: maxWidth);
 
   @override
-  Future<void> dispose() => _inner.dispose();
+  Future<void> dispose() async {
+    await _stateSub?.cancel();
+    _stateSub = null;
+    await _inner.dispose();
+  }
 }
 
 /// Wires root database, CAS store, logger, settings callbacks, and event bus into
@@ -954,9 +997,23 @@ List<Override> buildRootProviderOverrides({
     if (onPlayCasAudioBytes != null)
       casAudioPlayBytesProvider.overrideWith((ref) {
         final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+        final logger = ref.watch(echoLoggerProvider);
         return (bytes, speed) async {
-          await coordinator.requestCasPlayback();
-          await onPlayCasAudioBytes(bytes, speed);
+          final focusRes = await coordinator.requestCasPlayback();
+          if (focusRes.isErr) {
+            unawaited(
+              logger.error(
+                'CAS playback audio focus denied: ${focusRes.errorOrNull!.message}',
+                focusRes.errorOrNull!.cause,
+              ),
+            );
+            return;
+          }
+          try {
+            await onPlayCasAudioBytes(bytes, speed);
+          } finally {
+            coordinator.releaseChannel(AudioFocusChannel.casPlayback);
+          }
         };
       }),
     playerPlayAudioBytesProvider.overrideWith(
@@ -1263,8 +1320,6 @@ List<Override> buildRootProviderOverrides({
         String? outputId,
         String? outputName,
       }) async {
-        ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
-        ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
         final logger = ref.read(echoLoggerProvider);
         final errors = <String>[];
         if (mediaEngine == null || playbackTransport != null) {
@@ -1295,6 +1350,8 @@ List<Override> buildRootProviderOverrides({
             ),
           );
         }
+        ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
+        ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
         return const Ok<void, EchoError>(null);
       },
     ),

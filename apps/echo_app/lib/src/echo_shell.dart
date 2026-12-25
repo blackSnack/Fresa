@@ -90,6 +90,9 @@ class _EchoShellState extends ConsumerState<EchoShell>
         );
       }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_hydrateSavedAudioOutputRouting());
+    });
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
       if (!mounted) return;
@@ -128,6 +131,46 @@ class _EchoShellState extends ConsumerState<EchoShell>
       ref.read(dictationRefreshTickProvider.notifier).state++;
       ref.read(settingsRefreshTickProvider.notifier).state++;
     });
+  }
+
+  Future<void> _hydrateSavedAudioOutputRouting() async {
+    if (!ref.read(settingsIsDesktopPlatformProvider)) return;
+    final prefs = await ref.read(settingsRepositoryProvider).loadAudioDevicePrefs();
+    if (!mounted) return;
+    final outputId = prefs.preferredOutputDeviceId;
+    final inputId = prefs.preferredInputDeviceId;
+    if ((outputId == null || outputId.isEmpty) &&
+        (inputId == null || inputId.isEmpty)) {
+      return;
+    }
+    String? inputName;
+    String? outputName;
+    final devicesRes =
+        await ref.read(settingsAudioSessionBridgeProvider).listAudioDevices();
+    if (!mounted) return;
+    final devices = devicesRes.valueOrNull;
+    if (devices != null) {
+      for (final d in devices) {
+        if (d.isInput && d.id == inputId) inputName = d.name;
+        if (!d.isInput && d.id == outputId) outputName = d.name;
+      }
+    }
+    final applier = ref.read(settingsApplyAudioDeviceSelectionProvider);
+    if (applier == null) return;
+    final res = await applier(
+      inputId: inputId,
+      inputName: inputName,
+      outputId: outputId,
+      outputName: outputName,
+    );
+    if (!mounted || res.isOk) return;
+    final err = res.errorOrNull!;
+    unawaited(
+      ref.read(echoLoggerProvider).error('Startup audio routing restore failed', err),
+    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(err.message)),
+    );
   }
 
   @override

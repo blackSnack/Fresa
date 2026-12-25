@@ -338,5 +338,31 @@ void main() {
       expect(byNameRes.isOk, isTrue);
       expect(byNameRes.valueOrNull!.outputDeviceId, 'out_builtin_speaker');
     });
+
+    test('preserves rollback error details on anti-HFP failure and passes explicit abort reason', () async {
+      bridge.enterAntiHfpError = const EchoError(
+        code: EchoErrorCode.resourceUnavailable,
+        message: 'Anti-HFP failed',
+      );
+      bridge.exitError = const EchoError(
+        code: EchoErrorCode.unknown,
+        message: 'Rollback setActive failed',
+      );
+      final failRes = await coordinator.requestShadowRecording();
+      expect(failRes.isErr, isTrue);
+      expect(failRes.errorOrNull!.message, contains('Anti-HFP failed'));
+      expect(failRes.errorOrNull!.message, contains('Rollback setActive failed'));
+
+      bridge.enterAntiHfpError = null;
+      bridge.exitError = null;
+      expect((await coordinator.requestShadowRecording()).isOk, isTrue);
+      calls.clear();
+      final abortRes = await coordinator.abortActiveRecording(
+        reason: 'user_cancelled_test',
+      );
+      expect(abortRes.isOk, isTrue);
+      expect(calls, contains('abort:rec:user_cancelled_test'));
+      expect(coordinator.activeChannels, isEmpty);
+    });
   });
 }

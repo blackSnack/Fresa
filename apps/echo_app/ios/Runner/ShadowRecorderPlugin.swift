@@ -3,7 +3,7 @@ import Flutter
 
 public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
   private var engine: AVAudioEngine?
-  private weak var channel: FlutterMethodChannel?
+  private var channel: FlutterMethodChannel?
   private var configObserver: NSObjectProtocol?
   private let bufferLock = NSLock()
   private var pcmBuffer = Data()
@@ -130,7 +130,13 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
     }
 
     audioEngine.prepare()
-    try audioEngine.start()
+    do {
+      try audioEngine.start()
+    } catch {
+      inputNode.removeTap(onBus: 0)
+      removeConfigObserver()
+      throw error
+    }
     engine = audioEngine
   }
 

@@ -88,9 +88,18 @@ final class PlatformShadowAudioRecorder implements ShadowAudioRecorder {
     _capturedSamples.clear();
     if (wasRecording) {
       unawaited(
-        _channel.invokeMethod<Uint8List>('stopPcmCapture').catchError(
-              (_) => Uint8List(0),
-            ),
+        _channel.invokeMethod<Uint8List>('stopPcmCapture').then<void>(
+          (_) {},
+          onError: (Object stopErr) {
+            _emitError(
+              EchoError(
+                code: EchoErrorCode.unknown,
+                message: '停止麦克风采集失败：$stopErr',
+                cause: stopErr,
+              ),
+            );
+          },
+        ),
       );
     }
     _emitError(error);
@@ -286,6 +295,9 @@ final class PlatformShadowAudioRecorder implements ShadowAudioRecorder {
     _capturedSamples.clear();
     if (!_supportsNative && _fallback != null) {
       return _fallback.abortRecording();
+    }
+    if (!_recording) {
+      return const Ok<void, EchoError>(null);
     }
     _recording = false;
     try {

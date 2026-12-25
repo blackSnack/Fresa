@@ -111,6 +111,9 @@ final class _FakeLowLatencyBackend implements DictationSfxBackend {
   }
 
   @override
+  void stop() {}
+
+  @override
   void dispose() {
     disposeCalls++;
   }

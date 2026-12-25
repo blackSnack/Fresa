@@ -38,7 +38,10 @@ final class PlatformPronunciationSpeaker implements PronunciationSpeaker {
     }
     final before = onBeforeSpeak;
     if (before != null) {
-      await before();
+      final focusRes = await before();
+      if (focusRes.isErr) {
+        return focusRes;
+      }
     }
     if (!_supportsNative) {
       return _fallback.speak(trimmed, accent: accent);

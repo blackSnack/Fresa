@@ -501,12 +501,9 @@ final class ShadowingEngine {
   }) async {
     final coordinator = _audioFocusCoordinator;
     if (coordinator != null) {
-      return coordinator.handleAudioSessionEvent(
-        AudioSessionEvent(
-          kind: AudioSessionEventKind.captureDeviceDisconnected,
-          message: error?.message ?? reason,
-          error: error,
-        ),
+      return coordinator.abortActiveRecording(
+        reason: reason,
+        error: error,
       );
     }
     _liveBuffer.clear();

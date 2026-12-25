@@ -112,7 +112,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestErrorSub = null;
     if (_isTestingMic) {
       unawaited(
-        ref.read(settingsShadowAudioRecorderProvider)?.stopRecording(cueIndex: -1),
+        ref.read(settingsShadowAudioRecorderProvider)?.abortRecording(),
       );
     }
     super.dispose();
@@ -653,16 +653,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
+  String? _findDeviceName(List<AudioDeviceInfo> devices, String? id) {
+    if (id == null) return null;
+    for (final d in devices) {
+      if (d.id == id) return d.name;
+    }
+    return null;
+  }
+
   Future<void> _updateAudioDevicePrefs(
     AudioDevicePrefs next, {
     String? inputName,
     String? outputName,
   }) async {
-    final currentConfig = ref.read(settingsShadowingConfigProvider);
-    final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
-    ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
-    ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
-    await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
     final selRes =
         await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
               inputDeviceId: next.preferredInputDeviceId,
@@ -684,11 +687,18 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             ? applyRes.errorOrNull!.message
             : '$routingError；${applyRes.errorOrNull!.message}';
       }
-    } else {
+    } else if (routingError == null) {
       ref.read(settingsOnAudioDevicesChangedProvider)?.call(
             next.preferredInputDeviceId,
             next.preferredOutputDeviceId,
           );
+    }
+    if (routingError == null) {
+      final currentConfig = ref.read(settingsShadowingConfigProvider);
+      final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
+      ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
+      ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
+      await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
     }
     if (mounted) {
       setState(() => _audioRoutingError = routingError);
@@ -978,6 +988,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   showHfpWarning,
                   audioPrefs,
                   isDesktopPlatform,
+                  audioDevicesLoadError: audioDevicesLoadError,
                 ),
               _SettingsSubView.scraper => _buildScraperSubpage(
                   tokens,
@@ -2403,21 +2414,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
                   devices: inputDevices,
                   onChanged: (value) {
-                    String? name;
-                    if (value != null) {
-                      for (final d in inputDevices) {
-                        if (d.id == value) {
-                          name = d.name;
-                          break;
-                        }
-                      }
-                    }
                     unawaited(
                       _updateAudioDevicePrefs(
                         value == null
                             ? audioPrefs.copyWith(clearInput: true)
                             : audioPrefs.copyWith(preferredInputDeviceId: value),
-                        inputName: name,
+                        inputName: _findDeviceName(inputDevices, value),
                         outputName: selectedOutput?.name,
                       ),
                     );
@@ -2477,15 +2479,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   emptyLabel: '跟随系统默认高音质输出',
                   devices: outputDevices,
                   onChanged: (value) {
-                    String? name;
-                    if (value != null) {
-                      for (final d in outputDevices) {
-                        if (d.id == value) {
-                          name = d.name;
-                          break;
-                        }
-                      }
-                    }
                     unawaited(
                       _updateAudioDevicePrefs(
                         value == null
@@ -2494,7 +2487,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                                 preferredOutputDeviceId: value,
                               ),
                         inputName: selectedInput?.name,
-                        outputName: name,
+                        outputName: _findDeviceName(outputDevices, value),
                       ),
                     );
                   },

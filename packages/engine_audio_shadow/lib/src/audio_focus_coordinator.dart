@@ -57,6 +57,7 @@ final class AudioFocusCoordinator {
 
   StreamSubscription<AudioSessionEvent>? _sessionSub;
   Future<void> _serialTail = Future<void>.value();
+  bool _queueBusy = false;
   bool _isInterrupted = false;
   bool _shadowSessionEntered = false;
   bool _disposed = false;
@@ -99,16 +100,53 @@ final class AudioFocusCoordinator {
     }
   }
 
-  Future<T> _serialize<T>(Future<T> Function() action) {
-    final completer = Completer<T>();
-    final prev = _serialTail;
-    _serialTail = prev.then((_) async {
+  Future<Result<T, EchoError>> _runIfAlive<T>(
+    Future<Result<T, EchoError>> Function() action, {
+    EchoErrorCode disposedCode = EchoErrorCode.cancelled,
+  }) {
+    if (_disposed) {
+      return Future<Result<T, EchoError>>.value(
+        Err<T, EchoError>(
+          EchoError(code: disposedCode, message: '音频协调器已释放'),
+        ),
+      );
+    }
+    final completer = Completer<Result<T, EchoError>>();
+    Future<void> execute() async {
+      if (_disposed) {
+        completer.complete(
+          Err<T, EchoError>(
+            EchoError(code: disposedCode, message: '音频协调器已释放'),
+          ),
+        );
+        return;
+      }
       try {
         completer.complete(await action());
       } catch (err, st) {
         completer.completeError(err, st);
       }
+    }
+
+    if (!_queueBusy) {
+      _queueBusy = true;
+      late final Future<void> runFuture;
+      runFuture = execute().whenComplete(() {
+        if (identical(_serialTail, runFuture)) {
+          _queueBusy = false;
+        }
+      });
+      _serialTail = runFuture;
+      return completer.future;
+    }
+
+    late final Future<void> chained;
+    chained = _serialTail.then((_) => execute()).whenComplete(() {
+      if (identical(_serialTail, chained)) {
+        _queueBusy = false;
+      }
     });
+    _serialTail = chained;
     return completer.future;
   }
 
@@ -146,12 +184,12 @@ final class AudioFocusCoordinator {
   Future<Result<void, EchoError>> _abortRecordingAndRestore({
     required String reason,
     EchoError? error,
-    required bool forceSessionExit,
+    required bool forceAbortCallback,
   }) async {
     EchoError? firstError;
     final wasRecording =
         _activeChannels.remove(AudioFocusChannel.shadowRecording);
-    if (wasRecording || forceSessionExit || _shadowSessionEntered) {
+    if (wasRecording || forceAbortCallback || _shadowSessionEntered) {
       final abortCb = _onAbortShadowRecording;
       if (abortCb != null) {
         try {
@@ -172,7 +210,7 @@ final class AudioFocusCoordinator {
       }
     }
 
-    if (_shadowSessionEntered || forceSessionExit) {
+    if (_shadowSessionEntered) {
       _shadowSessionEntered = false;
       final exitRes = await _sessionBridge.exitShadowingToPlayback();
       if (exitRes.isOk) {
@@ -203,6 +241,20 @@ final class AudioFocusCoordinator {
       }
     }
 
+    final nonRecording = <(AudioFocusChannel, AudioChannelStopCallback?)>[
+      (AudioFocusChannel.mainPlayback, _onPauseMainPlayback),
+      (AudioFocusChannel.casPlayback, _onStopCasPlayback),
+      (AudioFocusChannel.dictionaryTts, _onStopDictionaryTts),
+      (AudioFocusChannel.dictationSfx, _onStopDictationSfx),
+    ];
+    for (final (channel, callback) in nonRecording) {
+      if (!targets.contains(channel)) continue;
+      final wasActive = _activeChannels.remove(channel);
+      if (alwaysInvoke || wasActive) {
+        record(await _stopCallback(callback));
+      }
+    }
+
     if (targets.contains(AudioFocusChannel.shadowRecording) &&
         (alwaysInvoke ||
             _activeChannels.contains(AudioFocusChannel.shadowRecording) ||
@@ -211,33 +263,9 @@ final class AudioFocusCoordinator {
         await _abortRecordingAndRestore(
           reason: reason,
           error: abortError,
-          forceSessionExit: alwaysInvoke,
+          forceAbortCallback: alwaysInvoke,
         ),
       );
-    }
-    if (targets.contains(AudioFocusChannel.mainPlayback) &&
-        (alwaysInvoke ||
-            _activeChannels.remove(AudioFocusChannel.mainPlayback))) {
-      _activeChannels.remove(AudioFocusChannel.mainPlayback);
-      record(await _stopCallback(_onPauseMainPlayback));
-    }
-    if (targets.contains(AudioFocusChannel.casPlayback) &&
-        (alwaysInvoke ||
-            _activeChannels.remove(AudioFocusChannel.casPlayback))) {
-      _activeChannels.remove(AudioFocusChannel.casPlayback);
-      record(await _stopCallback(_onStopCasPlayback));
-    }
-    if (targets.contains(AudioFocusChannel.dictionaryTts) &&
-        (alwaysInvoke ||
-            _activeChannels.remove(AudioFocusChannel.dictionaryTts))) {
-      _activeChannels.remove(AudioFocusChannel.dictionaryTts);
-      record(await _stopCallback(_onStopDictionaryTts));
-    }
-    if (targets.contains(AudioFocusChannel.dictationSfx) &&
-        (alwaysInvoke ||
-            _activeChannels.remove(AudioFocusChannel.dictationSfx))) {
-      _activeChannels.remove(AudioFocusChannel.dictationSfx);
-      record(await _stopCallback(_onStopDictationSfx));
     }
 
     return firstError;
@@ -245,14 +273,7 @@ final class AudioFocusCoordinator {
 
   /// Acquires exclusive focus for main video/audio playback.
   Future<Result<void, EchoError>> requestMainPlayback() {
-    if (_disposed) {
-      return Future<Result<void, EchoError>>.value(
-        const Err<void, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       final err = await _stopChannels(
         targets: const <AudioFocusChannel>{
           AudioFocusChannel.casPlayback,
@@ -271,17 +292,10 @@ final class AudioFocusCoordinator {
 
   /// Acquires focus for CAS clip/review/self-recording playback.
   ///
-  /// Intentionally coexists with [AudioFocusChannel.dictationSfx] so typing
-  /// clicks never cut off active dictation sentence replay.
+  /// Intentionally coexists with [AudioFocusChannel.dictationSfx] to preserve
+  /// rapid dictation typing clicks while sentence replay is active.
   Future<Result<void, EchoError>> requestCasPlayback() {
-    if (_disposed) {
-      return Future<Result<void, EchoError>>.value(
-        const Err<void, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       final err = await _stopChannels(
         targets: const <AudioFocusChannel>{
           AudioFocusChannel.mainPlayback,
@@ -297,30 +311,10 @@ final class AudioFocusCoordinator {
     });
   }
 
-  /// Acquires focus for dictation keystroke/error SFX.
-  ///
-  /// Fast-paths synchronously when no conflicting channel is active so rapid
-  /// typing incurs zero async queue latency. Coexists with CAS playback.
+  /// Acquires focus for dictation keystroke/error SFX (serialized through the
+  /// same queue as all other channels; coexists with CAS sentence replay).
   Future<Result<void, EchoError>> requestDictationSfx() {
-    if (_disposed) {
-      return Future<Result<void, EchoError>>.value(
-        const Err<void, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    final hasConflict =
-        _activeChannels.contains(AudioFocusChannel.mainPlayback) ||
-            _activeChannels.contains(AudioFocusChannel.shadowRecording) ||
-            _activeChannels.contains(AudioFocusChannel.dictionaryTts) ||
-            _shadowSessionEntered;
-    if (!hasConflict) {
-      _activeChannels.add(AudioFocusChannel.dictationSfx);
-      return Future<Result<void, EchoError>>.value(
-        const Ok<void, EchoError>(null),
-      );
-    }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       final err = await _stopChannels(
         targets: const <AudioFocusChannel>{
           AudioFocusChannel.mainPlayback,
@@ -337,14 +331,7 @@ final class AudioFocusCoordinator {
 
   /// Acquires exclusive focus for offline dictionary TTS playback.
   Future<Result<void, EchoError>> requestDictionaryTts() {
-    if (_disposed) {
-      return Future<Result<void, EchoError>>.value(
-        const Err<void, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       final err = await _stopChannels(
         targets: const <AudioFocusChannel>{
           AudioFocusChannel.mainPlayback,
@@ -371,15 +358,8 @@ final class AudioFocusCoordinator {
     String? preferredOutputId,
     String? preferredOutputName,
   }) {
-    if (_disposed) {
-      return Future<Result<AudioRouteState, EchoError>>.value(
-        const Err<AudioRouteState, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    return _serialize(() async {
-      await _stopChannels(
+    return _runIfAlive(() async {
+      final preemptErr = await _stopChannels(
         targets: const <AudioFocusChannel>{
           AudioFocusChannel.mainPlayback,
           AudioFocusChannel.casPlayback,
@@ -388,13 +368,18 @@ final class AudioFocusCoordinator {
         },
         reason: 'preempted_by_shadow_recording',
       );
+      if (preemptErr != null) {
+        return Err<AudioRouteState, EchoError>(preemptErr);
+      }
 
       final permRes = await _sessionBridge.ensureMicrophonePermission();
       if (permRes.isErr) {
         final err = permRes.errorOrNull!;
         _emitError(err);
-        await _rollbackToPlayback();
-        return Err<AudioRouteState, EchoError>(err);
+        final rollbackErr = await _rollbackToPlayback();
+        return Err<AudioRouteState, EchoError>(
+          _withRollbackDetail(err, rollbackErr),
+        );
       }
       if (permRes.valueOrNull != true) {
         const err = EchoError(
@@ -402,8 +387,10 @@ final class AudioFocusCoordinator {
           message: '请在系统设置中授权麦克风权限以使用跟读录音',
         );
         _emitError(err);
-        await _rollbackToPlayback();
-        return const Err<AudioRouteState, EchoError>(err);
+        final rollbackErr = await _rollbackToPlayback();
+        return Err<AudioRouteState, EchoError>(
+          _withRollbackDetail(err, rollbackErr),
+        );
       }
 
       final routeRes = antiHfpEnabled
@@ -418,14 +405,18 @@ final class AudioFocusCoordinator {
         final primaryErr = routeRes.errorOrNull!;
         _emitError(primaryErr);
         final rollbackRes = await _sessionBridge.exitShadowingToPlayback();
+        EchoError? rollbackErr;
         if (rollbackRes.isOk) {
           _routeState = rollbackRes.valueOrNull!;
         } else {
-          _emitError(rollbackRes.errorOrNull!);
+          rollbackErr = rollbackRes.errorOrNull;
+          _emitError(rollbackErr!);
         }
         _shadowSessionEntered = false;
         _activeChannels.remove(AudioFocusChannel.shadowRecording);
-        return Err<AudioRouteState, EchoError>(primaryErr);
+        return Err<AudioRouteState, EchoError>(
+          _withRollbackDetail(primaryErr, rollbackErr),
+        );
       }
 
       _routeState = routeRes.valueOrNull!;
@@ -436,28 +427,35 @@ final class AudioFocusCoordinator {
     });
   }
 
-  Future<void> _rollbackToPlayback() async {
-    if (!_shadowSessionEntered) return;
+  static EchoError _withRollbackDetail(
+    EchoError primary,
+    EchoError? rollbackErr,
+  ) {
+    if (rollbackErr == null) return primary;
+    return EchoError(
+      code: primary.code,
+      message: '${primary.message}（回滚失败：${rollbackErr.message}）',
+      cause: primary.cause ?? rollbackErr.cause,
+    );
+  }
+
+  Future<EchoError?> _rollbackToPlayback() async {
+    _activeChannels.remove(AudioFocusChannel.shadowRecording);
+    if (!_shadowSessionEntered) return null;
     _shadowSessionEntered = false;
     final rollbackRes = await _sessionBridge.exitShadowingToPlayback();
     if (rollbackRes.isOk) {
       _routeState = rollbackRes.valueOrNull!;
-    } else {
-      _emitError(rollbackRes.errorOrNull!);
+      return null;
     }
-    _activeChannels.remove(AudioFocusChannel.shadowRecording);
+    final err = rollbackRes.errorOrNull!;
+    _emitError(err);
+    return err;
   }
 
   /// Releases shadowing focus and restores playback session routing.
   Future<Result<AudioRouteState, EchoError>> releaseShadowRecording() {
-    if (_disposed) {
-      return Future<Result<AudioRouteState, EchoError>>.value(
-        const Err<AudioRouteState, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '音频协调器已释放'),
-        ),
-      );
-    }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       _activeChannels.remove(AudioFocusChannel.shadowRecording);
       if (!_shadowSessionEntered) {
         return Ok<AudioRouteState, EchoError>(_routeState);
@@ -473,10 +471,37 @@ final class AudioFocusCoordinator {
     });
   }
 
+  /// Aborts active shadowing recording cleanly with an explicit [reason]
+  /// without misclassifying non-disconnect aborts as device disconnects.
+  Future<Result<void, EchoError>> abortActiveRecording({
+    required String reason,
+    EchoError? error,
+  }) {
+    return _runIfAlive(
+      () => _abortRecordingAndRestore(
+        reason: reason,
+        error: error,
+        forceAbortCallback: true,
+      ),
+    );
+  }
+
   /// Marks a non-recording channel inactive after natural completion or stop.
   void releaseChannel(AudioFocusChannel channel) {
-    if (channel == AudioFocusChannel.shadowRecording) return;
-    _activeChannels.remove(channel);
+    if (_disposed || channel == AudioFocusChannel.shadowRecording) return;
+    if (!_queueBusy) {
+      _activeChannels.remove(channel);
+      return;
+    }
+    late final Future<void> chained;
+    chained = _serialTail.then((_) {
+      _activeChannels.remove(channel);
+    }).whenComplete(() {
+      if (identical(_serialTail, chained)) {
+        _queueBusy = false;
+      }
+    });
+    _serialTail = chained;
   }
 
   /// Stops all 5 channels cleanly and aborts any active shadowing capture.
@@ -489,7 +514,7 @@ final class AudioFocusCoordinator {
         const Ok<void, EchoError>(null),
       );
     }
-    return _serialize(() async {
+    return _runIfAlive(() async {
       final err = await _stopChannels(
         targets: AudioFocusChannel.values.toSet(),
         reason: reason,
@@ -573,12 +598,9 @@ final class AudioFocusCoordinator {
               message: event.message ?? '麦克风输入设备已断开，录音已中止',
             );
         _emitError(err);
-        return _serialize(
-          () => _abortRecordingAndRestore(
-            reason: 'capture_device_disconnected',
-            error: err,
-            forceSessionExit: true,
-          ),
+        return abortActiveRecording(
+          reason: 'capture_device_disconnected',
+          error: err,
         );
       case AudioSessionEventKind.nativeError:
         final err = event.error ??
@@ -602,6 +624,7 @@ final class AudioFocusCoordinator {
     _disposed = true;
     await _sessionSub?.cancel();
     _sessionSub = null;
+    await _serialTail.catchError((_) {});
     await _eventController.close();
     await _errorController.close();
   }

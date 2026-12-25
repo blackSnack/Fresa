@@ -110,11 +110,13 @@ final class CasAudioBytesPlayer {
   CasAudioBytesPlayer({
     Directory? storageRoot,
     CasAudioPlaybackBackend Function()? backendFactory,
+    this.onError,
   })  : _storageRoot = storageRoot,
         _backendFactory = backendFactory ?? _defaultBackendFactory;
 
   final Directory? _storageRoot;
   final CasAudioPlaybackBackend Function() _backendFactory;
+  final void Function(EchoError error)? onError;
 
   CasAudioPlaybackBackend? _backend;
   StreamSubscription<bool>? _completedSub;
@@ -311,9 +313,15 @@ final class CasAudioBytesPlayer {
           _preferredOutputDeviceId,
           deviceName: _preferredOutputDeviceName,
         );
-        if (devRes.isOk) {
-          _deviceApplyPending = false;
+        if (devRes.isErr) {
+          onError?.call(devRes.errorOrNull!);
+          if (gen == _playGeneration) {
+            _playingNotifier.value = false;
+            _deleteActiveTempFile();
+          }
+          return;
         }
+        _deviceApplyPending = false;
       }
       await backend.setVolume(clampedVolume);
       await backend.setRate(clampedSpeed);

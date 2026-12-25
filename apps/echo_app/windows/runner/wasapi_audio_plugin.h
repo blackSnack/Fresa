@@ -42,11 +42,6 @@ class WasapiAudioPlugin {
 
   void RegisterDeviceNotifications();
   void UnregisterDeviceNotifications();
-  void PostSessionEvent(const std::string& kind,
-                        const std::string& route_reason,
-                        const std::string& code,
-                        const std::string& message);
-  void PostRecorderDisconnect(const std::string& message);
   void SetCaptureDisconnectedError(const std::string& message);
   bool ConsumeCaptureDisconnectedError(std::string* out_message);
 
@@ -56,8 +51,28 @@ class WasapiAudioPlugin {
   std::vector<uint8_t> DrainCapturedPcmBytes();
   std::vector<uint8_t> StopCapture();
 
-  UiTaskPoster ui_task_poster_;
-  std::shared_ptr<std::atomic<bool>> alive_;
+  struct NotificationState {
+    std::mutex mutex;
+    bool alive = true;
+    bool capturing = false;
+    std::string active_capture_device_id;
+    UiTaskPoster ui_task_poster;
+    flutter::MethodChannel<flutter::EncodableValue>* session_channel = nullptr;
+    flutter::MethodChannel<flutter::EncodableValue>* recorder_channel = nullptr;
+    std::string capture_error;
+    bool capture_disconnected = false;
+  };
+
+  static void PostSessionEvent(const std::shared_ptr<NotificationState>& state,
+                               const std::string& kind,
+                               const std::string& route_reason,
+                               const std::string& code,
+                               const std::string& message);
+  static void PostRecorderDisconnect(
+      const std::shared_ptr<NotificationState>& state,
+      const std::string& message);
+
+  std::shared_ptr<NotificationState> notify_state_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       session_channel_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
@@ -66,17 +81,13 @@ class WasapiAudioPlugin {
   std::string preferred_input_name_;
   std::string preferred_output_id_;
   std::string preferred_output_name_;
-  std::mutex active_device_mutex_;
-  std::string active_capture_device_id_;
 
   IMMDeviceEnumerator* notify_enumerator_ = nullptr;
   IMMNotificationClient* notify_client_ = nullptr;
+  bool notify_com_initialized_ = false;
 
   std::mutex pcm_mutex_;
   std::vector<int16_t> pcm_samples_;
-  std::mutex error_mutex_;
-  std::string capture_error_;
-  std::atomic<bool> capture_disconnected_{false};
   std::atomic<bool> capturing_{false};
   std::thread capture_thread_;
 };

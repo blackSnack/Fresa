@@ -3,7 +3,8 @@ import Flutter
 
 public final class AudioSessionPlugin: NSObject, FlutterPlugin {
   private let synthesizer = AVSpeechSynthesizer()
-  private weak var sessionChannel: FlutterMethodChannel?
+  private var sessionChannel: FlutterMethodChannel?
+  private var currentMode = "playbackA2dp"
   private var observers: [NSObjectProtocol] = []
 
   public static func register(with registrar: FlutterPluginRegistrar) {
@@ -20,12 +21,8 @@ public final class AudioSessionPlugin: NSObject, FlutterPlugin {
 
   private func startObserving() {
     let nc = NotificationCenter.default
-    observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-      self?.handleInterruption(note)
-    })
-    observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-      self?.handleRouteChange(note)
-    })
+    observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in self?.handleInterruption(n) })
+    observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in self?.handleRouteChange(n) })
   }
 
   private func handleInterruption(_ note: Notification) {
@@ -47,7 +44,7 @@ public final class AudioSessionPlugin: NSObject, FlutterPlugin {
     default: reasonKey = "unknown"
     }
     sessionChannel?.invokeMethod("onAudioSessionEvent", arguments: [
-      "kind": "routeChanged", "routeReason": reasonKey, "routeState": routeSnapshot(mode: "playbackA2dp"),
+      "kind": "routeChanged", "routeReason": reasonKey, "routeState": routeSnapshot(mode: currentMode),
     ])
   }
 
@@ -58,7 +55,7 @@ public final class AudioSessionPlugin: NSObject, FlutterPlugin {
     case "enterShadowingAntiHfp": enterShadowingAntiHfp(result: result)
     case "ensureMicrophonePermission": ensureMicrophonePermission(result: result)
     case "listAudioDevices": result(listDevices())
-    case "selectWindowsDevices": result(routeSnapshot(mode: "playbackA2dp"))
+    case "selectWindowsDevices": result(routeSnapshot(mode: currentMode))
     case "speak":
       let text = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       speakText(text, localeTag: args["localeTag"] as? String ?? "en-US")
@@ -85,7 +82,8 @@ public final class AudioSessionPlugin: NSObject, FlutterPlugin {
       try session.setPreferredInput(nil)
       try session.setCategory(.playback, mode: .moviePlayback, options: [])
       try session.setActive(true)
-      result(routeSnapshot(mode: "playbackA2dp"))
+      currentMode = "playbackA2dp"
+      result(routeSnapshot(mode: currentMode))
     } catch {
       result(FlutterError(code: "AUDIO_SESSION_ERROR", message: error.localizedDescription, details: nil))
     }
@@ -100,11 +98,13 @@ public final class AudioSessionPlugin: NSObject, FlutterPlugin {
         try session.setPreferredInput(mic)
       }
       try session.setActive(true)
-      result(routeSnapshot(mode: "shadowingAntiHfp"))
+      currentMode = "shadowingAntiHfp"
+      result(routeSnapshot(mode: currentMode))
     } catch {
       var details: String?
       do {
         try session.setPreferredInput(nil); try session.setCategory(.playback, mode: .moviePlayback, options: []); try session.setActive(true)
+        currentMode = "playbackA2dp"
       } catch let rbErr { details = "rollbackFailed: \(rbErr.localizedDescription)" }
       result(FlutterError(code: "ANTI_HFP_SESSION_ERROR", message: error.localizedDescription, details: details))
     }

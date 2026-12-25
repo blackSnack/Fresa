@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -239,13 +238,13 @@ void main() {
       final sub = bridge.sessionEvents.listen(events.add);
       addTearDown(sub.cancel);
 
-      final codec = const StandardMethodCodec();
+      const codec = StandardMethodCodec();
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
       Future<void> sendEvent(Map<String, Object?> payload) async {
         final completer = Completer<void>();
-        messenger.handlePlatformMessage(
+        await messenger.handlePlatformMessage(
           channel.name,
           codec.encodeMethodCall(MethodCall('onAudioSessionEvent', payload)),
           (_) => completer.complete(),
@@ -363,9 +362,9 @@ void main() {
 
       expect((await recorder.startRecording()).isOk, isTrue);
 
-      final codec = const StandardMethodCodec();
+      const codec = StandardMethodCodec();
       final completer = Completer<void>();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .handlePlatformMessage(
         channel.name,
         codec.encodeMethodCall(
@@ -424,6 +423,34 @@ void main() {
       final errRes = await player.setPreferredOutputDevice('wasapi/{spk-1}');
       expect(errRes.isErr, isTrue);
       expect(errRes.errorOrNull!.message, contains('mpv ipc dead'));
+    });
+
+    test('CasAudioBytesPlayer reports error and refuses playback when deferred device switch fails', () async {
+      final tempDir =
+          Directory.systemTemp.createTempSync('cas_audio_deferred_fail_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final backend = _FakeCasBackend();
+      final errors = <EchoError>[];
+      final player = CasAudioBytesPlayer(
+        storageRoot: tempDir,
+        backendFactory: () => backend,
+        onError: errors.add,
+      );
+      addTearDown(player.dispose);
+
+      // Force pending device switch that stays invalid during playBytes().
+      final initialRes = await player.setPreferredOutputDevice(
+        'wasapi/{gone}',
+        deviceName: 'Unplugged DAC',
+      );
+      expect(initialRes.isErr, isTrue);
+
+      await player.playBytes(Uint8List.fromList(<int>[1, 2, 3, 4]), 1.0);
+      expect(errors, hasLength(1));
+      expect(errors.single.code, EchoErrorCode.notFound);
+      expect(player.playingListenable.value, isFalse);
     });
 
     test('DictationSfxPlayer.stop resets native backend and calls fallback stop without touching device routing', () async {

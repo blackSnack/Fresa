@@ -398,9 +398,8 @@ class EchoDeviceNotificationClient final : public IMMNotificationClient {
                                            const std::string& device_id,
                                            const std::string& message)>;
 
-  EchoDeviceNotificationClient(std::shared_ptr<std::atomic<bool>> alive,
-                               EventCallback callback)
-      : alive_(std::move(alive)), callback_(std::move(callback)) {}
+  explicit EchoDeviceNotificationClient(EventCallback callback)
+      : callback_(std::move(callback)) {}
 
   ULONG STDMETHODCALLTYPE AddRef() override {
     return InterlockedIncrement(&ref_count_);
@@ -425,7 +424,6 @@ class EchoDeviceNotificationClient final : public IMMNotificationClient {
 
   HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR pwstrDeviceId,
                                                  DWORD dwNewState) override {
-    if (!alive_->load()) return S_OK;
     const std::string id = WideToUtf8(pwstrDeviceId);
     if (dwNewState != DEVICE_STATE_ACTIVE) {
       callback_("routeChanged", "oldDeviceUnavailable", "", id,
@@ -438,14 +436,12 @@ class EchoDeviceNotificationClient final : public IMMNotificationClient {
   }
 
   HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR pwstrDeviceId) override {
-    if (!alive_->load()) return S_OK;
     callback_("routeChanged", "newDeviceAvailable", "",
               WideToUtf8(pwstrDeviceId), "Audio device added");
     return S_OK;
   }
 
   HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR pwstrDeviceId) override {
-    if (!alive_->load()) return S_OK;
     callback_("routeChanged", "oldDeviceUnavailable", "",
               WideToUtf8(pwstrDeviceId), "Audio device removed");
     return S_OK;
@@ -453,7 +449,7 @@ class EchoDeviceNotificationClient final : public IMMNotificationClient {
 
   HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(
       EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) override {
-    if (!alive_->load() || role != eMultimedia) return S_OK;
+    if (role != eMultimedia) return S_OK;
     callback_("routeChanged", "configurationChanged", "",
               WideToUtf8(pwstrDefaultDeviceId),
               flow == eCapture ? "Default microphone changed"
@@ -468,7 +464,6 @@ class EchoDeviceNotificationClient final : public IMMNotificationClient {
 
  private:
   LONG ref_count_ = 1;
-  std::shared_ptr<std::atomic<bool>> alive_;
   EventCallback callback_;
 };
 
@@ -579,8 +574,8 @@ std::vector<uint8_t> EncodeInt16LittleEndian(
 
 WasapiAudioPlugin::WasapiAudioPlugin(flutter::BinaryMessenger* messenger,
                                      UiTaskPoster ui_task_poster)
-    : ui_task_poster_(std::move(ui_task_poster)),
-      alive_(std::make_shared<std::atomic<bool>>(true)) {
+    : notify_state_(std::make_shared<NotificationState>()) {
+  notify_state_->ui_task_poster = std::move(ui_task_poster);
   session_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           messenger, "app.echospeak/audio_session",
@@ -598,11 +593,23 @@ WasapiAudioPlugin::WasapiAudioPlugin(flutter::BinaryMessenger* messenger,
         HandleRecorderMethodCall(call, std::move(result));
       });
 
+  {
+    std::lock_guard<std::mutex> lock(notify_state_->mutex);
+    notify_state_->session_channel = session_channel_.get();
+    notify_state_->recorder_channel = recorder_channel_.get();
+  }
   RegisterDeviceNotifications();
 }
 
 WasapiAudioPlugin::~WasapiAudioPlugin() {
-  alive_->store(false);
+  {
+    std::lock_guard<std::mutex> lock(notify_state_->mutex);
+    notify_state_->alive = false;
+    notify_state_->capturing = false;
+    notify_state_->active_capture_device_id.clear();
+    notify_state_->session_channel = nullptr;
+    notify_state_->recorder_channel = nullptr;
+  }
   UnregisterDeviceNotifications();
   StopCapture();
   if (recorder_channel_) {
@@ -611,9 +618,19 @@ WasapiAudioPlugin::~WasapiAudioPlugin() {
   if (session_channel_) {
     session_channel_->SetMethodCallHandler(nullptr);
   }
+  if (notify_com_initialized_) {
+    CoUninitialize();
+    notify_com_initialized_ = false;
+  }
 }
 
 void WasapiAudioPlugin::RegisterDeviceNotifications() {
+  const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  if (co_hr == S_OK || co_hr == S_FALSE) {
+    notify_com_initialized_ = true;
+  } else if (co_hr != RPC_E_CHANGED_MODE) {
+    return;
+  }
   if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                               __uuidof(IMMDeviceEnumerator),
                               reinterpret_cast<void**>(&notify_enumerator_))) ||
@@ -621,26 +638,30 @@ void WasapiAudioPlugin::RegisterDeviceNotifications() {
     notify_enumerator_ = nullptr;
     return;
   }
+  auto state = notify_state_;
   auto* client = new EchoDeviceNotificationClient(
-      alive_,
-      [this](const std::string& kind, const std::string& route_reason,
-             const std::string& code, const std::string& device_id,
-             const std::string& message) {
-        if (!alive_->load()) return;
+      [state](const std::string& kind, const std::string& route_reason,
+              const std::string& code, const std::string& device_id,
+              const std::string& message) {
         bool is_active_capture = false;
-        if (capturing_.load() && !device_id.empty()) {
-          std::lock_guard<std::mutex> lock(active_device_mutex_);
-          is_active_capture = (device_id == active_capture_device_id_);
+        {
+          std::lock_guard<std::mutex> lock(state->mutex);
+          if (!state->alive) return;
+          is_active_capture = state->capturing && !device_id.empty() &&
+                              device_id == state->active_capture_device_id;
+          if (route_reason == "oldDeviceUnavailable" && is_active_capture) {
+            state->capture_error = message;
+            state->capture_disconnected = true;
+            state->capturing = false;
+          }
         }
         if (route_reason == "oldDeviceUnavailable" && is_active_capture) {
-          SetCaptureDisconnectedError(message);
-          capturing_.store(false);
-          PostRecorderDisconnect(message);
-          PostSessionEvent("captureDeviceDisconnected", route_reason,
+          PostRecorderDisconnect(state, message);
+          PostSessionEvent(state, "captureDeviceDisconnected", route_reason,
                            "AUDIO_DEVICE_DISCONNECTED", message);
           return;
         }
-        PostSessionEvent(kind, route_reason, code, message);
+        PostSessionEvent(state, kind, route_reason, code, message);
       });
   if (FAILED(notify_enumerator_->RegisterEndpointNotificationCallback(client))) {
     client->Release();
@@ -665,13 +686,26 @@ void WasapiAudioPlugin::UnregisterDeviceNotifications() {
   }
 }
 
-void WasapiAudioPlugin::PostSessionEvent(const std::string& kind,
-                                         const std::string& route_reason,
-                                         const std::string& code,
-                                         const std::string& message) {
-  auto alive = alive_;
-  auto dispatch = [this, alive, kind, route_reason, code, message]() {
-    if (!alive->load() || !session_channel_) return;
+void WasapiAudioPlugin::PostSessionEvent(
+    const std::shared_ptr<NotificationState>& state,
+    const std::string& kind,
+    const std::string& route_reason,
+    const std::string& code,
+    const std::string& message) {
+  UiTaskPoster poster;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->alive) return;
+    poster = state->ui_task_poster;
+  }
+  if (!poster) return;
+  poster([state, kind, route_reason, code, message]() {
+    flutter::MethodChannel<flutter::EncodableValue>* channel = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (!state->alive || state->session_channel == nullptr) return;
+      channel = state->session_channel;
+    }
     flutter::EncodableMap payload;
     payload[flutter::EncodableValue("kind")] = flutter::EncodableValue(kind);
     if (!route_reason.empty()) {
@@ -685,46 +719,54 @@ void WasapiAudioPlugin::PostSessionEvent(const std::string& kind,
       payload[flutter::EncodableValue("message")] =
           flutter::EncodableValue(message);
     }
-    session_channel_->InvokeMethod(
+    channel->InvokeMethod(
         "onAudioSessionEvent",
         std::make_unique<flutter::EncodableValue>(std::move(payload)));
-  };
-  if (ui_task_poster_) {
-    ui_task_poster_(std::move(dispatch));
-  }
+  });
 }
 
-void WasapiAudioPlugin::PostRecorderDisconnect(const std::string& message) {
-  auto alive = alive_;
-  auto dispatch = [this, alive, message]() {
-    if (!alive->load() || !recorder_channel_) return;
+void WasapiAudioPlugin::PostRecorderDisconnect(
+    const std::shared_ptr<NotificationState>& state,
+    const std::string& message) {
+  UiTaskPoster poster;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->alive) return;
+    poster = state->ui_task_poster;
+  }
+  if (!poster) return;
+  poster([state, message]() {
+    flutter::MethodChannel<flutter::EncodableValue>* channel = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (!state->alive || state->recorder_channel == nullptr) return;
+      channel = state->recorder_channel;
+    }
     flutter::EncodableMap payload;
     payload[flutter::EncodableValue("kind")] =
         flutter::EncodableValue("captureDisconnected");
     payload[flutter::EncodableValue("message")] =
         flutter::EncodableValue(message);
-    recorder_channel_->InvokeMethod(
+    channel->InvokeMethod(
         "onRecorderEvent",
         std::make_unique<flutter::EncodableValue>(std::move(payload)));
-  };
-  if (ui_task_poster_) {
-    ui_task_poster_(std::move(dispatch));
-  }
+  });
 }
 
 void WasapiAudioPlugin::SetCaptureDisconnectedError(
     const std::string& message) {
-  std::lock_guard<std::mutex> lock(error_mutex_);
-  capture_error_ = message;
-  capture_disconnected_.store(true);
+  std::lock_guard<std::mutex> lock(notify_state_->mutex);
+  notify_state_->capture_error = message;
+  notify_state_->capture_disconnected = true;
 }
 
 bool WasapiAudioPlugin::ConsumeCaptureDisconnectedError(
     std::string* out_message) {
-  if (!capture_disconnected_.exchange(false)) return false;
-  std::lock_guard<std::mutex> lock(error_mutex_);
-  if (out_message != nullptr) *out_message = capture_error_;
-  capture_error_.clear();
+  std::lock_guard<std::mutex> lock(notify_state_->mutex);
+  if (!notify_state_->capture_disconnected) return false;
+  notify_state_->capture_disconnected = false;
+  if (out_message != nullptr) *out_message = notify_state_->capture_error;
+  notify_state_->capture_error.clear();
   return true;
 }
 
@@ -848,18 +890,18 @@ void WasapiAudioPlugin::HandleSessionMethodCall(
       result->Error("ANTI_HFP_SESSION_ERROR", error);
       return;
     }
-    if ((!arg_in.empty() || !arg_in_name.empty()) &&
-        FindExplicitEndpoint(devices, true, arg_in, arg_in_name) == nullptr) {
+    if ((!eff_in.empty() || !eff_in_name.empty()) &&
+        FindExplicitEndpoint(devices, true, eff_in, eff_in_name) == nullptr) {
       result->Error("DEVICE_NOT_FOUND",
                     "Requested microphone input device not found: " +
-                        (!arg_in_name.empty() ? arg_in_name : arg_in));
+                        (!eff_in_name.empty() ? eff_in_name : eff_in));
       return;
     }
-    if ((!arg_out.empty() || !arg_out_name.empty()) &&
-        FindExplicitEndpoint(devices, false, arg_out, arg_out_name) == nullptr) {
+    if ((!eff_out.empty() || !eff_out_name.empty()) &&
+        FindExplicitEndpoint(devices, false, eff_out, eff_out_name) == nullptr) {
       result->Error("DEVICE_NOT_FOUND",
                     "Requested audio output device not found: " +
-                        (!arg_out_name.empty() ? arg_out_name : arg_out));
+                        (!eff_out_name.empty() ? eff_out_name : eff_out));
       return;
     }
     bool has_input = false;
@@ -931,10 +973,12 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
                                      const std::string& requested_input_name,
                                      std::string* error_message) {
   StopCapture();
-  capture_disconnected_.store(false);
   {
-    std::lock_guard<std::mutex> lock(error_mutex_);
-    capture_error_.clear();
+    std::lock_guard<std::mutex> lock(notify_state_->mutex);
+    notify_state_->capture_disconnected = false;
+    notify_state_->capture_error.clear();
+    notify_state_->capturing = false;
+    notify_state_->active_capture_device_id.clear();
   }
   {
     std::lock_guard<std::mutex> lock(pcm_mutex_);
@@ -987,8 +1031,9 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
       return;
     }
     {
-      std::lock_guard<std::mutex> lock(active_device_mutex_);
-      active_capture_device_id_ = active_id;
+      std::lock_guard<std::mutex> lock(notify_state_->mutex);
+      notify_state_->active_capture_device_id = active_id;
+      notify_state_->capturing = true;
     }
 
     ComScopedPtr<IAudioClient> audio_client;
@@ -1136,15 +1181,27 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
 
     while (capturing_.load()) {
       Sleep(8);
+      {
+        std::lock_guard<std::mutex> lock(notify_state_->mutex);
+        if (notify_state_->capture_disconnected) {
+          capturing_.store(false);
+          break;
+        }
+      }
       HRESULT loop_hr = S_OK;
       if (!drain_available_packets(false, &loop_hr)) {
         if (capturing_.load() && FAILED(loop_hr)) {
           const std::string err = DescribeCaptureFailure(loop_hr);
           SetCaptureDisconnectedError(err);
           capturing_.store(false);
-          PostRecorderDisconnect(err);
-          PostSessionEvent("captureDeviceDisconnected", "oldDeviceUnavailable",
-                           "AUDIO_DEVICE_DISCONNECTED", err);
+          {
+            std::lock_guard<std::mutex> lock(notify_state_->mutex);
+            notify_state_->capturing = false;
+          }
+          PostRecorderDisconnect(notify_state_, err);
+          PostSessionEvent(notify_state_, "captureDeviceDisconnected",
+                           "oldDeviceUnavailable", "AUDIO_DEVICE_DISCONNECTED",
+                           err);
         }
         break;
       }
@@ -1154,8 +1211,9 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
     drain_available_packets(false, &flush_hr);
     audio_client->Stop();
     {
-      std::lock_guard<std::mutex> lock(active_device_mutex_);
-      active_capture_device_id_.clear();
+      std::lock_guard<std::mutex> lock(notify_state_->mutex);
+      notify_state_->capturing = false;
+      notify_state_->active_capture_device_id.clear();
     }
     if (mix_fmt != nullptr) CoTaskMemFree(mix_fmt);
     if (should_uninit) CoUninitialize();
@@ -1194,8 +1252,9 @@ std::vector<uint8_t> WasapiAudioPlugin::StopCapture() {
     capture_thread_.join();
   }
   {
-    std::lock_guard<std::mutex> lock(active_device_mutex_);
-    active_capture_device_id_.clear();
+    std::lock_guard<std::mutex> lock(notify_state_->mutex);
+    notify_state_->capturing = false;
+    notify_state_->active_capture_device_id.clear();
   }
   return DrainCapturedPcmBytes();
 }
