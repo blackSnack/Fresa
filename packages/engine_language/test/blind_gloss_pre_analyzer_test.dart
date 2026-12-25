@@ -158,6 +158,9 @@ final class _SpyDictionaryPort implements DictionaryPort {
 }
 
 final class _ControlledExecutor implements CueGlossBatchExecutor {
+  _ControlledExecutor({this.onStart});
+
+  final void Function(String cueId)? onStart;
   final List<String> startedCues = <String>[];
   final List<(String cueId, bool highPriority)> startedWithPriority =
       <(String, bool)>[];
@@ -172,7 +175,8 @@ final class _ControlledExecutor implements CueGlossBatchExecutor {
     CueGlossRequest request, {
     CancelToken? cancelToken,
     bool highPriority = false,
-  }) async {
+  }) {
+    onStart?.call(request.cueId);
     startedCues.add(request.cueId);
     startedWithPriority.add((request.cueId, highPriority));
     final gate = gates[request.cueId];
@@ -180,15 +184,19 @@ final class _ControlledExecutor implements CueGlossBatchExecutor {
       return gate.future;
     }
     if (cancelToken?.isCancelled == true) {
-      return const Err<CueGlossSnapshot, EchoError>(
-        EchoError(code: EchoErrorCode.cancelled, message: 'cancelled'),
+      return Future<Result<CueGlossSnapshot, EchoError>>.value(
+        const Err<CueGlossSnapshot, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: 'cancelled'),
+        ),
       );
     }
-    return CueGlossSnapshot.create(
-      subtitleRevision: request.subtitleRevision,
-      cueId: request.cueId,
-      entries: const <CueGlossTokenSnapshot>[],
-      computedAtMs: 1,
+    return Future<Result<CueGlossSnapshot, EchoError>>.value(
+      CueGlossSnapshot.create(
+        subtitleRevision: request.subtitleRevision,
+        cueId: request.cueId,
+        entries: const <CueGlossTokenSnapshot>[],
+        computedAtMs: 1,
+      ),
     );
   }
 
@@ -920,6 +928,115 @@ void main() {
       expect(
         executor.startedWithPriority.skip(3).every((e) => !e.$2),
         isTrue,
+      );
+    });
+
+    test('never invokes writeSnapshot after microtask Seek cancellation between analyzeCue and write', () async {
+      const fullRunSnapshotTimestampMs = 999;
+      final rev = _rev();
+      final gate0 = Completer<Result<CueGlossSnapshot, EchoError>>();
+      final cue0Started = Completer<void>();
+      final executor = _ControlledExecutor(
+        onStart: (cueId) {
+          if (cueId == 'cue-0' && !cue0Started.isCompleted) {
+            cue0Started.complete();
+          }
+        },
+      );
+      executor.gates['cue-0'] = gate0;
+      TaskHandle<PreAnalysisRunSummary>? fullHandle;
+      var cancelledBeforeWrite = false;
+      final enteredOrder = <String>[];
+
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: executor,
+        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+          enteredOrder.add(snap.cueId);
+          // fullRunSnapshotTimestampMs uniquely identifies fullHandle's gate0
+          // snapshot so seekHandle's legitimate wrap-around write is ignored.
+          if (snap.computedAtMs == fullRunSnapshotTimestampMs &&
+              fullHandle!.cancelToken.isCancelled) {
+            cancelledBeforeWrite = true;
+          }
+          return const Ok<void, EchoError>(null);
+        },
+      );
+      addTearDown(analyzer.dispose);
+
+      final track = _track(revision: rev, cueCount: 4);
+      fullHandle = analyzer.startFullTrack(track);
+      await cue0Started.future;
+
+      TaskHandle<PreAnalysisRunSummary>? seekHandle;
+      gate0.complete(
+        CueGlossSnapshot.create(
+          subtitleRevision: rev,
+          cueId: 'cue-0',
+          entries: const <CueGlossTokenSnapshot>[],
+          computedAtMs: fullRunSnapshotTimestampMs,
+        ),
+      );
+      scheduleMicrotask(() {
+        executor.gates.remove('cue-0');
+        seekHandle = analyzer.prioritizeSeek(track, currentCueIndex: 2);
+      });
+
+      final fullRes = await fullHandle.result;
+      expect(seekHandle, isNotNull);
+      final seekRes = await seekHandle!.result;
+      expect(fullRes.isOk, isTrue);
+      expect(seekRes.isOk, isTrue);
+      expect(
+        cancelledBeforeWrite,
+        isFalse,
+        reason:
+            'writeSnapshot must never be invoked after cancelToken was already cancelled in a microtask',
+      );
+      // Verify M1 (analyzeCue completion) genuinely ran before M2 (Seek),
+      // exercising the exact pre-write staleness check window without an extra
+      // async hop swallowing the race.
+      expect(enteredOrder.first, 'cue-0');
+      expect(enteredOrder.contains('cue-2'), isTrue);
+    });
+
+    test('never publishes _readyByCueId after microtask invalidateRevision right as writeSnapshot resolves', () async {
+      final rev = _rev();
+      final writeStarted = Completer<void>();
+      final writeFinish = Completer<Result<void, EchoError>>();
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: _ControlledExecutor(),
+        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) {
+          writeStarted.complete();
+          return writeFinish.future;
+        },
+      );
+      addTearDown(analyzer.dispose);
+
+      final handle = analyzer.startFullTrack(_track(revision: rev, cueCount: 1));
+      await writeStarted.future;
+
+      Future<Result<int, EchoError>>? invalidationFuture;
+      TaskHandle<PreAnalysisRunSummary>? reactivatedHandle;
+      writeFinish.complete(const Ok<void, EchoError>(null));
+      scheduleMicrotask(() {
+        invalidationFuture =
+            analyzer.invalidateRevision(revision: rev, purgeCache: false);
+        reactivatedHandle = analyzer.startFullTrack(
+          _track(revision: rev, cueCount: 0),
+        );
+      });
+
+      await handle.result;
+      expect(invalidationFuture, isNotNull);
+      await invalidationFuture;
+      await reactivatedHandle!.result;
+      expect(
+        analyzer.getReadySnapshot(rev, 'cue-0'),
+        isNull,
+        reason:
+            'late microtask write completion must never leave _readyByCueId populated after invalidateRevision cleared it',
       );
     });
   });
