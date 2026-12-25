@@ -1516,6 +1516,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final snapshotPort = ref.read(playerSubtitleSnapshotPortProvider);
     final List<PlayerCueItem> playerCues;
     final String? primaryLanguageCode;
+    final String? primaryTrackBindingId;
+    final String? effectiveSubtitleDigest;
     final String primarySlotLabel;
     final String secondarySlotLabel;
     final int secondaryOffsetMs;
@@ -1544,6 +1546,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       }
       final snap = snapRes.valueOrNull!;
       primaryLanguageCode = snap.primaryLanguageCode;
+      primaryTrackBindingId = snap.primaryBindingId;
+      effectiveSubtitleDigest = computePlayerEffectiveSubtitleDigest(snap);
       primarySlotLabel = snap.primarySlotLabel;
       secondarySlotLabel = snap.secondarySlotLabel;
       secondaryOffsetMs = snap.secondaryOffsetMs;
@@ -1561,6 +1565,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           .toList(growable: false);
     } else {
       primaryLanguageCode = detail.primaryLanguageCode;
+      primaryTrackBindingId = null;
+      effectiveSubtitleDigest = null;
       primarySlotLabel = detail.primaryLanguageCode != null
           ? '主字幕 · ${detail.primaryLanguageCode}'
           : '未绑定主字幕';
@@ -1609,6 +1615,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         sourceUri: effectiveUri,
         initialPositionMs: initialPositionMs,
         primaryLanguageCode: primaryLanguageCode,
+        primaryTrackBindingId: primaryTrackBindingId,
+        effectiveSubtitleDigest: effectiveSubtitleDigest,
         primarySlotLabel: primarySlotLabel,
         secondarySlotLabel: secondarySlotLabel,
         secondaryOffsetMs: secondaryOffsetMs,

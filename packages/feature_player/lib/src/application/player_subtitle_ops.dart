@@ -9,6 +9,13 @@ import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'player_models.dart';
 
+/// Computes the deterministic SHA-256 effective primary subtitle digest for
+/// [snapshot] without exposing `engine_subtitle` directly to UI widgets.
+String? computePlayerEffectiveSubtitleDigest(
+  EffectiveSubtitleSnapshot snapshot,
+) =>
+    computeEffectiveSubtitleDigest(snapshot);
+
 /// Segments aligned cues and evaluates primary-subtitle match status without
 /// exposing `engine_subtitle` directly to UI widgets.
 ({

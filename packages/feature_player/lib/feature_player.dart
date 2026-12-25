@@ -1,4 +1,5 @@
 export 'src/application/audio_track_session_controller.dart';
+export 'src/application/blind_gloss_view_model.dart';
 export 'src/application/clip_use_case.dart';
 export 'src/application/player_models.dart';
 export 'src/application/player_providers.dart';
@@ -8,6 +9,7 @@ export 'src/application/subtitle_track_models.dart';
 export 'src/application/track_and_skip_models.dart';
 export 'src/ui/audio_track_detail_page.dart';
 export 'src/ui/audio_track_tab_view.dart';
+export 'src/ui/blind_gloss_hint.dart';
 export 'src/ui/fullscreen_player_overlay.dart';
 export 'src/ui/intensive_player_view.dart';
 export 'src/ui/magnetic_clipper_panel.dart';

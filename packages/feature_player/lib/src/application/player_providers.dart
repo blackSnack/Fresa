@@ -13,6 +13,7 @@ import 'package:meta/meta.dart';
 import 'package:riverpod/riverpod.dart';
 
 import 'audio_track_session_controller.dart';
+import 'blind_gloss_view_model.dart';
 import 'clip_use_case.dart';
 import 'player_models.dart';
 import 'player_subtitle_ops.dart';
@@ -165,6 +166,51 @@ String blindGlossUnavailableReasonText(ResourceUnavailableReason reason) =>
 /// Optional callback keeping Settings blind-gloss preference mirror in sync.
 final playerOnBlindGlossEnabledChangedProvider =
     Provider<void Function(bool)? >((ref) => null);
+
+/// Active native/gloss language used in the 6-tuple [SubtitleRevision].
+/// Defaults to fail-closed `null`; hosts/tests explicitly supply a tag
+/// (`apps/echo_app` overrides from `settingsNativeLanguageProvider`).
+final playerBlindGlossGlossLanguageProvider = Provider<LanguageTag?>(
+  (ref) => null,
+);
+
+/// Single shared provider resolving the live 6-tuple [SubtitleRevision] for
+/// [request], returning `null` (fail-closed blank) whenever any precondition
+/// is missing, mismatched, or unavailable.
+final playerSubtitleRevisionProvider =
+    Provider.autoDispose.family<SubtitleRevision?, PlayerLaunchRequest>(
+  (ref, request) => resolvePlayerSubtitleRevision(
+    request: request,
+    studyLanguage: ref.watch(playerActiveLibraryIdProvider),
+    glossLanguage: ref.watch(playerBlindGlossGlossLanguageProvider),
+    packAvailability: ref.watch(playerBlindGlossPackAvailabilityProvider),
+  ),
+);
+
+/// Optional two-tier background blind-gloss pre-analyzer injected by the
+/// composition root (`apps/echo_app`) or controlled Gate A widget tests.
+final playerBlindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer?>(
+  (ref) => null,
+);
+
+/// Reactive counter bumped when a ready [CueGlossSnapshot] completes, cancels,
+/// or invalidates so all three player views rebuild from the same cache.
+final playerCueGlossSnapshotTickProvider = StateProvider<int>((ref) => 0);
+
+/// Single authoritative read seam returning the ready immutable
+/// [CueGlossSnapshot] matching the exact 6-tuple [SubtitleRevision] and cue ID,
+/// or `null` (strict blanking) whenever unready, unavailable, or mismatched.
+final playerCueGlossSnapshotProvider = Provider.autoDispose
+    .family<CueGlossSnapshot?, ({SubtitleRevision? revision, String cueId})>(
+  (ref, key) {
+    final revision = key.revision;
+    if (revision == null || key.cueId.trim().isEmpty) return null;
+    final analyzer = ref.watch(playerBlindGlossPreAnalyzerProvider);
+    if (analyzer == null) return null;
+    ref.watch(playerCueGlossSnapshotTickProvider);
+    return analyzer.getReadySnapshot(revision, key.cueId);
+  },
+);
 
 /// Shared fullscreen subtitle appearance state.
 final subtitleAppearancePrefsProvider = StateProvider<SubtitleAppearancePrefs>(
@@ -716,6 +762,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     void Function(AudioTrackConfig?)? onActiveAudioTrackConfigChanged,
     void Function()? onClearActiveAudioTrackConfig,
     void Function()? onAdvanceToNextEpisode,
+    BlindGlossPreAnalyzer? blindGlossPreAnalyzer,
+    StudyLibraryId Function()? readStudyLanguage,
+    LanguageTag? Function()? readGlossLanguage,
+    LanguageResourcePackAvailability Function()? readBlindGlossPackAvailability,
+    ObjectiveCefrLevel? Function()? readBlindGlossUserLevel,
+    void Function()? onCueGlossSnapshotUpdated,
   })  : _shadowingEngine = shadowingEngine,
         _exitBehavior = exitBehavior,
         _readExitBehavior = readExitBehavior,
@@ -727,6 +779,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         _onActiveAudioTrackConfigChanged = onActiveAudioTrackConfigChanged,
         _onClearActiveAudioTrackConfig = onClearActiveAudioTrackConfig,
         _onAdvanceToNextEpisode = onAdvanceToNextEpisode,
+        _blindGlossPreAnalyzer = blindGlossPreAnalyzer,
+        _readStudyLanguage = readStudyLanguage,
+        _readGlossLanguage = readGlossLanguage,
+        _readBlindGlossPackAvailability = readBlindGlossPackAvailability,
+        _readBlindGlossUserLevel = readBlindGlossUserLevel,
+        _onCueGlossSnapshotUpdated = onCueGlossSnapshotUpdated,
         _readShadowAutoCompare = readShadowAutoCompare ?? (() => true),
         _readAutoPauseOnWordTap = readAutoPauseOnWordTap ?? (() => true),
         super(
@@ -768,6 +826,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     });
     unawaited(_loadPersistedSkipAndAudio());
     unawaited(_openInitialMedia());
+    syncBlindGlossPreAnalysis();
   }
 
   List<AudioTrackDescriptor> _buildTrackDescriptors(
@@ -844,6 +903,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   final void Function(AudioTrackConfig?)? _onActiveAudioTrackConfigChanged;
   final void Function()? _onClearActiveAudioTrackConfig;
   void Function()? _onAdvanceToNextEpisode;
+  final BlindGlossPreAnalyzer? _blindGlossPreAnalyzer;
+  final StudyLibraryId Function()? _readStudyLanguage;
+  final LanguageTag? Function()? _readGlossLanguage;
+  final LanguageResourcePackAvailability Function()?
+      _readBlindGlossPackAvailability;
+  final ObjectiveCefrLevel? Function()? _readBlindGlossUserLevel;
+  final void Function()? _onCueGlossSnapshotUpdated;
+  SubtitleRevision? _activeGlossRevision;
+  StreamSubscription<TaskProgress>? _glossProgressSub;
+  int _glossRunSeq = 0;
   final PlaybackSkipStateMachine _skipStateMachine = PlaybackSkipStateMachine();
   late final AudioTrackSessionController _audioTrackController;
   StreamSubscription<AudioTrackSessionState>? _audioTrackSub;
@@ -1157,6 +1226,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final clamped = index.clamp(0, cues.length - 1);
     final cue = cues[clamped];
     state = state.copyWith(activeCueIndex: clamped);
+    _prioritizeBlindGlossSeek(clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
     if (state.cueLoopMode != PlayerCueLoopMode.off) {
       await engine.setAbLoop(
@@ -1169,11 +1239,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
+    final targetMs = math.max(0, position.inMilliseconds);
     _skipStateMachine.onUserSeek(
-      targetPositionMs: math.max(0, position.inMilliseconds),
+      targetPositionMs: targetMs,
       config: state.skipConfig,
       totalDurationMs: state.playback.duration.inMilliseconds,
     );
+    final cues = state.launchRequest.cues;
+    if (cues.isNotEmpty) {
+      _prioritizeBlindGlossSeek(resolvePlayerCueIndexAtPosition(cues, targetMs));
+    }
     await engine.seek(position);
   }
 
@@ -1720,6 +1795,109 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     );
   }
 
+  PreAnalysisTrackInput? _buildPreAnalysisTrack(SubtitleRevision revision) {
+    final cues = state.launchRequest.cues;
+    if (cues.isEmpty) return null;
+    final userLevel = _readBlindGlossUserLevel?.call();
+    if (userLevel == null) return null;
+    return PreAnalysisTrackInput(
+      subtitleRevision: revision,
+      userLevel: userLevel,
+      cues: cues
+          .map(
+            (c) => PreAnalysisCueInput(
+              cueId: formatBlindGlossCueId(c.index),
+              cueIndex: c.index,
+              text: c.text,
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  SubtitleRevision? _resolveActiveGlossRevision() {
+    if (_blindGlossPreAnalyzer == null ||
+        _readStudyLanguage == null ||
+        _readGlossLanguage == null ||
+        _readBlindGlossPackAvailability == null) {
+      return null;
+    }
+    return resolvePlayerSubtitleRevision(
+      request: state.launchRequest,
+      studyLanguage: _readStudyLanguage(),
+      glossLanguage: _readGlossLanguage(),
+      packAvailability: _readBlindGlossPackAvailability(),
+    );
+  }
+
+  void _attachGlossHandle(TaskHandle<PreAnalysisRunSummary> handle) {
+    final runSeq = ++_glossRunSeq;
+    unawaited(_glossProgressSub?.cancel());
+    _glossProgressSub = handle.progress.listen((_) {
+      if (_disposed || runSeq != _glossRunSeq) return;
+      _onCueGlossSnapshotUpdated?.call();
+    });
+    unawaited(
+      handle.result.then((_) {
+        if (_disposed || runSeq != _glossRunSeq) return;
+        _onCueGlossSnapshotUpdated?.call();
+      }),
+    );
+    _onCueGlossSnapshotUpdated?.call();
+  }
+
+  /// Synchronizes background blind-gloss pre-analysis with the live 6-tuple
+  /// [SubtitleRevision], immediately cancelling and blanking stale revisions.
+  void syncBlindGlossPreAnalysis({bool forceRestart = false}) {
+    final analyzer = _blindGlossPreAnalyzer;
+    if (analyzer == null || _disposed) return;
+
+    final nextRev = _resolveActiveGlossRevision();
+    if (nextRev == null) {
+      final prevRev = _activeGlossRevision;
+      _activeGlossRevision = null;
+      _glossRunSeq++;
+      unawaited(_glossProgressSub?.cancel());
+      _glossProgressSub = null;
+      if (prevRev != null && analyzer.activeRevision == prevRev) {
+        unawaited(analyzer.invalidateRevision(revision: prevRev, purgeCache: false));
+      }
+      _onCueGlossSnapshotUpdated?.call();
+      return;
+    }
+
+    if (!forceRestart && _activeGlossRevision == nextRev) return;
+    _activeGlossRevision = nextRev;
+    final track = _buildPreAnalysisTrack(nextRev);
+    if (track == null) {
+      _glossRunSeq++;
+      unawaited(_glossProgressSub?.cancel());
+      _glossProgressSub = null;
+      _onCueGlossSnapshotUpdated?.call();
+      return;
+    }
+    _attachGlossHandle(analyzer.startFullTrack(track));
+  }
+
+  void _prioritizeBlindGlossSeek(int cueIndex) {
+    final analyzer = _blindGlossPreAnalyzer;
+    if (analyzer == null || _disposed) return;
+    final rev = _resolveActiveGlossRevision();
+    if (rev == null) {
+      syncBlindGlossPreAnalysis();
+      return;
+    }
+    _activeGlossRevision = rev;
+    final track = _buildPreAnalysisTrack(rev);
+    if (track == null) return;
+    _attachGlossHandle(
+      analyzer.prioritizeSeek(
+        track,
+        currentCueIndex: cueIndex,
+      ),
+    );
+  }
+
   void updateCues(PlayerLaunchRequest updatedRequest) {
     state = state.copyWith(
       launchRequest: updatedRequest,
@@ -1728,6 +1906,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         state.playback.position.inMilliseconds,
       ),
     );
+    syncBlindGlossPreAnalysis();
   }
 
   @override
@@ -1736,6 +1915,14 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     _progressPersistTimer?.cancel();
     _progressPersistTimer = null;
     _disposed = true;
+    ++_glossRunSeq;
+    unawaited(_glossProgressSub?.cancel());
+    _glossProgressSub = null;
+    final ownedRev = _activeGlossRevision;
+    _activeGlossRevision = null;
+    if (ownedRev != null && _blindGlossPreAnalyzer?.activeRevision == ownedRev) {
+      unawaited(_blindGlossPreAnalyzer!.cancel('player_disposed'));
+    }
     ++_shadowGeneration;
     unawaited(_shadowCompareSub?.cancel());
     _shadowCompareTimer?.cancel();
@@ -1768,6 +1955,18 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     AudioTrackConfig? lastEmittedByThisController;
     final activeTrackNotifier =
         ref.read(playerActiveAudioTrackConfigProvider.notifier);
+    final glossTickNotifier =
+        ref.read(playerCueGlossSnapshotTickProvider.notifier);
+    var glossTickScheduled = false;
+    void scheduleGlossTick() {
+      if (glossTickScheduled) return;
+      glossTickScheduled = true;
+      scheduleMicrotask(() {
+        glossTickScheduled = false;
+        if (!glossTickNotifier.mounted) return;
+        glossTickNotifier.state++;
+      });
+    }
     final controller = IntensivePlayerController(
       engine: engine,
       request: request,
@@ -1780,6 +1979,14 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
       readAutoPauseOnWordTap: () => ref.read(playerAutoPauseOnWordTapProvider),
       trackAndSkipPersistence: ref.read(playerTrackAndSkipPersistenceProvider),
       playbackTransport: ref.read(playerPlaybackTransportProvider),
+      blindGlossPreAnalyzer: ref.watch(playerBlindGlossPreAnalyzerProvider),
+      readStudyLanguage: () => ref.read(playerActiveLibraryIdProvider),
+      readGlossLanguage: () => ref.read(playerBlindGlossGlossLanguageProvider),
+      readBlindGlossPackAvailability: () =>
+          ref.read(playerBlindGlossPackAvailabilityProvider),
+      readBlindGlossUserLevel: () =>
+          ObjectiveCefrLevel.tryParse(ref.read(activeCefrLevelProvider).label),
+      onCueGlossSnapshotUpdated: scheduleGlossTick,
       onActiveAudioTrackConfigChanged: (cfg) {
         if (!activeTrackNotifier.mounted) return;
         lastEmittedByThisController = cfg;
@@ -1795,6 +2002,18 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     ref.listen<PlayerExitBehavior>(playerExitBehaviorProvider, (_, next) {
       controller.setExitBehavior(next);
     });
+    ref.listen<StudyLibraryId>(playerActiveLibraryIdProvider, (_, __) {
+      controller.syncBlindGlossPreAnalysis();
+    });
+    ref.listen<LanguageTag?>(playerBlindGlossGlossLanguageProvider, (_, __) {
+      controller.syncBlindGlossPreAnalysis();
+    });
+    ref.listen<LanguageResourcePackAvailability>(
+      playerBlindGlossPackAvailabilityProvider,
+      (_, __) {
+        controller.syncBlindGlossPreAnalysis();
+      },
+    );
     return controller;
   },
 );

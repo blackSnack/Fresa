@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/blind_gloss_view_model.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
+import 'blind_gloss_hint.dart';
 import 'shadowing_studio_panel.dart';
 
 /// V6 bottom sheet for sentence-level word, shadowing, and grammar study.
@@ -18,6 +20,7 @@ class SentenceStudySheet extends ConsumerWidget {
     required this.mediaId,
     required this.languageCode,
     this.isPrimaryLanguageMismatch = false,
+    this.subtitleRevision,
     this.onToggleShadowRecording,
     this.onPlayOriginal,
     this.onPlaySelfRecording,
@@ -28,6 +31,7 @@ class SentenceStudySheet extends ConsumerWidget {
   final String mediaId;
   final String languageCode;
   final bool isPrimaryLanguageMismatch;
+  final SubtitleRevision? subtitleRevision;
   final Future<void> Function()? onToggleShadowRecording;
   final Future<void> Function()? onPlayOriginal;
   final Future<void> Function()? onPlaySelfRecording;
@@ -45,19 +49,53 @@ class SentenceStudySheet extends ConsumerWidget {
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
-
-    final analyzed = isPrimaryLanguageMismatch
-        ? const <AnalyzedToken>[]
-        : analyzer.analyzeCue(
-            cue.text,
-            userLevel: cefrLevel,
-            prefs: prefs,
+    final blindGlossAvailable = !isPrimaryLanguageMismatch &&
+        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
+    final expectedCueId = formatBlindGlossCueId(cue.index);
+    final expectedRevision = subtitleRevision;
+    final rawSnapshot = !blindGlossAvailable || expectedRevision == null
+        ? null
+        : ref.watch(
+            playerCueGlossSnapshotProvider((
+              revision: expectedRevision,
+              cueId: expectedCueId,
+            )),
           );
-    final seenLemmas = <String>{};
-    final wordTokens = analyzed.where((token) {
-      if (!token.isWord || token.lemma.isEmpty) return false;
-      return seenLemmas.add(token.lemma);
-    }).toList(growable: false);
+    final activeSnapshot = rawSnapshot != null &&
+            expectedRevision != null &&
+            rawSnapshot.cueId == expectedCueId &&
+            rawSnapshot.subtitleRevision == expectedRevision
+        ? rawSnapshot
+        : null;
+
+    final List<SentenceStudyWordRow> studyRows;
+    if (isPrimaryLanguageMismatch) {
+      studyRows = const <SentenceStudyWordRow>[];
+    } else if (activeSnapshot != null) {
+      studyRows = buildSentenceStudyWordRows(activeSnapshot);
+    } else {
+      final analyzed = analyzer.analyzeCue(
+        cue.text,
+        userLevel: cefrLevel,
+        prefs: prefs,
+      );
+      final seenLemmas = <String>{};
+      final fallback = <SentenceStudyWordRow>[];
+      var pos = 0;
+      for (final token in analyzed) {
+        if (!token.isWord || token.lemma.isEmpty) continue;
+        if (!seenLemmas.add(token.lemma)) continue;
+        fallback.add(
+          SentenceStudyWordRow(
+            lemma: token.lemma,
+            cefrLabel: token.cefr?.label,
+            snapshotEntry: null,
+            firstUtf16Start: pos++,
+          ),
+        );
+      }
+      studyRows = fallback;
+    }
     const fallbackGrammar = '当前句子暂无额外语法注释。可结合上下文关注时态、搭配与语气。';
 
     return Material(
@@ -288,15 +326,21 @@ class SentenceStudySheet extends ConsumerWidget {
                               )
                             : ListView.separated(
                           padding: EdgeInsets.zero,
-                          itemCount: wordTokens.length,
+                          itemCount: studyRows.length,
                           separatorBuilder: (_, __) => const SizedBox(height: 6),
                           itemBuilder: (ctx, index) {
-                            final token = wordTokens[index];
-                            final entry = analyzer.lookup(token.lemma);
+                            final row = studyRows[index];
+                            // Manual channel lookup solely for UK/US/flashcard
+                            // actions and manual-only rows (never used as
+                            // auto blind-gloss fallback when snapshotEntry != null).
+                            final entry = analyzer.lookup(row.lemma);
                             final meaning = entry == null
                                 ? '离线基础词汇'
                                 : '${entry.pos} ${entry.meaningZh}';
-                            final lemma = entry?.lemma ?? token.lemma;
+                            final lemma = row.snapshotEntry != null
+                                ? row.lemma
+                                : (entry?.lemma ?? row.lemma);
+                            final cefrLabel = row.cefrLabel;
                             final rowStyle = OutlinedButton.styleFrom(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 7,
@@ -339,10 +383,11 @@ class SentenceStudySheet extends ConsumerWidget {
                                                 fontWeight: FontWeight.w600,
                                               ),
                                             ),
-                                            if (token.cefr != null) ...<Widget>[
+                                            if (cefrLabel != null &&
+                                                cefrLabel.isNotEmpty) ...<Widget>[
                                               const SizedBox(width: 6),
                                               Text(
-                                                token.cefr!.label,
+                                                cefrLabel,
                                                 style: TextStyle(
                                                   color: tokens.accentAcoustic,
                                                   fontFamily: tokens.monoFontFamily,
@@ -352,14 +397,27 @@ class SentenceStudySheet extends ConsumerWidget {
                                             ],
                                           ],
                                         ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          meaning,
-                                          style: TextStyle(
+                                        if (row.snapshotEntry != null) ...<Widget>[
+                                          BlindGlossHint(
+                                            key: ValueKey<String>(
+                                              'sentence_study_blind_gloss_${row.lemma}_${row.senseId ?? 'none'}',
+                                            ),
+                                            entry: row.snapshotEntry,
                                             color: tokens.textSecondary,
                                             fontSize: 11.5,
+                                            height: 1.2,
+                                            topGap: 2,
                                           ),
-                                        ),
+                                        ] else ...<Widget>[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            meaning,
+                                            style: TextStyle(
+                                              color: tokens.textSecondary,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
