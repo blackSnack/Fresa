@@ -393,6 +393,58 @@ LanguageResourcePackAvailability _resolveEffectiveBlindGlossAvailability({
   return availability;
 }
 
+String _languageScopedPreAnalysisLemmatizer(
+  String surface, {
+  StudyLibraryId? studyLanguage,
+  String? pos,
+}) {
+  if (studyLanguage == StudyLibraryId.en) {
+    return _pureEnglishLemmatizer.lemmatize(surface);
+  }
+  return surface.trim().toLowerCase();
+}
+
+/// Composition-root two-tier background blind-gloss pre-analyzer (ADR-0009).
+///
+/// Clears in-memory ready snapshots and cancels active work immediately on
+/// study-library switch, gloss-language change, or resource-pack refresh.
+final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
+  final cachePort = ref.watch(cueGlossCachePortProvider);
+  final familiarityPort = ref.watch(personalFamiliarityStorePortProvider);
+  final analyzer = BlindGlossPreAnalyzer(
+    packPort: ref.watch(languageResourcePackPortProvider),
+    executor: ref.watch(cueGlossBatchExecutorProvider),
+    lemmatizer: _languageScopedPreAnalysisLemmatizer,
+    familiarityLookup: familiarityPort.getFamiliarityMap,
+    writeSnapshot: cachePort.putSnapshot,
+    readSnapshot: cachePort.getSnapshot,
+    listCachedCueIds: cachePort.listCachedCueIds,
+    deleteByRevision: cachePort.deleteByRevision,
+    onWarning: (message, cause) {
+      unawaited(ref.read(echoLoggerProvider).error(message, cause));
+    },
+  );
+  ref.listen<StudyLibraryId>(activeStudyLibraryIdProvider, (prev, next) {
+    if (prev != next) {
+      unawaited(analyzer.invalidateRevision(purgeCache: false));
+    }
+  });
+  ref.listen<String>(settingsNativeLanguageProvider, (prev, next) {
+    if (prev != next) {
+      unawaited(analyzer.invalidateRevision(purgeCache: false));
+    }
+  });
+  ref.listen<int>(semanticResourcePackRefreshTickProvider, (prev, next) {
+    if (prev != next) {
+      unawaited(analyzer.invalidateRevision(purgeCache: false));
+    }
+  });
+  ref.onDispose(() {
+    unawaited(analyzer.dispose());
+  });
+  return analyzer;
+});
+
 /// Root database seam; tests override this with [EchoDatabase.inMemory].
 final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
   final db = EchoDatabase.inMemory();
@@ -762,6 +814,7 @@ List<Override> buildRootProviderOverrides({
   LemmaDifficultyPort? lemmaDifficultyPort,
   ContextSenseResolverPort? contextSenseResolverPort,
   ContextGlossPort? contextGlossPort,
+  CueGlossBatchExecutor? cueGlossBatchExecutor,
   DomainEventBus? eventBus,
   Directory? storageRoot,
   CoreEnDictionary? coreEnDictionary,
@@ -917,6 +970,9 @@ List<Override> buildRootProviderOverrides({
       contextSenseResolverPortProvider.overrideWithValue(
         contextSenseResolverPort ?? const UnavailableContextSenseResolverPort(),
       ),
+      cueGlossBatchExecutorProvider.overrideWithValue(
+        cueGlossBatchExecutor ?? const UnavailableCueGlossBatchExecutor(),
+      ),
       contextGlossPortProvider.overrideWith(
         (ref) =>
             contextGlossPort ??
@@ -957,6 +1013,10 @@ List<Override> buildRootProviderOverrides({
         languageResourcePackPort == null &&
         contextGlossPort != null)
       contextGlossPortProvider.overrideWithValue(contextGlossPort),
+    if (storageBundle == null &&
+        languageResourcePackPort == null &&
+        cueGlossBatchExecutor != null)
+      cueGlossBatchExecutorProvider.overrideWithValue(cueGlossBatchExecutor),
     if (backgroundTaskCenter != null)
       backgroundTaskCenterProvider.overrideWithValue(backgroundTaskCenter)
     else if (storageBundle != null)

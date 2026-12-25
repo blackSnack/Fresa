@@ -27,7 +27,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     try {
       final snapshot = await pool.withLibraryDb(
         libraryId,
-        (StudyLibraryDatabase db) => _loadSnapshotTx(
+        (StudyLibraryDatabase db) => loadSnapshotInTx(
           db,
           libraryId,
           mediaId,
@@ -128,7 +128,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
                 );
           }
 
-          final snapshot = await _loadSnapshotTx(
+          final snapshot = await loadSnapshotInTx(
             db,
             libraryId,
             binding.mediaId,
@@ -144,7 +144,10 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     }
   }
 
-  Future<EffectiveSubtitleSnapshot> _loadSnapshotTx(
+  /// Loads the canonical 5-step [EffectiveSubtitleSnapshot] inside an active
+  /// transaction on [db] so other `adapter_storage` writes (such as D24
+  /// `cue_gloss_cache` verification) can reuse the exact same logic atomically.
+  static Future<EffectiveSubtitleSnapshot> loadSnapshotInTx(
     StudyLibraryDatabase db,
     StudyLibraryId libraryId,
     String mediaId, {
@@ -176,7 +179,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     );
   }
 
-  Future<RawSubtitleTrackData?> _loadRawTrackData(
+  static Future<RawSubtitleTrackData?> _loadRawTrackData(
     StudyLibraryDatabase db,
     StudySubtitleBindingRow? binding,
   ) async {
@@ -214,7 +217,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     );
   }
 
-  Future<List<ParsedSubtitleCue>> _loadCuePayload(
+  static Future<List<ParsedSubtitleCue>> _loadCuePayload(
     StudyLibraryDatabase db,
     String? rawSha256,
   ) async {
@@ -231,7 +234,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     return _parseCuePayloadJson(payloadRow.payloadJson);
   }
 
-  List<ParsedSubtitleCue> _parseCuePayloadJson(String raw) {
+  static List<ParsedSubtitleCue> _parseCuePayloadJson(String raw) {
     if (raw.trim().isEmpty) {
       throw const EchoError(
         code: EchoErrorCode.storageError,
@@ -289,7 +292,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     return cues;
   }
 
-  SubtitleTimelineMap? _parseTimelineMapJson(String? raw) {
+  static SubtitleTimelineMap? _parseTimelineMapJson(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
     final Object? decoded;
     try {

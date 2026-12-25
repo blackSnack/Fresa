@@ -595,15 +595,33 @@ abstract interface class PersonalFamiliarityStorePort {
 
 /// Storage port owning each library's derived `cue_gloss_cache` table (ADR-0009).
 abstract interface class CueGlossCachePort {
+  /// Persists [snapshot] inside [libraryId]'s `cue_gloss_cache`.
+  ///
+  /// When [expectation] is provided, verifies D24 media ownership and source
+  /// identity inside the same SQLite write transaction before writing.
+  /// When [verifyLiveSubtitle] is true, reloads the live primary subtitle
+  /// snapshot inside the same transaction (using [subtitleCefrLevel]) and
+  /// rejects the write with [EchoErrorCode.staleTarget] if the primary binding
+  /// changed/disappeared, study analysis is paused for language mismatch, or
+  /// the live effective subtitle digest no longer matches [snapshot].
   Future<Result<void, EchoError>> putSnapshot(
     StudyLibraryId libraryId,
-    CueGlossSnapshot snapshot,
-  );
+    CueGlossSnapshot snapshot, {
+    MediaTaskExpectation? expectation,
+    bool verifyLiveSubtitle = false,
+    String subtitleCefrLevel = 'B1',
+  });
 
   Future<Result<CueGlossSnapshot?, EchoError>> getSnapshot(
     StudyLibraryId libraryId,
     SubtitleRevision revision,
     String cueId,
+  );
+
+  /// Lists cue IDs already persisted for the exact 6-tuple [revision].
+  Future<Result<Set<String>, EchoError>> listCachedCueIds(
+    StudyLibraryId libraryId,
+    SubtitleRevision revision,
   );
 
   Future<Result<int, EchoError>> deleteByRevision(

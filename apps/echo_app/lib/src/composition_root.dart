@@ -59,6 +59,7 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   lemmaDifficultyPortProvider,
   contextSenseResolverPortProvider,
   contextGlossPortProvider,
+  cueGlossBatchExecutorProvider,
   backgroundTaskCenterProvider,
 ]);
 

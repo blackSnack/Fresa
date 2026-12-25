@@ -4,9 +4,12 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_library/engine_library.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'database_connection_pool.dart';
+import 'sqlite_asset_ledger_helpers.dart';
 import 'sqlite_error_mapper.dart';
+import 'sqlite_subtitle_snapshot_adapter.dart';
 
 /// Concrete [PersonalFamiliarityStorePort] owning each library's
 /// `personal_familiarity` table (ADR-0007, ADR-0008, ADR-0009).
@@ -290,33 +293,79 @@ final class SqliteCueGlossCacheAdapter implements CueGlossCachePort {
   @override
   Future<Result<void, EchoError>> putSnapshot(
     StudyLibraryId libraryId,
-    CueGlossSnapshot snapshot,
-  ) async {
+    CueGlossSnapshot snapshot, {
+    MediaTaskExpectation? expectation,
+    bool verifyLiveSubtitle = false,
+    String subtitleCefrLevel = 'B1',
+  }) async {
     final rev = snapshot.subtitleRevision;
     final libErr = _checkRevisionLibrary(libraryId, rev);
     if (libErr != null) {
       return Err<void, EchoError>(libErr.errorOrNull!);
     }
+    if (expectation != null && expectation.libraryId != libraryId) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'MediaTaskExpectation.libraryId (${expectation.libraryId.value}) '
+              'does not match target library (${libraryId.value})',
+        ),
+      );
+    }
     try {
       final encoded = jsonEncode(snapshot.toJson());
       await pool.withLibraryDb(
         libraryId,
-        (StudyLibraryDatabase db) =>
-            db.into(db.studyCueGlossCache).insertOnConflictUpdate(
-                  StudyCueGlossCacheCompanion.insert(
-                    revisionKey: rev.canonicalKey,
-                    cueId: snapshot.cueId,
-                    studyLanguage: rev.studyLanguage.value,
-                    mediaId: rev.mediaId,
-                    primaryTrackBindingId: rev.primaryTrackBindingId,
-                    effectiveSubtitleDigest: rev.effectiveSubtitleDigest,
-                    glossLanguage: rev.glossLanguage.canonical,
-                    activeResourcePackVersion:
-                        Value(rev.activeResourcePackVersion),
-                    snapshotJson: encoded,
-                    computedAt: snapshot.computedAtMs,
-                  ),
+        (StudyLibraryDatabase db) => db.transaction(() async {
+          if (expectation != null) {
+            await AssetLedgerTx.verifyTaskTargetOrThrow(
+              db,
+              libraryId,
+              expectation,
+              targetMediaId: rev.mediaId,
+              checkTargetMediaId: true,
+            );
+          }
+          if (verifyLiveSubtitle) {
+            final live = await SqliteSubtitleSnapshotAdapter.loadSnapshotInTx(
+              db,
+              libraryId,
+              rev.mediaId,
+              cefrLevel: subtitleCefrLevel,
+            );
+            if (live.isStudyAnalysisPaused) {
+              throw const EchoError(
+                code: EchoErrorCode.staleTarget,
+                message: '主字幕语种与学习语库不匹配，拒绝写入语境快照缓存',
+              );
+            }
+            final liveDigest = computeEffectiveSubtitleDigest(live);
+            if (live.primaryBindingId != rev.primaryTrackBindingId ||
+                liveDigest == null ||
+                liveDigest != rev.effectiveSubtitleDigest) {
+              throw const EchoError(
+                code: EchoErrorCode.staleTarget,
+                message: '字幕修订指纹已变更，丢弃迟到的语境快照写入',
+              );
+            }
+          }
+          await db.into(db.studyCueGlossCache).insertOnConflictUpdate(
+                StudyCueGlossCacheCompanion.insert(
+                  revisionKey: rev.canonicalKey,
+                  cueId: snapshot.cueId,
+                  studyLanguage: rev.studyLanguage.value,
+                  mediaId: rev.mediaId,
+                  primaryTrackBindingId: rev.primaryTrackBindingId,
+                  effectiveSubtitleDigest: rev.effectiveSubtitleDigest,
+                  glossLanguage: rev.glossLanguage.canonical,
+                  activeResourcePackVersion:
+                      Value(rev.activeResourcePackVersion),
+                  snapshotJson: encoded,
+                  computedAt: snapshot.computedAtMs,
                 ),
+              );
+        }),
       );
       return const Ok<void, EchoError>(null);
     } catch (e) {
@@ -405,6 +454,67 @@ final class SqliteCueGlossCacheAdapter implements CueGlossCachePort {
         mapStorageError(
           e,
           fallbackMessage: '读取字幕语境快照缓存失败',
+        ),
+      );
+    }
+  }
+
+  static Expression<bool> _matchesExactRevision(
+    $StudyCueGlossCacheTable t,
+    StudyLibraryId libraryId,
+    SubtitleRevision revision,
+  ) =>
+      t.revisionKey.equals(revision.canonicalKey) &
+      t.studyLanguage.equals(libraryId.value) &
+      t.mediaId.equals(revision.mediaId) &
+      t.primaryTrackBindingId.equals(revision.primaryTrackBindingId) &
+      t.effectiveSubtitleDigest.equals(revision.effectiveSubtitleDigest) &
+      t.glossLanguage.equals(revision.glossLanguage.canonical) &
+      (revision.activeResourcePackVersion == null
+          ? t.activeResourcePackVersion.isNull()
+          : t.activeResourcePackVersion
+              .equals(revision.activeResourcePackVersion!));
+
+  @override
+  Future<Result<Set<String>, EchoError>> listCachedCueIds(
+    StudyLibraryId libraryId,
+    SubtitleRevision revision,
+  ) async {
+    final libErr = _checkRevisionLibrary(libraryId, revision);
+    if (libErr != null) {
+      return Err<Set<String>, EchoError>(libErr.errorOrNull!);
+    }
+    try {
+      final cueIds = await pool.withLibraryDb(
+        libraryId,
+        (StudyLibraryDatabase db) async {
+          final col = db.studyCueGlossCache.cueId;
+          final rows = await (db.selectOnly(db.studyCueGlossCache)
+                ..addColumns([col])
+                ..where(
+                  _matchesExactRevision(
+                    db.studyCueGlossCache,
+                    libraryId,
+                    revision,
+                  ),
+                ))
+              .get();
+          final result = <String>{};
+          for (final row in rows) {
+            final value = row.read(col);
+            if (value != null && value.isNotEmpty) {
+              result.add(value);
+            }
+          }
+          return result;
+        },
+      );
+      return Ok<Set<String>, EchoError>(Set<String>.unmodifiable(cueIds));
+    } catch (e) {
+      return Err<Set<String>, EchoError>(
+        mapStorageError(
+          e,
+          fallbackMessage: '查询已缓存字幕语境快照列表失败',
         ),
       );
     }
