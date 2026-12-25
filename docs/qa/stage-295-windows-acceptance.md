@@ -5,17 +5,17 @@
 - **Upstream Fixes Re-verified in Round 2**:
   - PR [#202](https://github.com/blackSnack/Fresa/pull/202) (`#171` F2-04) -> merged `01ddfbc3299e15eb1120823c8a0ebb197beda35c`
   - PR [#203](https://github.com/blackSnack/Fresa/pull/203) (`#145` P0 split-DB persistence fix) -> merged `d1a84afa00bf55426a9b6a80fec624d148bb6ac4`
-  - PR [#204](https://github.com/blackSnack/Fresa/pull/204) (`#143` P1 `showEchoModal` incl. `series_cover_scraper_dialog.dart:30`) -> merged `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671`
+  - PR [#204](https://github.com/blackSnack/Fresa/pull/204) (`#143` P1 `showEchoModal` incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`) -> merged `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671`
 - **Production Code Modified by This PR**: **NONE** (docs and screenshot evidence only; temporary `main_qa_isolated.dart` entrypoint used solely during isolated Windows runs and deleted before commit)
 - **Round 2 Tested Commit SHA (Current)**: `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (`origin/master`, master CI run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521) — 4/4 `success`)
 - **Round 1 Tested Commit SHA (Historical Baseline)**: `715a8d3c6f520b94b0f01272af3a3100fc7207de` (`origin/master`, Merge PR #200, CI run [`51816163331`](https://github.com/blackSnack/Fresa/actions/runs/51816163331))
 - **Overall Verdict on `c17f7d0e`**: **HOLD / OPEN — P0 #1 & P1 #2 FIXED, OPEN P2 DEFECTS REMAIN (`#158` stays `OPEN`)**
   - **Layer 1 (Automated Hard Gates & Loopback E2E)**: **PASS** (`869/869` tests: `824` melos + `40` `arch_guard_test` + `5` `echo_backend`; `26/26` zero-waiver AST rules `0 violations`, `360` Dart files, `23` pubspecs; `verify_fixtures.ps1` `0 failures`)
-  - **Layer 2 (Windows Release Cold-Restart Persistence + 6-Domain Live QA + Debug 4+1 Matrix)**:
+  - **Layer 2 (Windows Release Cold-Restart Persistence + Functional Live QA + Debug 4+1 Matrix)**:
     - **P0 #1 (`#145` / PR #203)**: **FIXED / PASS** — isolated Release cold restart verified `DIFF_COUNT=0` across all 3 SQLite databases (`global.sqlite`, `study_en.sqlite`, `study_zh.sqlite`) and all 5 CAS files (`33,679 B` `.m4a` + 4 `.jpg`)
-    - **P1 #2 (`#143` / PR #204)**: **FIXED / PASS** — zero unintended raw `showDialog` calls left; live `iPhone 竖 390×844` verified bottom rounded Sheets across 6 representative sites including `series_cover_scraper_dialog.dart:30`, `skip_intro_outro_dialog.dart:136` stayed centered per `#120`, cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait` passed, `0` `RenderFlex overflow` logs
-    - **Remaining Defects**: **2** still-reproducing P2 defects (**P2 #3**, **P2 #4**) + **2 NEW P2 defects** caught live on `c17f7d0e` (**P2 #11** `AVFilterGraph: ,alimiter=...` toast on `gain_db=+2`, **P2 #12** quick switch audio track list leak onto `dialogue_no_subtitles`), plus P3 observations (**#5–#10**, **#13–#15**) and explicit minor **`NOT_RUN_GUI`** items (§2.4)
-  - **Layer 3 (External Env & iOS Status)**: Real LAN NAS hardware & external API Keys **`ENV_BLOCKED`**; CI `flutter build ios --release --no-codesign` **`BUILD_ONLY PASS`** (`run 51840928521`, job `160276335375`, artifact `echo-speak-dev-ios-unsigned`, `id: 17870971510`, `32,815,042 B`); all 6 physical iOS/iPadOS hardware gates **`NOT_RUN（待用户 iOS 真机统一验收）`** (handed off to `#159` — **do NOT start `#159`**)
+    - **P1 #2 (`#143` / PR #204)**: **FIXED / PASS** — zero unintended raw `showDialog` calls left; live `iPhone 竖 390×844` verified bottom rounded Sheets across 6 representative sites including `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`, `skip_intro_outro_dialog.dart:136` stayed centered per `#120`, cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait` passed, `0` `RenderFlex overflow` logs
+    - **Remaining Defects**: **2** still-reproducing P2 defects (**P2 #3**, **P2 #4**) + **2 NEW P2 defects** caught live on `c17f7d0e` (**P2 #11** `AVFilterGraph: ,alimiter=...` toast on `gain_db=+2`, **P2 #12** quick switch audio track list leak onto `dialogue_no_subtitles`), plus P3 observations (**#5–#6, #8–#10, #13–#15**; **#7** did not reproduce on `clip_test_opus`) and explicit minor **`NOT_RUN_GUI`** items (§2.4)
+  - **Layer 3 (External Env & iOS Status)**: Real LAN SMB/WebDAV storage server hardware & external API Keys **`ENV_BLOCKED`**; CI `flutter build ios --release --no-codesign` **`BUILD_ONLY PASS`** (`run 51840928521`, job `160276335375`, artifact `echo-speak-dev-ios-unsigned`, `id: 17870971510`, `32,815,042 B`); all 6 physical iOS/iPadOS hardware gates **`NOT_RUN（待用户 iOS 真机统一验收）`** (handed off to `#159` — **do NOT start `#159`**)
 - **Substitutability Drills Reference**: [stage-295-substitutability-drills.md](stage-295-substitutability-drills.md) (Drill 1 `drill/issue156-ffmpeg-timeline` @ `f74d37f3`; Drill 2 Spike `spike/issue156-mf-playback` @ `aa90af5a`, sealed and **never merged**)
 
 ---
@@ -28,7 +28,7 @@
 - **Round 2 Data Isolation (Zero Contact With Real `%APPDATA%\app.echospeak`)**:
   - `path_provider_windows` `2.2.1` resolves `SHGetKnownFolderPath(FOLDERID_RoamingAppData)` directly, so overriding `$env:APPDATA` does not isolate data.
   - Round 2 used a temporary, uncommitted `apps/echo_app/lib/main_qa_isolated.dart` (identical to `main.dart`, only substituting `getApplicationSupportDirectory()` with `Directory(const String.fromEnvironment('ECHO_QA_DATA_DIR'))`, fail-fast if empty) plus process-level `TEMP`/`TMP` redirected into the scratch directory.
-  - Exported diagnostic log (`r1_16f`) also landed inside `isolated_data\exported_logs\`, proving full path isolation.
+  - Exported diagnostic log (`r1_16f`, unarchived local scratch capture) also landed inside `isolated_data\exported_logs\`, proving full path isolation.
   - Post-QA metadata comparison of real `%APPDATA%\app.echospeak\echo_app` confirmed **zero files added, removed, or modified** (all SQLite timestamps unchanged: `echo_speak.sqlite` `2026-12-24T17:59:01.5243977Z`, `en_core_dict.sqlite` `2026-12-21T16:51:11.5671037Z`, `global.sqlite` / `study_en.sqlite` `2026-12-25T17:51:56Z`–`17:52:44Z`, identical to pre-run baseline).
   - `main_qa_isolated.dart` was deleted, `subst R: /d` was unmapped, and 4 Flutter-regenerated registrant files were restored via `git checkout --`.
 - **Round 2 Windows Release Binary (`c17f7d0e`)**:
@@ -54,7 +54,7 @@
 | **L2 / `#145`** | **P0 #1** Release cold-restart persistence | **FAIL** | **FIXED / PASS** | `DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files (`r2_01`–`r2_06`) |
 | **L2 / `#143`** | **P1 #2** `iPhone 390×844` bottom Sheet & 4+1 matrix | **FAIL** | **FIXED / PASS** | 6 bottom Sheets incl. `series_cover_scraper_dialog` (`d10`, `d11`, `d13`, `d15`, `d18`, `d19c`); `skip_intro_outro_dialog` centered (`d17`); `--dart-define` cold start (`d30`); `0` overflow logs |
 | **L2** | Remaining Release GUI domains | **PARTIAL** | **PASS w/ defects** | CaseD folder/natural-sort/dup-block, Opus MF clip, Smart Delete detached playback, dual-audio switch/level-2, `应用到整个剧集`, WebDAV loopback + delete `来源不可用`, SSRF blocks, Dictation Zen + blind diff, Flashcards `忘记 → mistake`, `en ↔ zh` isolation, cache cleanup, hot skin switch all verified live; **P2 #3/#4/#11/#12** open |
-| **L3** | Real LAN NAS hardware & external API Keys | **`ENV_BLOCKED`** | **`ENV_BLOCKED`** | No physical LAN NAS or `TMDB`/`OPENSUBTITLES`/`OPENAI` keys |
+| **L3** | Real LAN SMB/WebDAV storage server & external API Keys | **`ENV_BLOCKED`** | **`ENV_BLOCKED`** | No physical separate LAN SMB/WebDAV host or `TMDB`/`OPENSUBTITLES`/`OPENAI` keys |
 | **L3** | CI `flutter build ios --release --no-codesign` | **`BUILD_ONLY PASS`** (`51816163331`) | **`BUILD_ONLY PASS`** (`51840928521`) | Artifact `echo-speak-dev-ios-unsigned` (`id: 17870971510`, `32,815,042 B`; unsigned build check only) |
 | **L3 / `#159`** | Physical iOS / iPadOS 6 hardware gates | **`NOT_RUN`** | **`NOT_RUN`** | Deferred human scope (`#159` not started) |
 
@@ -112,7 +112,20 @@ Local check on clean rebased `c17f7d0e` also confirmed `dart run tool/check_arch
 - `build-windows` (`160276335351`): `success`, artifact `echo-speak-dev-windows-x64` (`id: 17870807943`, `50,393,404 B`, created `2026-12-25T20:23:39Z`)
 - `build-ios` (`160276335375`): `BUILD_ONLY PASS`, artifact `echo-speak-dev-ios-unsigned` (`id: 17870971510`, `32,815,042 B`, created `2026-12-25T20:29:48Z`)
 
-*(Loopback E2E, `verify_fixtures.ps1` Case A–E, and 9-dimension substitutability matrix remain green as documented in Round 1 §1.2–§1.3.)*
+### 1.4 Loopback E2E, Scenario Fixtures & 9-Dimension Substitutability Matrix
+
+- **Scenario Fixtures (`tool/fixtures/verify_fixtures.ps1`)** — re-run directly on `c17f7d0e`: **`RESULT: 0 failure(s)`** (`effects_bilingual.ass`, `styled.vtt`, `timed.lrc`, `gbk.srt` CP936, `shift_jis.srt` CP932, `CaseD` `Ep1`/`Ep2`/`Ep10`/`Extras\Trailer` pairs).
+- **Loopback E2E (included in CI `51840928521` `adapter_sources` 39/39)**: `live_webdav_e2e_test.dart` (401 auth rejection, SSRF block when `allowPrivateNetwork: false`, Range byte-slice match, sidecar `.en.srt` download) and `live_rss_and_stream_e2e_test.dart` (SSRF block by default, subscribe/dedupe, deleted-connection `来源不可用`, Range/404 direct stream probe).
+- **9-Dimension Substitutability Matrix** (contract tests green in CI `51840928521`; Windows real drills linked via [stage-295-substitutability-drills.md](stage-295-substitutability-drills.md)):
+  1. 6th Language Pack (`fr`) — `synthetic_language_pack_substitutability_test.dart`
+  2. Subtitle Search Provider — `provider_substitutability_test.dart` #1
+  3. Subtitle Translation Provider — `provider_substitutability_test.dart` #2 (zero backfill)
+  4. Cover Scraper Provider — `provider_substitutability_test.dart` #3
+  5. Playback Transport & Render Surface — `TransportMediaEngineBridge` + sealed Spike `aa90af5a`
+  6. Frame Thumbnailer — `MediaKitFrameThumbnailAdapter` + sealed Drill 1 `f74d37f3`
+  7. Audio Extractor — `PlatformAudioExtractionAdapter`
+  8. Clip Timeline / Snap Strategy — `clip_timeline_strategy_test.dart` + sealed Drill 1 `f74d37f3`
+  9. Review Scheduler (`ReviewSchedulerPort`) — `srs_substitutability_contract_test.dart`
 
 ---
 
@@ -140,7 +153,7 @@ Using the exact same Release `echo_app.exe` (`297,984 B`, SHA-256 `712d6af7f77e5
      - `flashcards`: `[('clip', 'Hold on, the gate is open.', 1, 0.35), ('word', 'gate', 0, 0.0)]`
    - **Automated Comparison Result**: **`DIFF_COUNT= 0`** (all table row counts across 3 DBs and all 5 CAS SHA-256 digests matched identically before vs after restart).
 
-### 2.2 Release 6-Domain Live Checklist (Round 2 `c17f7d0e`)
+### 2.2 Release Functional Verification Checklist (6 Product Domains, 9 Rows)
 
 | Domain | Round 2 Live Result | Key Evidence |
 | :--- | :--- | :--- |
@@ -151,7 +164,7 @@ Using the exact same Release `echo_app.exe` (`297,984 B`, SHA-256 `712d6af7f77e5
 | **Shadowing Mic Button** | **UI PASS / Acoustic `ENV_BLOCKED`** — tapping mic toggled live terracotta recording state (`•••`) without crash; real voice waveform quality requires human speech | `r1_10h`, `r1_14g` |
 | **WebDAV Loopback & SSRF** | **PASS** — Basic Auth loopback `http://127.0.0.1:18080/dav/` connected, encrypted credential blob stored in `global.sqlite` (`auth_encrypted`), imported `webdav_lesson.mp4` + matched `.en.srt`; deleting global connection showed multi-language warning and marked `webdav_lesson` `来源不可用` (persisted across restart). RSS (`127.0.0.1:18080/feed.xml`) & Stream URL (`127.0.0.1:18080/stream/sample.mp4`) both blocked live with `已拦截私有或受限网段地址（127.0.0.1）` | `r1_12f`, `r1_12h`, `r1_12i`, `r1_13b`, `r1_13d`, `r1_18a`, `r1_18b`, `r2_04` |
 | **Dictation Zen Mode** | **PASS w/ P3 #13** — Zen Mode launched `1 / 10`, hid all nav, hint button revealed `o` in slot 2, `Enter` graded error red, `...` toggled `逐词即时 | 整句盲打` and `0.75x | 1.0x`, early exit summarized `本轮已提前结束` with `on + 收入闪卡`. (Note: **P3 #13** stale empty hint `暂无可用听写素材` appeared on entry prior to clicking `开始`; synthetic `SendUnicode` space does not trigger physical Space slot-advance — use VK tests manually.) | `r1_08a`, `r1_08b`, `r1_08f`, `r1_08g`, `r1_08i`, `r1_08l`, `r1_08m`, `r1_14d` |
-| **Flashcards & Language Isolation** | **PASS w/ P3 #15** — `忘记` on detached `clip` card created `review_logs` (`rating=1`), updated FSRS (`lapses=1`, `stability=0.35`), and inserted `dictation_items` (`source_kind='mistake'`); `en → zh` created `study_zh.sqlite` (`zh_isolation_demo` only, `0` flashcards), `zh → en` preserved all `en` items without `zh` leakage; `本地缓存清理` executed cleanly and preserved `33,679 B` `.m4a` | `r1_09d`, `r1_14f`, `r1_16i`, `r1_16l`, `r1_16m`, `r1_16n`, `r2_03`, `r2_05`, `r2_06` |
+| **Flashcards & Language Isolation** | **PASS w/ P3 #15** — `忘记` on detached `clip` card created `review_logs` (`rating=1`), updated FSRS (`lapses=1`, `stability=0.35`), and inserted `dictation_items` (`source_kind='mistake'`); `en → zh` created `study_zh.sqlite` (`zh_isolation_demo` only, `0` flashcards), `zh → en` preserved all `en` items without `zh` leakage; `本地缓存清理` executed cleanly and preserved `33,679 B` `.m4a` *(Stage 2.95 baseline intentionally ships 3-button bottom bar `简单`/`翻转`/`忘记` + top-right `...` per `#124 Q7` / `#126 §1.2`, deferring `AGENTS.md` §3's 5-control bar)* | `r1_09d`, `r1_14f`, `r1_16i`, `r1_16l`, `r1_16m`, `r1_16n`, `r2_03`, `r2_05`, `r2_06` |
 | **Settings / Relay / Diagnostics** | **PASS w/ P3 #8** — Release zero-compiles Debug `诊断`; Relay pairing modal renders minimalist Orca QR + 6-digit code with zero sync schema jargon (still displays static placeholder `Alex` / `iPhone 16 Pro` / `iPad Pro` / `842 916`); accidental `发送日志` also verified log export stayed inside `isolated_data\exported_logs\` | `r1_14f`, `r1_14g`, `r1_15a` |
 
 ### 2.3 Debug 4+1 Device Identity Matrix & `#143` Bottom Sheet Verification (`c17f7d0e`)
@@ -160,19 +173,22 @@ Debug stdout/stderr logs (`debug_stdout.log`, `debug_stderr.log`, `dd_stdout.log
 
 | Preset / Check | Effective `DeviceClass` | Nav Skeleton | Modal Form | Overflow | Evidence |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| `iPhone 竖 390×844` (runtime) | `windows · phone · portrait` | Bottom 5-Tab (**PASS**) | **6/6 Bottom Rounded Sheets PASS**: `在线视频链接` (`d10`, fixes Round 1 `dbg_08`), `添加 WebDAV 连接` (`d11`), `Relay 跨端配对` (`d13`), **`刮削剧集封面` (`series_cover_scraper_dialog.dart:30`, `d15`)**, `轨道管理` (`d18`), `清理本地缓存` (`d19c`); **`跳过片头片尾` stayed centered per `#120` (`d17`)** | 0 | `d03`, `d06`–`d18`, `d19c` |
+| `iPhone 竖 390×844` (runtime) | `windows · phone · portrait` | Bottom 5-Tab (**PASS**) | **6/6 Bottom Rounded Sheets PASS**: `在线视频链接` (`d10`, fixes Round 1 `dbg_08`), `添加 WebDAV 连接` (`d11`), `Relay 跨端配对` (`d13`), **`刮削剧集封面` (`apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`, `d15`)**, `轨道管理` (`d18`), `清理本地缓存` (`d19c`); **`跳过片头片尾` stayed centered per `#120` (`d17`)** | 0 | `d03`, `d06`–`d18`, `d19c` |
 | `iPhone 竖 390×844` **cold-start `--dart-define`** | `windows · phone · portrait` | Bottom 5-Tab Library directly on boot (**PASS**, 6 persisted cards, `京都纸墨`) | — | 0 | `d30_coldstart_dartdefine_iphone.png` |
 | `iPad 竖 768×1024` | `windows · tablet · portrait` | Bottom 5-Tab (**PASS**, `资料库`/`导入`/`闪卡` captured; note P2 #3 pill visible in `d21`) | Centered Dialog | 0 | `d20`–`d23` |
 | `iPad 横 1024×768` | `windows · tablet · landscape` | Left Sidebar `208px` (**PASS**; note P2 #3 pill visible in `d25`) | **Centered Dialog PASS** (`d27`) | 0 | `d24`–`d27` |
 | `iPad Slide Over 375×1024` | `windows · tablet · portrait` | Bottom 5-Tab preserved (**PASS**; note P2 #3 pill visible in `d29`) | Centered Dialog | 0 | `d28`–`d29` |
 | `桌面` (`1280×800` / `760×720`) | `windows · desktop · landscape` | Left Sidebar -> Icon Rail (**PASS**; P2 #3 overlap still reproduces at `760×720`) | Centered Dialog (**PASS**) | 0 | `r1_06f`, `r2_01` |
 
-### 2.4 Remaining Minor `NOT_RUN_GUI` Sub-Items (Honest Disclosure)
+### 2.4 Remaining `NOT_RUN_GUI / PARTIAL` Sub-Items (Honest Disclosure)
 
 Not live-driven via GUI in Round 2 (automated coverage noted where applicable; never reported as GUI PASS):
-- **`clip_test_flac.mkv` GUI clip extraction**: `clip_test_opus.mkv` passed live; the `clip_test_flac.mkv` import attempt (`r2_07a`) did not finish committing before switching to the Debug build.
+- **`clip_test_flac.mkv` GUI clip extraction**: `clip_test_opus.mkv` passed live; the `clip_test_flac.mkv` import attempt (`r2_07a`, unarchived local scratch capture) did not finish committing before switching to the Debug build.
 - **RSS live subscription vs single-episode import**: loopback `127.0.0.1` is SSRF-blocked by default in production GUI (verified live in `r1_13b`/`r1_13d`); subscription dedupe/delete behavior is verified by L1 `live_rss_and_stream_e2e_test.dart`.
-- **Flashcard `postponeCard` UI action**, **`重新播放新手引导` live completion**, **6 SFX acoustic audition**, and **live Pinyin IME composing inside Zen Mode** (`dictation_ime_composing_test.dart` passes in L1).
+- **Player & Audio Hardware Sub-Items**: magnetic clipper `1x–8x` / `±150ms` fine-step drag UI verification, live mic/speaker acoustic hardware self-test, and shared-download cross-library preservation flow (`storage` unit tests green).
+- **Dictation Live Keyboard / IME Sub-Items**: physical `Space` slot-advance & loose grading (`dont == don't`) live GUI run (synthetic `SendUnicode` space does not trigger physical Space advance), live Pinyin IME composing inside Zen Mode (`dictation_ime_composing_test.dart` passes in L1), and 6 SFX acoustic audition.
+- **Flashcards & Onboarding Sub-Items**: `字幕` card type creation/review (only `clip` + `word` exercised live in Round 2), `postponeCard` UI action, and `重新播放新手引导` live completion.
+- **Debug 4+1 Preset Remaining Coverage**: `iPad 竖` / `iPad 横` / `iPad Slide Over` remaining tabs, modals, and fullscreen views were not exhaustively clicked through beyond the captures listed in §2.3.
 - **Clean archived `iPhone` portrait fullscreen screenshot**: portrait fullscreen rendered cleanly (`退出全屏`, `Ep1 · EN/A1`, `Episode B1`, `trailhead. C1`, mic, `双语`, `1.00x`, `CC`) during live QA, but the raw capture contained an unrelated Windows desktop toast notification in the bottom-right corner and was intentionally omitted from the committed PNG archive.
 
 ---
@@ -182,7 +198,9 @@ Not live-driven via GUI in Round 2 (automated coverage noted where applicable; n
 ### Resolved & Re-Verified on `c17f7d0e`
 - **P0 #1 (`#145` / PR #203) — Split-DB Persistence Across Restart**: **FIXED / PASS** (see §2.1, `DIFF_COUNT=0`, `r2_01`–`r2_06`).
 - **P1 #2 (`#143` / PR #204) — Raw `showDialog` Breaking iPhone Bottom Sheet**: **FIXED / PASS** (see §1.2 & §2.3, `d10`/`d11`/`d13`/`d15`/`d17`/`d18`/`d19c`/`d27`/`d30`).
-- **Round 1 P3 #7 — Smart Delete Count Mismatch**: **Did not reproduce** on `clip_test_opus` (`r1_06g` matched `字幕 (3)`, `单词 (1)`, `切片 (1)` and `含 1 条切片、2 张闪卡、1 条听写记录`).
+
+### Did Not Reproduce in Round 2 (Triage Note)
+- **Round 1 P3 #7 — Smart Delete Count Mismatch**: **Did not reproduce** on `clip_test_opus` (`r1_06g` matched `字幕 (3)`, `单词 (1)`, `切片 (1)` and `含 1 条切片、2 张闪卡、1 条听写记录`). Not yet re-tested against the original Round 1 `A Better Way` fixture (`H:\video-test\`).
 
 ### Still Reproducing & Newly Discovered Defects on `c17f7d0e`
 - **P2 #3 (still reproduces)** — Floating `字幕流` pill overlaps right edge of video/fullscreen button at narrow desktop `760×720` (`r1_06f_p2_3_narrow_760_c17f7d0.png`, Round 1 `rel_26`), and also appears over the right edge of the video box at `iPad 竖 768×1024` (`d21`), `iPad 横 1024×768` (`d25`), and `iPad Slide Over 375×1024` (`d29`).
@@ -198,11 +216,17 @@ Not live-driven via GUI in Round 2 (automated coverage noted where applicable; n
 
 ## 4. Layer 3 — External Environment Grading & Physical iOS Hand-off
 
-- **Real LAN NAS (SMB / WebDAV hardware)**: **`ENV_BLOCKED`** (no separate LAN NAS available; loopback WebDAV verified live in Round 2 + `live_webdav_e2e_test.dart`).
+- **Real LAN SMB/WebDAV storage server hardware** (physical remote host; note UI copy strictly uses `SMB` per `AGENTS.md` §3): **`ENV_BLOCKED`** (no separate LAN SMB/WebDAV server available; loopback WebDAV verified live in Round 2 + `live_webdav_e2e_test.dart`).
 - **Real External API Keys (TMDB / OpenSubtitles / Translation LLM)**: **`ENV_BLOCKED`** (keys unset; mock/contract tests green).
 - **Live Voice Shadowing Acoustic Check**: **`ENV_BLOCKED`** (button recording state verified live `r1_10h`; real human speech evaluation required).
 - **CI `flutter build ios --release --no-codesign` (`c17f7d0e`)**: **`BUILD_ONLY PASS`** — run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521), job `160276335375`, artifact `echo-speak-dev-ios-unsigned` (`id: 17870971510`, `32,815,042 B`, created `2026-12-25T20:29:48Z`). Unsigned build check only; does not prove signing, installability, or runtime behavior.
-- **Physical iOS / iPadOS 6 Hardware Gates ([#159](https://github.com/blackSnack/Fresa/issues/159) / F1-19)**: All 6 gates remain strictly **`NOT_RUN（待用户 iOS 真机统一验收）`** (unchanged from Round 1 §4.3; **do NOT start `#159`**).
+- **Physical iOS / iPadOS 6 Hardware Gates ([#159](https://github.com/blackSnack/Fresa/issues/159) / F1-19)** — all 6 strictly **`NOT_RUN（待用户 iOS 真机统一验收）`** (**do NOT start `#159`**):
+  1. **`NOT_RUN`** — Physical iPhone (`UIUserInterfaceIdiom.phone`) bottom 5-tab + bottom Sheet + portrait fullscreen, and physical iPad (`UIUserInterfaceIdiom.pad`) portrait bottom 5-tab / landscape left sidebar / Split View & Slide Over preserving device skeleton.
+  2. **`NOT_RUN`** — Security-Scoped Bookmark persistence across restarts and paired `stopAccessingSecurityScopedResource` cleanup across playback close, existence check, frame grab, clip extraction, and OSDB hash.
+  3. **`NOT_RUN`** — `AVAudioSession` real routing, anti-HFP protection, call/alarm/AirPods unplug interruption handling, lock-screen/background playback toggles, and mic permission denial rollback.
+  4. **`NOT_RUN`** — `AVAssetReader` real multi-track selection, delay bounds (`±10s`), gain (`±20dB`), anti-clipping extraction, and review playback without double compensation.
+  5. **`NOT_RUN`** — Real LAN SMB / WebDAV authenticated streaming & seek, plus delete-connection `来源不可用` & re-link (no unauthenticated fallback).
+  6. **`NOT_RUN`** — *(Conditional if F3 Phase C enables Tier-2)* Apple Core ML MLProgram + Background Assets / ODR signing, on-demand uninstall & data isolation, real-device thermal/memory/jetsam check.
 
 ---
 
@@ -224,6 +248,8 @@ Not live-driven via GUI in Round 2 (automated coverage noted where applicable; n
 ## 6. Archived Screenshots Manifest
 
 ### 6.1 Round 2 (`c17f7d0e`) — 76 Files, SHA-256
+
+*(Note: 3 pairs share identical SHA-256 digests due to deterministic software rendering of unchanged state — `r1_17a == r2_03` (`bb94bb23…`), `r1_16l == r2_06` (`df6e624d…`), and `round2_c17f7d0/r1_01_onboarding.png == rel_01_onboarding_step1.png` (`79a6fad4…`).)*
 
 | File | Bytes | SHA-256 |
 | :--- | ---: | :--- |
@@ -372,7 +398,7 @@ Not live-driven via GUI in Round 2 (automated coverage noted where applicable; n
 ## 7. Ticket Decisions & Acceptance Criteria Checklist
 
 - [x] `#145` (PR #203): **FIXED / PASS** on `c17f7d0e` (`DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files across Release cold restart) — **ready to close**.
-- [x] `#143` (PR #204): **FIXED / PASS** on `c17f7d0e` (0 unintended `showDialog` sites; 6 live bottom Sheets incl. `series_cover_scraper_dialog.dart:30`; `skip_intro_outro_dialog.dart:136` centered per `#120`; cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait`; 0 overflow logs) — **ready to close**.
+- [x] `#143` (PR #204): **FIXED / PASS** on `c17f7d0e` (0 unintended `showDialog` sites; 6 live bottom Sheets incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`; `skip_intro_outro_dialog.dart:136` centered per `#120`; cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait`; 0 overflow logs) — **ready to close**.
 - [x] Evidence package archived with Round 1 (`715a8d3c`, 58 PNGs) + Round 2 (`c17f7d0e`, 76 PNGs) = **134 PNGs**, SHA-256 manifest, `ENV_BLOCKED` grading, CI `build-ios` `BUILD_ONLY PASS` (`17870971510`), and `#159` 6 physical iOS gates marked `NOT_RUN`.
 - [ ] **Open P2 defects remain on `c17f7d0e`**: **P2 #3**, **P2 #4**, **NEW P2 #11** (`,alimiter=...` `AVFilterGraph` parse error), **NEW P2 #12** (quick-switch audio track leak onto `dialogue_no_subtitles`), plus §2.4 minor `NOT_RUN_GUI` gaps (`clip_test_flac`, public RSS feed, `postponeCard`, replay onboarding, live IME in Zen Mode, 6 SFX audition).
 
