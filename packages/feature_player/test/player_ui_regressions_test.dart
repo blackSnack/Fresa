@@ -50,6 +50,7 @@ void main() {
   );
 
   Widget appHarness({
+    PlayerLaunchRequest launchRequest = request,
     List<Override> overrides = const <Override>[],
     DeviceClass deviceClass = const DeviceClass(
       os: HostOperatingSystem.windows,
@@ -75,15 +76,68 @@ void main() {
         deviceClass: deviceClass,
         child: MaterialApp(
           theme: buildEchoTheme(tokens, Brightness.light),
-          home: const Scaffold(
+          home: Scaffold(
             body: IntensivePlayerView(
-              request: request,
+              request: launchRequest,
               onBack: _noop,
             ),
           ),
         ),
       ),
     );
+  }
+
+  Future<Rect> expectTabletPillClearsStageAndFullscreen(
+    WidgetTester tester, {
+    required String label,
+    required bool isDesktop,
+  }) async {
+    final videoStage = find.byKey(const ValueKey<String>('player_video_stage'));
+    final mouseRegion =
+        find.byKey(const ValueKey<String>('player_video_stage_mouse_region'));
+    final fullscreenBtn =
+        find.byKey(const ValueKey<String>('player_fullscreen_btn'));
+    final subtitleStage =
+        find.byKey(const ValueKey<String>('player_subtitle_stage'));
+    final pillBtn =
+        find.byKey(const ValueKey<String>('tablet_transcript_floating_btn'));
+
+    // Reveal bottom video controls so fullscreen button rect is active.
+    if (isDesktop) {
+      final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await hover.addPointer(location: tester.getCenter(mouseRegion));
+      addTearDown(hover.removePointer);
+      await tester.pumpAndSettle();
+    } else {
+      await tester.tap(videoStage);
+      await tester.pumpAndSettle();
+    }
+
+    expect(pillBtn, findsOneWidget);
+    expect(fullscreenBtn, findsOneWidget);
+    final pillRect = tester.getRect(pillBtn);
+    final videoRect = tester.getRect(videoStage);
+    final fullscreenRect = tester.getRect(fullscreenBtn);
+    final subtitleRect = tester.getRect(subtitleStage);
+
+    expect(
+      pillRect.overlaps(videoRect),
+      isFalse,
+      reason: '字幕流 pill ($pillRect) overlaps video stage ($videoRect) at $label',
+    );
+    expect(
+      pillRect.overlaps(fullscreenRect),
+      isFalse,
+      reason:
+          '字幕流 pill ($pillRect) overlaps fullscreen button ($fullscreenRect) at $label',
+    );
+    expect(
+      pillRect.overlaps(subtitleRect),
+      isFalse,
+      reason:
+          '字幕流 pill ($pillRect) overlaps subtitle stage ($subtitleRect) at $label',
+    );
+    return pillRect;
   }
 
   group('Player UI regressions', () {
@@ -440,6 +494,197 @@ void main() {
       await drag.up();
       await tester.pump();
       expect(find.text('03:02.000 — 03:05.000'), findsNothing);
+    });
+
+    for (final preset in const <({
+      String name,
+      Size size,
+      DeviceClass deviceClass,
+    })>[
+      (
+        name: 'desktop narrow 760x720',
+        size: Size(760, 720),
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+      ),
+      (
+        name: 'iPad portrait 768x1024',
+        size: Size(768, 1024),
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.portrait,
+        ),
+      ),
+      (
+        name: 'iPad landscape 1024x768',
+        size: Size(1024, 768),
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.landscape,
+        ),
+      ),
+      (
+        name: 'iPad Slide Over 375x1024',
+        size: Size(375, 1024),
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.portrait,
+        ),
+      ),
+    ]) {
+      testWidgets(
+          'tablet transcript pill clears video stage, fullscreen button, and subtitle stage (${preset.name})',
+          (tester) async {
+        await tester.binding.setSurfaceSize(preset.size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          appHarness(deviceClass: preset.deviceClass),
+        );
+        await tester.pumpAndSettle();
+
+        final pillBtn =
+            find.byKey(const ValueKey<String>('tablet_transcript_floating_btn'));
+        await expectTabletPillClearsStageAndFullscreen(
+          tester,
+          label: preset.name,
+          isDesktop: preset.deviceClass.formFactor == DeviceFormFactor.desktop,
+        );
+
+        // Verify scrolling keeps pill clear of the video stage and fullscreen button.
+        await tester.drag(
+          find.byType(SingleChildScrollView).first,
+          const Offset(0, -180),
+        );
+        await tester.pumpAndSettle();
+        final scrolledPillRect = tester.getRect(pillBtn);
+        expect(
+          scrolledPillRect.overlaps(
+            tester.getRect(
+              find.byKey(const ValueKey<String>('player_video_stage')),
+            ),
+          ),
+          isFalse,
+        );
+        expect(
+          scrolledPillRect.overlaps(
+            tester.getRect(
+              find.byKey(const ValueKey<String>('player_fullscreen_btn')),
+            ),
+          ),
+          isFalse,
+        );
+        await tester.drag(
+          find.byType(SingleChildScrollView).first,
+          const Offset(0, 180),
+        );
+        await tester.pumpAndSettle();
+
+        // Tapping the pill opens the synced transcript modal and cue tap seeks.
+        await tester.tap(pillBtn);
+        await tester.pumpAndSettle();
+        final modalDialog = find.byType(Dialog);
+        expect(
+          find.descendant(of: modalDialog, matching: find.text('同步字幕流')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.descendant(
+            of: modalDialog,
+            matching: find.text('Dark matter cartographer.'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(modalDialog, findsNothing);
+        expect(fakeEngine.currentState.position, const Duration(seconds: 6));
+
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets(
+        'unsubtitled iPad Slide Over 375x1024 keeps 3-action guide and transcript pill clear without overflow',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 1024));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const emptyRequest = PlayerLaunchRequest(
+        mediaId: 'ui-regression-empty-375',
+        title: 'Unsubtitled Slide Over',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/empty_375.mp4',
+        cues: <PlayerCueItem>[],
+      );
+      await tester.pumpWidget(
+        appHarness(
+          launchRequest: emptyRequest,
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.tablet,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pillRect = await expectTabletPillClearsStageAndFullscreen(
+        tester,
+        label: 'unsubtitled iPad Slide Over 375x1024',
+        isDesktop: false,
+      );
+      for (final key in const <String>[
+        'empty_sub_local_btn',
+        'empty_sub_online_btn',
+        'empty_sub_ai_btn',
+      ]) {
+        final btn = find.byKey(ValueKey<String>(key));
+        expect(btn, findsOneWidget);
+        expect(pillRect.overlaps(tester.getRect(btn)), isFalse);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'desktop 1280x800 and phone 390x844 keep their respective transcript entry layouts',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(appHarness());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('tablet_transcript_floating_btn')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('player_transcript_card')),
+        findsOneWidget,
+      );
+
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpWidget(
+        appHarness(
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('tablet_transcript_floating_btn')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('phone_transcript_floating_btn')),
+        findsOneWidget,
+      );
     });
   });
 }
