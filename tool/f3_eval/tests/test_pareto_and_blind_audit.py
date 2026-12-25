@@ -12,7 +12,12 @@ from f3_eval.blind_audit_200 import (
     sample_blind_audit_200,
     score_blind_audit_sheet,
 )
-from f3_eval.pareto_prescreen import assert_no_compliance_violations
+from f3_eval.pareto_prescreen import (
+    assert_no_compliance_violations,
+    assert_no_rescued_add_leakage,
+    select_verified_cue_context,
+)
+from f3_eval.lexicon_loader import LexiconData, SynsetRecord
 
 
 class TestParetoAndBlindAudit(unittest.TestCase):
@@ -73,6 +78,7 @@ class TestParetoAndBlindAudit(unittest.TestCase):
         for row in sheet_a:
             self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()), row.keys())
             self.assertEqual(row["human_verdict"], "")
+            self.assertIn(row["context_status"], ("verified_cue", "unverified_empty_pending_human"))
 
         # Ensure statistical disclosure of n=200 binomial 95% upper bound
         self.assertEqual(key_a["max_allowed_errors"], 2)
@@ -99,6 +105,84 @@ class TestParetoAndBlindAudit(unittest.TestCase):
             res_crit = score_blind_audit_sheet(sp, kp)
             self.assertFalse(res_crit["passed_point_estimate_1pct"])
             self.assertEqual(res_crit["must_reject_error_count"], 1)
+
+    def test_independent_rescued_add_cross_assertion_catches_plus_normalized_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tsv = Path(td) / "corrections_senses.tsv"
+            tsv.write_text(
+                "\n".join(
+                    [
+                        "synset_id\tlemma\taction\tconfidence\treason\tsource\tdate\tnew_lemma",
+                        "cow-00064787-a\t有益+的\tadd\t\trescued\trescue: 2 blind opus\t2026-10-24\t",
+                        "cow-00064787-a\t有帮助\tadd\t\trescued\trescue: 2 blind opus\t2026-10-24\t",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            lex = LexiconData(
+                synsets={"00064787-a": SynsetRecord("00064787-a", "a", "a", "promoting well-being", ("beneficial",))},
+                lemma_pos_synsets={("beneficial", "a"): ["00064787-a"]},
+                lemma_all_pos={"beneficial": ("a",)},
+                cow_lemmas_by_synset={"00064787-a": ("有益的", "有帮助")},
+                cow_zh_defs_by_synset={},
+                rescued_add_pairs=frozenset(),  # Intentionally stale/empty to prove assertion is independent!
+            )
+            leaked_rec = {
+                "rank": 1,
+                "lemma": "beneficial",
+                "pos": "a",
+                "synset_ids": ["00064787-a"],
+                "cow_zh_glosses": ["有益的"],
+                "excluded_rescued_add_count": 0,
+                "rescued_add_included": False,
+            }
+            with self.assertRaises(ValueError):
+                assert_no_rescued_add_leakage([leaked_rec], tsv, lex)
+
+            clean_rec = {
+                "rank": 1,
+                "lemma": "beneficial",
+                "pos": "a",
+                "synset_ids": ["00064787-a"],
+                "cow_zh_glosses": [],
+                "excluded_rescued_add_count": 2,
+                "rescued_add_included": False,
+            }
+            assert_no_rescued_add_leakage([clean_rec], tsv, lex)
+
+    def test_cue_context_selection_refuses_cross_pos_polysemous_and_hyphen_prefix_matches(self) -> None:
+        # Cross-POS lemma (e.g. bolt/n vs bolt/v) MUST leave context empty
+        txt, cid, status = select_verified_cue_context(
+            is_cross_pos=True,
+            coarse_sense_count=2,
+            standalone_cue=("You take Jean-Louis with you, and bolt the door from inside.", "c:1"),
+        )
+        self.assertEqual((txt, cid, status), ("", None, "unverified_cross_pos_empty"))
+
+        # Single-POS polysemous lemma MUST leave context empty
+        txt, cid, status = select_verified_cue_context(
+            is_cross_pos=False,
+            coarse_sense_count=3,
+            standalone_cue=("A bright flash lit the room.", "c:2"),
+        )
+        self.assertEqual((txt, cid, status), ("", None, "unverified_polysemous_empty"))
+
+        # Single-POS monosemy with only a hyphenated compound hit (e.g. sub-system) MUST leave context empty
+        txt, cid, status = select_verified_cue_context(
+            is_cross_pos=False,
+            coarse_sense_count=1,
+            standalone_cue=None,
+        )
+        self.assertEqual((txt, cid, status), ("", None, "no_standalone_cue_match_empty"))
+
+        # Single-POS monosemy with a verified standalone token hit keeps the cue
+        txt, cid, status = select_verified_cue_context(
+            is_cross_pos=False,
+            coarse_sense_count=1,
+            standalone_cue=("Climate change affects ecosystems.", "c:3"),
+        )
+        self.assertEqual((txt, cid, status), ("Climate change affects ecosystems.", "c:3", "verified_monosemous_single_pos"))
 
 
 if __name__ == "__main__":

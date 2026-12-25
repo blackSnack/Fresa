@@ -239,20 +239,33 @@ def load_layer0_table(upstream_dir: Path) -> Layer0Table:
     )
 
 
-def _load_rescued_add_pairs(corrections_tsv: Path) -> tuple[frozenset[tuple[str, str]], int]:
+def normalize_cow_add_lemma(raw_lemma: str) -> str:
+    """Normalize a corrections/senses.tsv `add` lemma matching bond-lab/cow scripts/build_cow.py L156-158.
+
+    Upstream commit 75d76e52c80895052e181ee22859c405474015ff strips '+' markers (e.g.
+    `有益+的` -> `有益的`, `稀少+地` -> `稀少地`) when inserting rescued entries into cow-1.1.xml.
+    """
+    return raw_lemma.strip().replace("+", "")
+
+
+def _load_rescued_add_pairs(corrections_tsv: Path) -> tuple[frozenset[tuple[str, str]], int, int]:
     rescued: set[tuple[str, str]] = set()
     add_rows = 0
+    plus_normalized_rows = 0
     with corrections_tsv.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
             if row.get("action") != "add":
                 continue
             add_rows += 1
             raw_sid = row.get("synset_id", "").strip()
-            lemma = row.get("lemma", "").strip()
+            raw_lemma = (row.get("lemma") or "").strip()
+            if "+" in raw_lemma:
+                plus_normalized_rows += 1
+            lemma = normalize_cow_add_lemma(raw_lemma)
             m = _COW_ID_RE.match(raw_sid)
             if m and lemma:
                 rescued.add((_canonical_synset_key(m.group(1), m.group(2)), lemma))
-    return frozenset(rescued), add_rows
+    return frozenset(rescued), add_rows, plus_normalized_rows
 
 
 def _parse_pwn_archive(pwn_tar: Path) -> tuple[dict[str, SynsetRecord], dict[tuple[str, str], list[str]]]:
@@ -398,7 +411,7 @@ def load_pwn_and_cow(upstream_dir: Path) -> LexiconData:
 
     synsets, lemma_pos_synsets = _parse_pwn_archive(pwn_tar)
     cow_lemmas_map, cow_defs_map, cow_stats = _parse_cow_archive(cow_tar, synsets)
-    rescued_pairs, add_rows = _load_rescued_add_pairs(corrections_tsv)
+    rescued_pairs, add_rows, plus_normalized_rows = _load_rescued_add_pairs(corrections_tsv)
 
     lemma_all_pos_mut: dict[str, set[str]] = {}
     for (lemma, pos) in lemma_pos_synsets:
@@ -418,6 +431,7 @@ def load_pwn_and_cow(upstream_dir: Path) -> LexiconData:
         "cow_covered_pwn_synsets_quarantine_clean": cow_covered_pwn_quarantine_clean,
         "rescued_add_rows": add_rows,
         "rescued_add_pairs": len(rescued_pairs),
+        "rescued_add_plus_normalized": plus_normalized_rows,
         **cow_stats,
     }
 

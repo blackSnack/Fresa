@@ -32,6 +32,7 @@ FORBIDDEN_SHEET_KEYS = frozenset(
         "source_url",
         "in_head_80pct_lemmas",
         "genres",
+        "example_cue_id",
     }
 )
 
@@ -92,13 +93,17 @@ def sample_blind_audit_200(
     for pos, idx in enumerate(indices, 1):
         rec = eligible[idx]
         audit_id = f"BA-{pos:03d}"
+        cue_text = str(rec.get("example_cue_text") or "")
+        # Neutral non-leaking status on blind sheet (never reveals cross_pos vs polysemous vs monosemy).
+        sheet_ctx_status = "verified_cue" if cue_text else "unverified_empty_pending_human"
         sheet_row = {
             "audit_id": audit_id,
             "lemma": rec["lemma"],
             "pos": rec["pos"],
             "pwn_en_glosses": rec.get("pwn_en_glosses", []),
             "candidate_zh_glosses": rec.get("cow_zh_glosses", []),
-            "example_cue_text": rec.get("example_cue_text", ""),
+            "example_cue_text": cue_text,
+            "context_status": sheet_ctx_status,
             "human_verdict": "",
             "error_type": "",
             "reviewer_note": "",
@@ -120,10 +125,15 @@ def sample_blind_audit_200(
                 "prescreen_bucket": bucket,
                 "priority_tier": rec.get("priority_tier"),
                 "risk_flags": rec.get("risk_flags", []),
+                "context_status": rec.get("context_status", sheet_ctx_status),
+                "example_cue_id": rec.get("example_cue_id"),
                 "corpus_freq": rec.get("corpus_freq"),
                 "rank": rec.get("rank"),
             }
         )
+
+    verified_ctx_count = sum(1 for r in sheet if r["context_status"] == "verified_cue")
+    empty_ctx_count = len(sheet) - verified_ctx_count
 
     key_doc = {
         "schema_version": "1.0",
@@ -148,6 +158,8 @@ def sample_blind_audit_200(
             "upper_95_bound_at_2_errors": clopper_pearson_upper_95(2, sample_size),
         },
         "sample_bucket_distribution": dict(sorted(bucket_counts.items())),
+        "verified_context_count": verified_ctx_count,
+        "empty_context_count": empty_ctx_count,
         "entries": key_entries,
     }
     return sheet, key_doc
@@ -220,6 +232,8 @@ def generate_blind_audit_files(
         "seed": seed,
         "pack_sha256": pack_sha,
         "sample_bucket_distribution": key_doc["sample_bucket_distribution"],
+        "verified_context_count": key_doc["verified_context_count"],
+        "empty_context_count": key_doc["empty_context_count"],
         "statistical_power_disclosure": key_doc["statistical_power_disclosure"],
     }
 

@@ -6,10 +6,11 @@ import unittest
 from pathlib import Path
 
 from f3_eval.blind_audit_200 import FORBIDDEN_SHEET_KEYS
-from f3_eval.common import CONFIG_DIR, CORPUS_DIR, EVAL_ROOT, load_json, read_jsonl, sha256_file
+from f3_eval.common import CONFIG_DIR, CORPUS_DIR, DEFAULT_UPSTREAM_DIR, EVAL_ROOT, load_json, read_jsonl, sha256_file
 from f3_eval.golden_isolation import verify_golden_set_and_seal
+from f3_eval.lexicon_loader import load_pwn_and_cow
 from f3_eval.license_audit import audit_workspace
-from f3_eval.pareto_prescreen import assert_no_compliance_violations
+from f3_eval.pareto_prescreen import assert_no_compliance_violations, assert_no_rescued_add_leakage
 
 
 class TestCommittedPhaseB1Artifacts(unittest.TestCase):
@@ -63,6 +64,28 @@ class TestCommittedPhaseB1Artifacts(unittest.TestCase):
         for row in sheet_rows:
             self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()))
             self.assertGreater(len(row["candidate_zh_glosses"]), 0, f"Empty gloss in blind worksheet: {row['audit_id']}")
+            self.assertIn(row["context_status"], ("verified_cue", "unverified_empty_pending_human"))
+            if row["context_status"] == "unverified_empty_pending_human":
+                self.assertEqual(row["example_cue_text"], "")
+            else:
+                self.assertTrue(row["example_cue_text"].strip())
+
+        # Independent cross-assertion against raw corrections_senses.tsv (+ stripped per build_cow.py L158)
+        tsv = DEFAULT_UPSTREAM_DIR / "cow11" / "corrections_senses.tsv"
+        if tsv.exists():
+            lex = load_pwn_and_cow(DEFAULT_UPSTREAM_DIR)
+            assert_no_rescued_add_leakage(rows, tsv, lex)
+            # Confirm previously leaked beneficial/00064787-a is now uncovered_needs_authoring
+            ben = [r for r in rows if r["lemma"] == "beneficial" and r["pos"] == "a"]
+            self.assertEqual(len(ben), 1)
+            self.assertEqual(ben[0]["cow_zh_glosses"], [])
+            self.assertEqual(ben[0]["prescreen_bucket"], "uncovered_needs_authoring")
+
+        # Confirm cross-POS / polysemous candidates never carry unverified cue text
+        for rec in rows:
+            if rec["context_status"] != "verified_monosemous_single_pos":
+                self.assertEqual(rec["example_cue_text"], "", f"Unverified context leaked on {rec['lemma']}/{rec['pos']}")
+                self.assertIsNone(rec["example_cue_id"])
 
         # Ensure license audit passes cleanly on artifacts directory (zero CC BY-SA / pinyin / forbidden sources).
         audit = audit_workspace(
