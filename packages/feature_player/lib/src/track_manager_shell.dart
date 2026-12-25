@@ -32,6 +32,8 @@ class TrackManagerShell extends StatefulWidget {
     this.onClose,
     this.subtitleHeaderTitleOverride,
     this.onSubtitleBack,
+    this.subtitleLeadingKey,
+    this.subtitleCloseKey,
   });
 
   final WidgetBuilder subtitleTabBuilder;
@@ -45,6 +47,8 @@ class TrackManagerShell extends StatefulWidget {
   /// nested view (e.g. `主轨字幕` / `副轨字幕`).
   final String? subtitleHeaderTitleOverride;
   final VoidCallback? onSubtitleBack;
+  final Key? subtitleLeadingKey;
+  final Key? subtitleCloseKey;
 
   @override
   State<TrackManagerShell> createState() => _TrackManagerShellState();
@@ -128,8 +132,14 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
               padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 10),
               child: EchoModalHeader(
                 title: headerTitle,
-                leadingKey: const ValueKey<String>('track_mgr_back_btn'),
-                closeKey: const ValueKey<String>('track_mgr_close_btn'),
+                leadingKey: _activeTab == TrackManagerTab.subtitle
+                    ? (widget.subtitleLeadingKey ??
+                        const ValueKey<String>('track_mgr_back_btn'))
+                    : const ValueKey<String>('track_mgr_back_btn'),
+                closeKey: _activeTab == TrackManagerTab.subtitle
+                    ? (widget.subtitleCloseKey ??
+                        const ValueKey<String>('track_mgr_close_btn'))
+                    : const ValueKey<String>('track_mgr_close_btn'),
                 onBack: onBack,
                 onClose: widget.embeddedInDrawer ? null : closeCallback,
               ),

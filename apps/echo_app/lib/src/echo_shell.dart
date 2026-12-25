@@ -21,6 +21,7 @@ import '../l10n/app_localizations.dart';
 import 'providers.dart';
 import 'series_cover_scraper_dialog.dart';
 import 'study_library_switcher.dart';
+import 'track_skip_persistence_adapter.dart';
 
 /// Device-identity-driven primary navigation shell enforcing ADR-0005 & Frozen Invariants:
 /// - Desktop & Tablet Landscape: fixed left sidebar (collapses to compact icon rail below
@@ -1325,6 +1326,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   Future<void> _openMediaInPlayer(
     String mediaId, {
     int initialPositionMs = 0,
+    bool autoAdvanceFromPreviousOutro = false,
   }) async {
     final isWindowsHost = ref.read(smbEnableWindowsUncProvider);
     final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
@@ -1512,6 +1514,34 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       cefrLevel: cefrLabel,
     );
 
+    String? containerId;
+    int skipIntroMs = 0;
+    int skipOutroMs = 0;
+    String? nextEpisodeId;
+    final trackPersistence = ref.read(playerTrackAndSkipPersistenceProvider);
+    if (trackPersistence is LibraryTrackAndSkipPersistenceAdapter) {
+      final itemRes = await trackPersistence.mediaLibrary
+          .getMediaItem(trackPersistence.libraryId, detail.id);
+      final record = itemRes.valueOrNull;
+      if (record != null) {
+        containerId = record.containerId;
+        skipIntroMs = record.skipIntroMs;
+        skipOutroMs = record.skipOutroMs;
+        if (containerId != null && containerId.isNotEmpty) {
+          final seriesRes = await trackPersistence.containerAndGroup
+              .loadSeriesDetail(trackPersistence.libraryId, containerId);
+          final eps = seriesRes.valueOrNull?.episodes;
+          if (eps != null) {
+            final idx = eps.indexWhere((e) => e.item.id == detail.id);
+            if (idx >= 0 && idx + 1 < eps.length) {
+              nextEpisodeId = eps[idx + 1].item.id;
+            }
+          }
+        }
+      }
+      if (!mounted) return;
+    }
+
     releaseActivePlaybackBookmark();
     _activePlaybackBookmark = pendingBookmarkHandle;
     widget.onMiniPlayerChanged?.call(null);
@@ -1528,6 +1558,11 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
             ? '主字幕 · ${detail.primaryLanguageCode}'
             : '未绑定主字幕',
         httpHeaders: playbackHeaders,
+        containerId: containerId,
+        skipIntroMs: skipIntroMs,
+        skipOutroMs: skipOutroMs,
+        nextEpisodeId: nextEpisodeId,
+        autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
         cues: segmentedCues
             .map(
               (c) => PlayerCueItem(
@@ -1580,11 +1615,20 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     );
 
     if (_activePlayerRequest != null) {
+      final activeReq = _activePlayerRequest!;
       return IntensivePlayerView(
-        request: _activePlayerRequest!,
+        request: activeReq,
         onBack: _handlePlayerBack,
         onTrackUpdated: (_) =>
             ref.read(libraryRefreshTickProvider.notifier).state++,
+        onAdvanceToNextEpisode: activeReq.hasNextEpisode
+            ? () => unawaited(
+                  _openMediaInPlayer(
+                    activeReq.nextEpisodeId!,
+                    autoAdvanceFromPreviousOutro: true,
+                  ),
+                )
+            : null,
       );
     }
 

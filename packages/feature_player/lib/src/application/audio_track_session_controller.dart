@@ -16,6 +16,7 @@ final class AudioTrackSessionState {
         const <String, AudioTrackConfig>{},
     this.isLoading = false,
     this.isApplyingBatch = false,
+    this.hasExplicitConfig = false,
     this.lastErrorMessage,
   })  : tracks = List<AudioTrackDescriptor>.unmodifiable(tracks),
         configsByTrackId =
@@ -28,6 +29,7 @@ final class AudioTrackSessionState {
   final Map<String, AudioTrackConfig> configsByTrackId;
   final bool isLoading;
   final bool isApplyingBatch;
+  final bool hasExplicitConfig;
   final String? lastErrorMessage;
 
   /// Returns the saved [AudioTrackConfig] for [trackId], or defaults
@@ -62,23 +64,26 @@ final class AudioTrackSessionState {
   }
 
   AudioTrackSessionState copyWith({
+    List<AudioTrackDescriptor>? tracks,
     String? activeTrackId,
     bool clearActiveTrackId = false,
     Map<String, AudioTrackConfig>? configsByTrackId,
     bool? isLoading,
     bool? isApplyingBatch,
+    bool? hasExplicitConfig,
     String? lastErrorMessage,
     bool clearErrorMessage = false,
   }) {
     return AudioTrackSessionState(
       mediaId: mediaId,
       containerId: containerId,
-      tracks: tracks,
+      tracks: tracks ?? this.tracks,
       activeTrackId:
           clearActiveTrackId ? null : (activeTrackId ?? this.activeTrackId),
       configsByTrackId: configsByTrackId ?? this.configsByTrackId,
       isLoading: isLoading ?? this.isLoading,
       isApplyingBatch: isApplyingBatch ?? this.isApplyingBatch,
+      hasExplicitConfig: hasExplicitConfig ?? this.hasExplicitConfig,
       lastErrorMessage:
           clearErrorMessage ? null : (lastErrorMessage ?? this.lastErrorMessage),
     );
@@ -146,6 +151,31 @@ final class AudioTrackSessionController {
   AudioTrackSessionState get state => _state;
   Stream<AudioTrackSessionState> get stateStream => _stateController.stream;
 
+  /// Refreshes the probed track list when playback opens asynchronously,
+  /// preserving loaded per-track configs and persisting track metadata so
+  /// series-wide batch matching can identify episodes (D10, D38).
+  void updateTracks(
+    List<AudioTrackDescriptor> nextTracks, {
+    String? preferredActiveTrackId,
+  }) {
+    if (_disposed) return;
+    final currentActive = _state.activeTrackId;
+    final nextActive = (currentActive != null &&
+            nextTracks.any((t) => t.id == currentActive))
+        ? currentActive
+        : (preferredActiveTrackId != null &&
+                nextTracks.any((t) => t.id == preferredActiveTrackId)
+            ? preferredActiveTrackId
+            : (nextTracks.isNotEmpty ? nextTracks.first.id : null));
+    _emit(
+      _state.copyWith(
+        tracks: nextTracks,
+        activeTrackId: nextActive,
+        clearActiveTrackId: nextActive == null,
+      ),
+    );
+  }
+
   /// Loads persisted active track and per-track settings; applies the active
   /// track's saved settings to [transport] if present.
   Future<Result<void, EchoError>> load() async {
@@ -184,6 +214,8 @@ final class AudioTrackSessionController {
     }
 
     final loadedSelectedId = selectedRes.valueOrNull;
+    final hasSavedState =
+        loadedSelectedId != null || loadedConfigs.isNotEmpty;
     final nextActiveTrackId =
         (loadedSelectedId != null && _findTrack(loadedSelectedId) != null)
             ? loadedSelectedId
@@ -194,6 +226,7 @@ final class AudioTrackSessionController {
         activeTrackId: nextActiveTrackId,
         configsByTrackId: loadedConfigs,
         isLoading: false,
+        hasExplicitConfig: hasSavedState || _state.hasExplicitConfig,
         clearErrorMessage: true,
       ),
     );
@@ -241,7 +274,13 @@ final class AudioTrackSessionController {
 
     final config = _state.configFor(trackId);
     final selectionRev = ++_latestSelectionRevision;
-    _emit(_state.copyWith(activeTrackId: trackId, clearErrorMessage: true));
+    _emit(
+      _state.copyWith(
+        activeTrackId: trackId,
+        hasExplicitConfig: true,
+        clearErrorMessage: true,
+      ),
+    );
 
     return _enqueue(() async {
       // Skip superseded intermediate switches triggered during rapid taps.
@@ -312,6 +351,7 @@ final class AudioTrackSessionController {
     _emit(
       _state.copyWith(
         configsByTrackId: nextConfigs,
+        hasExplicitConfig: true,
         clearErrorMessage: true,
       ),
     );
