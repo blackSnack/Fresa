@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'application/audio_track_session_controller.dart';
+import 'application/clip_use_case.dart';
 import 'application/track_and_skip_models.dart';
 import 'player_models.dart';
 import 'subtitle_track_manager_sheet.dart';
@@ -500,18 +501,10 @@ final audioExtractorProvider = Provider<AudioExtractor>((ref) {
   return StubM4aAudioExtractor();
 });
 
-/// Orchestrates clip audio extraction, CAS storage, and multi-module sync.
-final clipRepositoryProvider = Provider<ClipRepository?>((ref) {
-  final db = ref.watch(playerDatabaseProvider);
-  final store = ref.watch(casAssetStoreProvider);
-  if (db == null || store == null) return null;
-  return ClipRepository(
-    db: db,
-    casStore: store,
-    extractor: ref.watch(audioExtractorProvider),
-    eventBus: ref.watch(playerEventBusProvider),
-  );
-});
+/// Pure-Dart clip extraction and single-transaction atomic persistence use case
+/// overridden at the composition root (`apps/echo_app`) against
+/// [AudioExtractionPort] and [LearningRecordPort] (#124 §5, #154).
+final clipUseCaseProvider = Provider<ClipUseCase?>((ref) => null);
 
 /// Active CEFR threshold for the player's target subtitle language (default B1).
 final activeCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);

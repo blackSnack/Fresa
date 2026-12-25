@@ -18,6 +18,8 @@ dependencies:
     path: ../engine_audio_shadow
   engine_language:
     path: ../engine_language
+  engine_library:
+    path: ../engine_library
   engine_media:
     path: ../engine_media
   engine_playback:

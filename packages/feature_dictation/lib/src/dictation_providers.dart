@@ -41,6 +41,20 @@ final dictationCoreDictionaryProvider = Provider<CoreEnDictionary>((ref) {
 /// Active target learning language code for Dictation (defaults `en`).
 final dictationActiveLanguageProvider = StateProvider<String>((ref) => 'en');
 
+/// Active [StudyLanguagePack] port providing dictation tokenization and loose
+/// grading for [dictationActiveLanguageProvider] (#124 §5, #154).
+///
+/// Throws [StateError] when the active language code is unsupported instead of
+/// silently falling back to English.
+final dictationLanguagePackProvider = Provider<StudyLanguagePack>((ref) {
+  final code = ref.watch(dictationActiveLanguageProvider);
+  final pack = BaseLanguagePacks.byCode(code);
+  if (pack == null) {
+    throw StateError('Unsupported study language code for dictation: "$code"');
+  }
+  return pack;
+});
+
 /// Current CEFR level displayed on the minimalist breathing Entry Screen.
 final dictationCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
 
