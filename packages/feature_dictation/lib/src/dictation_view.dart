@@ -4,7 +4,8 @@ import 'dart:typed_data';
 
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -256,10 +257,17 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (path != null) _playAssetSfx(path);
   }
 
+  static bool _isImeComposing(TextEditingValue value) =>
+      value.composing.isValid && !value.composing.isCollapsed;
+
   void _prepareCurrentSentence() {
     final item = _batch[_itemIndex];
+    final languagePack = ref.read(dictationLanguagePackProvider);
     _disposeWordFields();
-    _slots = DictationGrader.tokenizeSentenceForSlots(item.sentenceText);
+    _slots = DictationGrader.tokenizeSentenceForSlots(
+      item.sentenceText,
+      languagePack: languagePack,
+    );
     _wordControllers = List<TextEditingController>.generate(
       _slots.length,
       (_) => TextEditingController(),
@@ -397,8 +405,14 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _onWordInputChangedAt(int index, String raw) {
-    if (index >= _wordStatuses.length || _normalizingWordInput) return;
+    if (index < 0 ||
+        index >= _wordStatuses.length ||
+        index >= _wordControllers.length ||
+        _normalizingWordInput) {
+      return;
+    }
     if (_advancePending) return;
+    if (_isImeComposing(_wordControllers[index].value)) return;
     final wasError = _wordStatuses[index] == _WordSlotStatus.error;
     if (wasError) {
       setState(() {
@@ -463,6 +477,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _onSentenceInputChanged(String raw) {
+    if (_isImeComposing(_sentenceController.value)) return;
     final prevText = _lastSentenceText;
     _lastSentenceText = raw;
     if (raw.length < prevText.length) {
@@ -480,6 +495,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (index != _slotIndex) return;
     if (_advancePending) return;
     final controller = _wordControllers[index];
+    if (_isImeComposing(controller.value)) return;
     if (_wordStatuses[index] == _WordSlotStatus.error) {
       // Enter-cycle on a wrong word: the first Enter already showed the error;
       // the second selects the whole word; the third clears it.
@@ -519,6 +535,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }) {
     if (index != _slotIndex || _slotIndex >= _slots.length) return;
     if (_advancePending) return;
+    if (_isImeComposing(_wordControllers[index].value)) return;
     final candidate = raw.trim();
     if (candidate.isEmpty) {
       _failEmptySubmission(index);
@@ -526,7 +543,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     }
 
     final expectedSlot = _slots[_slotIndex];
-    if (DictationGrader.isWordMatchLoose(candidate, expectedSlot.word)) {
+    final languagePack = ref.read(dictationLanguagePackProvider);
+    if (DictationGrader.isWordMatchLoose(
+      candidate,
+      expectedSlot.word,
+      languagePack: languagePack,
+    )) {
       _clearHintState();
       final controller = _wordControllers[_slotIndex];
       controller.value = TextEditingValue(
@@ -625,10 +647,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _submitFullSentenceDiff() {
     if (_itemIndex >= _batch.length) return;
+    if (_isImeComposing(_sentenceController.value)) return;
     final expected = _batch[_itemIndex].sentenceText;
+    final languagePack = ref.read(dictationLanguagePackProvider);
     final segments = DictationGrader.diffFullSentence(
       _sentenceController.text,
       expected,
+      languagePack: languagePack,
     );
     final anyError = segments.any((s) => s.status != WordDiffStatus.correct);
     if (anyError) {
@@ -1312,11 +1337,24 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         );
         return SizedBox(
           width: math.max(56.0, textWidth + 32),
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.space,
-                      includeRepeats: false):
-                  () => _evaluateWordInput(index, controller.text),
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: (_, event) {
+              if (event.logicalKey != LogicalKeyboardKey.space) {
+                return KeyEventResult.ignored;
+              }
+              if (_isImeComposing(controller.value)) {
+                return KeyEventResult.ignored;
+              }
+              if (event is KeyDownEvent) {
+                _evaluateWordInput(index, controller.text);
+                return KeyEventResult.handled;
+              }
+              if (event is KeyRepeatEvent) {
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
             },
             child: TextField(
               key: fieldKey,

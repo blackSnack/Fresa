@@ -1,9 +1,9 @@
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
@@ -12,33 +12,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-final class _RecordingAudioExtractor implements AudioExtractor {
-  Map<String, String>? lastHttpHeaders;
-  String? lastAudioTrackId;
-  int? lastDelayMs;
-  int? lastGainDb;
-  bool? lastPreventClipping;
+final class _RecordingAudioExtractionPort implements AudioExtractionPort {
+  AudioExtractionRequest? lastRequest;
 
   @override
-  Future<Result<ExtractedClipMedia, EchoError>> extractClip({
-    required String sourceUri,
-    required int startMs,
-    required int endMs,
-    Map<String, String>? httpHeaders,
-    String? audioTrackId,
-    int delayMs = 0,
-    int gainDb = 0,
-    bool preventClipping = true,
+  Future<Result<ExtractedAudioClip, EchoError>> extractClip(
+    AudioExtractionRequest request, {
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
-    lastHttpHeaders = httpHeaders;
-    lastAudioTrackId = audioTrackId;
-    lastDelayMs = delayMs;
-    lastGainDb = gainDb;
-    lastPreventClipping = preventClipping;
-    return Ok<ExtractedClipMedia, EchoError>(
-      ExtractedClipMedia(
+    lastRequest = request;
+    return Ok<ExtractedAudioClip, EchoError>(
+      ExtractedAudioClip(
         m4aBytes: Uint8List.fromList(<int>[
           0x00, 0x00, 0x00, 0x18,
           0x66, 0x74, 0x79, 0x70,
@@ -47,10 +32,53 @@ final class _RecordingAudioExtractor implements AudioExtractor {
           0x4D, 0x34, 0x41, 0x20,
           0x6D, 0x70, 0x34, 0x32,
         ]),
-        durationMs: endMs - startMs,
+        durationMs: request.endMs - request.startMs,
       ),
     );
   }
+
+  @override
+  Future<Result<ExtractedPcmAudio, EchoError>> extractPcm16(
+    PcmExtractionRequest request, {
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) async =>
+      throw UnimplementedError();
+}
+
+final class _RecordingLearningRecordPort implements LearningRecordPort {
+  StudyLibraryId? lastLibraryId;
+  AtomicClipCommitRequest? lastCommit;
+
+  @override
+  Future<Result<AtomicClipCommitResult, EchoError>> saveClipBundleAtomically(
+    StudyLibraryId libraryId,
+    AtomicClipCommitRequest request, {
+    MediaTaskExpectation? expectation,
+  }) async {
+    lastLibraryId = libraryId;
+    lastCommit = request;
+    return Ok<AtomicClipCommitResult, EchoError>(
+      AtomicClipCommitResult(
+        assetBlob: AssetBlobRecord(
+          sha256: 'b' * 64,
+          mimeType: request.mimeType,
+          byteSize: request.audioBytes.length,
+          localRelPath: 'PersistentAssets/${libraryId.value}/bb/${'b' * 64}.m4a',
+          syncedRemote: false,
+          createdAt: request.clip.createdAt,
+        ),
+        clip: request.clip,
+        flashcard: request.flashcard,
+        dictationItem: request.dictationItem,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError(
+        'Unexpected call: ${invocation.memberName}',
+      );
 }
 
 void main() {
@@ -153,19 +181,22 @@ void main() {
   );
 
   testWidgets(
-    'MagneticClipperPanel forwards WebDAV headers to FrameThumbnailPort and track DSP config to ClipRepository using IndexedClipTimelineStrategy',
+    'MagneticClipperPanel forwards WebDAV headers to FrameThumbnailPort and originating libraryId + track DSP config to ClipUseCase using IndexedClipTimelineStrategy',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
       final thumbPort = InMemoryFrameThumbnailPort();
-      final spyExtractor = _RecordingAudioExtractor();
-      final db = EchoDatabase.inMemory();
+      final spyExtractor = _RecordingAudioExtractionPort();
+      final spyRecords = _RecordingLearningRecordPort();
+      final useCase = ClipUseCase(
+        audioExtractionPort: spyExtractor,
+        learningRecords: spyRecords,
+      );
       addTearDown(() async {
         await thumbPort.dispose();
         await fakeEngine.dispose();
-        await db.close();
       });
 
       const cue = PlayerCueItem(
@@ -175,6 +206,8 @@ void main() {
         text: 'Clip WebDAV sentence.',
         translation: '剪辑 WebDAV 句子。',
       );
+      // Intentionally set primaryLanguageCode to 'en' while active library is 'ja'
+      // to verify ClipUseCase carries originating libraryId instead of subtitle guess.
       const request = PlayerLaunchRequest(
         mediaId: 'm-dav-clip',
         title: 'WebDAV Talk',
@@ -195,8 +228,8 @@ void main() {
               FakeAudioSessionBridge(),
             ),
             frameThumbnailPortProvider.overrideWithValue(thumbPort),
-            playerDatabaseProvider.overrideWithValue(db),
-            audioExtractorProvider.overrideWithValue(spyExtractor),
+            playerActiveLibraryIdProvider.overrideWith((_) => StudyLibraryId.ja),
+            clipUseCaseProvider.overrideWithValue(useCase),
             playerActiveAudioTrackConfigProvider.overrideWith((_) => trackCfg),
             clipTimelineStrategyProvider.overrideWithValue(
               const IndexedClipTimelineStrategy(),
@@ -244,11 +277,19 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
       await tester.pumpAndSettle();
 
-      expect(spyExtractor.lastHttpHeaders?['Authorization'], 'Bearer dav-secret');
-      expect(spyExtractor.lastAudioTrackId, '2');
-      expect(spyExtractor.lastDelayMs, 250);
-      expect(spyExtractor.lastGainDb, 9);
-      expect(spyExtractor.lastPreventClipping, isTrue);
+      expect(spyExtractor.lastRequest?.source.scheme, MediaSourceScheme.webdav);
+      expect(
+        spyExtractor.lastRequest?.source.httpHeaders['Authorization'],
+        'Bearer dav-secret',
+      );
+      expect(spyExtractor.lastRequest?.audioTrackId, '2');
+      expect(spyExtractor.lastRequest?.delayMs, 250);
+      expect(spyExtractor.lastRequest?.gainDb, 9);
+      expect(spyExtractor.lastRequest?.preventClipping, isTrue);
+      expect(spyRecords.lastLibraryId, StudyLibraryId.ja);
+      expect(spyRecords.lastCommit?.clip.languageCode, 'ja');
+      expect(spyRecords.lastCommit?.flashcard.languageCode, 'ja');
+      expect(spyRecords.lastCommit?.dictationItem.languageCode, 'ja');
     },
   );
 }

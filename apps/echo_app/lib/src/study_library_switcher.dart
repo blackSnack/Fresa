@@ -583,6 +583,8 @@ final studyLibrarySwitcherProvider =
         ref.read(activeStudyLibraryIdProvider.notifier).state = targetLibraryId;
         ref.read(settingsActiveLanguageProvider.notifier).state =
             targetLibraryId.value;
+        ref.read(dictationActiveLanguageProvider.notifier).state =
+            targetLibraryId.value;
         ref.read(activeCefrLevelProvider.notifier).state = cefrLevel;
         ref.read(settingsCefrLevelProvider.notifier).state = cefrLevel;
         ref.read(dictationCefrLevelProvider.notifier).state = cefrLevel;
