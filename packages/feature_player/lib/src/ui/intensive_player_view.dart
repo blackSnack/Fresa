@@ -271,8 +271,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       _showSnack('当前环境未挂载字幕仓库');
       return;
     }
-    await showDialog<AlignedSubtitleTrack>(
+    await showEchoModal<AlignedSubtitleTrack>(
       context: context,
+      maxWidth: 760,
+      maxHeightFactor: 0.90,
       builder: (_) => OnlineSubtitleSearchDialog(
         mediaId: currentRequest.mediaId,
         repository: repo,

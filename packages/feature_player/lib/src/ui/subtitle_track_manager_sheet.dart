@@ -469,27 +469,60 @@ class _SubtitleTrackManagerSheetState
           mounted &&
           !token.isCancelled) {
         Route<Object?>? dialogRoute;
-        final confirmed = await showDialog<bool>(
+        final confirmed = await showEchoModal<bool>(
           context: context,
+          maxWidth: 380,
           useRootNavigator: false,
           builder: (dialogContext) {
             dialogRoute = ModalRoute.of(dialogContext);
             _registerSelectionDialog(dialogContext);
-            return AlertDialog(
-              title: const Text('检测到双语字幕'),
-              content: const Text('是否自动拆分为「主轨 + 副轨」？'),
-              actions: <Widget>[
-                TextButton(
-                  key: const ValueKey<String>('bilingual_keep_single_btn'),
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('仅作单轨'),
-                ),
-                FilledButton(
-                  key: const ValueKey<String>('bilingual_split_confirm_btn'),
-                  onPressed: () => Navigator.of(dialogContext).pop(true),
-                  child: const Text('拆分双轨'),
-                ),
-              ],
+            final tokens = EchoStyleTokens.of(dialogContext);
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '检测到双语字幕',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '是否自动拆分为「主轨 + 副轨」？',
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      TextButton(
+                        key: const ValueKey<String>('bilingual_keep_single_btn'),
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(false),
+                        child: const Text('仅作单轨'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        key: const ValueKey<String>(
+                          'bilingual_split_confirm_btn',
+                        ),
+                        onPressed: () =>
+                            Navigator.of(dialogContext).pop(true),
+                        child: const Text('拆分双轨'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             );
           },
         );
@@ -527,8 +560,10 @@ class _SubtitleTrackManagerSheetState
   }
 
   Future<void> _openOnlineSearch(SubtitleSlot slot) async {
-    final bound = await showDialog<AlignedSubtitleTrack>(
+    final bound = await showEchoModal<AlignedSubtitleTrack>(
       context: context,
+      maxWidth: 760,
+      maxHeightFactor: 0.90,
       builder: (_) => OnlineSubtitleSearchDialog(
         mediaId: widget.mediaId,
         repository: widget.repository,

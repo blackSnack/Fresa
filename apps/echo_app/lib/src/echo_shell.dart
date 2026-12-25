@@ -928,70 +928,61 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         .listConnections(protocol: protocol);
     if (!mounted) return null;
     final list = connsRes.valueOrNull ?? const <VfsConnectionConfig>[];
-    final choice = await showDialog<String>(
+    final choice = await showEchoModal<String>(
       context: context,
+      maxWidth: 400,
       builder: (dialogCtx) {
         final tokens = EchoStyleTokens.of(dialogCtx);
-        return Dialog(
-          backgroundColor: tokens.bgSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  EchoModalHeader(
-                    title: '重新关联连接',
-                    centered: false,
-                    onClose: () => Navigator.of(dialogCtx).pop(),
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              EchoModalHeader(
+                title: '重新关联连接',
+                centered: false,
+                onClose: () => Navigator.of(dialogCtx).pop(),
+              ),
+              const SizedBox(height: 10),
+              if (list.isEmpty)
+                Text(
+                  '暂无可用的 ${protocol.dbValue.toUpperCase()} 连接，请前往「导入」添加新连接后再试。',
+                  style: TextStyle(
+                    color: tokens.textSecondary,
+                    fontSize: 13,
                   ),
-                  const SizedBox(height: 10),
-                  if (list.isEmpty)
-                    Text(
-                      '暂无可用的 ${protocol.dbValue.toUpperCase()} 连接，请前往「导入」添加新连接后再试。',
-                      style: TextStyle(
-                        color: tokens.textSecondary,
-                        fontSize: 13,
-                      ),
-                    )
-                  else
-                    for (final conn in list)
-                      ListTile(
-                        title: Text(conn.name),
-                        subtitle: Text(
-                          conn.endpointUrl,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        onTap: () => Navigator.of(dialogCtx).pop(conn.id),
-                      ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      EchoPillButton(
-                        label: '取消',
-                        compact: true,
-                        onTap: () => Navigator.of(dialogCtx).pop(),
-                      ),
-                      const SizedBox(width: 8),
-                      EchoPillButton(
-                        label: '新建并关联',
-                        compact: true,
-                        primary: true,
-                        onTap: () => Navigator.of(dialogCtx).pop('__create__'),
-                      ),
-                    ],
+                )
+              else
+                for (final conn in list)
+                  ListTile(
+                    title: Text(conn.name),
+                    subtitle: Text(
+                      conn.endpointUrl,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => Navigator.of(dialogCtx).pop(conn.id),
+                  ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  EchoPillButton(
+                    label: '取消',
+                    compact: true,
+                    onTap: () => Navigator.of(dialogCtx).pop(),
+                  ),
+                  const SizedBox(width: 8),
+                  EchoPillButton(
+                    label: '新建并关联',
+                    compact: true,
+                    primary: true,
+                    onTap: () => Navigator.of(dialogCtx).pop('__create__'),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
         );
       },
@@ -1016,128 +1007,119 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final userCtrl = TextEditingController();
     final passCtrl = TextEditingController();
     try {
-      return await showDialog<VfsConnectionConfig>(
+      return await showEchoModal<VfsConnectionConfig>(
         context: context,
+        maxWidth: 400,
         builder: (dialogCtx) {
           final tokens = EchoStyleTokens.of(dialogCtx);
           String? formError;
           var saving = false;
           return StatefulBuilder(
             builder: (ctx, setDialogState) {
-              return Dialog(
-                backgroundColor: tokens.bgSurface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(tokens.sheetRadius),
-                  side: tokens.subtleBorderSide,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 400),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+              return SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    EchoModalHeader(
+                      title: '新建 ${protocol.dbValue.toUpperCase()} 连接',
+                      centered: false,
+                      onClose: () => Navigator.of(dialogCtx).pop(),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: '连接名称'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: urlCtrl,
+                      decoration: InputDecoration(
+                        labelText: protocol == VfsProtocol.smb
+                            ? 'SMB 地址（smb://主机/共享名）'
+                            : '服务地址（https://...）',
+                      ),
+                    ),
+                    if (protocol != VfsProtocol.rss) ...<Widget>[
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: userCtrl,
+                        decoration:
+                            const InputDecoration(labelText: '用户名（可选）'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: passCtrl,
+                        obscureText: true,
+                        decoration:
+                            const InputDecoration(labelText: '密码（可选）'),
+                      ),
+                    ],
+                    if (formError != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        formError!,
+                        style: TextStyle(color: tokens.danger, fontSize: 12),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
                       children: <Widget>[
-                        EchoModalHeader(
-                          title: '新建 ${protocol.dbValue.toUpperCase()} 连接',
-                          centered: false,
-                          onClose: () => Navigator.of(dialogCtx).pop(),
+                        EchoPillButton(
+                          label: '取消',
+                          compact: true,
+                          onTap: () => Navigator.of(dialogCtx).pop(),
                         ),
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: nameCtrl,
-                          decoration: const InputDecoration(labelText: '连接名称'),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: urlCtrl,
-                          decoration: InputDecoration(
-                            labelText: protocol == VfsProtocol.smb
-                                ? 'SMB 地址（smb://主机/共享名）'
-                                : '服务地址（https://...）',
-                          ),
-                        ),
-                        if (protocol != VfsProtocol.rss) ...<Widget>[
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: userCtrl,
-                            decoration:
-                                const InputDecoration(labelText: '用户名（可选）'),
-                          ),
-                          const SizedBox(height: 8),
-                          TextField(
-                            controller: passCtrl,
-                            obscureText: true,
-                            decoration:
-                                const InputDecoration(labelText: '密码（可选）'),
-                          ),
-                        ],
-                        if (formError != null) ...<Widget>[
-                          const SizedBox(height: 8),
-                          Text(
-                            formError!,
-                            style: TextStyle(color: tokens.danger, fontSize: 12),
-                          ),
-                        ],
-                        const SizedBox(height: 14),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: <Widget>[
-                            EchoPillButton(
-                              label: '取消',
-                              compact: true,
-                              onTap: () => Navigator.of(dialogCtx).pop(),
-                            ),
-                            const SizedBox(width: 8),
-                            EchoPillButton(
-                              label: saving ? '保存中...' : '保存并关联',
-                              compact: true,
-                              primary: true,
-                              loading: saving,
-                              onTap: saving
-                                  ? null
-                                  : () async {
-                                      setDialogState(() {
-                                        saving = true;
-                                        formError = null;
-                                      });
-                                      final creds = (userCtrl.text.isNotEmpty ||
-                                              passCtrl.text.isNotEmpty)
-                                          ? VfsCredentials(
-                                              username: userCtrl.text.trim(),
-                                              password: passCtrl.text,
-                                            )
-                                          : null;
-                                      final res = await ref
-                                          .read(
-                                            remoteConnectionRepositoryProvider,
-                                          )
-                                          .saveConnection(
-                                            protocol: protocol,
-                                            name: nameCtrl.text,
-                                            endpointUrl: urlCtrl.text,
-                                            credentials: creds,
-                                          );
-                                      if (!dialogCtx.mounted) return;
-                                      res.fold(
-                                        onOk: (conn) {
-                                          ref.invalidate(
-                                            remoteConnectionsProvider(protocol),
-                                          );
-                                          Navigator.of(dialogCtx).pop(conn);
-                                        },
-                                        onErr: (err) => setDialogState(() {
-                                          saving = false;
-                                          formError = err.message;
-                                        }),
+                        const SizedBox(width: 8),
+                        EchoPillButton(
+                          label: saving ? '保存中...' : '保存并关联',
+                          compact: true,
+                          primary: true,
+                          loading: saving,
+                          onTap: saving
+                              ? null
+                              : () async {
+                                  setDialogState(() {
+                                    saving = true;
+                                    formError = null;
+                                  });
+                                  final creds = (userCtrl.text.isNotEmpty ||
+                                          passCtrl.text.isNotEmpty)
+                                      ? VfsCredentials(
+                                          username: userCtrl.text.trim(),
+                                          password: passCtrl.text,
+                                        )
+                                      : null;
+                                  final res = await ref
+                                      .read(
+                                        remoteConnectionRepositoryProvider,
+                                      )
+                                      .saveConnection(
+                                        protocol: protocol,
+                                        name: nameCtrl.text,
+                                        endpointUrl: urlCtrl.text,
+                                        credentials: creds,
                                       );
+                                  if (!dialogCtx.mounted) return;
+                                  res.fold(
+                                    onOk: (conn) {
+                                      ref.invalidate(
+                                        remoteConnectionsProvider(protocol),
+                                      );
+                                      Navigator.of(dialogCtx).pop(conn);
                                     },
-                            ),
-                          ],
+                                    onErr: (err) => setDialogState(() {
+                                      saving = false;
+                                      formError = err.message;
+                                    }),
+                                  );
+                                },
                         ),
                       ],
                     ),
-                  ),
+                  ],
                 ),
               );
             },
@@ -1225,8 +1207,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   }
 
   Future<void> _openAddEpisodes(String containerId) async {
-    await showDialog<void>(
+    await showEchoModal<void>(
       context: context,
+      maxWidth: 680,
       builder: (_) => AddEpisodesSheet(containerId: containerId),
     );
   }

@@ -362,6 +362,40 @@ void main() {
         );
         expect(tester.takeException(), isNull);
       });
+
+      testWidgets(
+          'AddEpisodesSheet via showEchoModal follows DeviceClass (${preset.name})',
+          (tester) async {
+        await tester.binding.setSurfaceSize(preset.size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          buildHarness(
+            deviceClass: preset.deviceClass,
+            child: Builder(
+              builder: (context) => ElevatedButton(
+                key: const ValueKey<String>('open_add_episodes_btn'),
+                onPressed: () => showEchoModal<void>(
+                  context: context,
+                  maxWidth: 680,
+                  builder: (_) => const AddEpisodesSheet(containerId: 's_1'),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        );
+        await tester
+            .tap(find.byKey(const ValueKey<String>('open_add_episodes_btn')));
+        await tester.pumpAndSettle();
+
+        expectModalMatchesDevice(
+          tester,
+          find.byKey(const ValueKey<String>('add_episodes_local_btn')),
+          preset,
+        );
+        expect(tester.takeException(), isNull);
+      });
     }
   });
 }
