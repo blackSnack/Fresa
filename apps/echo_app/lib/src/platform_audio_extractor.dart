@@ -7,6 +7,7 @@ import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'silero_vad_runner.dart';
@@ -117,13 +118,25 @@ final class PlatformAudioEnvelopeExtractor
     return dir;
   }
 
-  static String _cacheKeyFor(String path, int frameMs) {
-    var sig = '$path|$frameMs';
+  static String _cacheKeyFor(
+    String path,
+    int frameMs, {
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+  }) {
+    final normalizedTrack =
+        MpvAudioFilterBuilder.sanitizeAudioTrackId(audioTrackId) ?? 'default';
+    final clampedDelay = AudioTrackConfig.clampDelayMs(delayMs);
+    final clampedGain = AudioTrackConfig.clampGainDb(gainDb);
+    var sig = '$path|$frameMs|$normalizedTrack|$clampedDelay|$clampedGain';
     try {
       final f = File(path);
       if (f.existsSync()) {
         final stat = f.statSync();
-        sig = '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs';
+        sig =
+            '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs|'
+            '$normalizedTrack|$clampedDelay|$clampedGain';
       }
     } catch (_) {}
     // 64-bit FNV-1a hex digest (zero extra package dependency).
@@ -134,6 +147,23 @@ final class PlatformAudioEnvelopeExtractor
     }
     return h.toRadixString(16).padLeft(16, '0');
   }
+
+  /// Exposes the deterministic VAD cache key computation for unit tests.
+  @visibleForTesting
+  static String buildCacheKeyForTest(
+    String path, {
+    int frameMs = 100,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+  }) =>
+      _cacheKeyFor(
+        path,
+        frameMs,
+        audioTrackId: audioTrackId,
+        delayMs: delayMs,
+        gainDb: gainDb,
+      );
 
   AudioSpeechEnvelope? _loadCachedEnvelope(File cacheFile, int frameMs) {
     if (!cacheFile.existsSync()) return null;
@@ -173,6 +203,9 @@ final class PlatformAudioEnvelopeExtractor
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
@@ -181,6 +214,42 @@ final class PlatformAudioEnvelopeExtractor
         EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
       );
     }
+    if (delayMs < AudioTrackConfig.minDelayMs ||
+        delayMs > AudioTrackConfig.maxDelayMs) {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'delayMs must be within [${AudioTrackConfig.minDelayMs}, ${AudioTrackConfig.maxDelayMs}]: $delayMs',
+        ),
+      );
+    }
+    if (gainDb < AudioTrackConfig.minGainDb ||
+        gainDb > AudioTrackConfig.maxGainDb) {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'gainDb must be within [${AudioTrackConfig.minGainDb}, ${AudioTrackConfig.maxGainDb}]: $gainDb',
+        ),
+      );
+    }
+    final trimmedRawTrackId = audioTrackId?.trim() ?? '';
+    final isImplicitDefaultTrack = trimmedRawTrackId.isEmpty ||
+        trimmedRawTrackId == 'auto' ||
+        trimmedRawTrackId == 'no';
+    final safeTrackId =
+        MpvAudioFilterBuilder.sanitizeAudioTrackId(audioTrackId);
+    if (!isImplicitDefaultTrack && safeTrackId == null) {
+      return Err(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '音轨标识无效：$audioTrackId',
+        ),
+      );
+    }
+    final hasExplicitTrackAdjustments =
+        safeTrackId != null || delayMs != 0 || gainDb != 0;
 
     BookmarkAccessHandle? bookmarkHandle;
     try {
@@ -219,7 +288,7 @@ final class PlatformAudioEnvelopeExtractor
       final cacheFile = (!isHttp && maxDurationMs == 0)
           ? File(
               '${cacheDir.path}${Platform.pathSeparator}'
-              'vad_${_cacheKeyFor(effectivePath, frameMs)}.json',
+              'vad_${_cacheKeyFor(effectivePath, frameMs, audioTrackId: safeTrackId, delayMs: delayMs, gainDb: gainDb)}.json',
             )
           : null;
       if (cacheFile != null) {
@@ -252,6 +321,10 @@ final class PlatformAudioEnvelopeExtractor
               'outputPath': tempPcm.path,
               'sampleRate': 16000,
               'maxDurationMs': maxDurationMs,
+              if (safeTrackId != null) 'audioTrackId': safeTrackId,
+              'delayMs': delayMs,
+              'gainDb': gainDb,
+              'preventClipping': true,
             },
           );
           final byteLen = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
@@ -269,7 +342,10 @@ final class PlatformAudioEnvelopeExtractor
           );
         }
 
+        // Never silently fall back to an untargeted default stream when an
+        // explicit audio track or timeline delay/gain adjustment was requested (D9).
         if (!pcmReady &&
+            !hasExplicitTrackAdjustments &&
             (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
           pcmReady = await _tryFfmpegPcm16File(
             effectivePath,
@@ -333,30 +409,35 @@ final class PlatformAudioEnvelopeExtractor
         } catch (_) {}
       }
 
-      // Fallback: native dB-scale energy envelope.
-      try {
-        final raw = await _channel.invokeMapMethod<String, Object?>(
-          'extractAudioEnvelope',
-          <String, Object?>{
-            'sourcePath': effectivePath,
-            'frameMs': frameMs,
-            'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
-          },
-        );
-        if (cancelToken?.isCancelled ?? false) {
-          return const Err(
-            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+      // Fallback: native dB-scale energy envelope only when no explicit track
+      // selection or delay/gain adjustment was requested (D9).
+      if (!hasExplicitTrackAdjustments) {
+        try {
+          final raw = await _channel.invokeMapMethod<String, Object?>(
+            'extractAudioEnvelope',
+            <String, Object?>{
+              'sourcePath': effectivePath,
+              'frameMs': frameMs,
+              'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
+            },
           );
+          if (cancelToken?.isCancelled ?? false) {
+            return const Err(
+              EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+            );
+          }
+          final levels = raw?['levels'];
+          final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
+          if (levels is Uint8List && levels.isNotEmpty) {
+            return Ok(
+              AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels),
+            );
+          }
+        } on MissingPluginException {
+          // Fall through to error message.
+        } on PlatformException catch (e) {
+          lastNativeError ??= _localizeNativeError(e);
         }
-        final levels = raw?['levels'];
-        final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
-        if (levels is Uint8List && levels.isNotEmpty) {
-          return Ok(AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels));
-        }
-      } on MissingPluginException {
-        // Fall through to error message.
-      } on PlatformException catch (e) {
-        lastNativeError ??= _localizeNativeError(e);
       }
 
       return Err(

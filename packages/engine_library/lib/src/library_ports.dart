@@ -203,6 +203,14 @@ abstract interface class MediaLibraryPort {
     String mediaId,
   );
 
+  /// Applies audio track delay/gain settings across episodes in [containerId].
+  ///
+  /// When [resolvedTrackIdsByEpisode] is provided (non-null), each matched
+  /// episode uses its mapped value as the target `trackId` (taking precedence
+  /// over [matchingEpisodeIds]); episodes omitted from the map are skipped and
+  /// keep their original selected track and settings. When
+  /// [resolvedTrackIdsByEpisode] is `null`, the existing [trackId] and
+  /// [matchingEpisodeIds] behavior is preserved.
   Future<Result<SeriesAudioApplyReport, EchoError>> applySeriesAudioTrackConfig(
     StudyLibraryId libraryId,
     String containerId, {
@@ -210,6 +218,7 @@ abstract interface class MediaLibraryPort {
     required int delayMs,
     required int gainDb,
     Set<String>? matchingEpisodeIds,
+    Map<String, String>? resolvedTrackIdsByEpisode,
   });
 
   Future<Result<void, EchoError>> renameMedia(

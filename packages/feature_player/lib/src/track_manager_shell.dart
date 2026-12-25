@@ -1,0 +1,231 @@
+import 'package:core_style/core_style.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'application/audio_track_session_controller.dart';
+import 'application/track_and_skip_models.dart';
+import 'audio_track_detail_page.dart';
+import 'audio_track_tab_view.dart';
+
+/// Top-level tab inside the unified Track Manager (`轨道管理`, D30).
+enum TrackManagerTab {
+  subtitle('字幕轨道'),
+  audio('音频轨道');
+
+  const TrackManagerTab(this.label);
+  final String label;
+}
+
+/// Unified Track Manager container upgrading `字幕轨道管理` to `轨道管理` (D30–D38).
+///
+/// Hosts two level-1 tabs (`字幕轨道` and `音频轨道`), neither of which displays
+/// delay values or adjustment controls. Opening an audio track's settings icon
+/// pushes [AudioTrackDetailPage] inside the same container without changing the
+/// active playback track.
+class TrackManagerShell extends StatefulWidget {
+  const TrackManagerShell({
+    super.key,
+    required this.subtitleTabBuilder,
+    required this.audioController,
+    this.initialTab = TrackManagerTab.subtitle,
+    this.isSeriesEpisode = false,
+    this.embeddedInDrawer = false,
+    this.onClose,
+    this.subtitleHeaderTitleOverride,
+    this.onSubtitleBack,
+  });
+
+  final WidgetBuilder subtitleTabBuilder;
+  final AudioTrackSessionController audioController;
+  final TrackManagerTab initialTab;
+  final bool isSeriesEpisode;
+  final bool embeddedInDrawer;
+  final VoidCallback? onClose;
+
+  /// Optional title override when the embedded subtitle tab navigates to a
+  /// nested view (e.g. `主轨字幕` / `副轨字幕`).
+  final String? subtitleHeaderTitleOverride;
+  final VoidCallback? onSubtitleBack;
+
+  @override
+  State<TrackManagerShell> createState() => _TrackManagerShellState();
+}
+
+class _TrackManagerShellState extends State<TrackManagerShell> {
+  late TrackManagerTab _activeTab;
+  String? _editingAudioTrackId;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeTab = widget.initialTab;
+  }
+
+  AudioTrackDescriptor? _findTrack(
+    AudioTrackSessionState state,
+    String? trackId,
+  ) {
+    if (trackId == null) return null;
+    for (final track in state.tracks) {
+      if (track.id == trackId) return track;
+    }
+    return null;
+  }
+
+  Future<void> _handleApplyAudioToSeries() async {
+    final result = await widget.audioController.applyActiveTrackToSeries();
+    if (!mounted) return;
+    result.fold(
+      onOk: (outcome) => showEchoToast(
+        context,
+        outcome.skippedEpisodeCount > 0
+            ? '已应用到 ${outcome.updatedEpisodeCount} 集，跳过 ${outcome.skippedEpisodeCount} 集未匹配分集'
+            : '已应用到 ${outcome.updatedEpisodeCount} 集',
+      ),
+      onErr: (error) => showEchoToast(context, error.message, isError: true),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final pad = widget.embeddedInDrawer
+        ? const EdgeInsets.fromLTRB(12, 10, 12, 18)
+        : const EdgeInsets.fromLTRB(16, 12, 16, 20);
+
+    return StreamBuilder<AudioTrackSessionState>(
+      stream: widget.audioController.stateStream,
+      initialData: widget.audioController.state,
+      builder: (context, snapshot) {
+        final audioState = snapshot.data ?? widget.audioController.state;
+        final editingTrack = _activeTab == TrackManagerTab.audio
+            ? _findTrack(audioState, _editingAudioTrackId)
+            : null;
+        final showingSubtitleDetail =
+            _activeTab == TrackManagerTab.subtitle &&
+                widget.subtitleHeaderTitleOverride != null;
+        final showingLevel2 = editingTrack != null || showingSubtitleDetail;
+
+        final headerTitle = editingTrack != null
+            ? editingTrack.title
+            : (showingSubtitleDetail
+                ? widget.subtitleHeaderTitleOverride!
+                : '轨道管理');
+
+        final VoidCallback? onBack = editingTrack != null
+            ? () => setState(() => _editingAudioTrackId = null)
+            : (showingSubtitleDetail ? widget.onSubtitleBack : null);
+
+        final closeCallback = widget.onClose ??
+            (!widget.embeddedInDrawer
+                ? () => Navigator.of(context).pop()
+                : null);
+
+        final content = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 10),
+              child: EchoModalHeader(
+                title: headerTitle,
+                leadingKey: const ValueKey<String>('track_mgr_back_btn'),
+                closeKey: const ValueKey<String>('track_mgr_close_btn'),
+                onBack: onBack,
+                onClose: widget.embeddedInDrawer ? null : closeCallback,
+              ),
+            ),
+            if (!showingLevel2)
+              Padding(
+                padding: EdgeInsets.fromLTRB(pad.left, 0, pad.right, 12),
+                child: EchoSegmentedControl<TrackManagerTab>(
+                  value: _activeTab,
+                  onChanged: (tab) => setState(() {
+                    _activeTab = tab;
+                    _editingAudioTrackId = null;
+                  }),
+                  options: const <EchoSegmentOption<TrackManagerTab>>[
+                    EchoSegmentOption<TrackManagerTab>(
+                      key: ValueKey<String>('track_tab_subtitle'),
+                      value: TrackManagerTab.subtitle,
+                      label: '字幕轨道',
+                    ),
+                    EchoSegmentOption<TrackManagerTab>(
+                      key: ValueKey<String>('track_tab_audio'),
+                      value: TrackManagerTab.audio,
+                      label: '音频轨道',
+                    ),
+                  ],
+                ),
+              ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(pad.left, 0, pad.right, pad.bottom),
+                child: switch ((_activeTab, editingTrack)) {
+                  (TrackManagerTab.subtitle, _) =>
+                    widget.subtitleTabBuilder(context),
+                  (TrackManagerTab.audio, final AudioTrackDescriptor track) =>
+                    AudioTrackDetailPage(
+                      track: track,
+                      config: audioState.configFor(track.id),
+                      isActiveTrack: audioState.activeTrackId == track.id,
+                      onDelayChanged: (delayMs) => widget.audioController
+                          .updateTrackAdjustment(
+                        trackId: track.id,
+                        delayMs: delayMs,
+                      ),
+                      onGainChanged: (gainDb) => widget.audioController
+                          .updateTrackAdjustment(
+                        trackId: track.id,
+                        gainDb: gainDb,
+                      ),
+                      onResetDelay: () =>
+                          widget.audioController.resetTrackDelay(track.id),
+                      onResetGain: () =>
+                          widget.audioController.resetTrackGain(track.id),
+                    ),
+                  (TrackManagerTab.audio, null) => AudioTrackTabView(
+                      tracks: audioState.tracks,
+                      activeTrackId: audioState.activeTrackId,
+                      isSeriesEpisode: widget.isSeriesEpisode,
+                      isApplyingBatch: audioState.isApplyingBatch,
+                      onSelectTrack: (trackId) =>
+                          widget.audioController.selectTrack(trackId),
+                      onOpenTrackSettings: (track) =>
+                          setState(() => _editingAudioTrackId = track.id),
+                      onApplyToSeries:
+                          widget.isSeriesEpisode ? _handleApplyAudioToSeries : null,
+                    ),
+                },
+              ),
+            ),
+          ],
+        );
+
+        if (widget.embeddedInDrawer) {
+          return content;
+        }
+
+        return Material(
+          color: tokens.bgCanvas,
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(tokens.sheetRadius),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Container(
+              constraints: const BoxConstraints(maxHeight: 740),
+              decoration: BoxDecoration(
+                color: tokens.bgCanvas,
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(tokens.sheetRadius),
+                ),
+              ),
+              child: content,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
