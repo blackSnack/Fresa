@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -22,12 +23,18 @@ final class _StorageWorkerConfig {
     required this.glossLanguage,
     required this.packVersion,
     this.delayMs = 0,
+    this.cueStartedPort,
+    this.blockCueId,
+    this.blockSentinelPath,
   });
 
   final StudyLibraryId studyLanguage;
   final LanguageTag glossLanguage;
   final String packVersion;
   final int delayMs;
+  final SendPort? cueStartedPort;
+  final String? blockCueId;
+  final String? blockSentinelPath;
 }
 
 final class _StoragePackPort implements LanguageResourcePackPort {
@@ -94,6 +101,15 @@ final class _StorageSenseResolver implements ContextSenseResolverPort {
     ContextSenseQuery query, {
     CancelToken? cancelToken,
   }) async {
+    final sentinelPath = config.blockSentinelPath;
+    if (config.blockCueId == query.cueId &&
+        sentinelPath != null &&
+        File(sentinelPath).existsSync()) {
+      config.cueStartedPort?.send(query.cueId);
+      // Wait indefinitely until Isolate.kill(immediate) preempts this worker.
+      await Completer<void>().future;
+    }
+    config.cueStartedPort?.send(query.cueId);
     if (config.delayMs > 0) {
       await Future<void>.delayed(Duration(milliseconds: config.delayMs));
     }
@@ -372,12 +388,28 @@ void main() {
     );
     expect(track.cues, hasLength(28));
 
+    final workerEvents = ReceivePort();
+    addTearDown(workerEvents.close);
+    final cue0Committed = Completer<void>();
+    final cue1InWorker = Completer<void>();
+    final workerSub = workerEvents.listen((Object? event) {
+      if (event == 'cue-1' && !cue1InWorker.isCompleted) {
+        cue1InWorker.complete();
+      }
+    });
+    addTearDown(workerSub.cancel);
+
+    final blockSentinel = File('${tempDir.path}/block_cue1.lock');
+    await blockSentinel.writeAsString('1');
     final config = _StorageWorkerConfig(
       studyLanguage: StudyLibraryId.en,
       glossLanguage: LanguageTag('zh-CN'),
       packVersion: 'en-1.0',
-      delayMs: 15,
+      cueStartedPort: workerEvents.sendPort,
+      blockCueId: 'cue-1',
+      blockSentinelPath: blockSentinel.path,
     );
+    final enteredOrder = <String>[];
     final writtenOrder = <String>[];
     final analyzer = BlindGlossPreAnalyzer(
       packPort: _StoragePackPort(config),
@@ -394,6 +426,7 @@ void main() {
         verifyLiveSubtitle = false,
         subtitleCefrLevel = 'B1',
       }) async {
+        enteredOrder.add(snap.cueId);
         final res = await bundle.cueGlossCache.putSnapshot(
           lib,
           snap,
@@ -401,7 +434,12 @@ void main() {
           verifyLiveSubtitle: verifyLiveSubtitle,
           subtitleCefrLevel: subtitleCefrLevel,
         );
-        if (res.isOk) writtenOrder.add(snap.cueId);
+        if (res.isOk) {
+          writtenOrder.add(snap.cueId);
+          if (snap.cueId == 'cue-0' && !cue0Committed.isCompleted) {
+            cue0Committed.complete();
+          }
+        }
         return res;
       },
       readSnapshot: bundle.cueGlossCache.getSnapshot,
@@ -411,28 +449,175 @@ void main() {
     addTearDown(analyzer.dispose);
 
     final fullHandle = analyzer.startFullTrack(track);
-    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await cue0Committed.future;
+    await cue1InWorker.future;
 
-    final startIdx = writtenOrder.length;
+    // cue1InWorker only fires after fullHandle finished cue-0's writeSnapshot,
+    // published cue-0 (computedCues == 1), and dispatched cue-1 to the worker.
+    final startEnteredIdx = enteredOrder.length;
+    final startWrittenIdx = writtenOrder.length;
+    expect(enteredOrder.take(startEnteredIdx), equals(<String>['cue-0']));
+    expect(writtenOrder.take(startWrittenIdx), equals(<String>['cue-0']));
+
     final seekHandle = analyzer.prioritizeSeek(track, currentCueIndex: 6);
     expect(fullHandle.cancelToken.isCancelled, isTrue);
+    // Worker already verified blockSentinel existed before signaling
+    // cue1InWorker and entering the wait, so deleting it now lets the
+    // replacement Isolate complete cue-1 after Seek wraps back around.
+    if (await blockSentinel.exists()) {
+      await blockSentinel.delete();
+    }
 
     final fullRes = await fullHandle.result;
     final seekRes = await seekHandle.result;
     expect(fullRes.isOk, isTrue);
     expect(fullRes.valueOrNull!.cancelled, isTrue);
+    expect(fullRes.valueOrNull!.computedCues, 1);
+    expect(fullRes.valueOrNull!.discardedLateCues, greaterThanOrEqualTo(1));
     expect(seekRes.isOk, isTrue);
     expect(seekRes.valueOrNull!.cancelled, isFalse);
 
-    final priorWritten = writtenOrder.sublist(0, startIdx).toSet();
-    final expectedRemainingWindow = List<String>.generate(21, (i) => 'cue-${6 + i}')
-        .where((id) => !priorWritten.contains(id))
-        .toList();
-    final seekCommitted = writtenOrder.sublist(startIdx);
+    final expectedWindow = List<String>.generate(21, (i) => 'cue-${6 + i}');
     expect(
-      seekCommitted.take(expectedRemainingWindow.length).toList(),
-      equals(expectedRemainingWindow),
+      enteredOrder.sublist(startEnteredIdx).take(expectedWindow.length).toList(),
+      equals(expectedWindow),
     );
+    expect(
+      writtenOrder.sublist(startWrittenIdx).take(expectedWindow.length).toList(),
+      equals(expectedWindow),
+    );
+    final cached = (await bundle.cueGlossCache.listCachedCueIds(
+      StudyLibraryId.en,
+      track.subtitleRevision,
+    ))
+        .valueOrNull!;
+    expect(cached, hasLength(28));
+  });
+
+  test('pre-Seek in-flight real SQLite write settles cleanly without polluting post-Seek dispatch order or stale run state', () async {
+    final seeded = await _seedMediaWithSubtitles(
+      bundle,
+      tempDir,
+      libraryId: StudyLibraryId.en,
+      mediaId: 'm-inflight-seek',
+      bindingId: 'b-inflight-seek',
+      languageCode: 'en',
+      cues: _makeCues(28, prefix: 'quantum'),
+    );
+    final track = await buildTrack(
+      libraryId: StudyLibraryId.en,
+      mediaId: seeded.media.id,
+      packVersion: 'en-1.0',
+      expectation: seeded.expectation,
+    );
+
+    final config = _StorageWorkerConfig(
+      studyLanguage: StudyLibraryId.en,
+      glossLanguage: LanguageTag('zh-CN'),
+      packVersion: 'en-1.0',
+    );
+    final cue0WriteEntered = Completer<void>();
+    final releaseCue0Write = Completer<void>();
+    final cue0CompletionRecorded = Completer<void>();
+    final completionOrder = <String>[];
+    final preSeekDispatched = <String>[];
+    final postSeekDispatched = <String>[];
+    var seekIssued = false;
+
+    final analyzer = BlindGlossPreAnalyzer(
+      packPort: _StoragePackPort(config),
+      executor: IsolateCueGlossExecutor<_StorageWorkerConfig>(
+        factory: _buildStorageWorker,
+        config: config,
+      ),
+      lemmatizer: _lemmatizePreAnalysis,
+      familiarityLookup: bundle.personalFamiliarity.getFamiliarityMap,
+      writeSnapshot: (
+        lib,
+        snap, {
+        expectation,
+        verifyLiveSubtitle = false,
+        subtitleCefrLevel = 'B1',
+      }) async {
+        if (seekIssued) {
+          postSeekDispatched.add(snap.cueId);
+        } else {
+          preSeekDispatched.add(snap.cueId);
+        }
+        final txFuture = bundle.cueGlossCache.putSnapshot(
+          lib,
+          snap,
+          expectation: expectation,
+          verifyLiveSubtitle: verifyLiveSubtitle,
+          subtitleCefrLevel: subtitleCefrLevel,
+        );
+        if (snap.cueId == 'cue-0' && !cue0WriteEntered.isCompleted) {
+          cue0WriteEntered.complete();
+          await releaseCue0Write.future;
+        }
+        final res = await txFuture;
+        if (seekIssued &&
+            snap.cueId == 'cue-6' &&
+            !cue0CompletionRecorded.isCompleted) {
+          // Guarantee deterministic reproduction of cue-0 completing before
+          // cue-6 in naive completion-order tracking without altering dispatch.
+          await cue0CompletionRecorded.future;
+        }
+        if (res.isOk) {
+          completionOrder.add(snap.cueId);
+          if (snap.cueId == 'cue-0' && !cue0CompletionRecorded.isCompleted) {
+            cue0CompletionRecorded.complete();
+          }
+        }
+        return res;
+      },
+      readSnapshot: bundle.cueGlossCache.getSnapshot,
+      listCachedCueIds: bundle.cueGlossCache.listCachedCueIds,
+      deleteByRevision: bundle.cueGlossCache.deleteByRevision,
+    );
+    addTearDown(analyzer.dispose);
+
+    final fullHandle = analyzer.startFullTrack(track);
+    await cue0WriteEntered.future;
+
+    // Reproduce CI #51771484999 deterministically: Seek fires while cue-0's
+    // real SQLite write is already in flight and not yet appended on completion.
+    final completionStartIdx = completionOrder.length;
+    expect(completionStartIdx, 0);
+    expect(preSeekDispatched, equals(<String>['cue-0']));
+
+    seekIssued = true;
+    final seekHandle = analyzer.prioritizeSeek(track, currentCueIndex: 6);
+    expect(fullHandle.cancelToken.isCancelled, isTrue);
+
+    // Release cue-0 after Seek already started.
+    releaseCue0Write.complete();
+
+    final fullRes = await fullHandle.result;
+    final seekRes = await seekHandle.result;
+    expect(fullRes.isOk, isTrue);
+    expect(fullRes.valueOrNull!.cancelled, isTrue);
+    expect(fullRes.valueOrNull!.computedCues, 0);
+    expect(fullRes.valueOrNull!.discardedLateCues, 1);
+    expect(seekRes.isOk, isTrue);
+    expect(seekRes.valueOrNull!.cancelled, isFalse);
+
+    final expectedWindow = List<String>.generate(21, (i) => 'cue-${6 + i}');
+    // Post-Seek dispatches strictly obey the forward-20 priority window.
+    expect(
+      postSeekDispatched.take(expectedWindow.length).toList(),
+      equals(expectedWindow),
+    );
+    // Naive completion-order slicing captures the pre-Seek in-flight cue-0 at
+    // index 0, shifting cue-26 out of take(21) — matching CI #51771484999.
+    final naiveCompletionSlice =
+        completionOrder.sublist(completionStartIdx).take(21).toList();
+    expect(naiveCompletionSlice.first, 'cue-0');
+    expect(
+      naiveCompletionSlice.skip(1).toList(),
+      equals(List<String>.generate(20, (i) => 'cue-${6 + i}')),
+    );
+    // Same-revision Seek preserves valid persisted cue-0 and completes all 28.
     final cached = (await bundle.cueGlossCache.listCachedCueIds(
       StudyLibraryId.en,
       track.subtitleRevision,
