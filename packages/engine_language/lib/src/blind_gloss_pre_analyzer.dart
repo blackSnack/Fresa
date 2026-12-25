@@ -1034,31 +1034,25 @@ final class BlindGlossPreAnalyzer {
     );
   }
 
-  void _safePurgeRevision(SubtitleRevision revision) {
+  Future<void> _safePurgeRevision(SubtitleRevision revision) async {
     final invalidator = deleteByRevision;
     if (invalidator == null) return;
-    unawaited(
-      Future<Result<int, EchoError>>.sync(
-        () => invalidator(revision.studyLanguage, revision),
-      ).then<void>(
-        (res) {
-          if (res.isErr) {
-            onWarning?.call(
-              'Failed to purge stale cue_gloss_cache revision '
-              '(${revision.mediaId}): ${res.errorOrNull!.message}',
-              res.errorOrNull!.cause,
-            );
-          }
-        },
-        onError: (Object error, StackTrace _) {
-          onWarning?.call(
-            'Unexpected error purging stale cue_gloss_cache revision '
-            '(${revision.mediaId})',
-            error,
-          );
-        },
-      ),
-    );
+    try {
+      final res = await invalidator(revision.studyLanguage, revision);
+      if (res.isErr) {
+        onWarning?.call(
+          'Failed to purge stale cue_gloss_cache revision '
+          '(${revision.mediaId}): ${res.errorOrNull!.message}',
+          res.errorOrNull!.cause,
+        );
+      }
+    } catch (error) {
+      onWarning?.call(
+        'Unexpected error purging stale cue_gloss_cache revision '
+        '(${revision.mediaId})',
+        error,
+      );
+    }
   }
 
   bool _isStale(_ActiveRun run) =>
@@ -1122,19 +1116,17 @@ final class BlindGlossPreAnalyzer {
           staleInvalidated: staleInvalidated,
         );
 
-    Future<bool> bailIfStale({
+    Future<void> finishStale({
       bool countLate = false,
       bool purgeIfFlagged = false,
     }) async {
-      if (!_isStale(run)) return false;
       if (countLate) discardedLateCues++;
       if (purgeIfFlagged && run.purgeIfLateWrite) {
-        _safePurgeRevision(rev);
+        await _safePurgeRevision(rev);
       }
       await finish(
         Ok<PreAnalysisRunSummary, EchoError>(summary(cancelled: true)),
       );
-      return true;
     }
 
     try {
@@ -1143,18 +1135,27 @@ final class BlindGlossPreAnalyzer {
       await Future<void>.delayed(Duration.zero);
 
       if (staleSameMediaToPurge != null) {
-        _safePurgeRevision(staleSameMediaToPurge);
+        await _safePurgeRevision(staleSameMediaToPurge);
       }
 
-      if (await bailIfStale()) return;
+      if (_isStale(run)) {
+        await finishStale();
+        return;
+      }
 
       await abortBeforeStart;
-      if (await bailIfStale()) return;
+      if (_isStale(run)) {
+        await finishStale();
+        return;
+      }
 
       // Verify semantic resource pack availability & revision tuple match
       // before spawning any worker Isolate.
       final packRes = await packPort.inspectPack(rev.studyLanguage);
-      if (await bailIfStale()) return;
+      if (_isStale(run)) {
+        await finishStale();
+        return;
+      }
       if (packRes.isErr) {
         _readyByCueId.clear();
         await finish(
@@ -1206,7 +1207,10 @@ final class BlindGlossPreAnalyzer {
       final cachedIds = <String>{};
       if (listCachedCueIds != null) {
         final cachedRes = await listCachedCueIds!(rev.studyLanguage, rev);
-        if (await bailIfStale()) return;
+        if (_isStale(run)) {
+          await finishStale();
+          return;
+        }
         if (cachedRes.isErr) {
           await finish(
             Err<PreAnalysisRunSummary, EchoError>(cachedRes.errorOrNull!),
@@ -1235,7 +1239,10 @@ final class BlindGlossPreAnalyzer {
       }
 
       for (var step = 0; step < orderedIndices.length; step++) {
-        if (await bailIfStale(countLate: true)) return;
+        if (_isStale(run)) {
+          await finishStale(countLate: true);
+          return;
+        }
 
         final cue = track.cues[orderedIndices[step]];
         final isHighPriority = step < priorityLimit;
@@ -1288,7 +1295,10 @@ final class BlindGlossPreAnalyzer {
             if (lookupKeys.isNotEmpty) {
               final famRes =
                   await familiarityLookup!(rev.studyLanguage, lookupKeys);
-              if (await bailIfStale(countLate: true)) return;
+              if (_isStale(run)) {
+                await finishStale(countLate: true);
+                return;
+              }
               if (famRes.isErr) {
                 await finish(
                   Err<PreAnalysisRunSummary, EchoError>(famRes.errorOrNull!),
@@ -1320,8 +1330,12 @@ final class BlindGlossPreAnalyzer {
             highPriority: isHighPriority,
           );
 
-          // Strict post-await late-result discard guard.
-          if (await bailIfStale(countLate: true)) return;
+          // Strict synchronous post-await late-result discard guard (no extra
+          // microtask yield between staleness check and subsequent write).
+          if (_isStale(run)) {
+            await finishStale(countLate: true);
+            return;
+          }
           if (analyzeRes.isErr) {
             final err = analyzeRes.errorOrNull!;
             if (err.code == EchoErrorCode.cancelled) {
@@ -1359,7 +1373,10 @@ final class BlindGlossPreAnalyzer {
         // Check live 6-tuple revision resolver before committing to SQLite.
         if (currentRevisionResolver != null) {
           final liveRev = await currentRevisionResolver!();
-          if (await bailIfStale(countLate: true)) return;
+          if (_isStale(run)) {
+            await finishStale(countLate: true);
+            return;
+          }
           if (liveRev != rev) {
             discardedLateCues++;
             _readyByCueId.clear();
@@ -1388,11 +1405,14 @@ final class BlindGlossPreAnalyzer {
             subtitleCefrLevel: track.subtitleCefrLevel,
           );
 
-          // Strict post-write guard: never expose in memory if invalidated
-          // while committing; purge persisted rows ONLY when invalidation
-          // explicitly requested purging (`purgeCache: true` or same-media
-          // superseding revision).
-          if (await bailIfStale(countLate: true, purgeIfFlagged: true)) return;
+          // Strict synchronous post-write guard: never expose in memory if
+          // invalidated while committing; purge persisted rows ONLY when
+          // invalidation explicitly requested purging (`purgeCache: true` or
+          // same-media superseding revision).
+          if (_isStale(run)) {
+            await finishStale(countLate: true, purgeIfFlagged: true);
+            return;
+          }
 
           if (writeRes.isErr) {
             final err = writeRes.errorOrNull!;
@@ -1407,7 +1427,8 @@ final class BlindGlossPreAnalyzer {
             await finish(Err<PreAnalysisRunSummary, EchoError>(err));
             return;
           }
-        } else if (await bailIfStale(countLate: true)) {
+        } else if (_isStale(run)) {
+          await finishStale(countLate: true);
           return;
         }
 
@@ -1420,6 +1441,10 @@ final class BlindGlossPreAnalyzer {
         );
       }
 
+      if (_isStale(run)) {
+        await finishStale();
+        return;
+      }
       emitProgress('预分析完成', isDone: true);
       await finish(Ok<PreAnalysisRunSummary, EchoError>(summary()));
     } catch (e) {
