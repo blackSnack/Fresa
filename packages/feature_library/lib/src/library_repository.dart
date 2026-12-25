@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
@@ -16,15 +15,21 @@ typedef SourceExistsCheck = Future<bool> Function(String scheme, String uri);
 final class LibraryRepository implements LibraryDataPort {
   LibraryRepository({
     required this.db,
-    SubtitlePayloadStore? payloadStore,
+    SubtitleSnapshotPort? snapshotPort,
+    String activeLanguageCode = 'en',
+    String cefrLevel = 'B1',
     SourceExistsCheck? sourceExistsCheck,
     DomainEventBus? eventBus,
-  })  : _payloadStore = payloadStore,
+  })  : _snapshotPort = snapshotPort ?? SubtitleRepository(db: db),
+        _activeLanguageCode = activeLanguageCode,
+        _cefrLevel = cefrLevel,
         _sourceExistsCheck = sourceExistsCheck ?? _defaultSourceExists,
         _eventBus = eventBus;
 
   final EchoDatabase db;
-  final SubtitlePayloadStore? _payloadStore;
+  final SubtitleSnapshotPort _snapshotPort;
+  final String _activeLanguageCode;
+  final String _cefrLevel;
   final SourceExistsCheck _sourceExistsCheck;
   final DomainEventBus? _eventBus;
 
@@ -512,23 +517,30 @@ final class LibraryRepository implements LibraryDataPort {
       final liveConnIds = await _loadLiveConnectionIds();
       final status = await _resolveStatus(item, liveConnIds);
 
-      final bindings = await (db.select(db.subtitleBindings)
-            ..where((t) => t.mediaId.equals(mediaId)))
-          .get();
-
-      SubtitleBinding? primaryBinding;
-      SubtitleBinding? secondaryBinding;
-      for (final b in bindings) {
-        if (b.slot == SubtitleSlot.primaryTarget.dbValue) primaryBinding = b;
-        if (b.slot == SubtitleSlot.secondaryNative.dbValue) {
-          secondaryBinding = b;
-        }
+      final libraryIdRes = StudyLibraryId.parse(_activeLanguageCode);
+      if (libraryIdRes.isErr) {
+        return Err<MediaDetailSnapshot, EchoError>(libraryIdRes.errorOrNull!);
       }
-
-      final cues = await _loadOrderedCues(
-        primaryBinding,
-        secondaryBinding,
+      final snapRes = await _snapshotPort.loadEffectiveSnapshot(
+        libraryIdRes.valueOrNull!,
+        mediaId,
+        cefrLevel: _cefrLevel,
       );
+      if (snapRes.isErr) {
+        return Err<MediaDetailSnapshot, EchoError>(snapRes.errorOrNull!);
+      }
+      final snap = snapRes.valueOrNull!;
+      final cues = snap.cues
+          .map(
+            (c) => LibrarySubtitleCue(
+              index: c.index,
+              startMs: c.startMs,
+              endMs: c.endMs,
+              text: c.text,
+              translation: c.translation,
+            ),
+          )
+          .toList(growable: false);
 
       final wordRows = await (db.select(db.flashcards)
             ..where(
@@ -562,7 +574,8 @@ final class LibraryRepository implements LibraryDataPort {
           durationMs: item.durationMs,
           lastPositionMs: item.lastPositionMs,
           sourceStatus: status,
-          primaryLanguageCode: primaryBinding?.languageCode,
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
           sourceConnId: item.sourceConnId,
           coverBlobHash: effectiveCoverHash,
           hostDeviceId: item.hostDeviceId,
@@ -601,90 +614,6 @@ final class LibraryRepository implements LibraryDataPort {
         ),
       );
     }
-  }
-
-  Future<List<LibrarySubtitleCue>> _loadOrderedCues(
-    SubtitleBinding? primaryBinding,
-    SubtitleBinding? secondaryBinding,
-  ) async {
-    final rawPrimaryCues = await _readCueList(primaryBinding?.fileBlobHash);
-    if (primaryBinding == null || rawPrimaryCues.isEmpty) {
-      return const <LibrarySubtitleCue>[];
-    }
-
-    final rawSecondaryCues = await _readCueList(secondaryBinding?.fileBlobHash);
-    final primaryMap = await _readTimelineMap(primaryBinding.id);
-    final secondaryMap = await _readTimelineMap(secondaryBinding?.id);
-    final primaryCues = primaryMap != null
-        ? primaryMap.apply(rawPrimaryCues)
-        : rawPrimaryCues;
-    final secondaryCues = secondaryMap != null
-        ? secondaryMap.apply(rawSecondaryCues)
-        : rawSecondaryCues;
-
-    final aligned = DualTrackAligner.align(
-      primary: primaryCues,
-      secondary: secondaryCues,
-      primaryOffsetMs: primaryBinding.offsetMs,
-      secondaryOffsetMs: secondaryBinding?.offsetMs ?? 0,
-    );
-
-    final patches = await (db.select(db.subtitlePatches)
-          ..where((t) => t.bindingId.equals(primaryBinding.id)))
-        .get();
-    final patchByIndex = <int, SubtitlePatche>{
-      for (final p in patches) p.cueIndex: p,
-    };
-
-    return aligned.map((c) {
-      final p = patchByIndex[c.index];
-      return LibrarySubtitleCue(
-        index: c.index,
-        startMs: p?.startMs ?? c.startMs,
-        endMs: p?.endMs ?? c.endMs,
-        text: p?.editedText ?? c.text,
-        translation: p?.editedTrans ?? c.translation,
-      );
-    }).toList(growable: false);
-  }
-
-  Future<SubtitleTimelineMap?> _readTimelineMap(String? bindingId) async {
-    if (bindingId == null || bindingId.isEmpty) return null;
-    final raw = await db.getSetting('subtitle.timeline_map.$bindingId');
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return null;
-      final map = SubtitleTimelineMap.fromJson(decoded);
-      return map.segments.isEmpty ? null : map;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<List<ParsedSubtitleCue>> _readCueList(String? hash) async {
-    if (hash == null || hash.isEmpty) return const <ParsedSubtitleCue>[];
-    var rawJson = await _payloadStore?.readPayload(hash);
-    rawJson ??= await db.getSetting('subtitle.blob.$hash');
-    if (rawJson == null || rawJson.isEmpty) return const <ParsedSubtitleCue>[];
-
-    final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
-    final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
-        .cast<Map<String, dynamic>>();
-    // Re-clean persisted payloads as a defensive display guard. Older
-    // bindings may have been stored before speaker markers such as `>>` were
-    // stripped by SubtitleNormalizer. Preserve cue indices for saved patches.
-    return list
-        .map(ParsedSubtitleCue.fromJson)
-        .map(
-          (cue) => cue.copyWith(
-            text: SubtitleNormalizer.cleanText(cue.text),
-            translation: cue.translation.isEmpty
-                ? ''
-                : SubtitleNormalizer.cleanText(cue.translation),
-          ),
-        )
-        .toList(growable: false);
   }
 
   /// Loads virtual series overview, ordered episodes, and aggregated words/clips.

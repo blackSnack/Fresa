@@ -90,6 +90,10 @@ class _OnlineSubtitleSearchDialogState
   String _lastResolvedTitle = '';
   CancelToken? _searchCancelToken;
   CancelToken? _downloadCancelToken;
+  CancelToken? _activeSelectionToken;
+  NavigatorState? _activeSelectionNavigator;
+  Route<dynamic>? _activeSelectionRoute;
+  final Set<CancelToken> _retryCancelTokens = <CancelToken>{};
   StreamSubscription<ProviderSearchEvent>? _searchSub;
 
   @override
@@ -119,12 +123,110 @@ class _OnlineSubtitleSearchDialogState
   }
 
   @override
+  void didUpdateWidget(covariant OnlineSubtitleSearchDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaId != widget.mediaId ||
+        !identical(oldWidget.repository.db, widget.repository.db)) {
+      _cancelPendingInteractions(
+        'media or library changed',
+        deferDialogDismiss: true,
+      );
+      _bindingCandidateId = null;
+      _bindingStage = '';
+      _bindingProgress = null;
+      _osdbHash = null;
+      _fileSizeBytes = null;
+      _resolvedImdbId = null;
+      _lastResolvedTitle = '';
+      _searching = false;
+    }
+  }
+
+  @override
   void dispose() {
-    _searchCancelToken?.cancel('dialog disposed');
-    _downloadCancelToken?.cancel('dialog disposed');
-    unawaited(_searchSub?.cancel());
+    _cancelPendingInteractions('dialog disposed', deferDialogDismiss: true);
     _queryController.dispose();
     super.dispose();
+  }
+
+  void _registerSelectionDialog(BuildContext dialogContext, CancelToken token) {
+    final nav = Navigator.of(dialogContext);
+    final route = ModalRoute.of(dialogContext);
+    if (token.isCancelled || !mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route != null && route.isActive && nav.mounted) {
+          if (route.isCurrent) {
+            nav.pop();
+          } else {
+            nav.removeRoute(route);
+          }
+        }
+      });
+      return;
+    }
+    _activeSelectionToken = token;
+    _activeSelectionNavigator = nav;
+    _activeSelectionRoute = route;
+  }
+
+  void _clearSelectionDialog(CancelToken token) {
+    if (_activeSelectionToken == token) {
+      _activeSelectionToken = null;
+      _activeSelectionNavigator = null;
+      _activeSelectionRoute = null;
+    }
+  }
+
+  void _dismissActiveSelectionDialog({bool deferToPostFrame = false}) {
+    final route = _activeSelectionRoute;
+    final nav = _activeSelectionNavigator;
+    _activeSelectionToken = null;
+    _activeSelectionNavigator = null;
+    _activeSelectionRoute = null;
+    if (route == null || nav == null || !route.isActive || !nav.mounted) {
+      return;
+    }
+    void doRemove() {
+      if (!route.isActive || !nav.mounted) return;
+      if (route.isCurrent) {
+        nav.pop();
+      } else {
+        nav.removeRoute(route);
+      }
+    }
+
+    if (deferToPostFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => doRemove());
+    } else {
+      doRemove();
+    }
+  }
+
+  void _cancelPendingInteractions(
+    String reason, {
+    bool deferDialogDismiss = false,
+  }) {
+    _searchCancelToken?.cancel(reason);
+    _searchCancelToken = null;
+    _downloadCancelToken?.cancel(reason);
+    _downloadCancelToken = null;
+    for (final retryToken in _retryCancelTokens) {
+      retryToken.cancel(reason);
+    }
+    _retryCancelTokens.clear();
+    unawaited(_searchSub?.cancel());
+    _searchSub = null;
+    _dismissActiveSelectionDialog(deferToPostFrame: deferDialogDismiss);
+  }
+
+  static String _normalizeSubtitleLanguageCode(String raw) {
+    final normalized = raw.trim().toLowerCase().replaceAll('_', '-');
+    if (normalized.isEmpty ||
+        normalized == 'unknown' ||
+        normalized == 'und') {
+      return 'und';
+    }
+    return normalized;
   }
 
   ServiceProviderStore? _resolveStore() =>
@@ -166,15 +268,16 @@ class _OnlineSubtitleSearchDialogState
     });
 
     // Compute OSDB 64-bit hash asynchronously if host provides a computer.
+    final bootstrapMediaId = widget.mediaId;
     final hasher = ref.read(playerComputeOsdbHashProvider);
     if (hasher != null && widget.sourceUri.trim().isNotEmpty) {
       try {
         final computed = await hasher(
-          widget.mediaId,
+          bootstrapMediaId,
           widget.sourceScheme,
           widget.sourceUri,
         );
-        if (mounted) {
+        if (mounted && widget.mediaId == bootstrapMediaId) {
           _osdbHash = computed.hash;
           _fileSizeBytes = computed.fileSize;
         }
@@ -317,29 +420,34 @@ class _OnlineSubtitleSearchDialogState
 
   Future<void> _retrySingleProvider(_ProviderTabState tab) async {
     final token = CancelToken();
+    _retryCancelTokens.add(token);
     setState(() {
       tab.status = _ProviderTabStatus.loading;
       tab.warnings = const <String>[];
       tab.error = null;
     });
-    final event = await _resolveAggregator().retryProvider(
-      provider: tab.provider,
-      query: _buildQuery(),
-      cancelToken: token,
-    );
-    if (!mounted) return;
-    setState(() {
-      if (event is ProviderSearchSucceeded) {
-        tab.status = _ProviderTabStatus.loaded;
-        tab.items = event.result.items;
-        tab.warnings = List<String>.unmodifiable(event.result.warnings);
-        tab.error = null;
-      } else if (event is ProviderSearchFailed) {
-        tab.status = _ProviderTabStatus.error;
-        tab.warnings = const <String>[];
-        tab.error = event.error;
-      }
-    });
+    try {
+      final event = await _resolveAggregator().retryProvider(
+        provider: tab.provider,
+        query: _buildQuery(),
+        cancelToken: token,
+      );
+      if (!mounted || token.isCancelled) return;
+      setState(() {
+        if (event is ProviderSearchSucceeded) {
+          tab.status = _ProviderTabStatus.loaded;
+          tab.items = event.result.items;
+          tab.warnings = List<String>.unmodifiable(event.result.warnings);
+          tab.error = null;
+        } else if (event is ProviderSearchFailed) {
+          tab.status = _ProviderTabStatus.error;
+          tab.warnings = const <String>[];
+          tab.error = event.error;
+        }
+      });
+    } finally {
+      _retryCancelTokens.remove(token);
+    }
   }
 
   _ProviderTabState? _findTab(String instanceId) {
@@ -379,10 +487,12 @@ class _OnlineSubtitleSearchDialogState
   void _cancelActiveDownload() {
     _downloadCancelToken?.cancel('user cancelled');
     _downloadCancelToken = null;
+    _dismissActiveSelectionDialog();
     if (mounted) {
       setState(() {
         _bindingCandidateId = null;
         _bindingStage = '';
+        _bindingProgress = null;
       });
     }
   }
@@ -390,6 +500,7 @@ class _OnlineSubtitleSearchDialogState
   Future<void> _downloadAndBind(OnlineSubtitleCandidate item) async {
     // Allow switching immediately by cancelling any slow in-flight download.
     _downloadCancelToken?.cancel('switched candidate');
+    _dismissActiveSelectionDialog();
     final token = CancelToken();
     _downloadCancelToken = token;
 
@@ -481,14 +592,23 @@ class _OnlineSubtitleSearchDialogState
       });
       final picked = await showDialog<ExtractedSubtitleEntry>(
         context: context,
-        builder: (_) => _ZipSubtitlePickerDialog(entries: entries),
+        useRootNavigator: false,
+        builder: (ctx) {
+          _registerSelectionDialog(ctx, token);
+          return _ZipSubtitlePickerDialog(entries: entries);
+        },
       );
-      if (!mounted || picked == null) {
-        setState(() {
-          _bindingCandidateId = null;
-          _bindingStage = '';
-          _bindingProgress = null;
-        });
+      _clearSelectionDialog(token);
+      if (!mounted || token.isCancelled) return;
+      if (picked == null) {
+        if (_downloadCancelToken == token) {
+          _downloadCancelToken = null;
+          setState(() {
+            _bindingCandidateId = null;
+            _bindingStage = '';
+            _bindingProgress = null;
+          });
+        }
         return;
       }
       chosen = picked;
@@ -496,12 +616,16 @@ class _OnlineSubtitleSearchDialogState
 
     final decoded = EncodingDetector.detectAndDecode(chosen.bytes);
     if (decoded.isErr) {
-      setState(() {
-        _bindingCandidateId = null;
-        _bindingStage = '';
-        _inlineNotice = decoded.errorOrNull!.message;
-        _inlineNoticeIsError = true;
-      });
+      if (_downloadCancelToken == token) {
+        _downloadCancelToken = null;
+        setState(() {
+          _bindingCandidateId = null;
+          _bindingStage = '';
+          _bindingProgress = null;
+          _inlineNotice = decoded.errorOrNull!.message;
+          _inlineNoticeIsError = true;
+        });
+      }
       return;
     }
 
@@ -511,12 +635,16 @@ class _OnlineSubtitleSearchDialogState
       rawBytes: chosen.bytes,
     );
     if (parsed.isErr) {
-      setState(() {
-        _bindingCandidateId = null;
-        _bindingStage = '';
-        _inlineNotice = parsed.errorOrNull!.message;
-        _inlineNoticeIsError = true;
-      });
+      if (_downloadCancelToken == token) {
+        _downloadCancelToken = null;
+        setState(() {
+          _bindingCandidateId = null;
+          _bindingStage = '';
+          _bindingProgress = null;
+          _inlineNotice = parsed.errorOrNull!.message;
+          _inlineNoticeIsError = true;
+        });
+      }
       return;
     }
 
@@ -525,32 +653,50 @@ class _OnlineSubtitleSearchDialogState
     if (_targetSlot == SubtitleSlot.primaryTarget) {
       final split = SubtitleNormalizer.detectAndSplitBilingual(normalized);
       if (split.isBilingualDetected && mounted) {
+        setState(() {
+          _bindingStage = '等待确认双语处理';
+          _bindingProgress = 0.85;
+        });
         final confirmSplit = await showDialog<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('检测到双语字幕'),
-            content: const Text('是否拆分为「主轨 + 副轨」？'),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('仅作单轨'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('拆分双轨'),
-              ),
-            ],
-          ),
+          useRootNavigator: false,
+          builder: (ctx) {
+            _registerSelectionDialog(ctx, token);
+            return AlertDialog(
+              title: const Text('检测到双语字幕'),
+              content: const Text('是否拆分为「主轨 + 副轨」？'),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('仅作单轨'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('拆分双轨'),
+                ),
+              ],
+            );
+          },
         );
+        _clearSelectionDialog(token);
         if (!mounted || token.isCancelled) return;
-        splitBilingual = confirmSplit ?? false;
+        if (confirmSplit == null) {
+          if (_downloadCancelToken == token) {
+            _downloadCancelToken = null;
+            setState(() {
+              _bindingCandidateId = null;
+              _bindingStage = '';
+              _bindingProgress = null;
+            });
+          }
+          return;
+        }
+        splitBilingual = confirmSplit;
       }
     }
 
     setState(() => _bindingStage = '绑定中...');
-    final langCode = item.language.trim().isNotEmpty
-        ? item.language.trim().toLowerCase()
-        : (_targetSlot == SubtitleSlot.primaryTarget ? 'en' : 'zh');
+    final langCode = _normalizeSubtitleLanguageCode(item.language);
     final displayFileName = chosen.fileName.trim().isNotEmpty &&
             !RegExp(r'^\d+\.srt$').hasMatch(chosen.fileName.trim())
         ? chosen.fileName
@@ -566,6 +712,9 @@ class _OnlineSubtitleSearchDialogState
       originType: SubtitleOriginType.onlineDl,
     );
     if (!mounted || token.isCancelled) return;
+    if (_downloadCancelToken == token) {
+      _downloadCancelToken = null;
+    }
     bindRes.fold(
       onOk: (aligned) {
         widget.onBound(aligned);
@@ -574,6 +723,7 @@ class _OnlineSubtitleSearchDialogState
       onErr: (err) => setState(() {
         _bindingCandidateId = null;
         _bindingStage = '';
+        _bindingProgress = null;
         _inlineNotice = err.message;
         _inlineNoticeIsError = true;
       }),
@@ -616,6 +766,7 @@ class _OnlineSubtitleSearchDialogState
 
   static String _languageLabel(String code) {
     return switch (code.trim().toLowerCase()) {
+      '' || 'und' || 'unknown' => '未知语种',
       'en' => '英语',
       'zh' => '中文',
       'ja' => '日语',

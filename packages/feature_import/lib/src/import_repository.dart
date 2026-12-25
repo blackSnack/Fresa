@@ -62,6 +62,7 @@ final class ImportRepository implements ImportDataPort {
     String? sidecarSubtitlePath,
     List<String> companionSubtitlePaths = const <String>[],
     int durationMs = 0,
+    bool splitBilingual = false,
   }) async {
     try {
       final storedUri = await _bookmarkService.createBookmark(filePath);
@@ -112,7 +113,11 @@ final class ImportRepository implements ImportDataPort {
             filePath,
             companionSubtitlePaths: companionSubtitlePaths,
           );
-      await _bindSidecarOrBytes(mediaId: mediaId, sidecarPath: sidecar);
+      await _bindSidecarOrBytes(
+        mediaId: mediaId,
+        sidecarPath: sidecar,
+        splitBilingual: splitBilingual,
+      );
 
       eventBus?.emit(
         MediaLibraryChangedEvent(
@@ -218,6 +223,7 @@ final class ImportRepository implements ImportDataPort {
     PickedLocalFiles picked, {
     String? fallbackMediaType,
     String? targetLanguageCode,
+    bool splitBilingual = false,
   }) async {
     final mediaPaths = <String>[];
     final subtitlePaths = <String>[];
@@ -251,6 +257,7 @@ final class ImportRepository implements ImportDataPort {
         mediaType: inferred,
         sidecarSubtitlePath: sidecar,
         companionSubtitlePaths: subtitlePaths,
+        splitBilingual: splitBilingual,
       );
       res.fold(
         onOk: (id) {
@@ -925,6 +932,7 @@ final class ImportRepository implements ImportDataPort {
     String? sidecarPath,
     Uint8List? bytes,
     String? fileName,
+    bool splitBilingual = false,
   }) async {
     Uint8List? resolvedBytes = bytes;
     String? resolvedName = fileName;
@@ -951,7 +959,7 @@ final class ImportRepository implements ImportDataPort {
       languageCode: inferredLang,
       bytes: resolvedBytes,
       fileName: resolvedName,
-      splitBilingual: true,
+      splitBilingual: splitBilingual,
     );
   }
 }

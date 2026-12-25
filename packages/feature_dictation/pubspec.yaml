@@ -17,6 +17,8 @@ dependencies:
   drift: ^2.26.0
   engine_language:
     path: ../engine_language
+  engine_subtitle:
+    path: ../engine_subtitle
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1

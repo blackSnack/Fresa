@@ -11,10 +11,11 @@ import 'encoding_detector.dart';
 import 'format_parser.dart';
 import 'subtitle_models.dart';
 import 'subtitle_normalizer.dart';
+import 'subtitle_snapshot_port.dart';
 
 /// Stage 5: Persists subtitle bindings, normalized CAS cue payloads,
 /// non-destructive `subtitle_patches`, `±100ms` offsets, and `subtitle_fts`.
-final class SubtitleRepository {
+final class SubtitleRepository implements SubtitleSnapshotPort {
   SubtitleRepository({required this.db});
 
   final EchoDatabase db;
@@ -27,7 +28,7 @@ final class SubtitleRepository {
     required Uint8List bytes,
     String? fileName,
     bool splitBilingual = false,
-    String secondaryLanguageCode = 'zh',
+    String secondaryLanguageCode = 'und',
     SubtitleOriginType originType = SubtitleOriginType.localFile,
   }) async {
     try {
@@ -250,18 +251,12 @@ final class SubtitleRepository {
         maxShiftMs: maxShiftMs,
       );
       if (!res.isReliable) {
-        final currentTrack = await loadAlignedTrack(mediaId);
-        if (currentTrack.isErr) {
-          return Err(currentTrack.errorOrNull!);
-        }
-        return Ok((
-          track: currentTrack.valueOrNull!,
-          appliedOffsetMs: binding.offsetMs,
-          segmentCount: 1,
-          scale: 1.0,
-          confidence: res.confidence,
-          isReliable: false,
-        ));
+        return const Err(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '音频特征不足以自动对齐，请手动微调',
+          ),
+        );
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
@@ -340,6 +335,7 @@ final class SubtitleRepository {
       final absoluteSecondaryOffset = primary.offsetMs + est.offsetMs;
       final secondaryId = secondary.id;
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await _clearTimelineMap(secondaryId);
       await (db.update(db.subtitleBindings)
             ..where((t) => t.id.equals(secondaryId)))
           .write(
@@ -677,8 +673,12 @@ final class SubtitleRepository {
   ) =>
       'subtitle.smart_trans.$primaryBlobHash.${targetLanguageCode.trim().toLowerCase()}';
 
-  /// Persists a non-destructive single-cue patch without modifying original files.
-  Future<Result<void, EchoError>> saveCuePatch({
+  /// Persists a non-destructive single-cue patch bound strictly to raw cue
+  /// [cueIndex] and raw timestamps *before* `SubtitleTimelineMap` and track
+  /// `offsetMs` without modifying original files.
+  @override
+  Future<Result<void, EchoError>> saveCuePatch(
+    StudyLibraryId libraryId, {
     required String bindingId,
     required int cueIndex,
     int? startMs,
@@ -697,6 +697,26 @@ final class SubtitleRepository {
             message: '字幕绑定不存在',
           ),
         );
+      }
+
+      ParsedSubtitleCue? rawCue;
+      if (startMs != null || endMs != null) {
+        final cues = await _readCuePayload(binding.fileBlobHash);
+        for (final c in cues) {
+          if (c.index == cueIndex) {
+            rawCue = c;
+            break;
+          }
+        }
+      }
+      final validation = validateCuePatchInput(
+        cueIndex: cueIndex,
+        startMs: startMs,
+        endMs: endMs,
+        rawCue: rawCue,
+      );
+      if (validation.isErr) {
+        return validation;
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
@@ -750,10 +770,13 @@ final class SubtitleRepository {
     }
   }
 
-  /// Loads merged dual-track cues (with offset & `subtitle_patches` applied) for [mediaId].
-  Future<Result<AlignedSubtitleTrack, EchoError>> loadAlignedTrack(
-    String mediaId,
-  ) async {
+  /// Loads the canonical 5-step effective subtitle snapshot for ([libraryId], [mediaId]).
+  @override
+  Future<Result<EffectiveSubtitleSnapshot, EchoError>> loadEffectiveSnapshot(
+    StudyLibraryId libraryId,
+    String mediaId, {
+    String cefrLevel = 'B1',
+  }) async {
     try {
       final bindings = await (db.select(db.subtitleBindings)
             ..where((t) => t.mediaId.equals(mediaId)))
@@ -766,67 +789,81 @@ final class SubtitleRepository {
         if (b.slot == SubtitleSlot.secondaryNative.dbValue) secondary = b;
       }
 
-      final rawPrimaryCues = primary != null
-          ? await _readCuePayload(primary.fileBlobHash)
-          : const <ParsedSubtitleCue>[];
-      final rawSecondaryCues = secondary != null
-          ? await _readCuePayload(secondary.fileBlobHash)
-          : const <ParsedSubtitleCue>[];
+      final primaryData = await _loadRawTrackData(primary);
+      final secondaryData = await _loadRawTrackData(secondary);
 
-      final primaryMap = await _readTimelineMap(primary?.id);
-      final secondaryMap = await _readTimelineMap(secondary?.id);
-      final primaryCues = primaryMap != null
-          ? primaryMap.apply(rawPrimaryCues)
-          : rawPrimaryCues;
-      final secondaryCues = secondaryMap != null
-          ? secondaryMap.apply(rawSecondaryCues)
-          : rawSecondaryCues;
-
-      final aligned = DualTrackAligner.align(
-        primary: primaryCues,
-        secondary: secondaryCues,
-        primaryOffsetMs: primary?.offsetMs ?? 0,
-        secondaryOffsetMs: secondary?.offsetMs ?? 0,
-      );
-
-      final merged = primary == null
-          ? aligned
-          : await _applyPatches(primary.id, aligned);
-
-      return Ok<AlignedSubtitleTrack, EchoError>(
-        AlignedSubtitleTrack(
+      return Ok<EffectiveSubtitleSnapshot, EchoError>(
+        buildEffectiveSubtitleSnapshot(
+          libraryId: libraryId,
           mediaId: mediaId,
-          cues: merged,
-          primaryBindingId: primary?.id,
-          primaryLanguageCode: primary?.languageCode,
-          primaryOriginType: primary?.originType,
-          primaryOffsetMs: primary?.offsetMs ?? 0,
-          primarySegmentCount: primaryMap?.segments.length ?? 1,
-          primaryScale: primaryMap?.scale ?? 1.0,
-          secondaryBindingId: secondary?.id,
-          secondaryLanguageCode: secondary?.languageCode,
-          secondaryOriginType: secondary?.originType,
-          secondaryOffsetMs: secondary?.offsetMs ?? 0,
-          secondarySegmentCount: secondaryMap?.segments.length ?? 1,
-          secondaryScale: secondaryMap?.scale ?? 1.0,
+          cefrLevel: cefrLevel,
+          primary: primaryData,
+          secondary: secondaryData,
         ),
       );
     } catch (e) {
-      return Err<AlignedSubtitleTrack, EchoError>(
+      return Err<EffectiveSubtitleSnapshot, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
-          message: 'Failed to load aligned subtitle track',
+          message: 'Failed to load effective subtitle snapshot',
           cause: e,
         ),
       );
     }
   }
 
+  Future<RawSubtitleTrackData?> _loadRawTrackData(
+    SubtitleBinding? binding,
+  ) async {
+    if (binding == null) return null;
+    final rawCues = await _readCuePayload(binding.fileBlobHash);
+    final map = await _readTimelineMap(binding.id);
+    final patchRows = await (db.select(db.subtitlePatches)
+          ..where((t) => t.bindingId.equals(binding.id)))
+        .get();
+    final patches = patchRows
+        .map(
+          (p) => SubtitleCuePatchRecord(
+            cueIndex: p.cueIndex,
+            startMs: p.startMs,
+            endMs: p.endMs,
+            editedText: p.editedText,
+            editedTrans: p.editedTrans,
+          ),
+        )
+        .toList(growable: false);
+    return RawSubtitleTrackData(
+      bindingId: binding.id,
+      languageCode: binding.languageCode,
+      originType: binding.originType,
+      offsetMs: binding.offsetMs,
+      timelineMap: map,
+      rawCues: rawCues,
+      patches: patches,
+    );
+  }
+
+  /// Loads merged dual-track cues (with patches applied before timeline map &
+  /// offsetMs) for [mediaId].
+  Future<Result<AlignedSubtitleTrack, EchoError>> loadAlignedTrack(
+    String mediaId, {
+    StudyLibraryId? libraryId,
+  }) async {
+    final effectiveLibraryId = libraryId ?? StudyLibraryId('en');
+    final snapRes = await loadEffectiveSnapshot(effectiveLibraryId, mediaId);
+    if (snapRes.isErr) {
+      return Err<AlignedSubtitleTrack, EchoError>(snapRes.errorOrNull!);
+    }
+    return Ok<AlignedSubtitleTrack, EchoError>(
+      snapRes.valueOrNull!.toAlignedTrack(),
+    );
+  }
+
   Future<void> _rebuildTrackAndFts(String mediaId) async {
     final trackRes = await loadAlignedTrack(mediaId);
     if (trackRes.isErr) return;
     final track = trackRes.valueOrNull!;
-    final lang = track.primaryLanguageCode ?? 'en';
+    final lang = track.primaryLanguageCode ?? 'und';
 
     await db.deleteSubtitleFtsForMedia(mediaId);
     await db.insertSubtitleFtsCues(
@@ -842,28 +879,6 @@ final class SubtitleRepository {
           )
           .toList(growable: false),
     );
-  }
-
-  Future<List<ParsedSubtitleCue>> _applyPatches(
-    String bindingId,
-    List<ParsedSubtitleCue> baseCues,
-  ) async {
-    final patches = await (db.select(db.subtitlePatches)
-          ..where((t) => t.bindingId.equals(bindingId)))
-        .get();
-    if (patches.isEmpty) return baseCues;
-
-    final byIdx = <int, SubtitlePatche>{for (final p in patches) p.cueIndex: p};
-    return baseCues.map((c) {
-      final p = byIdx[c.index];
-      if (p == null) return c;
-      return c.copyWith(
-        startMs: p.startMs,
-        endMs: p.endMs,
-        text: p.editedText,
-        translation: p.editedTrans,
-      );
-    }).toList(growable: false);
   }
 
   Future<void> _upsertBinding({

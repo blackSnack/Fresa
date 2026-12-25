@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'dictation_models.dart';
@@ -64,12 +65,19 @@ typedef DictationSfxPlayCallback = Future<void> Function(
 final dictationSfxPlayAssetProvider =
     Provider<DictationSfxPlayCallback?>((ref) => null);
 
+/// Authoritative subtitle snapshot port shared with player & library.
+final dictationSubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort>(
+  (ref) => SubtitleRepository(db: ref.watch(dictationDatabaseProvider)),
+);
+
 /// Pure-Dart 3-source scheduler for Dictation batches & mistake persistence.
 final dictationSchedulerProvider = Provider<DictationScheduler>((ref) {
   return DictationScheduler(
     db: ref.watch(dictationDatabaseProvider),
     dictionary: ref.watch(dictationCoreDictionaryProvider),
     eventBus: ref.watch(dictationEventBusProvider),
+    snapshotPort: ref.watch(dictationSubtitleSnapshotPortProvider),
+    cefrLevel: ref.watch(dictationCefrLevelProvider).label,
   );
 });
 

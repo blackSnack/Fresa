@@ -121,7 +121,9 @@ void main() {
     Widget wrapDialog({
       required Size size,
       required ServiceProviderRegistry registry,
+      String mediaId = 'm1',
       String initialQuery = 'Friends.S01E02.1080p.mkv',
+      SubtitleSlot initialSlot = SubtitleSlot.primaryTarget,
       DeviceClass deviceClass = const DeviceClass(
         os: HostOperatingSystem.windows,
         formFactor: DeviceFormFactor.desktop,
@@ -142,9 +144,10 @@ void main() {
                 width: size.width,
                 height: size.height,
                 child: OnlineSubtitleSearchDialog(
-                  mediaId: 'm1',
+                  mediaId: mediaId,
                   repository: subRepo,
                   initialQuery: initialQuery,
+                  initialSlot: initialSlot,
                   providerStore: store,
                   providerRegistry: registry,
                   aggregator: SubtitleSearchAggregator(),
@@ -483,6 +486,374 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'binds candidate with empty or unknown language strictly as und for both slots (#153)',
+        (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => _FakeSubProvider(
+          instance: inst,
+          items: <OnlineSubtitleCandidate>[
+            OnlineSubtitleCandidate(
+              id: 'empty-lang',
+              provider: 'opensubtitles_public',
+              instanceId: inst.instanceId,
+              providerLabel: inst.displayName,
+              title: 'NoLang.srt',
+              language: '   ',
+              format: 'srt',
+              downloadCount: 1,
+              releaseName: 'NoLang',
+              downloadToken: 'tok-empty',
+            ),
+            OnlineSubtitleCandidate(
+              id: 'unknown-lang',
+              provider: 'opensubtitles_public',
+              instanceId: inst.instanceId,
+              providerLabel: inst.displayName,
+              title: 'UnknownLang.srt',
+              language: 'Unknown',
+              format: 'srt',
+              downloadCount: 1,
+              releaseName: 'UnknownLang',
+              downloadToken: 'tok-unknown',
+            ),
+          ],
+        ),
+      );
+
+      // Primary slot with empty language -> 'und' (never 'en')
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          initialSlot: SubtitleSlot.primaryTarget,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_empty-lang')));
+      await tester.pumpAndSettle();
+
+      var bindings = await db.select(db.subtitleBindings).get();
+      expect(bindings, hasLength(1));
+      expect(bindings.single.slot, 'primary_target');
+      expect(bindings.single.languageCode, 'und');
+
+      // Secondary slot with 'Unknown' language -> 'und' (never 'zh')
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          initialSlot: SubtitleSlot.secondaryNative,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_unknown-lang')));
+      await tester.pumpAndSettle();
+
+      bindings = await db.select(db.subtitleBindings).get();
+      final bySlot = <String, String>{
+        for (final row in bindings) row.slot: row.languageCode,
+      };
+      expect(bySlot['primary_target'], 'und');
+      expect(bySlot['secondary_native'], 'und');
+    });
+
+    testWidgets(
+        'bilingual subtitle presents both choices; dismissing does not bind; single/split choices persist accurately (#153)',
+        (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      const bilingualSrt =
+          '1\n00:00:00,500 --> 00:00:02,500\nHello world\n你好世界\n';
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => _FakeSubProvider(
+          instance: inst,
+          items: <OnlineSubtitleCandidate>[
+            OnlineSubtitleCandidate(
+              id: 'bi1',
+              provider: 'opensubtitles_public',
+              instanceId: inst.instanceId,
+              providerLabel: inst.displayName,
+              title: 'Friends.bilingual.srt',
+              language: '',
+              format: 'srt',
+              downloadCount: 3,
+              releaseName: 'Friends.bilingual',
+              downloadToken: 'tok-bi',
+            ),
+          ],
+          downloadPayload: OnlineSubtitleDownloadResponse(
+            fileName: 'Friends.bilingual.srt',
+            format: 'srt',
+            bytes: Uint8List.fromList(utf8.encode(bilingualSrt)),
+            cached: false,
+          ),
+        ),
+      );
+
+      AlignedSubtitleTrack? boundTrack;
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          onBound: (t) => boundTrack = t,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open bilingual prompt and dismiss via barrier tap -> must NOT bind
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi1')));
+      await tester.pumpAndSettle();
+      expect(find.text('检测到双语字幕'), findsOneWidget);
+      expect(find.text('仅作单轨'), findsOneWidget);
+      expect(find.text('拆分双轨'), findsOneWidget);
+
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(find.text('检测到双语字幕'), findsNothing);
+      expect(boundTrack, isNull);
+      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+
+      // Re-open and choose '仅作单轨' -> single primary binding only
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅作单轨'));
+      await tester.pumpAndSettle();
+
+      expect(boundTrack, isNotNull);
+      var bindings = await db.select(db.subtitleBindings).get();
+      expect(bindings, hasLength(1));
+      expect(bindings.single.slot, 'primary_target');
+      expect(bindings.single.languageCode, 'und');
+
+      // Re-open and choose '拆分双轨' -> primary + secondary bindings
+      await tester.pumpWidget(const SizedBox.shrink());
+      await db.delete(db.subtitleBindings).go();
+      boundTrack = null;
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          onBound: (t) => boundTrack = t,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('拆分双轨'));
+      await tester.pumpAndSettle();
+
+      expect(boundTrack, isNotNull);
+      bindings = await db.select(db.subtitleBindings).get();
+      expect(bindings, hasLength(2));
+      final bySlot = <String, String>{
+        for (final row in bindings) row.slot: row.languageCode,
+      };
+      expect(bySlot['primary_target'], 'und');
+      expect(bySlot['secondary_native'], 'und');
+    });
+
+    testWidgets(
+        'dismissing multi-file ZIP picker does not silently bind the first file (#153)',
+        (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      AlignedSubtitleTrack? boundTrack;
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => _FakeSubProvider(
+          instance: inst,
+          items: <OnlineSubtitleCandidate>[
+            OnlineSubtitleCandidate(
+              id: 'zip-dismiss',
+              provider: 'opensubtitles_public',
+              instanceId: inst.instanceId,
+              providerLabel: inst.displayName,
+              title: 'Friends.pack.zip',
+              language: 'en',
+              format: 'zip',
+              downloadCount: 10,
+              releaseName: 'Friends.pack',
+              downloadToken: 'tok-zip',
+            ),
+          ],
+          downloadPayload: OnlineSubtitleDownloadResponse(
+            fileName: 'Friends.pack.zip',
+            format: 'zip',
+            bytes: _zipTwoSubtitles(),
+            cached: false,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          onBound: (t) => boundTrack = t,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_zip-dismiss')));
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await tester.pump();
+        if (find.text('选择压缩包内的字幕').evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('选择压缩包内的字幕'), findsOneWidget);
+
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      expect(find.text('选择压缩包内的字幕'), findsNothing);
+      expect(boundTrack, isNull);
+      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+    });
+
+    testWidgets(
+        'changing mediaId or disposing while selection/bilingual dialog is open cancels without binding (#153)',
+        (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'm2',
+              mediaType: 'video',
+              title: 'Other.Show.S01E01.mkv',
+              sourceScheme: 'local',
+              sourceUri: '/tmp/other.mkv',
+              updatedAt: now,
+            ),
+          );
+      const bilingualSrt =
+          '1\n00:00:00,500 --> 00:00:02,500\nHello world\n你好世界\n';
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => _FakeSubProvider(
+          instance: inst,
+          items: <OnlineSubtitleCandidate>[
+            OnlineSubtitleCandidate(
+              id: 'bi-cancel',
+              provider: 'opensubtitles_public',
+              instanceId: inst.instanceId,
+              providerLabel: inst.displayName,
+              title: 'Friends.bilingual.srt',
+              language: '',
+              format: 'srt',
+              downloadCount: 3,
+              releaseName: 'Friends.bilingual',
+              downloadToken: 'tok-bi',
+            ),
+          ],
+          downloadPayload: OnlineSubtitleDownloadResponse(
+            fileName: 'Friends.bilingual.srt',
+            format: 'srt',
+            bytes: Uint8List.fromList(utf8.encode(bilingualSrt)),
+            cached: false,
+          ),
+        ),
+      );
+
+      AlignedSubtitleTrack? boundTrack;
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          mediaId: 'm1',
+          onBound: (t) => boundTrack = t,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open bilingual prompt, then switch mediaId via parent rebuild
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('检测到双语字幕'), findsOneWidget);
+
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          mediaId: 'm2',
+          onBound: (t) => boundTrack = t,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('检测到双语字幕'), findsNothing);
+      expect(boundTrack, isNull);
+      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+
+      // Re-open bilingual prompt inside a live Navigator, then unmount only
+      // OnlineSubtitleSearchDialog to verify its child dialog route closes.
+      final showDialogWidget = ValueNotifier<bool>(true);
+      addTearDown(showDialogWidget.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            child: MaterialApp(
+              theme: ThemeData.light().copyWith(
+                extensions: <ThemeExtension<dynamic>>[EchoStyleRegistry.cobaltLight],
+              ),
+              home: Scaffold(
+                body: ValueListenableBuilder<bool>(
+                  valueListenable: showDialogWidget,
+                  builder: (_, visible, __) {
+                    if (!visible) return const SizedBox.shrink();
+                    return SizedBox(
+                      width: 900,
+                      height: 700,
+                      child: OnlineSubtitleSearchDialog(
+                        mediaId: 'm1',
+                        repository: subRepo,
+                        initialQuery: 'Friends.S01E02.1080p.mkv',
+                        providerStore: store,
+                        providerRegistry: registry,
+                        aggregator: SubtitleSearchAggregator(),
+                        onBound: (t) => boundTrack = t,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi-cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('检测到双语字幕'), findsOneWidget);
+
+      showDialogWidget.value = false;
+      await tester.pumpAndSettle();
+
+      expect(find.text('检测到双语字幕'), findsNothing);
+      expect(boundTrack, isNull);
+      expect(await db.select(db.subtitleBindings).get(), isEmpty);
     });
   });
 }

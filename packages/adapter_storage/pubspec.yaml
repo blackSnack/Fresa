@@ -18,6 +18,8 @@ dependencies:
     path: ../engine_language
   engine_library:
     path: ../engine_library
+  engine_subtitle:
+    path: ../engine_subtitle
   path: ^1.9.0
   sqlite3: ^3.0.0
 

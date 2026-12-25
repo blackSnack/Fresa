@@ -13,3 +13,4 @@ export 'src/subtitle_provider_models.dart';
 export 'src/subtitle_repository.dart';
 export 'src/subtitle_search_aggregator.dart';
 export 'src/subtitle_segmenter.dart';
+export 'src/subtitle_snapshot_port.dart';

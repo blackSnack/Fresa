@@ -143,6 +143,58 @@ void main() {
       expect(await db.select(db.flashcards).get(), hasLength(1));
       await sub.cancel();
     });
+
+    test(
+        'keeps unknown-language sidecar as und and does not silently split bilingual cues (#153)',
+        () async {
+      final video = File(p.join(tempDir.path, 'episode_unknown.mp4'))
+        ..writeAsBytesSync(<int>[10, 20, 30]);
+      final sidecar = File(p.join(tempDir.path, 'episode_unknown.srt'))
+        ..writeAsStringSync(
+          '1\n00:00:01,000 --> 00:00:04,000\nHello world\n你好世界\n',
+        );
+
+      final repo = ImportRepository(db: db, eventBus: bus);
+      final importRes = await repo.importSingleMedia(
+        filePath: video.path,
+        mediaType: 'video',
+        sidecarSubtitlePath: sidecar.path,
+      );
+      expect(importRes.isOk, isTrue);
+
+      final bindings = await db.select(db.subtitleBindings).get();
+      expect(bindings, hasLength(1));
+      expect(bindings.single.slot, 'primary_target');
+      expect(bindings.single.languageCode, 'und');
+    });
+
+    test(
+        'splits bilingual sidecar only when splitBilingual is explicitly true (#153)',
+        () async {
+      final video = File(p.join(tempDir.path, 'episode_bilingual_optin.mp4'))
+        ..writeAsBytesSync(<int>[11, 22, 33]);
+      final sidecar = File(p.join(tempDir.path, 'episode_bilingual_optin.srt'))
+        ..writeAsStringSync(
+          '1\n00:00:01,000 --> 00:00:04,000\nHello world\n你好世界\n',
+        );
+
+      final repo = ImportRepository(db: db, eventBus: bus);
+      final importRes = await repo.importSingleMedia(
+        filePath: video.path,
+        mediaType: 'video',
+        sidecarSubtitlePath: sidecar.path,
+        splitBilingual: true,
+      );
+      expect(importRes.isOk, isTrue);
+
+      final bindings = await db.select(db.subtitleBindings).get();
+      expect(bindings, hasLength(2));
+      final bySlot = <String, String>{
+        for (final row in bindings) row.slot: row.languageCode,
+      };
+      expect(bySlot['primary_target'], 'und');
+      expect(bySlot['secondary_native'], 'und');
+    });
   });
 
   group('ImportCenterView frozen 7-card structure & interactions', () {

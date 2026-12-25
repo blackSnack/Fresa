@@ -4,6 +4,7 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'dictation_models.dart';
 
@@ -15,7 +16,9 @@ final class DictationScheduler {
     required this.db,
     this.dictionary,
     this.eventBus,
-  });
+    SubtitleSnapshotPort? snapshotPort,
+    this.cefrLevel = 'B1',
+  }) : _snapshotPort = snapshotPort ?? SubtitleRepository(db: db);
 
   static String configKeyForLanguage(String languageCode) =>
       'dictation.config.$languageCode';
@@ -23,6 +26,8 @@ final class DictationScheduler {
   final EchoDatabase db;
   final CoreEnDictionary? dictionary;
   final DomainEventBus? eventBus;
+  final SubtitleSnapshotPort _snapshotPort;
+  final String cefrLevel;
 
   /// Loads persisted [DictationDeckConfig] for [languageCode].
   Future<Result<DictationDeckConfig, EchoError>> loadConfig(
@@ -74,8 +79,9 @@ final class DictationScheduler {
   /// Detached clips (`mediaId == null`) remain playable even when other media
   /// are excluded.
   Future<Result<List<DictationQueueItem>, EchoError>> scheduleBatch(
-    String languageCode,
-  ) async {
+    String languageCode, {
+    String? cefrLevel,
+  }) async {
     try {
       final cfgRes = await loadConfig(languageCode);
       final config = cfgRes.valueOrNull ?? const DictationDeckConfig();
@@ -155,11 +161,15 @@ final class DictationScheduler {
           );
         }
 
-        await _appendBoundLibraryCues(
+        final appendErr = await _appendSnapshotCues(
           languageCode: languageCode,
+          cefrLevel: cefrLevel ?? this.cefrLevel,
           excludedMediaIds: excluded,
           sink: candidates,
         );
+        if (appendErr != null) {
+          return Err<List<DictationQueueItem>, EchoError>(appendErr);
+        }
       }
 
       // Source 3: Mistake pool
@@ -232,58 +242,71 @@ final class DictationScheduler {
     }
   }
 
-  Future<void> _appendBoundLibraryCues({
+  Future<EchoError?> _appendSnapshotCues({
     required String languageCode,
+    required String cefrLevel,
     required Set<String> excludedMediaIds,
     required List<DictationQueueItem> sink,
   }) async {
+    final libraryIdRes = StudyLibraryId.parse(languageCode);
+    if (libraryIdRes.isErr) {
+      return libraryIdRes.errorOrNull!;
+    }
+    final libraryId = libraryIdRes.valueOrNull!;
+
     final activeMedia = await (db.select(db.mediaItems)
           ..where((t) => t.isDeleted.equals(false)))
         .get();
-    final activeIds = {
+    final activeIds = <String>[
       for (final m in activeMedia)
         if (!excludedMediaIds.contains(m.id)) m.id,
-    };
-    if (activeIds.isEmpty) return;
+    ];
+    if (activeIds.isEmpty) return null;
 
     final bindings = await (db.select(db.subtitleBindings)
-          ..where(
-            (t) =>
-                t.mediaId.isIn(activeIds.toList(growable: false)) &
-                t.slot.equals('primary_target') &
-                t.languageCode.equals(languageCode),
-          ))
+          ..where((t) => t.mediaId.isIn(activeIds)))
         .get();
-
-    for (final binding in bindings) {
-      final hash = binding.fileBlobHash;
-      if (hash == null || hash.isEmpty) continue;
-      final raw = await db.getSetting('subtitle.blob.$hash');
-      if (raw == null || raw.isEmpty) continue;
-      try {
-        final decoded = jsonDecode(raw) as Map<String, dynamic>;
-        final list = (decoded['cues'] as List<dynamic>? ?? const <dynamic>[])
-            .cast<Map<String, dynamic>>();
-        for (final cue in list.take(25)) {
-          final text = (cue['text'] as String?)?.trim() ?? '';
-          if (text.isEmpty) continue;
-          final idx = (cue['index'] as num?)?.toInt() ?? 0;
-          sink.add(
-            DictationQueueItem(
-              id: 'lib-${binding.mediaId}-$idx',
-              languageCode: languageCode,
-              sourceKind: DictationSourceKind.intensiveCue,
-              sentenceText: text,
-              translationText: cue['translation'] as String?,
-              mediaId: binding.mediaId,
-              updatedAtMs: binding.updatedAt,
-            ),
-          );
-        }
-      } catch (_) {
-        // Ignore malformed legacy cue cache cleanly.
+    final updatedAtByMedia = <String, int>{};
+    for (final b in bindings) {
+      final prev = updatedAtByMedia[b.mediaId];
+      if (prev == null || b.updatedAt > prev) {
+        updatedAtByMedia[b.mediaId] = b.updatedAt;
       }
     }
+    if (updatedAtByMedia.isEmpty) return null;
+
+    for (final entry in updatedAtByMedia.entries) {
+      final mediaId = entry.key;
+      final mediaUpdatedAt = entry.value;
+      final snapRes = await _snapshotPort.loadEffectiveSnapshot(
+        libraryId,
+        mediaId,
+        cefrLevel: cefrLevel,
+      );
+      if (snapRes.isErr) return snapRes.errorOrNull!;
+      final snap = snapRes.valueOrNull!;
+      if (snap.primaryBindingId == null ||
+          snap.primaryLanguageMatchStatus !=
+              SubtitleLanguageMatchStatus.matched) {
+        continue;
+      }
+      for (final cue in snap.cues.take(25)) {
+        final text = cue.text.trim();
+        if (text.isEmpty) continue;
+        sink.add(
+          DictationQueueItem(
+            id: 'lib-$mediaId-${cue.index}',
+            languageCode: languageCode,
+            sourceKind: DictationSourceKind.intensiveCue,
+            sentenceText: text,
+            translationText: cue.translation.isEmpty ? null : cue.translation,
+            mediaId: mediaId,
+            updatedAtMs: mediaUpdatedAt,
+          ),
+        );
+      }
+    }
+    return null;
   }
 
   /// Logs a dictation sentence outcome into `review_logs` (`source_module = 'dictation'`)

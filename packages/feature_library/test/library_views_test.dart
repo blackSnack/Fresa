@@ -2,6 +2,7 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -253,7 +254,20 @@ To take on board our new dark matter cartographer.
       );
       await tester.pumpAndSettle();
 
+      final snap = (await SubtitleRepository(db: db).loadEffectiveSnapshot(
+        StudyLibraryId('en'),
+        DemoSeeder.demoMediaId,
+        cefrLevel: 'A1',
+      ))
+          .valueOrNull!;
+      expect(snap.cues, hasLength(greaterThanOrEqualTo(3)));
+
       await tester.tap(find.byKey(const ValueKey<String>('detail_cue_1')));
+      await tester.pump();
+      expect(launchedId, DemoSeeder.demoMediaId);
+      expect(launchedPos, snap.cues[1].startMs);
+
+      await tester.tap(find.textContaining('cartographer'));
       await tester.pump();
       expect(launchedId, DemoSeeder.demoMediaId);
       expect(launchedPos, 6000);
