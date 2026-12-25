@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'database_connection_pool.dart';
 import 'sqlite_asset_ledger_adapter.dart';
@@ -12,6 +13,7 @@ import 'sqlite_global_storage_adapter.dart';
 import 'sqlite_learning_record_adapter.dart';
 import 'sqlite_media_library_adapter.dart';
 import 'sqlite_smart_delete_adapter.dart';
+import 'sqlite_subtitle_snapshot_adapter.dart';
 import 'storage_paths.dart';
 
 /// Composition-root facade bundling all Stage 2.95 SQLite/WAL storage port
@@ -29,6 +31,7 @@ final class SqliteStorageBundle {
     required this.smartDelete,
     required this.personalFamiliarity,
     required this.cueGlossCache,
+    required this.subtitleSnapshot,
   }) : _pool = pool;
 
   /// Creates a storage bundle rooted at [rootDir] hosting `global.sqlite`,
@@ -77,6 +80,7 @@ final class SqliteStorageBundle {
       ),
       personalFamiliarity: SqlitePersonalFamiliarityAdapter(pool: pool),
       cueGlossCache: SqliteCueGlossCacheAdapter(pool: pool),
+      subtitleSnapshot: SqliteSubtitleSnapshotAdapter(pool: pool),
     );
   }
 
@@ -91,6 +95,7 @@ final class SqliteStorageBundle {
   final SmartDeletePort smartDelete;
   final PersonalFamiliarityStorePort personalFamiliarity;
   final CueGlossCachePort cueGlossCache;
+  final SubtitleSnapshotPort subtitleSnapshot;
 
   StoragePaths get paths => _pool.paths;
 

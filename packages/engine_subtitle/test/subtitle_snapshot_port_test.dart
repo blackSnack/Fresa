@@ -527,5 +527,83 @@ void main() {
       );
       expect(aligned.single.translation, '原有译文');
     });
+
+    test('partial second saveCuePatch rejects inverted bounds against existing patch', () async {
+      const srt = '1\n00:00:01,000 --> 00:00:03,000\nHello world.\n';
+      final bind = await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(srt)),
+        fileName: 'demo.en.srt',
+      );
+      final bindingId = bind.valueOrNull!.primaryBindingId!;
+
+      expect(
+        (await repo.saveCuePatch(
+          StudyLibraryId('en'),
+          bindingId: bindingId,
+          cueIndex: 0,
+          startMs: 2500,
+          endMs: 3500,
+        ))
+            .isOk,
+        isTrue,
+      );
+      expect(
+        (await repo.saveCuePatch(
+          StudyLibraryId('en'),
+          bindingId: bindingId,
+          cueIndex: 0,
+          endMs: 2000,
+        ))
+            .isErr,
+        isTrue,
+      );
+    });
+
+    test('autoAlignSecondaryTrack accounts for primary timeline_map before estimating offset', () async {
+      const enSrt =
+          '1\n00:00:01,000 --> 00:00:03,000\nLine one.\n\n'
+          '2\n00:00:05,000 --> 00:00:07,000\nLine two.\n';
+      const zhSrt =
+          '1\n00:00:02,000 --> 00:00:04,000\n第一句。\n\n'
+          '2\n00:00:06,000 --> 00:00:08,000\n第二句。\n';
+      final priBind = (await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enSrt)),
+        fileName: 'demo.en.srt',
+      ))
+          .valueOrNull!;
+      await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'zh',
+        bytes: Uint8List.fromList(utf8.encode(zhSrt)),
+        fileName: 'demo.zh.srt',
+      );
+
+      // Primary timeline_map shifts raw cues by +3000ms (1s->4s, 5s->8s) while offsetMs stays 0.
+      await db.setSetting(
+        'subtitle.timeline_map.${priBind.primaryBindingId!}',
+        jsonEncode(const SubtitleTimelineMap(
+          scale: 1.0,
+          segments: <SubtitleTimelineSegment>[
+            SubtitleTimelineSegment(
+              startCueIndex: 0,
+              endCueIndex: 1,
+              offsetMs: 3000,
+            ),
+          ],
+        ).toJson()),
+      );
+
+      final estRes = await repo.autoAlignSecondaryTrack('m1');
+      expect(estRes.isOk, isTrue);
+      // Mapped primary is 4s..6s & 8s..10s; raw secondary is 2s..4s & 6s..8s -> shift +2000ms.
+      expect(estRes.valueOrNull!.appliedOffsetMs, 2000);
+    });
   });
 }

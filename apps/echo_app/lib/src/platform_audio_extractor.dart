@@ -88,9 +88,10 @@ final class PlatformAudioExtractor implements AudioExtractor {
 ///    (Windows `libmpv-2.dll` with MF fallback; iOS `AVAssetReader`), with
 ///    optional desktop `ffmpeg` fallback.
 /// 2. Offline bundled **Silero VAD** (`sherpa_onnx` + `silero_vad.onnx`) run
-///    in a background `Isolate` with disk caching keyed by `(path, size, mtime)`.
-/// 3. Falls back cleanly to native dB energy envelope (`extractAudioEnvelope`)
-///    if the ONNX runtime cannot load on an unsupported environment.
+///    in a background `Isolate` with disk caching keyed by
+///    `(path, size, mtime, frameMs, audioTrackId, delayMs, gainDb)`.
+/// 3. Zero energy-envelope fallback: PCM decode failures, Silero VAD load or
+///    inference errors, and empty speech detections always return explicit [Err].
 final class PlatformAudioEnvelopeExtractor
     implements MediaAudioEnvelopeExtractor {
   PlatformAudioEnvelopeExtractor({
@@ -385,20 +386,32 @@ final class PlatformAudioEnvelopeExtractor
                 EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
               );
             }
-            if (env.levels.isNotEmpty) {
-              if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
-              onProgress?.call(
-                const TaskProgress(
-                  completed: 3,
-                  total: 3,
-                  message: '人声识别完成，正在动态对齐…',
-                  isDone: true,
+            if (env.levels.isEmpty) {
+              return const Err(
+                EchoError(
+                  code: EchoErrorCode.unknown,
+                  message: 'Silero VAD 未检测到有效人声区间，请手动微调延迟',
                 ),
               );
-              return Ok(env);
             }
-          } catch (_) {
-            // Fall through to legacy dB envelope if ONNX runtime cannot load.
+            if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
+            onProgress?.call(
+              const TaskProgress(
+                completed: 3,
+                total: 3,
+                message: '人声识别完成，正在动态对齐…',
+                isDone: true,
+              ),
+            );
+            return Ok(env);
+          } catch (e) {
+            return Err(
+              EchoError(
+                code: EchoErrorCode.unknown,
+                message: 'Silero VAD 人声识别失败：$e',
+                cause: e,
+              ),
+            );
           }
         }
       } finally {
@@ -407,37 +420,6 @@ final class PlatformAudioEnvelopeExtractor
             tempPcm.deleteSync();
           }
         } catch (_) {}
-      }
-
-      // Fallback: native dB-scale energy envelope only when no explicit track
-      // selection or delay/gain adjustment was requested (D9).
-      if (!hasExplicitTrackAdjustments) {
-        try {
-          final raw = await _channel.invokeMapMethod<String, Object?>(
-            'extractAudioEnvelope',
-            <String, Object?>{
-              'sourcePath': effectivePath,
-              'frameMs': frameMs,
-              'maxDurationMs': maxDurationMs > 0 ? maxDurationMs : 600000,
-            },
-          );
-          if (cancelToken?.isCancelled ?? false) {
-            return const Err(
-              EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-            );
-          }
-          final levels = raw?['levels'];
-          final actualFrameMs = (raw?['frameMs'] as num?)?.toInt() ?? frameMs;
-          if (levels is Uint8List && levels.isNotEmpty) {
-            return Ok(
-              AudioSpeechEnvelope(frameMs: actualFrameMs, levels: levels),
-            );
-          }
-        } on MissingPluginException {
-          // Fall through to error message.
-        } on PlatformException catch (e) {
-          lastNativeError ??= _localizeNativeError(e);
-        }
       }
 
       return Err(

@@ -331,7 +331,7 @@ class _DetailBody extends StatelessWidget {
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
-                                      '主字幕语种${_mismatchLangSuffix(detail.primaryLanguageCode)}与当前学习语种不一致：播放、字幕与 AB 循环仍可正常使用；词汇分析、闪卡创建与听写生成已暂停，语种匹配后自动恢复。',
+                                      '主字幕语种${_mismatchLangSuffix(detail.primaryLanguageCode)}与当前学习语库不一致：播放、字幕与 AB 循环仍可正常使用；词汇分析、闪卡创建与听写生成已暂停，语种匹配后自动恢复。',
                                       style: TextStyle(
                                         color: tokens.textPrimary,
                                         fontSize: 12,

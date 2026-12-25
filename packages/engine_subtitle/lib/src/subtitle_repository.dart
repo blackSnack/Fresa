@@ -326,7 +326,11 @@ final class SubtitleRepository implements SubtitleSnapshotPort {
         );
       }
 
-      final primaryCues = await _readCuePayload(primary.fileBlobHash);
+      final rawPrimaryCues = await _readCuePayload(primary.fileBlobHash);
+      final primaryMap = await _readTimelineMap(primary.id);
+      final primaryCues = primaryMap != null
+          ? primaryMap.apply(rawPrimaryCues)
+          : rawPrimaryCues;
       final secondaryCues = await _readCuePayload(secondary.fileBlobHash);
       final est = DualTrackAligner.estimateRelativeOffsetMs(
         primary: primaryCues,
@@ -707,10 +711,19 @@ final class SubtitleRepository implements SubtitleSnapshotPort {
           break;
         }
       }
+      final existing = await (db.select(db.subtitlePatches)
+            ..where(
+              (t) =>
+                  t.bindingId.equals(bindingId) &
+                  t.cueIndex.equals(cueIndex),
+            ))
+          .getSingleOrNull();
+
+      final hasTimeUpdate = startMs != null || endMs != null;
       final validation = validateCuePatchInput(
         cueIndex: cueIndex,
-        startMs: startMs,
-        endMs: endMs,
+        startMs: hasTimeUpdate ? (startMs ?? existing?.startMs) : startMs,
+        endMs: hasTimeUpdate ? (endMs ?? existing?.endMs) : endMs,
         rawCue: rawCue,
         requireRawCue: true,
       );
@@ -719,13 +732,6 @@ final class SubtitleRepository implements SubtitleSnapshotPort {
       }
 
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      final existing = await (db.select(db.subtitlePatches)
-            ..where(
-              (t) =>
-                  t.bindingId.equals(bindingId) &
-                  t.cueIndex.equals(cueIndex),
-            ))
-          .getSingleOrNull();
 
       if (existing != null) {
         await (db.update(db.subtitlePatches)

@@ -297,6 +297,17 @@ final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
   return SubtitleRepository(db: db);
 });
 
+/// Single effective subtitle snapshot port shared across player, fullscreen,
+/// single-cue study, and magnetic clipper (#153).
+final playerSubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort?>(
+  (ref) => ref.watch(subtitleRepositoryProvider),
+);
+
+/// Active study library identifier scoped for subtitle mismatch evaluation.
+final playerActiveLibraryIdProvider = StateProvider<StudyLibraryId>(
+  (ref) => StudyLibraryId.en,
+);
+
 /// Modular service provider store derived from [playerDatabaseProvider].
 final playerServiceProviderStoreProvider =
     Provider<ServiceProviderStore?>((ref) {

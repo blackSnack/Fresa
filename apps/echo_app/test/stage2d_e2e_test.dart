@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:adapter_sources/adapter_sources.dart';
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
@@ -41,6 +42,7 @@ void main() {
       overrides: buildRootProviderOverrides(
         database: db,
         storageRoot: tempDir,
+        initialActiveLibraryId: StudyLibraryId.en,
         assetStringLoader: (path) async => File(path).readAsStringSync(),
         mediaEngine: engine,
         smbTransport: smbTransport,

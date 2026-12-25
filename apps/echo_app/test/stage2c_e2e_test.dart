@@ -171,6 +171,7 @@ void main() {
               ...buildRootProviderOverrides(
                 database: db,
                 storageRoot: tempDir,
+                initialActiveLibraryId: StudyLibraryId.en,
                 assetStringLoader: (path) async => File(path).readAsStringSync(),
                 mediaEngine: FakeMediaEngine(),
                 vfsHttpClient: mockClient,
