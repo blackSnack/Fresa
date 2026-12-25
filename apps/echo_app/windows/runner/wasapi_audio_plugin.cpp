@@ -1207,8 +1207,15 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
       }
     }
 
-    HRESULT flush_hr = S_OK;
-    drain_available_packets(false, &flush_hr);
+    bool disconnected = false;
+    {
+      std::lock_guard<std::mutex> lock(notify_state_->mutex);
+      disconnected = notify_state_->capture_disconnected;
+    }
+    if (!disconnected) {
+      HRESULT flush_hr = S_OK;
+      drain_available_packets(false, &flush_hr);
+    }
     audio_client->Stop();
     {
       std::lock_guard<std::mutex> lock(notify_state_->mutex);
@@ -1228,6 +1235,11 @@ bool WasapiAudioPlugin::StartCapture(const std::string& requested_input_id,
     capturing_.store(false);
     if (capture_thread_.joinable()) {
       capture_thread_.join();
+    }
+    {
+      std::lock_guard<std::mutex> lock(notify_state_->mutex);
+      notify_state_->capturing = false;
+      notify_state_->active_capture_device_id.clear();
     }
     if (error_message != nullptr) {
       *error_message = init_error;

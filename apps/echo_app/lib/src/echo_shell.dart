@@ -135,7 +135,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   Future<void> _hydrateSavedAudioOutputRouting() async {
     if (!ref.read(settingsIsDesktopPlatformProvider)) return;
-    final prefs = await ref.read(settingsRepositoryProvider).loadAudioDevicePrefs();
+    final prefs = await ref.read(settingsPortProvider).loadAudioDevicePrefs();
     if (!mounted) return;
     final outputId = prefs.preferredOutputDeviceId;
     final inputId = prefs.preferredInputDeviceId;

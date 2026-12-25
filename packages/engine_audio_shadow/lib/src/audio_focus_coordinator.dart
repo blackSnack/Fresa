@@ -54,6 +54,8 @@ final class AudioFocusCoordinator {
       StreamController<AudioSessionEvent>.broadcast();
   final StreamController<EchoError> _errorController =
       StreamController<EchoError>.broadcast();
+  final StreamController<({String reason, EchoError? error})> _abortController =
+      StreamController<({String reason, EchoError? error})>.broadcast();
 
   StreamSubscription<AudioSessionEvent>? _sessionSub;
   Future<void> _serialTail = Future<void>.value();
@@ -73,6 +75,11 @@ final class AudioFocusCoordinator {
   Stream<AudioSessionEvent> get eventStream => _eventController.stream;
 
   Stream<EchoError> get errorStream => _errorController.stream;
+
+  /// Emits whenever active recording focus is aborted (tab switch, background,
+  /// interruption, route unplug, or WASAPI capture disconnect).
+  Stream<({String reason, EchoError? error})> get recordingAbortStream =>
+      _abortController.stream;
 
   /// Binds or replaces channel callbacks (used by the composition root once
   /// lazily-constructed providers such as `ShadowingEngine` initialize).
@@ -190,6 +197,9 @@ final class AudioFocusCoordinator {
     final wasRecording =
         _activeChannels.remove(AudioFocusChannel.shadowRecording);
     if (wasRecording || forceAbortCallback || _shadowSessionEntered) {
+      if (!_abortController.isClosed) {
+        _abortController.add((reason: reason, error: error));
+      }
       final abortCb = _onAbortShadowRecording;
       if (abortCb != null) {
         try {
@@ -627,5 +637,6 @@ final class AudioFocusCoordinator {
     await _serialTail.catchError((_) {});
     await _eventController.close();
     await _errorController.close();
+    await _abortController.close();
   }
 }

@@ -395,6 +395,25 @@ final class ShadowingEngine {
       inputDeviceId: nextRoute.inputDeviceId,
       cancelToken: cancelToken,
     );
+    if (coordinator != null &&
+        !coordinator.activeChannels.contains(AudioFocusChannel.shadowRecording)) {
+      if (recRes.isOk) {
+        await _recorder.abortRecording();
+      }
+      const err = EchoError(
+        code: EchoErrorCode.cancelled,
+        message: '录音启动期间音频焦点已释放，已中止采集',
+      );
+      _emit(
+        _state.copyWith(
+          isRecording: false,
+          routeState: coordinator.routeState,
+          hasPermissionError: false,
+          lastErrorMessage: err.message,
+        ),
+      );
+      return const Err<void, EchoError>(err);
+    }
     if (recRes.isErr) {
       final primaryErr = recRes.errorOrNull!;
       final rollbackRes = coordinator != null

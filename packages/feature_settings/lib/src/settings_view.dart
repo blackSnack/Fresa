@@ -85,6 +85,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _tmdbHasSecret = false;
   StreamSubscription<Int16List>? _micTestPcmSub;
   StreamSubscription<EchoError>? _micTestErrorSub;
+  StreamSubscription<({String reason, EchoError? error})>? _micTestAbortSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
   bool _isTestingMic = false;
@@ -110,10 +111,16 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestPcmSub = null;
     unawaited(_micTestErrorSub?.cancel());
     _micTestErrorSub = null;
+    unawaited(_micTestAbortSub?.cancel());
+    _micTestAbortSub = null;
     if (_isTestingMic) {
       unawaited(
         ref.read(settingsShadowAudioRecorderProvider)?.abortRecording(),
       );
+      final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+      if (coordinator != null) {
+        unawaited(coordinator.releaseShadowRecording());
+      }
     }
     super.dispose();
   }
@@ -418,12 +425,18 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestPcmSub = null;
     await _micTestErrorSub?.cancel();
     _micTestErrorSub = null;
+    await _micTestAbortSub?.cancel();
+    _micTestAbortSub = null;
     if (_isTestingMic) {
       _isTestingMic = false;
       _micTestLevel = 0.0;
       await ref
           .read(settingsShadowAudioRecorderProvider)
           ?.abortRecording();
+      final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+      if (coordinator != null) {
+        await coordinator.releaseShadowRecording();
+      }
     }
   }
 
@@ -443,12 +456,29 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       return;
     }
 
+    final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
     final bridge = ref.read(settingsAudioSessionBridgeProvider);
-    final permRes = await bridge.ensureMicrophonePermission();
+    final permOrRouteErr = coordinator != null
+        ? (await coordinator.requestShadowRecording(
+            antiHfpEnabled: true,
+            preferredInputId: inputDeviceId,
+          ))
+            .errorOrNull
+        : await () async {
+            final permRes = await bridge.ensureMicrophonePermission();
+            if (permRes.isErr) return permRes.errorOrNull;
+            if (permRes.valueOrNull != true) {
+              return const EchoError(
+                code: EchoErrorCode.permissionDenied,
+                message: '未获得麦克风权限，请检查系统隐私设置',
+              );
+            }
+            return null;
+          }();
     if (!mounted) return;
-    if (permRes.isErr || permRes.valueOrNull != true) {
+    if (permOrRouteErr != null) {
       setState(() {
-        _micTestStatus = permRes.errorOrNull?.message ?? '未获得麦克风权限，请检查系统隐私设置';
+        _micTestStatus = permOrRouteErr.message;
         _micTestIsError = true;
       });
       return;
@@ -457,6 +487,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestSamples.clear();
     await _micTestPcmSub?.cancel();
     await _micTestErrorSub?.cancel();
+    await _micTestAbortSub?.cancel();
     _micTestPcmSub = recorder.pcmChunkStream.listen((chunk) {
       if (!mounted || !_isTestingMic) return;
       _micTestSamples.addAll(chunk);
@@ -470,6 +501,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _micTestAutoStopTimer = null;
       unawaited(_micTestPcmSub?.cancel());
       _micTestPcmSub = null;
+      unawaited(_micTestAbortSub?.cancel());
+      _micTestAbortSub = null;
+      if (coordinator != null) {
+        unawaited(coordinator.releaseShadowRecording());
+      }
       setState(() {
         _isTestingMic = false;
         _micTestLevel = 0.0;
@@ -477,14 +513,58 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         _micTestIsError = true;
       });
     });
+    if (coordinator != null) {
+      _micTestAbortSub = coordinator.recordingAbortStream.listen((event) {
+        if (!mounted || !_isTestingMic) return;
+        _micTestAutoStopTimer?.cancel();
+        _micTestAutoStopTimer = null;
+        unawaited(_micTestPcmSub?.cancel());
+        _micTestPcmSub = null;
+        unawaited(_micTestErrorSub?.cancel());
+        _micTestErrorSub = null;
+        unawaited(_micTestAbortSub?.cancel());
+        _micTestAbortSub = null;
+        unawaited(recorder.abortRecording());
+        setState(() {
+          _isTestingMic = false;
+          _micTestLevel = 0.0;
+          _micTestStatus = event.error?.message ?? '麦克风测试已中止';
+          _micTestIsError = true;
+        });
+      });
+    }
 
     final startRes = await recorder.startRecording(inputDeviceId: inputDeviceId);
     if (!mounted) return;
+    if (coordinator != null &&
+        !coordinator.activeChannels.contains(AudioFocusChannel.shadowRecording)) {
+      await _micTestPcmSub?.cancel();
+      _micTestPcmSub = null;
+      await _micTestErrorSub?.cancel();
+      _micTestErrorSub = null;
+      await _micTestAbortSub?.cancel();
+      _micTestAbortSub = null;
+      if (startRes.isOk) {
+        await recorder.abortRecording();
+      }
+      setState(() {
+        _isTestingMic = false;
+        _micTestLevel = 0.0;
+        _micTestStatus = '麦克风测试已中止';
+        _micTestIsError = true;
+      });
+      return;
+    }
     if (startRes.isErr) {
       await _micTestPcmSub?.cancel();
       _micTestPcmSub = null;
       await _micTestErrorSub?.cancel();
       _micTestErrorSub = null;
+      await _micTestAbortSub?.cancel();
+      _micTestAbortSub = null;
+      if (coordinator != null) {
+        await coordinator.releaseShadowRecording();
+      }
       setState(() {
         _isTestingMic = false;
         _micTestLevel = 0.0;
@@ -519,8 +599,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestPcmSub = null;
     await _micTestErrorSub?.cancel();
     _micTestErrorSub = null;
+    await _micTestAbortSub?.cancel();
+    _micTestAbortSub = null;
 
     final stopRes = await recorder.stopRecording(cueIndex: -1);
+    final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+    if (coordinator != null) {
+      await coordinator.releaseShadowRecording();
+    }
     if (!mounted) return;
     setState(() {
       _isTestingMic = false;

@@ -613,5 +613,67 @@ void main() {
       expect(recorder.isRecording, isFalse);
       expect(bridge.currentState.mode, AudioRouteMode.playbackA2dp);
     });
+
+    testWidgets('Settings mic self-test aborts cleanly on tab switch via AudioFocusCoordinator', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final db = EchoDatabase.inMemory();
+      final tempDir =
+          Directory.systemTemp.createTempSync('echo_settings_mic_abort_');
+      final transport = InMemoryPlaybackTransportPort();
+      final bridge = FakeAudioSessionBridge();
+      final recorder = SimulatedShadowAudioRecorder();
+      final container = ProviderContainer(
+        overrides: buildRootProviderOverrides(
+          database: db,
+          storageRoot: tempDir,
+          playbackTransport: transport,
+          audioSessionBridge: bridge,
+          shadowAudioRecorder: recorder,
+          hostOs: HostOperatingSystem.windows,
+          hostFormFactor: DeviceFormFactor.desktop,
+          seedBundledDemo: false,
+          animateDictationBreathing: false,
+        ),
+      );
+      addTearDown(() async {
+        container.dispose();
+        await recorder.dispose();
+        await transport.dispose();
+        await bridge.dispose();
+        await db.close();
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const EchoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Tab 5 -> Settings -> Audio
+      container.read(profileOpenSettingsRequestProvider.notifier).state = true;
+      container.read(activeTabProvider.notifier).state = EchoNavTab.profile;
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings_nav_audio_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      final micBtn = find.byKey(const ValueKey<String>('settings_test_mic_btn'));
+      await tester.ensureVisible(micBtn);
+      await tester.tap(micBtn);
+      await tester.pump();
+      expect(recorder.isRecording, isTrue);
+
+      // Switching tabs aborts the Settings mic self-test and resets UI.
+      container.read(activeTabProvider.notifier).state = EchoNavTab.library;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(recorder.isRecording, isFalse);
+      expect(bridge.currentState.mode, AudioRouteMode.playbackA2dp);
+    });
   });
 }

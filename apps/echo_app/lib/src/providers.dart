@@ -1054,6 +1054,9 @@ List<Override> buildRootProviderOverrides({
     settingsAudioSessionBridgeProvider.overrideWith(
       (ref) => ref.watch(audioSessionBridgeProvider),
     ),
+    settingsAudioFocusCoordinatorProvider.overrideWith(
+      (ref) => ref.watch(echoAudioFocusCoordinatorProvider),
+    ),
     audioFocusCoordinatorProvider.overrideWith(
       (ref) => ref.watch(echoAudioFocusCoordinatorProvider),
     ),

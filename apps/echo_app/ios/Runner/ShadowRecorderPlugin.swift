@@ -20,7 +20,7 @@ public final class ShadowRecorderPlugin: NSObject, FlutterPlugin {
   }
 
   deinit {
-    removeConfigObserver()
+    _ = stopCapture()
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

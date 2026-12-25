@@ -66,6 +66,12 @@ typedef AudioDeviceSelectionApplier = Future<Result<void, EchoError>> Function({
 final settingsApplyAudioDeviceSelectionProvider =
     Provider<AudioDeviceSelectionApplier?>((ref) => null);
 
+/// Optional shared 5-channel [AudioFocusCoordinator] injected by `apps/echo_app`
+/// so Settings mic self-tests participate in tab/background/interruption aborts.
+final settingsAudioFocusCoordinatorProvider = Provider<AudioFocusCoordinator?>(
+  (ref) => null,
+);
+
 /// Optional microphone recorder seam used by Settings desktop mic self-test.
 final settingsShadowAudioRecorderProvider = Provider<ShadowAudioRecorder?>(
   (ref) => null,
