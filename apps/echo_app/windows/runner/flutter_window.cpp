@@ -1,10 +1,12 @@
 #include "flutter_window.h"
+#include <flutter/plugin_registrar_windows.h>
 
 #include <functional>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "media_extractor_plugin.h"
+#include "mf_media_engine_plugin.h"
 #include "native_file_dialog_plugin.h"
 #include "native_tts_plugin.h"
 #include "wasapi_audio_plugin.h"
@@ -51,6 +53,13 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<MediaExtractorPlugin>(messenger, ui_task_poster);
   native_file_dialog_plugin_ =
       std::make_unique<NativeFileDialogPlugin>(messenger, ui_task_poster);
+  auto* mf_registrar =
+      flutter::PluginRegistrarManager::GetInstance()
+          ->GetRegistrar<flutter::PluginRegistrarWindows>(
+              flutter_controller_->engine()->GetRegistrarForPlugin(
+                  "MfMediaEnginePlugin"));
+  mf_media_engine_plugin_ = std::make_unique<MfMediaEnginePlugin>(
+      messenger, mf_registrar->texture_registrar(), ui_task_poster);
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -67,6 +76,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  mf_media_engine_plugin_.reset();
   native_file_dialog_plugin_.reset();
   media_extractor_plugin_.reset();
   native_tts_plugin_.reset();

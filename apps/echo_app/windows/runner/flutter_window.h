@@ -12,6 +12,7 @@ class WasapiAudioPlugin;
 class NativeTtsPlugin;
 class MediaExtractorPlugin;
 class NativeFileDialogPlugin;
+class MfMediaEnginePlugin;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -45,6 +46,9 @@ class FlutterWindow : public Win32Window {
 
   // Native Windows STA-thread file/folder dialog plugin avoiding Win32/ANGLE deadlocks.
   std::unique_ptr<NativeFileDialogPlugin> native_file_dialog_plugin_;
+
+  // Issue #156 Spike: Windows Media Foundation IMFMediaEngine playback plugin.
+  std::unique_ptr<MfMediaEnginePlugin> mf_media_engine_plugin_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

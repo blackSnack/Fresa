@@ -11,6 +11,7 @@ add_executable(${BINARY_NAME} WIN32
   "main.cpp"
   "media_extractor_core.cpp"
   "media_extractor_plugin.cpp"
+  "mf_media_engine_plugin.cpp"
   "native_file_dialog_plugin.cpp"
   "native_tts_plugin.cpp"
   "utils.cpp"
@@ -37,12 +38,15 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
+target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app flutter_wrapper_plugin)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfreadwrite.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfuuid.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "d3d11.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dxgi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "ole32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "oleaut32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "uuid.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
