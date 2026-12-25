@@ -11,7 +11,6 @@ import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 
 import 'player_models.dart';
 import 'subtitle_track_manager_sheet.dart';
@@ -271,26 +270,6 @@ final subtitleRepositoryProvider = Provider<SubtitleRepository?>((ref) {
   return SubtitleRepository(db: db);
 });
 
-/// Configurable Echo Speak cloud gateway base URL (empty until configured in Settings).
-final subtitleGatewayBaseUrlProvider = StateProvider<String>(
-  (ref) => '',
-);
-
-/// Shared HTTP client seam for gateway requests.
-final subtitleGatewayHttpClientProvider = Provider<http.Client>((ref) {
-  final client = http.Client();
-  ref.onDispose(client.close);
-  return client;
-});
-
-/// Online subtitle search & translation gateway client (legacy fallback).
-final subtitleGatewayClientProvider = Provider<SubtitleGatewayClient>((ref) {
-  return HttpSubtitleGatewayClient(
-    baseUrl: ref.watch(subtitleGatewayBaseUrlProvider),
-    httpClient: ref.watch(subtitleGatewayHttpClientProvider),
-  );
-});
-
 /// Modular service provider store derived from [playerDatabaseProvider].
 final playerServiceProviderStoreProvider =
     Provider<ServiceProviderStore?>((ref) {
@@ -300,29 +279,18 @@ final playerServiceProviderStoreProvider =
 });
 
 /// Registry of subtitle search & translation provider factories.
+///
+/// Populated exclusively by the composition root (`apps/echo_app`) using
+/// `adapter_providers` (or overridden with fakes in tests).
 final playerServiceProviderRegistryProvider =
-    Provider<ServiceProviderRegistry>((ref) {
-  final registry = ServiceProviderRegistry();
-  final db = ref.watch(playerDatabaseProvider);
-  if (db != null) {
-    registerBuiltInSubtitleProviders(
-      registry,
-      secretStore: DriftSecretStore(db: db),
-      httpClient: ref.watch(subtitleGatewayHttpClientProvider),
-    );
-  }
-  return registry;
-});
+    Provider<ServiceProviderRegistry>((ref) => ServiceProviderRegistry());
 
-/// Concurrent subtitle search aggregator with TTL-cached IMDb resolution.
+/// Concurrent subtitle search aggregator.
+///
+/// Overridden in `apps/echo_app` with `HttpImdbIdResolver` from
+/// `adapter_providers`.
 final playerSubtitleSearchAggregatorProvider =
-    Provider<SubtitleSearchAggregator>((ref) {
-  return SubtitleSearchAggregator(
-    imdbResolver: ImdbIdResolver(
-      httpClient: ref.watch(subtitleGatewayHttpClientProvider),
-    ),
-  );
-});
+    Provider<SubtitleSearchAggregator>((ref) => SubtitleSearchAggregator());
 
 /// Optional platform audio speech-envelope extractor for auto-aligning subtitles.
 final playerAudioEnvelopeExtractorProvider =
@@ -338,84 +306,81 @@ typedef OsdbHashComputer = Future<({String? hash, int? fileSize})> Function(
 final playerComputeOsdbHashProvider =
     Provider<OsdbHashComputer?>((ref) => null);
 
-final class _DynamicRegistryTranslationProvider
-    implements SubtitleTranslationProvider {
-  _DynamicRegistryTranslationProvider({
-    required this.store,
-    required this.registry,
-    required this.fallbackGateway,
-  });
-
-  final ServiceProviderStore? store;
-  final ServiceProviderRegistry registry;
-  final SubtitleGatewayClient fallbackGateway;
-
-  @override
-  ServiceProviderDescriptor get descriptor =>
-      SubtitleProviderDescriptors.echoHttpTranslate;
-
-  @override
-  ServiceProviderInstance get instance => const ServiceProviderInstance(
-        instanceId: 'dynamic_registry_translation',
-        domain: ServiceDomains.subtitleTranslation,
-        typeId: ProviderTypeIds.echoHttpTranslate,
-        displayName: '动态翻译供应商',
-        enabled: true,
-      );
-
-  @override
-  Future<Result<GatewayTranslationResponse, EchoError>> translateBatch({
-    required String sourceLang,
-    required String targetLang,
-    required List<GatewayTranslationCue> items,
-    CancelToken? cancelToken,
-  }) async {
-    final s = store;
-    if (s != null) {
-      await s.ensureSeededAndMigrated();
-      final listRes = await s.listByDomain(ServiceDomains.subtitleTranslation);
-      final instances =
-          listRes.valueOrNull ?? const <ServiceProviderInstance>[];
-      final providers = registry.buildForDomain<SubtitleTranslationProvider>(
-        ServiceDomains.subtitleTranslation,
-        instances,
-        enabledOnly: true,
-      );
-      if (providers.isNotEmpty) {
-        return providers.first.translateBatch(
-          sourceLang: sourceLang,
-          targetLang: targetLang,
-          items: items,
-          cancelToken: cancelToken,
-        );
-      }
-    }
-    return fallbackGateway.translateBatch(
-      sourceLang: sourceLang,
-      targetLang: targetLang,
-      items: items,
-      cancelToken: cancelToken,
+/// Strictly resolves the explicitly selected, enabled, configured
+/// [SubtitleTranslationProvider] matching [instanceId].
+///
+/// Never falls back to another provider or a legacy gateway.
+Future<Result<SubtitleTranslationProvider, EchoError>>
+    resolveSelectedTranslationProvider({
+  required ServiceProviderStore? store,
+  required ServiceProviderRegistry registry,
+  required String instanceId,
+}) async {
+  final normalizedId = instanceId.trim();
+  if (normalizedId.isEmpty || normalizedId == 'local_asr') {
+    return const Err<SubtitleTranslationProvider, EchoError>(
+      EchoError(
+        code: EchoErrorCode.resourceUnavailable,
+        message: '端侧本地模型未安装，请先选择已启用的翻译供应商',
+      ),
     );
   }
-}
-
-/// Cached secondary Smart Translation service derived from repository,
-/// modular translation provider registry, and legacy gateway fallback.
-final smartTranslationServiceProvider =
-    Provider<SmartTranslationService?>((ref) {
-  final repo = ref.watch(subtitleRepositoryProvider);
-  if (repo == null) return null;
-  final fallback = ref.watch(subtitleGatewayClientProvider);
-  return SmartTranslationService(
-    repository: repo,
-    gateway: fallback,
-    translationProvider: _DynamicRegistryTranslationProvider(
-      store: ref.watch(playerServiceProviderStoreProvider),
-      registry: ref.watch(playerServiceProviderRegistryProvider),
-      fallbackGateway: fallback,
+  if (store == null) {
+    return const Err<SubtitleTranslationProvider, EchoError>(
+      EchoError(
+        code: EchoErrorCode.resourceUnavailable,
+        message: '尚未配置翻译供应商',
+      ),
+    );
+  }
+  await store.ensureSeededAndMigrated();
+  final listRes = await store.listByDomain(ServiceDomains.subtitleTranslation);
+  if (listRes.isErr) {
+    return Err<SubtitleTranslationProvider, EchoError>(listRes.errorOrNull!);
+  }
+  ServiceProviderInstance? matched;
+  for (final item in listRes.valueOrNull!) {
+    if (item.instanceId == normalizedId) {
+      matched = item;
+      break;
+    }
+  }
+  if (matched == null) {
+    return const Err<SubtitleTranslationProvider, EchoError>(
+      EchoError(
+        code: EchoErrorCode.notFound,
+        message: '所选翻译供应商不存在或已被删除',
+      ),
+    );
+  }
+  if (!matched.enabled) {
+    return Err<SubtitleTranslationProvider, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '所选翻译供应商「${matched.displayName}」未启用',
+      ),
+    );
+  }
+  final descriptor = registry.descriptorFor(matched.typeId);
+  if (!isServiceProviderConfigured(matched, descriptor: descriptor)) {
+    return Err<SubtitleTranslationProvider, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '所选翻译供应商「${matched.displayName}」尚未完成配置',
+      ),
+    );
+  }
+  final built = registry.build(matched);
+  if (built is SubtitleTranslationProvider) {
+    return Ok<SubtitleTranslationProvider, EchoError>(built);
+  }
+  return Err<SubtitleTranslationProvider, EchoError>(
+    EchoError(
+      code: EchoErrorCode.resourceUnavailable,
+      message: '翻译供应商「${matched.displayName}」不可用',
     ),
   );
-});
+}
 
 /// Platform local subtitle file picker seam; defaults to returning `null`.
 final localSubtitlePickerProvider = Provider<LocalSubtitlePicker>((ref) {

@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'cover_scraper_settings_section.dart';
 import 'dictation_sfx_settings_page.dart';
 import 'settings_providers.dart';
 import 'settings_repository.dart';
@@ -82,7 +83,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       pack.code: pack.startingLevel.cefrLevel,
   };
   bool _hydrated = false;
-  bool _tmdbHasSecret = false;
+  String _preferredCoverLabel = '';
   StreamSubscription<Int16List>? _micTestPcmSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
@@ -125,19 +126,17 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final savedNativeLang = await port.loadNativeLanguageCode();
     final savedSubtitleAutoAlign = await port.loadSubtitleAutoAlign();
     final savedDictationSfx = await port.loadDictationSfx();
-    final savedGatewayUrl = await port.loadSubtitleGatewayBaseUrl();
     final savedExitBehavior = await port.loadExitBehavior();
     final savedShadowAutoCompare = await port.loadShadowAutoCompare();
     final savedClipMaxDurationSec = await port.loadClipMaxDurationSec();
     final savedShadowingConfig = await port.loadShadowingConfig();
     final savedStudyPlayback = await port.loadStudyPlaybackSettings();
     final savedCoverScraper = await port.loadCoverScraperSettings();
-    final tmdbHasSecret = await port.hasTmdbCredential();
     final mirrors =
         await ref.read(settingsLanguageLevelMirrorsProvider.future);
+    await _refreshPreferredCoverLabel();
     if (!mounted) return;
     setState(() {
-      _tmdbHasSecret = tmdbHasSecret;
       for (final pack in BaseLanguagePacks.all) {
         final mirrorLabel = mirrors[pack.code];
         if (mirrorLabel != null && mirrorLabel.trim().isNotEmpty) {
@@ -177,8 +176,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
       ref.read(settingsOnStyleIdChangedProvider)?.call(savedStyleId);
     }
-    ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedGatewayUrl;
-    ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedGatewayUrl);
     profileResult.fold(
       onOk: (profile) {
         final pack = BaseLanguagePacks.requireByCode(activeLanguage);
@@ -740,13 +737,24 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  String _coverScraperSourceLabel(CoverScraperSource source) {
-    return switch (source) {
-      CoverScraperSource.auto => '自动推荐',
-      CoverScraperSource.tvmaze => 'TVmaze',
-      CoverScraperSource.itunes => 'iTunes',
-      CoverScraperSource.tmdb => 'TMDB',
-    };
+  Future<void> _refreshPreferredCoverLabel() async {
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final Result<List<ServiceProviderInstance>, EchoError> res;
+    if (catalogPort != null) {
+      await catalogPort.ensureSeededAndMigrated();
+      res = await catalogPort.listByDomain(ServiceDomains.coverScraper);
+    } else {
+      final providerStore = ref.read(settingsServiceProviderStoreProvider);
+      await providerStore.ensureSeededAndMigrated();
+      res = await providerStore.listByDomain(ServiceDomains.coverScraper);
+    }
+    final enabled = (res.valueOrNull ?? const <ServiceProviderInstance>[])
+        .where((item) => item.enabled)
+        .toList(growable: false);
+    if (!mounted) return;
+    setState(() {
+      _preferredCoverLabel = enabled.isNotEmpty ? enabled.first.displayName : '';
+    });
   }
 
   String _titleForSubView() {
@@ -792,6 +800,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final themeMode = ref.watch(settingsThemeModeProvider);
     final currentStyleId = ref.watch(settingsStyleIdProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
+    ref.listen<int>(settingsServiceProvidersRevisionProvider, (_, __) {
+      unawaited(_refreshPreferredCoverLabel());
+    });
     final dictationConfig =
         ref.watch(settingsDictationConfigProvider).valueOrNull ??
             const DictationDeckSettings();
@@ -1175,7 +1186,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 label: '刮削器',
                 trailing: Text(
                   coverScraper.enabled
-                      ? '${_coverScraperSourceLabel(coverScraper.provider)} ›'
+                      ? '${_preferredCoverLabel.isNotEmpty ? _preferredCoverLabel : '未启用源'} ›'
                       : '已关闭 ›',
                   style: TextStyle(color: tokens.textSecondary, fontSize: 12),
                 ),
@@ -1869,11 +1880,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     EchoStyleTokens tokens,
     CoverScraperSettings coverScraper,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildCoverScraperCard(tokens, coverScraper),
-      ],
+    return CoverScraperSettingsSection(
+      config: coverScraper,
+      onConfigChanged: _updateCoverScraper,
     );
   }
 
@@ -1881,155 +1890,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ref.read(settingsCoverScraperProvider.notifier).state = next;
     ref.read(settingsOnCoverScraperChangedProvider)?.call(next);
     await ref.read(settingsPortProvider).saveCoverScraperSettings(next);
-  }
-
-  Future<void> _editTmdbApiKey(CoverScraperSettings current) async {
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    await store.ensureSeededAndMigrated();
-    final existingRow = (await store.getById('builtin_cover_tmdb')).valueOrNull;
-    final hasStoredKey =
-        (existingRow?.hasCredential ?? false) || current.tmdbApiKey.isNotEmpty;
-    if (!mounted) return;
-
-    final controller = TextEditingController();
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        final tokens = EchoStyleTokens.of(dialogContext);
-        return AlertDialog(
-          backgroundColor: tokens.bgSurface,
-          title: const Text('配置 TMDB API Key'),
-          content: TextField(
-            key: const ValueKey<String>('settings_tmdb_key_input'),
-            controller: controller,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: 'TMDB API Key 或 Read Access Token',
-              hintText: hasStoredKey
-                  ? '已加密保存，留空保持不变'
-                  : '留空时自动使用免 Key 的 TVmaze / iTunes',
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            if (hasStoredKey)
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(''),
-                child: const Text('清除'),
-              ),
-            FilledButton(
-              key: const ValueKey<String>('settings_tmdb_key_save_btn'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('保存'),
-            ),
-          ],
-        );
-      },
-    );
-    controller.dispose();
-    if (saved == null || !mounted) return;
-
-    // Persist TMDB key strictly in encrypted SecretStore (never plaintext app_settings).
-    if (existingRow != null) {
-      await store.saveInstance(
-        existingRow.copyWith(enabled: saved.isNotEmpty),
-        secretPlaintext: saved,
-      );
-    }
-    if (mounted) {
-      setState(() => _tmdbHasSecret = saved.isNotEmpty);
-    }
-    await _updateCoverScraper(current.copyWith(tmdbApiKey: ''));
-  }
-
-  Widget _buildCoverScraperCard(
-    EchoStyleTokens tokens,
-    CoverScraperSettings config,
-  ) {
-    final sourceLabel = _coverScraperSourceLabel(config.provider);
-    final hasTmdbKey = _tmdbHasSecret || config.tmdbApiKey.isNotEmpty;
-    return _V6Card(
-      key: const ValueKey<String>('settings_cover_scraper_card'),
-      tokens: tokens,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _SettingsSwitchTile(
-            key: const ValueKey<String>('settings_cover_scraper_enabled_switch'),
-            tokens: tokens,
-            title: '启用封面刮削',
-            helper: '在剧集详情页自动匹配或更换封面',
-            value: config.enabled,
-            onChanged: (value) =>
-                _updateCoverScraper(config.copyWith(enabled: value)),
-          ),
-          if (config.enabled) ...<Widget>[
-            _SettingsDivider(tokens: tokens),
-            _SettingsSwitchTile(
-              key: const ValueKey<String>('settings_cover_autoscrape_switch'),
-              tokens: tokens,
-              title: '导入剧集时自动匹配封面',
-              helper: '后台静默获取海报，不阻塞导入',
-              value: config.autoScrapeOnImport,
-              onChanged: (value) => _updateCoverScraper(
-                config.copyWith(autoScrapeOnImport: value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: <Widget>[
-                for (final entry in const <(CoverScraperSource, String)>[
-                  (CoverScraperSource.auto, '自动推荐'),
-                  (CoverScraperSource.tvmaze, 'TVmaze'),
-                  (CoverScraperSource.itunes, 'iTunes'),
-                  (CoverScraperSource.tmdb, 'TMDB'),
-                ])
-                  ChoiceChip(
-                    key: ValueKey<String>(
-                      'settings_cover_source_${entry.$1.name}',
-                    ),
-                    label: Text(entry.$2),
-                    selected: config.provider == entry.$1,
-                    onSelected: (_) => _updateCoverScraper(
-                      config.copyWith(provider: entry.$1),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    hasTmdbKey
-                        ? 'TMDB API Key：已配置 · 当前源 $sourceLabel'
-                        : 'TMDB API Key：未配置 · 当前源 $sourceLabel',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _SmallActionButton(
-                  key: const ValueKey<String>('settings_tmdb_key_btn'),
-                  tokens: tokens,
-                  label: hasTmdbKey ? '修改 Key' : '配置 Key',
-                  onTap: () => _editTmdbApiKey(config),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
   }
 
   Widget _buildAudioSettingsSubpage(

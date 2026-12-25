@@ -1,5 +1,5 @@
 name: adapter_providers
-description: Concrete subtitle search, translation, and cover scraper service provider adapters (Stage 2.95 F1-01 skeleton).
+description: Concrete subtitle search, subtitle translation, and cover scraper service provider adapters (ADR-0007, #149).
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -10,6 +10,11 @@ environment:
 dependencies:
   core_foundation:
     path: ../core_foundation
+  engine_media:
+    path: ../engine_media
+  engine_subtitle:
+    path: ../engine_subtitle
+  http: ^1.2.0
 
 dev_dependencies:
   lints: ^6.0.0

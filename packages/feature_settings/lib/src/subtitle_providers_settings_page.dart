@@ -121,11 +121,17 @@ class _SubtitleProvidersSettingsViewState
     );
   }
 
+  bool _canProbe(ServiceProviderInstance item) =>
+      item.enabled &&
+      isServiceProviderConfigured(item) &&
+      !_probingIds.contains(item.instanceId);
+
   Future<void> _probeProvider(ServiceProviderInstance item) async {
+    if (!item.enabled || !isServiceProviderConfigured(item)) return;
     final checker = ref.read(settingsProviderHealthCheckerProvider);
     if (checker == null) {
       setState(() {
-        _probeMessages[item.instanceId] = '暂不支持连通检测';
+        _probeMessages[item.instanceId] = '不支持连通检测';
         _probeErrors[item.instanceId] = true;
       });
       return;
@@ -175,12 +181,16 @@ class _SubtitleProvidersSettingsViewState
       builder: (_) => _OfficialSecretDialog(item: item),
     );
     if (saved == null || !mounted) return;
+    // Saving a Key MUST NOT auto-enable; clearing a Key disables required-key providers.
+    final nextEnabled = saved.secretPlaintext == '' &&
+            (item.typeId == ProviderTypeIds.assrtOfficial ||
+                item.typeId == ProviderTypeIds.subdlOfficial ||
+                item.typeId == ProviderTypeIds.openSubtitlesOfficial)
+        ? false
+        : item.enabled;
     final updated = item.copyWith(
       syncScope: saved.syncScope,
-      enabled: saved.secretPlaintext != null &&
-              saved.secretPlaintext!.trim().isNotEmpty
-          ? true
-          : (saved.secretPlaintext == '' ? false : item.enabled),
+      enabled: nextEnabled,
     );
     final catalogPort = ref.read(settingsProviderCatalogPortProvider);
     final res = catalogPort != null
@@ -234,7 +244,7 @@ class _SubtitleProvidersSettingsViewState
             domain: widget.domain,
             typeId: typeId,
             displayName: result.displayName,
-            enabled: true,
+            enabled: false,
             priority: 60 + _instances.length,
             config: config,
             syncScope: result.syncScope,
@@ -456,6 +466,35 @@ class _SubtitleProvidersSettingsViewState
     return '已配置';
   }
 
+  Widget _buildStatusPill(
+    EchoStyleTokens tokens,
+    ServiceProviderInstance item,
+  ) {
+    final configured = isServiceProviderConfigured(item);
+    final label = !configured
+        ? '待配置'
+        : (item.enabled ? '已启用' : '已关闭');
+    final fg = item.enabled && configured
+        ? tokens.accentAcoustic
+        : tokens.textSecondary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
   Widget _buildProviderTile(
     EchoStyleTokens tokens,
     ServiceProviderInstance item, {
@@ -463,6 +502,8 @@ class _SubtitleProvidersSettingsViewState
     Widget? trailingAction,
     bool showSwitch = true,
   }) {
+    final probing = _probingIds.contains(item.instanceId);
+    final canProbe = _canProbe(item);
     final probeMsg = _probeMessages[item.instanceId];
     final probeErr = _probeErrors[item.instanceId] == true;
     final hasSubtitle = subtitle != null && subtitle.isNotEmpty;
@@ -477,13 +518,21 @@ class _SubtitleProvidersSettingsViewState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      item.displayName,
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          item.displayName,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        _buildStatusPill(tokens, item),
+                      ],
                     ),
                     if (hasSubtitle) ...<Widget>[
                       const SizedBox(height: 2),
@@ -500,9 +549,7 @@ class _SubtitleProvidersSettingsViewState
                   ],
                 ),
               ),
-              if (trailingAction != null) trailingAction,
-              if (showSwitch) ...<Widget>[
-                if (trailingAction != null) const SizedBox(width: 8),
+              if (showSwitch)
                 Switch(
                   key: ValueKey<String>(
                     'settings_provider_switch_${item.instanceId}',
@@ -510,7 +557,24 @@ class _SubtitleProvidersSettingsViewState
                   value: item.enabled,
                   onChanged: (v) => _toggleEnabled(item, v),
                 ),
-              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              OutlinedButton(
+                key: ValueKey<String>(
+                  'settings_provider_test_${item.instanceId}',
+                ),
+                onPressed: canProbe ? () => _probeProvider(item) : null,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: Text(probing ? '检测中...' : '测试连通'),
+              ),
+              if (trailingAction != null) trailingAction,
             ],
           ),
           if (probeMsg != null) ...<Widget>[
@@ -533,6 +597,7 @@ class _SubtitleProvidersSettingsViewState
     ServiceProviderInstance item,
   ) {
     final probing = _probingIds.contains(item.instanceId);
+    final canProbe = _canProbe(item);
     final probeMsg = _probeMessages[item.instanceId];
     final probeErr = _probeErrors[item.instanceId] == true;
     final metaParts = <String>[
@@ -552,13 +617,21 @@ class _SubtitleProvidersSettingsViewState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      item.displayName,
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          item.displayName,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        _buildStatusPill(tokens, item),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -591,12 +664,23 @@ class _SubtitleProvidersSettingsViewState
                 key: ValueKey<String>(
                   'settings_provider_test_${item.instanceId}',
                 ),
-                onPressed: probing ? null : () => _probeProvider(item),
+                onPressed: canProbe ? () => _probeProvider(item) : null,
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
                 child: Text(probing ? '检测中...' : '测试连通'),
               ),
+              if (!_isSearchDomain)
+                OutlinedButton(
+                  key: ValueKey<String>(
+                    'settings_provider_config_${item.instanceId}',
+                  ),
+                  onPressed: () => _openOfficialKeyDialog(item),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(item.hasCredential ? '修改 Key' : '配置 Key'),
+                ),
               OutlinedButton(
                 key: ValueKey<String>(
                   'settings_provider_edit_${item.instanceId}',

@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:http/http.dart' as http;
+
+import 'validated_provider_http.dart';
 
 final class _ImdbCacheEntry {
   const _ImdbCacheEntry({
@@ -19,13 +22,13 @@ final class _SourceGuard {
   int openUntilMs = 0;
 }
 
-/// Keyless IMDb ID resolver with bounded in-memory TTL cache,
-/// per-source rate limiting, and transient-error circuit breaker.
+/// Keyless HTTP implementation of [ImdbIdLookup] with bounded in-memory TTL
+/// cache, per-source rate limiting, and transient-error circuit breaker.
 ///
 /// Queries TVmaze first (official public TV API returning `externals.imdb`) and
 /// falls back to the public IMDb suggestion JSON endpoint for films/movies.
-final class ImdbIdResolver {
-  ImdbIdResolver({
+final class HttpImdbIdResolver implements ImdbIdLookup {
+  HttpImdbIdResolver({
     http.Client? httpClient,
     Duration ttl = const Duration(days: 7),
     Duration timeout = const Duration(seconds: 6),
@@ -34,6 +37,7 @@ final class ImdbIdResolver {
     Duration circuitCooldown = const Duration(seconds: 30),
     int maxEntries = 256,
     int Function()? nowMs,
+    ProviderDnsLookup? dnsLookup,
   })  : _client = httpClient ?? http.Client(),
         _ttlMs = ttl.inMilliseconds,
         _timeout = timeout,
@@ -41,7 +45,8 @@ final class ImdbIdResolver {
         _circuitBreakThreshold = circuitBreakThreshold,
         _circuitCooldownMs = circuitCooldown.inMilliseconds,
         _maxEntries = maxEntries,
-        _nowMs = nowMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch);
+        _nowMs = nowMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch),
+        _dnsLookup = dnsLookup;
 
   final http.Client _client;
   final int _ttlMs;
@@ -51,6 +56,7 @@ final class ImdbIdResolver {
   final int _circuitCooldownMs;
   final int _maxEntries;
   final int Function() _nowMs;
+  final ProviderDnsLookup? _dnsLookup;
   final Map<String, _ImdbCacheEntry> _cache = <String, _ImdbCacheEntry>{};
   final Map<String, _SourceGuard> _guards = <String, _SourceGuard>{};
 
@@ -81,8 +87,7 @@ final class ImdbIdResolver {
 
   static final RegExp _imdbPattern = RegExp(r'^tt\d{6,10}$');
 
-  /// Resolves an IMDb ID (`tt...`) for [title] (and optional [fallbackTitles]).
-  /// Returns `null` cleanly when no film/TV match exists (e.g. YouTube/podcast).
+  @override
   Future<String?> resolve({
     required String title,
     List<String> fallbackTitles = const <String>[],
@@ -95,7 +100,8 @@ final class ImdbIdResolver {
     ].where((q) => q.length >= 2).toList(growable: false);
     if (queries.isEmpty) return null;
 
-    final cacheKey = '${preferSeries ? 'tv' : 'any'}:${queries.first.toLowerCase()}';
+    final cacheKey =
+        '${preferSeries ? 'tv' : 'any'}:${queries.first.toLowerCase()}';
     final now = _nowMs();
     final cached = _cache[cacheKey];
     if (cached != null && cached.expiresAtMs > now) {
@@ -134,7 +140,10 @@ final class ImdbIdResolver {
     final uri = Uri.https('api.tvmaze.com', '/search/shows', <String, String>{
       'q': query,
     });
-    if ((await OutboundUrlPolicy.resolveAndValidate(uri)).isErr) return null;
+    if ((await OutboundUrlPolicy.resolveAndValidate(uri, lookup: _dnsLookup))
+        .isErr) {
+      return null;
+    }
     try {
       final resp = await _client.get(uri).timeout(_timeout);
       if (resp.statusCode == 429 || resp.statusCode >= 500) {
@@ -167,14 +176,18 @@ final class ImdbIdResolver {
   }) async {
     if (cancelToken?.isCancelled ?? false) return null;
     if (!_allowSource('imdb_suggest')) return null;
-    final clean = query.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ').trim();
+    final clean =
+        query.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ').trim();
     if (clean.isEmpty) return null;
     final firstChar = clean[0];
     final encoded = Uri.encodeComponent(clean.replaceAll(RegExp(r'\s+'), '_'));
     final uri = Uri.parse(
       'https://v3.sg.media-imdb.com/suggestion/$firstChar/$encoded.json',
     );
-    if ((await OutboundUrlPolicy.resolveAndValidate(uri)).isErr) return null;
+    if ((await OutboundUrlPolicy.resolveAndValidate(uri, lookup: _dnsLookup))
+        .isErr) {
+      return null;
+    }
     try {
       final resp = await _client.get(
         uri,

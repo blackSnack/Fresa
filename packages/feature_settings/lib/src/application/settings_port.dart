@@ -131,39 +131,27 @@ final class AudioDevicePrefs {
   }
 }
 
-/// Metadata source used to fetch poster covers for TV series containers.
-enum CoverScraperSource {
-  auto,
-  tvmaze,
-  itunes,
-  tmdb,
-}
-
 /// Persisted configuration for optional TV series cover scraping.
+///
+/// Provider selection, API keys, and priority ordering live strictly in
+/// `service_provider_instances` + encrypted `service_secrets` (never in
+/// `app_settings` shadow keys).
 final class CoverScraperSettings {
   const CoverScraperSettings({
     this.enabled = true,
     this.autoScrapeOnImport = true,
-    this.provider = CoverScraperSource.auto,
-    this.tmdbApiKey = '',
   });
 
   final bool enabled;
   final bool autoScrapeOnImport;
-  final CoverScraperSource provider;
-  final String tmdbApiKey;
 
   CoverScraperSettings copyWith({
     bool? enabled,
     bool? autoScrapeOnImport,
-    CoverScraperSource? provider,
-    String? tmdbApiKey,
   }) {
     return CoverScraperSettings(
       enabled: enabled ?? this.enabled,
       autoScrapeOnImport: autoScrapeOnImport ?? this.autoScrapeOnImport,
-      provider: provider ?? this.provider,
-      tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
     );
   }
 }
@@ -290,12 +278,8 @@ abstract interface class SettingsPort {
   Future<bool> loadOnboardingCompleted();
   Future<void> markOnboardingCompleted();
 
-  Future<String> loadSubtitleGatewayBaseUrl();
-
   Future<CoverScraperSettings> loadCoverScraperSettings();
   Future<void> saveCoverScraperSettings(CoverScraperSettings settings);
-
-  Future<bool> hasTmdbCredential();
 
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
     String languageCode,

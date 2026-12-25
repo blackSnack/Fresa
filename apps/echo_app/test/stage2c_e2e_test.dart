@@ -2,10 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
-import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -140,9 +140,29 @@ void main() {
           return http.Response('Not Found', 404);
         });
 
-        final gateway = HttpSubtitleGatewayClient(
-          baseUrl: 'https://api.echospeak.app',
-          httpClient: mockClient,
+        final providerStore = ServiceProviderStore(db: db);
+        await providerStore.ensureSeededAndMigrated();
+        await providerStore.saveInstance(
+          const ServiceProviderInstance(
+            instanceId: 'custom_sub_e2e',
+            domain: ServiceDomains.subtitleSearch,
+            typeId: ProviderTypeIds.echoHttpSubtitle,
+            displayName: 'E2E 字幕源',
+            enabled: true,
+            priority: 1,
+            config: <String, Object?>{'baseUrl': 'https://api.echospeak.app'},
+          ),
+        );
+        await providerStore.saveInstance(
+          const ServiceProviderInstance(
+            instanceId: 'custom_tx_e2e',
+            domain: ServiceDomains.subtitleTranslation,
+            typeId: ProviderTypeIds.echoHttpTranslate,
+            displayName: 'E2E 翻译源',
+            enabled: true,
+            priority: 1,
+            config: <String, Object?>{'baseUrl': 'https://api.echospeak.app'},
+          ),
         );
 
         await tester.pumpWidget(
@@ -153,11 +173,14 @@ void main() {
                 storageRoot: tempDir,
                 assetStringLoader: (path) async => File(path).readAsStringSync(),
                 mediaEngine: FakeMediaEngine(),
-                subtitleGatewayClient: gateway,
+                vfsHttpClient: mockClient,
+                outboundDnsLookup: (_) async => <InternetAddress>[
+                  InternetAddress('93.184.216.34'),
+                ],
                 animateDictationBreathing: false,
               ),
-              playerServiceProviderStoreProvider.overrideWithValue(null),
               playerAudioEnvelopeExtractorProvider.overrideWithValue(null),
+              playerComputeOsdbHashProvider.overrideWithValue(null),
             ],
             child: const EchoApp(),
           ),

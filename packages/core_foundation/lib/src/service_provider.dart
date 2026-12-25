@@ -17,7 +17,6 @@ abstract final class ServiceDomains {
 /// Well-known string protocol / plugin type identifiers.
 abstract final class ProviderTypeIds {
   // Subtitle Search
-  static const String wyzieSubs = 'builtin.subtitle.wyzie';
   static const String openSubtitlesPublic = 'builtin.subtitle.osv3';
   static const String assrtOfficial = 'official.subtitle.assrt';
   static const String subdlOfficial = 'official.subtitle.subdl';
@@ -251,6 +250,37 @@ final class ServiceProviderInstance {
 abstract interface class ServiceProvider {
   ServiceProviderDescriptor get descriptor;
   ServiceProviderInstance get instance;
+}
+
+/// Returns whether [instance] has the minimal persisted configuration needed
+/// for live invocation or manual connectivity probing.
+bool isServiceProviderConfigured(
+  ServiceProviderInstance instance, {
+  ServiceProviderDescriptor? descriptor,
+}) {
+  if (descriptor?.requiresSecret == true) {
+    return instance.hasCredential;
+  }
+  switch (instance.typeId) {
+    case ProviderTypeIds.assrtOfficial:
+    case ProviderTypeIds.subdlOfficial:
+    case ProviderTypeIds.openSubtitlesOfficial:
+    case ProviderTypeIds.tmdbCover:
+      return instance.hasCredential;
+    case ProviderTypeIds.echoHttpSubtitle:
+    case ProviderTypeIds.echoHttpTranslate:
+      return instance.baseUrl.isNotEmpty;
+    case ProviderTypeIds.openAiCompatibleTranslate:
+      return instance.baseUrl.isNotEmpty && instance.model.isNotEmpty;
+    default:
+      if (descriptor != null &&
+          descriptor.configFields.any(
+            (f) => f.type == ServiceConfigFieldType.url && f.required,
+          )) {
+        return instance.baseUrl.isNotEmpty;
+      }
+      return true;
+  }
 }
 
 /// Optional interface implemented by providers that support live connectivity
