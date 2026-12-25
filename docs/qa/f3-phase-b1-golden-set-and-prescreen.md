@@ -15,8 +15,9 @@
    - **修复与独立交叉断言**：`lexicon_loader.py` 新增 `normalize_cow_add_lemma()`（`strip().replace("+", "")`），修复后 **`1,078/1,078`（100%）** 匹配 `cow-1.1.xml`，全库 `cow_covered_pwn_synsets_quarantine_clean` 从 `43,831` 修正为 **`43,751`**（`-80`；Phase A-2 `sample_50` 受影响 `0/50`）。`pareto_prescreen.py` 新增 `assert_no_rescued_add_leakage()`，独立重读 `corrections_senses.tsv` 逐条交叉断言 4,600 候选零泄漏与 `excluded_rescued_add_count` 精确一致。上述 9 条候选现已全部归为 `uncovered_needs_authoring`（`zh=[]`），虚假合并已拆开（候选总池 `9,018` → `9,019`；边界 `non_head_tier1` 词元 `terminology/n` 顺移出 4,600 名单）。
 2. **例句上下文与 POS/义项错配修复（杜绝伪造上下文）**：
    - **根因**：旧逻辑直接取开发语料中该词元首次出现的句子（如 `bolt/n` 错配 `"bolt the door"`、`pound/n` 错配 `"pounding"`、`sub/v` 错配连字符前缀 `"sub-system"`）。
-   - **修复**：`pareto_prescreen.py` 改为严格 fail-closed（`select_verified_cue_context` + `_is_standalone_surface_in_cue`）——**仅当**单 PWN 词性（`is_cross_pos = false`）、单 `CoarseSense`（无义项歧义）且独立词形命中（排除连字符复合词邻接）时才附加 `example_cue_text` 与 `example_cue_id`；其余 `4,221/4,600` 条全部显式置空（`example_cue_text = ""`、`example_cue_id = null`）并记录细粒度 `context_status`。盲抽工作表 `blind_audit_200_sheet.jsonl` 仅展示不泄密的中性状态 `verified_cue`（**22 条**）或 `unverified_empty_pending_human`（**178 条**），绝不伪造上下文。
-   - **已知非阻断语料特征披露**：22 条 `verified_cue` 中 `BA-193 battlefield` 命中的是游戏名 *Battlefield 1*（非 POS 错配，供人工审校知悉）。
+   - **修复**：`pareto_prescreen.py` 改为严格 fail-closed（`select_verified_cue_context` + `_is_standalone_surface_in_cue`）——**仅当**单 PWN 词性（`is_cross_pos = false`）、单 `CoarseSense`（无义项歧义）且独立词形命中（排除连字符复合词邻接）时才在 `pareto_candidates.jsonl` 与 `blind_audit_200_key.json` 保留 `example_cue_text` 与 `example_cue_id`；其余 `4,221/4,600` 条全部显式置空（`example_cue_text = ""`、`example_cue_id = null`）并记录细粒度 `context_status`。同时为消除「有例句 ⇔ `tier1_strict_monosemy`（22/22）」的盲审分桶泄密，**盲审工作表 `blind_audit_200_sheet.jsonl` 统一置空全部 `200/200` 条例句**并标 `context_status = "omitted_for_blind_review_pending_human"`，要求盲审严格对照 `pwn_en_glosses` 评判，绝不伪造上下文或泄漏分桶提示。
+   - **已知非阻断语料特征披露**：`pareto_candidates.jsonl` / `key` 中保留的 `22` 条核验单义例句内 `BA-193 battlefield` 命中的是游戏名 *Battlefield 1*（非 POS 错配，供人工审校知悉）。
+   - **LF 行尾与历史封存哈希说明**：新增 `tool/f3_eval/.gitattributes` 锁定 `*.json`/`*.jsonl` 为 LF；`pareto_manifest.json` 中 `coarse_sense_rules_sha256` (`7ab15b6a...`)、`phase_b_tuning_corpus.jsonl` (`d5a2be45...`)、`phase_a_corpus.jsonl` (`883656ca...`) 均为规范 LF Git blob 哈希（注：未改动的 `phase_b_golden_seal.json` 历史字段 `phase_a_corpus_sha256 = 44d42117...` 与 Phase A-2 一致，系 Windows CRLF 检出哈希）。
 3. **黄金集零改动承诺**：`phase_b_golden_set.jsonl` 与 `phase_b_golden_seal.json` **字节级未改动**（SHA-256 维持 `a59f09a10076bf571d6ff3062fb72401c444b8b8ab5cfa1de444d40803c93efc`），未接触黄金集内容作任何调参。
 
 ---
@@ -51,7 +52,7 @@
 | **`CoarseSense` 规则规范** | [`f3-coarse-sense-rules.md`](f3-coarse-sense-rules.md) / [`coarse_sense_rules.json`](../../tool/f3_eval/config/coarse_sense_rules.json) | `7ab15b6ad9e3f4d2af8395e5ca664f4d6b77bbf4d6ad0379426699a28e7e8bf6` | `cs-v1`，含 POS 感知规范化、`lex_filenum` 域保护、禁止传递链、14 对真实防误并回归断言 |
 | **帕累托 4,600 待审包（已修复重建）** | [`tool/f3_eval/artifacts/pareto_candidates.jsonl`](../../tool/f3_eval/artifacts/pareto_candidates.jsonl) | `f274cb3475cd03eb1a9ac92b2a96ca0066c027cef49e29cf5f14ef676f016441` | **4,600 条**（`4,846,556` B），`1,213` 唯一词元，PWN 可索引口径 **82.57%**，`UNREVIEWED_PRESCREEN_DO_NOT_SHIP` |
 | **帕累托清单（已修复重建）** | [`tool/f3_eval/artifacts/pareto_manifest.json`](../../tool/f3_eval/artifacts/pareto_manifest.json) | — | `rescued_add_independent_cross_assert_passed = true`、`golden_set_touched = false`、`shipping_approved = false` |
-| **200 条盲抽工作表（已修复重建）** | [`tool/f3_eval/artifacts/blind_audit_200_sheet.jsonl`](../../tool/f3_eval/artifacts/blind_audit_200_sheet.jsonl) | `da6388a62d65a55f0fc117cc65c09aab66f05b62416cf11228b2852cdd44b5ea` | `seed = 20261225`，从 `2,360` 条有中文初稿条目中抽样（**200/200 非空**）；`verified_cue = 22`，`unverified_empty_pending_human = 178` |
+| **200 条盲抽工作表（已修复重建）** | [`tool/f3_eval/artifacts/blind_audit_200_sheet.jsonl`](../../tool/f3_eval/artifacts/blind_audit_200_sheet.jsonl) | `221fa7257700d0ab035a13e02c9f3eb724006023a948703cf2891dadbb90bc2e` | `seed = 20261225`，从 `2,360` 条有中文初稿条目中抽样（**200/200 非空**）；全部 `200/200` 例句统一置空防分桶泄密（`key` 保留 `22` 核验 / `178` 置空） |
 | **200 条盲抽封存密钥（已修复重建）** | [`tool/f3_eval/artifacts/blind_audit_200_key.json`](../../tool/f3_eval/artifacts/blind_audit_200_key.json) | — | `human_review_completed = false`，含二项分布置信上界披露 |
 
 ---
@@ -89,7 +90,7 @@
 
 ### 4.2 200 条随机盲抽表与二项置信上界说明
 
-- **抽样池与分桶样本数**（`seed = 20261225`，`glossed_only = true`，从 `2,360` 条含 COW 初稿条目中无放回均匀抽样，排除 `2,240` 条空缺项，**200/200 均有可审中文初稿**；`verified_cue = 22`、`unverified_empty_pending_human = 178`）：`polysemous_cow_covered` `178`、`tier1_strict_monosemy` `22`。
+- **抽样池与分桶样本数**（`seed = 20261225`，`glossed_only = true`，从 `2,360` 条含 COW 初稿条目中无放回均匀抽样，排除 `2,240` 条空缺项，**200/200 均有可审中文初稿**；工作表统一置空 `200/200` 例句打破分桶泄密，`key` 记录 `22` 条核验单义例句 / `178` 条空缺）：`polysemous_cow_covered` `178`、`tier1_strict_monosemy` `22`。
 - **统计效能透明披露**：点估计错率门槛 **≤1%（≤2/200，`must_reject_leak` = 0）**；单侧 95% Clopper-Pearson 上界在 `0/1/2` 错时分别为 **`1.49% / 2.35% / 3.11%`**。
 
 ---
@@ -114,5 +115,5 @@ dart run tool/check_architecture.dart
 
 - [ ] 复核上游 4 源许可与 `1,078` 条 `corrections/senses.tsv` `add` 拯救条目处理策略。
 - [ ] 完成 4,600 条帕累托高频 `CoarseSense` 人工审校与缺口项（`2,240` 条）第一方原创补写，并评估是否人工归并近义微细拆分项。
-- [ ] 独立完成新版 `blind_audit_200_sheet.jsonl`（SHA-256 `da6388a6...`）盲审并使用 `py -3.12 -m f3_eval.blind_audit_200 score --sheet <已填表>` 核算结果。
+- [ ] 独立完成新版 `blind_audit_200_sheet.jsonl`（SHA-256 `221fa725...`）盲审并使用 `py -3.12 -m f3_eval.blind_audit_200 score --sheet <已填表>` 核算结果。
 - [ ] 独立复核封存黄金集 245 处 `high_risk_for_human_review` 项并锁定最终签核 SHA-256。

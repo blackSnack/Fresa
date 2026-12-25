@@ -24,7 +24,7 @@ from typing import Any, Sequence
 
 from f3_eval.coarse_sense import build_coarse_senses, load_coarse_sense_rules
 from f3_eval.common import CONFIG_DIR, CORPUS_DIR, DEFAULT_UPSTREAM_DIR, EVAL_ROOT, TOKEN_RE, normalize_for_tokens, read_jsonl, sha256_file
-from f3_eval.lexicon_loader import CEFR_RANK, LexiconData, load_layer0_table, load_pwn_and_cow, normalize_cow_add_lemma
+from f3_eval.lexicon_loader import CEFR_RANK, LexiconData, load_layer0_table, load_pwn_and_cow
 from f3_eval.tier1_coverage import collect_corpus_tokens
 
 DEFAULT_ARTIFACTS_DIR = EVAL_ROOT / "artifacts"
@@ -41,7 +41,8 @@ def _independent_rescued_add_pairs(corrections_tsv: Path) -> dict[str, set[str]]
             if row.get("action") != "add":
                 continue
             m = _COW_ID_RE.match((row.get("synset_id") or "").strip())
-            lemma = normalize_cow_add_lemma(row.get("lemma") or "")
+            # Intentionally inline build_cow.py L156-158 normalization (no shared helper with lexicon_loader).
+            lemma = (row.get("lemma") or "").strip().replace("+", "")
             if not m or not lemma:
                 continue
             norm_pos = "a" if m.group(2) == "s" else m.group(2)

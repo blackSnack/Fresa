@@ -78,7 +78,8 @@ class TestParetoAndBlindAudit(unittest.TestCase):
         for row in sheet_a:
             self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()), row.keys())
             self.assertEqual(row["human_verdict"], "")
-            self.assertIn(row["context_status"], ("verified_cue", "unverified_empty_pending_human"))
+            self.assertEqual(row["example_cue_text"], "")
+            self.assertEqual(row["context_status"], "omitted_for_blind_review_pending_human")
 
         # Ensure statistical disclosure of n=200 binomial 95% upper bound
         self.assertEqual(key_a["max_allowed_errors"], 2)

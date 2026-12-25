@@ -64,11 +64,20 @@ class TestCommittedPhaseB1Artifacts(unittest.TestCase):
         for row in sheet_rows:
             self.assertTrue(FORBIDDEN_SHEET_KEYS.isdisjoint(row.keys()))
             self.assertGreater(len(row["candidate_zh_glosses"]), 0, f"Empty gloss in blind worksheet: {row['audit_id']}")
-            self.assertIn(row["context_status"], ("verified_cue", "unverified_empty_pending_human"))
-            if row["context_status"] == "unverified_empty_pending_human":
-                self.assertEqual(row["example_cue_text"], "")
-            else:
-                self.assertTrue(row["example_cue_text"].strip())
+            self.assertEqual(row["example_cue_text"], "")
+            self.assertEqual(row["context_status"], "omitted_for_blind_review_pending_human")
+
+        # Verify pareto_manifest.json input hashes match LF-normalized committed files and golden seal.
+        seal = load_json(CONFIG_DIR / "phase_b_golden_seal.json")
+        self.assertEqual(
+            manifest["coarse_sense_rules_sha256"],
+            sha256_file(CONFIG_DIR / "coarse_sense_rules.json"),
+        )
+        self.assertEqual(manifest["coarse_sense_rules_sha256"], seal["coarse_sense_rules_sha256"])
+        dev_hashes = {d["path"]: d["sha256"] for d in manifest["dev_corpora_used_only"]}
+        self.assertEqual(dev_hashes["phase_a_corpus.jsonl"], sha256_file(CORPUS_DIR / "phase_a_corpus.jsonl"))
+        self.assertEqual(dev_hashes["phase_b_tuning_corpus.jsonl"], sha256_file(CORPUS_DIR / "phase_b_tuning_corpus.jsonl"))
+        self.assertEqual(dev_hashes["phase_b_tuning_corpus.jsonl"], seal["tuning_corpus_sha256"])
 
         # Independent cross-assertion against raw corrections_senses.tsv (+ stripped per build_cow.py L158)
         tsv = DEFAULT_UPSTREAM_DIR / "cow11" / "corrections_senses.tsv"

@@ -5,15 +5,15 @@
   "shipping_approved": false,
   "human_sign_off_completed": false,
   "rule_version": "cs-v1",
-  "coarse_sense_rules_sha256": "50d9bde5b009201ad5e83c2f8ccc6065da8c7e9211887fb104a681032bea76e7",
+  "coarse_sense_rules_sha256": "7ab15b6ad9e3f4d2af8395e5ca664f4d6b77bbf4d6ad0379426699a28e7e8bf6",
   "dev_corpora_used_only": [
     {
       "path": "phase_a_corpus.jsonl",
-      "sha256": "44d42117f9d058b4a6265375a80de7a93bf170612f8145e3852292c465799dd4"
+      "sha256": "883656ca74e2740febd4cee851c434d365740b26df6a47040786f913fcdc8aab"
     },
     {
       "path": "phase_b_tuning_corpus.jsonl",
-      "sha256": "ecf80c26f37fde21217576461f2336d199ad27e1a12f8929242e0f38982c8e3a"
+      "sha256": "d5a2be45b4aabebbb6b777b46668c18439a583e17e5e75b52095daeee56d6ef4"
     }
   ],
   "golden_set_touched": false,

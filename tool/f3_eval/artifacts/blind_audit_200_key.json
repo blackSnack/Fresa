@@ -24,8 +24,9 @@
     "polysemous_cow_covered": 178,
     "tier1_strict_monosemy": 22
   },
-  "verified_context_count": 22,
-  "empty_context_count": 178,
+  "verified_context_count_in_key": 22,
+  "empty_context_count_in_key": 178,
+  "sheet_cues_omitted_for_blindness": 200,
   "entries": [
     {
       "audit_id": "BA-001",
@@ -40,6 +41,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2414
     },
@@ -56,6 +58,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2475
     },
@@ -71,6 +74,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "wikimedia_podcasting:0008",
+      "example_cue_text": "of the year last year. So first a general point that is applicable to every time that you are",
       "corpus_freq": 3,
       "rank": 51
     },
@@ -88,6 +92,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 652
     },
@@ -104,6 +109,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3313
     },
@@ -121,6 +127,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1598
     },
@@ -137,6 +144,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 11,
       "rank": 546
     },
@@ -155,6 +163,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1912
     },
@@ -172,6 +181,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1152
     },
@@ -187,6 +197,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "the_terror_1963:0312",
+      "example_cue_text": "Later, I gave out a story that she had died of some malaise.",
       "corpus_freq": 1,
       "rank": 4543
     },
@@ -202,6 +213,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1685
     },
@@ -219,6 +231,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2695
     },
@@ -235,6 +248,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 757
     },
@@ -252,6 +266,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2634
     },
@@ -268,6 +283,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3615
     },
@@ -286,6 +302,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 650
     },
@@ -304,6 +321,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1390
     },
@@ -321,6 +339,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 772
     },
@@ -338,6 +357,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1301
     },
@@ -354,6 +374,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 961
     },
@@ -370,6 +391,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 40,
       "rank": 159
     },
@@ -386,6 +408,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3388
     },
@@ -402,6 +425,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1633
     },
@@ -419,6 +443,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1971
     },
@@ -436,6 +461,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2490
     },
@@ -449,6 +475,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0024",
+      "example_cue_text": "I know it's drizzling outside, but always try to take the opportunities come down to Johnson and connect what we do in the Space Comm and Nav network to the real users, right?",
       "corpus_freq": 1,
       "rank": 4495
     },
@@ -466,6 +493,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2525
     },
@@ -481,6 +509,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2399
     },
@@ -498,6 +527,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3350
     },
@@ -515,6 +545,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1592
     },
@@ -530,6 +561,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "night_of_living_dead_1968:0570",
+      "example_cue_text": "A widespread investigation of reports from funeral homes, morgues & hospitals",
       "corpus_freq": 1,
       "rank": 4552
     },
@@ -547,6 +579,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3334
     },
@@ -564,6 +597,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3433
     },
@@ -579,6 +613,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2739
     },
@@ -595,6 +630,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 931
     },
@@ -611,6 +647,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 18,
       "rank": 342
     },
@@ -627,6 +664,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3442
     },
@@ -645,6 +683,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 791
     },
@@ -660,6 +699,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1871
     },
@@ -677,6 +717,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1306
     },
@@ -694,6 +735,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3448
     },
@@ -712,6 +754,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2486
     },
@@ -728,6 +771,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1112
     },
@@ -741,6 +785,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "sem_lecture_2:0038",
+      "example_cue_text": "It has more surfaces around that they can penetrate out from if you compare to the mid",
       "corpus_freq": 1,
       "rank": 4548
     },
@@ -758,6 +803,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1145
     },
@@ -775,6 +821,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2534
     },
@@ -792,6 +839,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2685
     },
@@ -809,6 +857,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 609
     },
@@ -826,6 +875,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1180
     },
@@ -841,6 +891,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0548",
+      "example_cue_text": "Just those inspirational things that we got to be a part of and witness to know that you guys are working on delivering it faster, delivering it more, right?",
       "corpus_freq": 5,
       "rank": 28
     },
@@ -858,6 +909,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2725
     },
@@ -874,6 +926,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2026
     },
@@ -891,6 +944,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3753
     },
@@ -909,6 +963,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3321
     },
@@ -925,6 +980,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1537
     },
@@ -941,6 +997,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 11,
       "rank": 555
     },
@@ -957,6 +1014,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2075
     },
@@ -974,6 +1032,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3667
     },
@@ -992,6 +1051,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2477
     },
@@ -1009,6 +1069,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3316
     },
@@ -1025,6 +1086,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3748
     },
@@ -1043,6 +1105,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2054
     },
@@ -1060,6 +1123,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1369
     },
@@ -1077,6 +1141,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2734
     },
@@ -1094,6 +1159,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 16,
       "rank": 386
     },
@@ -1111,6 +1177,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3642
     },
@@ -1124,6 +1191,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0009",
+      "example_cue_text": "This includes assets that supported the Near Space Network and Deep Space Network, traditional radio communications networks that are shared with other users.",
       "corpus_freq": 12,
       "rank": 4
     },
@@ -1140,6 +1208,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3314
     },
@@ -1156,6 +1225,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1929
     },
@@ -1169,6 +1239,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "quantum_utility:0042",
+      "example_cue_text": "built a quantum system of unprecedented scale",
       "corpus_freq": 3,
       "rank": 70
     },
@@ -1186,6 +1257,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2677
     },
@@ -1201,6 +1273,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 613
     },
@@ -1218,6 +1291,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1986
     },
@@ -1234,6 +1308,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1170
     },
@@ -1251,6 +1326,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1913
     },
@@ -1267,6 +1343,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2433
     },
@@ -1283,6 +1360,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 797
     },
@@ -1298,6 +1376,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0016",
+      "example_cue_text": "The demand for data delivered quickly is insatiable.",
       "corpus_freq": 1,
       "rank": 4529
     },
@@ -1315,6 +1394,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3718
     },
@@ -1332,6 +1412,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3614
     },
@@ -1349,6 +1430,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1977
     },
@@ -1367,6 +1449,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3455
     },
@@ -1382,6 +1465,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3655
     },
@@ -1399,6 +1483,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1942
     },
@@ -1414,6 +1499,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1684
     },
@@ -1429,6 +1515,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 778
     },
@@ -1447,6 +1534,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 980
     },
@@ -1464,6 +1552,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1656
     },
@@ -1482,6 +1571,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2762
     },
@@ -1498,6 +1588,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1187
     },
@@ -1514,6 +1605,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 30,
       "rank": 200
     },
@@ -1529,6 +1621,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2740
     },
@@ -1545,6 +1638,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3649
     },
@@ -1561,6 +1655,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2742
     },
@@ -1578,6 +1673,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3702
     },
@@ -1593,6 +1689,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3580
     },
@@ -1608,6 +1705,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "icann_mike_roberts:0143",
+      "example_cue_text": "We were 180 out from that model. But certainly inside the beltway, there were lots of people",
       "corpus_freq": 1,
       "rank": 4469
     },
@@ -1624,6 +1722,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1878
     },
@@ -1641,6 +1740,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 750
     },
@@ -1654,6 +1754,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "niosh_science_speaks:0012",
+      "example_cue_text": "going to be able to save him. It really made me think about what I wanted to do as a physician.",
       "corpus_freq": 4,
       "rank": 43
     },
@@ -1669,6 +1770,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "night_of_living_dead_1968:0232",
+      "example_cue_text": "The meeting is scheduled to convene within the hour.",
       "corpus_freq": 1,
       "rank": 4584
     },
@@ -1685,6 +1787,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3412
     },
@@ -1700,6 +1803,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2359
     },
@@ -1718,6 +1822,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3704
     },
@@ -1734,6 +1839,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1379
     },
@@ -1752,6 +1858,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3261
     },
@@ -1765,6 +1872,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0229",
+      "example_cue_text": "Comm to remote vehicles, the only way you're going to operate that, if you're a science mission, it's the only way you're going to get the science data back to Earth, to the scientists, the real consumers.",
       "corpus_freq": 8,
       "rank": 13
     },
@@ -1781,6 +1889,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3770
     },
@@ -1797,6 +1906,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 14,
       "rank": 443
     },
@@ -1812,6 +1922,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1520
     },
@@ -1827,6 +1938,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "fbi_charity_scams:0014",
+      "example_cue_text": "to use fraudulent fundraising to defraud victims into funding their operations.",
       "corpus_freq": 1,
       "rank": 4487
     },
@@ -1843,6 +1955,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 940
     },
@@ -1859,6 +1972,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2605
     },
@@ -1877,6 +1991,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3489
     },
@@ -1894,6 +2009,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1896
     },
@@ -1911,6 +2027,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3574
     },
@@ -1928,6 +2045,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 784
     },
@@ -1946,6 +2064,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 656
     },
@@ -1959,6 +2078,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0010",
+      "example_cue_text": "These assets have been used for decades and help to support missions from low Earth orbit to the farthest stretches of our solar system.",
       "corpus_freq": 11,
       "rank": 9
     },
@@ -1975,6 +2095,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2393
     },
@@ -1991,6 +2112,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 11,
       "rank": 527
     },
@@ -2009,6 +2131,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2552
     },
@@ -2026,6 +2149,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3722
     },
@@ -2044,6 +2168,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3521
     },
@@ -2061,6 +2186,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1383
     },
@@ -2077,6 +2203,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 16,
       "rank": 382
     },
@@ -2096,6 +2223,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3355
     },
@@ -2112,6 +2240,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3778
     },
@@ -2129,6 +2258,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2618
     },
@@ -2146,6 +2276,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 13,
       "rank": 457
     },
@@ -2163,6 +2294,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3407
     },
@@ -2180,6 +2312,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3772
     },
@@ -2193,6 +2326,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0075",
+      "example_cue_text": "They're sitting in front of a gigantic antenna with maybe their earphones on, right?",
       "corpus_freq": 1,
       "rank": 4496
     },
@@ -2209,6 +2343,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2381
     },
@@ -2227,6 +2362,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2072
     },
@@ -2244,6 +2380,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3240
     },
@@ -2259,6 +2396,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1106
     },
@@ -2276,6 +2414,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3256
     },
@@ -2294,6 +2433,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
       "rank": 789
     },
@@ -2310,6 +2450,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 18,
       "rank": 341
     },
@@ -2327,6 +2468,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 19,
       "rank": 323
     },
@@ -2344,6 +2486,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 625
     },
@@ -2361,6 +2504,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3572
     },
@@ -2379,6 +2523,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1563
     },
@@ -2396,6 +2541,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3557
     },
@@ -2412,6 +2558,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3665
     },
@@ -2429,6 +2576,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3733
     },
@@ -2446,6 +2594,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1643
     },
@@ -2462,6 +2611,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2379
     },
@@ -2480,6 +2630,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1693
     },
@@ -2497,6 +2648,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2542
     },
@@ -2513,6 +2665,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1647
     },
@@ -2529,6 +2682,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1175
     },
@@ -2545,6 +2699,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1554
     },
@@ -2563,6 +2718,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3458
     },
@@ -2578,6 +2734,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3267
     },
@@ -2593,6 +2750,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "copyrightx_lecture_2_1:0094",
+      "example_cue_text": "popular and influential in common law countries, such as Great",
       "corpus_freq": 1,
       "rank": 4528
     },
@@ -2610,6 +2768,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2434
     },
@@ -2626,6 +2785,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3514
     },
@@ -2642,6 +2802,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 16,
       "rank": 387
     },
@@ -2658,6 +2819,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1574
     },
@@ -2674,6 +2836,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1635
     },
@@ -2691,6 +2854,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2071
     },
@@ -2707,6 +2871,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2667
     },
@@ -2725,6 +2890,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2659
     },
@@ -2738,6 +2904,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "charade_1963:1404",
+      "example_cue_text": "Mrs. Foster, take a memo to Bartholomew in Security recommending...",
       "corpus_freq": 1,
       "rank": 4547
     },
@@ -2755,6 +2922,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 943
     },
@@ -2772,6 +2940,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2063
     },
@@ -2789,6 +2958,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 632
     },
@@ -2804,6 +2974,7 @@
       ],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0017",
+      "example_cue_text": "Developing the infrastructure for how to get more data and establish overall better and more diverse capabilities is a complicated task.",
       "corpus_freq": 1,
       "rank": 4481
     },
@@ -2819,6 +2990,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2459
     },
@@ -2835,6 +3007,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1181
     },
@@ -2851,6 +3024,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2064
     },
@@ -2867,6 +3041,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 11,
       "rank": 545
     },
@@ -2884,6 +3059,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2533
     },
@@ -2901,6 +3077,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 663
     },
@@ -2918,6 +3095,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1330
     },
@@ -2936,6 +3114,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2543
     },
@@ -2952,6 +3131,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1092
     },
@@ -2968,6 +3148,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3612
     },
@@ -2985,6 +3166,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3774
     },
@@ -3003,6 +3185,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 1863
     },
@@ -3020,6 +3203,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 952
     },
@@ -3033,6 +3217,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_mariner4_60yr:0067",
+      "example_cue_text": "that have huge subsurface glaciers with,",
       "corpus_freq": 2,
       "rank": 98
     },
@@ -3049,6 +3234,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 7,
       "rank": 1198
     },
@@ -3064,6 +3250,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2458
     },
@@ -3080,6 +3267,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 4,
       "rank": 2038
     },
@@ -3096,6 +3284,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3259
     },
@@ -3113,6 +3302,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 6,
       "rank": 1367
     },
@@ -3129,6 +3319,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 12,
       "rank": 483
     },
@@ -3147,6 +3338,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3251
     },
@@ -3164,6 +3356,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3273
     },
@@ -3177,6 +3370,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "nasa_hwhap_ep425:0202",
+      "example_cue_text": "Do you download up gigantic updates to Battlefield one every weekend, and you don't want that to take seven hours.",
       "corpus_freq": 1,
       "rank": 4467
     },
@@ -3193,6 +3387,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3389
     },
@@ -3210,6 +3405,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 8,
       "rank": 944
     },
@@ -3226,6 +3422,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3600
     },
@@ -3243,6 +3440,7 @@
       ],
       "context_status": "unverified_polysemous_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 5,
       "rank": 1573
     },
@@ -3260,6 +3458,7 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 634
     },
@@ -3273,6 +3472,7 @@
       "risk_flags": [],
       "context_status": "verified_monosemous_single_pos",
       "example_cue_id": "cdc_pepfar_briefing:0102",
+      "example_cue_text": "the number of people newly diagnosed with HIV who started HIV treatment increased eight-fold in just",
       "corpus_freq": 2,
       "rank": 110
     },
@@ -3290,9 +3490,10 @@
       ],
       "context_status": "unverified_cross_pos_empty",
       "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
       "rank": 2467
     }
   ],
-  "sheet_sha256": "da6388a62d65a55f0fc117cc65c09aab66f05b62416cf11228b2852cdd44b5ea"
+  "sheet_sha256": "221fa7257700d0ab035a13e02c9f3eb724006023a948703cf2891dadbb90bc2e"
 }
