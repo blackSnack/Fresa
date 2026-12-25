@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adapter_media/adapter_media.dart';
+import 'package:adapter_providers/adapter_providers.dart';
 import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
@@ -28,7 +29,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'cas_audio_player.dart';
-import 'cover_scraper_service.dart';
+import 'cover_asset_replacer.dart';
 import 'device_identity_source.dart';
 import 'dictation_sfx_player.dart';
 import 'platform_audio_extractor.dart';
@@ -48,6 +49,10 @@ Future<bool> _backfillLibraryEntryMetadata({
   SecurityBookmarkService? bookmarkService,
   CoverScraperService? scraper,
   CoverScraperSettings? scraperSettings,
+  ServiceProviderRegistry? contentRegistry,
+  AssetLedgerPort? assetLedgerPort,
+  ContainerAndGroupPort? containerPort,
+  StudyLibraryId? libraryId,
 }) async {
   if (entry.isContainer && entry.mediaType == 'series') {
     return _backfillSeriesContainerMetadata(
@@ -58,6 +63,10 @@ Future<bool> _backfillLibraryEntryMetadata({
       bookmarkService: bookmarkService,
       scraper: scraper,
       scraperSettings: scraperSettings,
+      contentRegistry: contentRegistry,
+      assetLedgerPort: assetLedgerPort,
+      containerPort: containerPort,
+      libraryId: libraryId,
     );
   }
   final uri = entry.sourceUri;
@@ -116,6 +125,10 @@ Future<bool> _backfillSeriesContainerMetadata({
   SecurityBookmarkService? bookmarkService,
   CoverScraperService? scraper,
   CoverScraperSettings? scraperSettings,
+  ServiceProviderRegistry? contentRegistry,
+  AssetLedgerPort? assetLedgerPort,
+  ContainerAndGroupPort? containerPort,
+  StudyLibraryId? libraryId,
 }) async {
   final container = await (db.select(db.mediaContainers)
         ..where((t) => t.id.equals(entry.id)))
@@ -141,40 +154,61 @@ Future<bool> _backfillSeriesContainerMetadata({
 
   if (!hasContainerCover &&
       scraper != null &&
+      contentRegistry != null &&
       scraperSettings != null &&
       scraperSettings.enabled &&
       scraperSettings.autoScrapeOnImport) {
+    final store = ServiceProviderStore(db: db);
+    final seedRes = await store.ensureSeededAndMigrated();
+    if (seedRes.isErr) return false;
+    final listRes = await store.listByDomain(ServiceDomains.coverScraper);
+    if (listRes.isErr) return false;
+    final coverInstances = listRes.valueOrNull!;
     final searchRes = await scraper.searchCandidates(
       seriesTitle: container.title,
       sampleEpisodeTitle: episodes.first.title,
-      settings: scraperSettings,
+      registry: contentRegistry,
+      instances: coverInstances,
     );
     final candidates = searchRes.valueOrNull ?? const <ScrapedCoverCandidate>[];
     if (candidates.isNotEmpty) {
       final imgRes = await scraper.downloadImage(candidates.first.imageUrl);
       final bytes = imgRes.valueOrNull;
       if (bytes != null && bytes.isNotEmpty) {
-        final isPng = bytes.length >= 4 &&
-            bytes[0] == 0x89 &&
-            bytes[1] == 0x50 &&
-            bytes[2] == 0x4E &&
-            bytes[3] == 0x47;
+        final fmt = sniffCoverImageFormat(bytes);
+        if (assetLedgerPort != null &&
+            containerPort != null &&
+            libraryId != null) {
+          final ledgerRes = await replaceContainerCoverWithLedger(
+            libraryId: libraryId,
+            containerId: container.id,
+            bytes: bytes,
+            mimeType: fmt.mimeType,
+            extension: fmt.extension,
+            assetLedger: assetLedgerPort,
+            containers: containerPort,
+          );
+          if (ledgerRes.isErr) {
+            return false;
+          }
+        }
+        // Transitional read mirror for feature_library until F1-11 migrates it
+        // off EchoDatabase / CasAssetStore.
         final stored = await casStore.putBytes(
           bytes: bytes,
-          mimeType: isPng ? 'image/png' : 'image/jpeg',
-          extension: isPng ? 'png' : 'jpg',
+          mimeType: fmt.mimeType,
+          extension: fmt.extension,
         );
         final blob = stored.valueOrNull;
-        if (blob != null) {
-          containerCoverHash = blob.sha256;
-          hasContainerCover = true;
-          await (db.update(db.mediaContainers)
-                ..where((t) => t.id.equals(container.id)))
-              .write(
-            MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
-          );
-          changed = true;
-        }
+        if (blob == null) return false;
+        containerCoverHash = blob.sha256;
+        hasContainerCover = true;
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(container.id)))
+            .write(
+          MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+        );
+        changed = true;
       }
     }
   }
@@ -554,20 +588,42 @@ final dictationSfxAssetPlayerProvider =
   };
 });
 
-/// Persisted series cover scraper settings shared across Settings & Library.
+/// Persisted series cover scraper toggle settings shared across Settings & Library.
 final coverScraperSettingsProvider =
     StateProvider<CoverScraperSettings>((ref) => const CoverScraperSettings());
 
-/// HTTP poster scraper service reusing the root HTTP client seam.
-final coverScraperServiceProvider = Provider<CoverScraperService>((ref) {
+/// Composition-root registry containing all concrete subtitle search,
+/// translation, and cover scraper adapters from `adapter_providers`.
+final contentProviderRegistryProvider =
+    Provider<ServiceProviderRegistry>((ref) {
   final db = ref.watch(echoDatabaseProvider);
-  final store = ServiceProviderStore(db: db);
+  final registry = ServiceProviderRegistry();
+  registerAllBuiltInContentProviders(
+    registry,
+    secretStore: DriftSecretStore(db: db),
+    httpClient: ref.watch(vfsHttpClientProvider),
+  );
+  return registry;
+});
+
+/// Concrete cover scraping & poster image downloader reusing the root HTTP seam.
+final coverScraperServiceProvider = Provider<CoverScraperService>((ref) {
   return CoverScraperService(
     httpClient: ref.watch(vfsHttpClientProvider),
-    providerStore: store,
-    secretStore: store.secretStore,
   );
 });
+
+/// Optional ledger-backed container cover replacer wired only when
+/// [SqliteStorageBundle] is mounted.
+typedef SeriesCoverLedgerReplacer = Future<Result<String?, EchoError>> Function({
+  required String containerId,
+  required Uint8List bytes,
+  required String mimeType,
+  required String extension,
+});
+
+final seriesCoverLedgerReplacerProvider =
+    Provider<SeriesCoverLedgerReplacer?>((ref) => null);
 
 /// Shared loopback HTTP Range proxy so `media_kit` (`libmpv`) can play and
 /// seek authenticated SMB streams identically on Windows and iOS/iPadOS.
@@ -716,7 +772,7 @@ List<Override> buildRootProviderOverrides({
   PronunciationSpeaker? pronunciationSpeaker,
   AudioExtractor? audioExtractor,
   http.Client? vfsHttpClient,
-  SubtitleGatewayClient? subtitleGatewayClient,
+  ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
   SecurityBookmarkService? securityBookmarkService,
   AudioSessionPlatformBridge? audioSessionBridge,
@@ -730,7 +786,6 @@ List<Override> buildRootProviderOverrides({
   DictationSfxSettings? initialDictationSfx,
   CefrLevel? initialCefrLevel,
   VocabRecognitionPrefs? initialVocabPrefs,
-  String? initialSubtitleGatewayBaseUrl,
   CoverScraperSettings? initialCoverScraperSettings,
   StudyPlaybackSettings? initialStudyPlayback,
   bool onboardingCompleted = true,
@@ -970,14 +1025,6 @@ List<Override> buildRootProviderOverrides({
       vocabRecognitionPrefsProvider.overrideWith((_) => initialVocabPrefs),
       settingsVocabPrefsProvider.overrideWith((_) => initialVocabPrefs),
     ],
-    if (initialSubtitleGatewayBaseUrl != null) ...<Override>[
-      subtitleGatewayBaseUrlProvider.overrideWith(
-        (_) => initialSubtitleGatewayBaseUrl,
-      ),
-      settingsSubtitleGatewayUrlProvider.overrideWith(
-        (_) => initialSubtitleGatewayBaseUrl,
-      ),
-    ],
     if (initialCoverScraperSettings != null) ...<Override>[
       coverScraperSettingsProvider.overrideWith(
         (_) => initialCoverScraperSettings,
@@ -1038,8 +1085,51 @@ List<Override> buildRootProviderOverrides({
       localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
     if (vfsHttpClient != null)
       vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
-    if (subtitleGatewayClient != null)
-      subtitleGatewayClientProvider.overrideWithValue(subtitleGatewayClient),
+    if (contentProviderRegistry != null)
+      contentProviderRegistryProvider.overrideWithValue(
+        contentProviderRegistry,
+      )
+    else if (outboundDnsLookup != null)
+      contentProviderRegistryProvider.overrideWith((ref) {
+        final db = ref.watch(echoDatabaseProvider);
+        final registry = ServiceProviderRegistry();
+        registerAllBuiltInContentProviders(
+          registry,
+          secretStore: DriftSecretStore(db: db),
+          httpClient: ref.watch(vfsHttpClientProvider),
+          dnsLookup: outboundDnsLookup,
+        );
+        return registry;
+      }),
+    if (storageBundle != null)
+      seriesCoverLedgerReplacerProvider.overrideWith(
+        (ref) => ({
+          required String containerId,
+          required Uint8List bytes,
+          required String mimeType,
+          required String extension,
+        }) =>
+            replaceContainerCoverWithLedger(
+          libraryId: ref.read(activeStudyLibraryIdProvider),
+          containerId: containerId,
+          bytes: bytes,
+          mimeType: mimeType,
+          extension: extension,
+          assetLedger: storageBundle.assetLedger,
+          containers: storageBundle.containerAndGroup,
+        ),
+      ),
+    playerServiceProviderRegistryProvider.overrideWith(
+      (ref) => ref.watch(contentProviderRegistryProvider),
+    ),
+    playerSubtitleSearchAggregatorProvider.overrideWith(
+      (ref) => SubtitleSearchAggregator(
+        imdbResolver: HttpImdbIdResolver(
+          httpClient: ref.watch(vfsHttpClientProvider),
+          dnsLookup: outboundDnsLookup,
+        ),
+      ),
+    ),
     if (smbTransport != null)
       smbTransportProvider.overrideWithValue(smbTransport),
     securityBookmarkServiceProvider.overrideWithValue(effectiveBookmarks),
@@ -1175,6 +1265,12 @@ List<Override> buildRootProviderOverrides({
             bookmarkService: effectiveBookmarks,
             scraper: ref.read(coverScraperServiceProvider),
             scraperSettings: ref.read(coverScraperSettingsProvider),
+            contentRegistry: ref.read(contentProviderRegistryProvider),
+            assetLedgerPort: storageBundle?.assetLedger,
+            containerPort: storageBundle?.containerAndGroup,
+            libraryId: storageBundle != null
+                ? ref.read(activeStudyLibraryIdProvider)
+                : null,
           );
     }),
     // Tab 4: Import
@@ -1418,29 +1514,15 @@ List<Override> buildRootProviderOverrides({
         ref.read(shadowingConfigProvider.notifier).state = config;
       },
     ),
-    settingsOnSubtitleGatewayUrlChangedProvider.overrideWith(
-      (ref) => (url) =>
-          ref.read(subtitleGatewayBaseUrlProvider.notifier).state = url,
-    ),
     settingsOnCoverScraperChangedProvider.overrideWith(
       (ref) => (config) =>
           ref.read(coverScraperSettingsProvider.notifier).state = config,
     ),
     settingsProviderHealthCheckerProvider.overrideWith(
-      (ref) => (instance) async {
-        final db = ref.read(echoDatabaseProvider);
-        final registry = ServiceProviderRegistry();
-        registerBuiltInSubtitleProviders(
-          registry,
-          secretStore: DriftSecretStore(db: db),
-          httpClient: ref.read(subtitleGatewayHttpClientProvider),
-        );
-        final built = registry.build(instance);
-        if (built is HealthCheckable) {
-          return (built as HealthCheckable).checkHealth();
-        }
-        return const Ok<bool, EchoError>(true);
-      },
+      (ref) => (instance) => probeProviderHealth(
+            ref.read(contentProviderRegistryProvider),
+            instance,
+          ),
     ),
     playerComputeOsdbHashProvider.overrideWith(
       (ref) => (mediaId, sourceScheme, sourceUri) async {

@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
 
-import 'subtitle_gateway_client.dart';
 import 'subtitle_models.dart';
 import 'subtitle_provider_contracts.dart';
+import 'subtitle_provider_models.dart';
 import 'subtitle_repository.dart';
 
 /// Output returned after running secondary-track `智能翻译`.
@@ -20,23 +20,28 @@ final class SmartTranslationOutcome {
   final int networkBatchCount;
 }
 
-/// Chunks primary subtitle cues into batches, streams [TaskProgress],
-/// honors [CancelToken], and serves permanent local cache hits with 0 network calls.
+/// Chunks primary subtitle cues into batches, strictly calls the explicitly
+/// selected [translationProvider], retries a single batch **at most once** on
+/// the **same provider** when cues are missing or JSON is malformed, streams
+/// [TaskProgress], honors [CancelToken], and serves permanent local cache hits
+/// with zero network calls.
+///
+/// Never backfills missing cues with source text and never persists partial
+/// secondary tracks or cache entries on failure.
 final class SmartTranslationService {
   SmartTranslationService({
     required this.repository,
-    this.gateway,
-    this.translationProvider,
+    required this.translationProvider,
     this.batchSize = 30,
-  }) : assert(
-          gateway != null || translationProvider != null,
-          'Either gateway or translationProvider must be provided',
-        );
+    int maxBatchRetries = 1,
+  }) : maxBatchRetries = maxBatchRetries.clamp(0, 1);
 
   final SubtitleRepository repository;
-  final SubtitleGatewayClient? gateway;
-  final SubtitleTranslationProvider? translationProvider;
+  final SubtitleTranslationProvider translationProvider;
   final int batchSize;
+
+  /// Hard-capped at 1 automatic retry on the same provider per batch (Q12-2).
+  final int maxBatchRetries;
 
   /// Generates or restores a cached `ai_translate` secondary track for [mediaId].
   Future<Result<SmartTranslationOutcome, EchoError>> translateMediaSecondaryTrack({
@@ -129,7 +134,7 @@ final class SmartTranslationService {
       );
     }
 
-    // 3. Batch translate missing cues via gateway.
+    // 3. Batch translate strictly via the explicitly selected provider.
     final safeBatchSize = batchSize <= 0 ? 30 : batchSize;
     final total = primaryCues.length;
     final sourceLang = (primary.languageCode ?? 'en').trim().toLowerCase();
@@ -164,26 +169,45 @@ final class SmartTranslationService {
           .toList(growable: false);
 
       if (nonEmptyItems.isNotEmpty) {
-        networkBatches++;
-        final batchRes = translationProvider != null
-            ? await translationProvider!.translateBatch(
-                sourceLang: sourceLang,
-                targetLang: targetLang,
-                items: nonEmptyItems,
-                cancelToken: cancelToken,
-              )
-            : await gateway!.translateBatch(
-                sourceLang: sourceLang,
-                targetLang: targetLang,
-                items: nonEmptyItems,
-                cancelToken: cancelToken,
-              );
-        if (batchRes.isErr) {
-          return Err<SmartTranslationOutcome, EchoError>(batchRes.errorOrNull!);
+        Result<Map<int, String>, EchoError>? batchResult;
+        for (var attempt = 0; attempt <= maxBatchRetries; attempt++) {
+          if (cancelToken?.isCancelled ?? false) {
+            return const Err<SmartTranslationOutcome, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: '智能翻译已取消'),
+            );
+          }
+          networkBatches++;
+          final rawRes = await translationProvider.translateBatch(
+            sourceLang: sourceLang,
+            targetLang: targetLang,
+            items: nonEmptyItems,
+            cancelToken: cancelToken,
+          );
+          final validated = _validateBatchResponse(nonEmptyItems, rawRes);
+          if (validated.isOk) {
+            batchResult = validated;
+            break;
+          }
+          batchResult = validated;
+          final err = validated.errorOrNull!;
+          // Only retry missing-cue or malformed-JSON failures, never cancel/auth/SSRF/network.
+          final canRetry =
+              attempt < maxBatchRetries && err.code == EchoErrorCode.invalidInput;
+          if (!canRetry) {
+            break;
+          }
         }
-        for (final item in batchRes.valueOrNull!.translations) {
-          translatedByIndex[item.index] = item.text;
+
+        if (batchResult == null || batchResult.isErr) {
+          return Err<SmartTranslationOutcome, EchoError>(
+            batchResult?.errorOrNull ??
+                const EchoError(
+                  code: EchoErrorCode.unknown,
+                  message: '智能翻译失败，已中止且未写入副轨或缓存',
+                ),
+          );
         }
+        translatedByIndex.addAll(batchResult.valueOrNull!);
       }
 
       onProgress?.call(
@@ -195,22 +219,44 @@ final class SmartTranslationService {
       );
     }
 
-    final translatedCues = primaryCues
-        .map(
-          (c) => ParsedSubtitleCue(
+    // Strict zero-backfill verification before persisting secondary track or cache.
+    final translatedCues = <ParsedSubtitleCue>[];
+    for (final c in primaryCues) {
+      if (c.text.trim().isEmpty) {
+        translatedCues.add(
+          ParsedSubtitleCue(
             index: c.index,
             startMs: c.startMs,
             endMs: c.endMs,
-            text: translatedByIndex[c.index] ?? c.text,
+            text: '',
           ),
-        )
-        .toList(growable: false);
+        );
+        continue;
+      }
+      final translated = translatedByIndex[c.index]?.trim() ?? '';
+      if (translated.isEmpty) {
+        return Err<SmartTranslationOutcome, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '翻译结果缺少第 ${c.index + 1} 句译文，已中止且未写入副轨或缓存',
+          ),
+        );
+      }
+      translatedCues.add(
+        ParsedSubtitleCue(
+          index: c.index,
+          startMs: c.startMs,
+          endMs: c.endMs,
+          text: translated,
+        ),
+      );
+    }
 
     final bindRes = await repository.bindSmartTranslationTrack(
       mediaId: mediaId,
       primaryBlobHash: primaryHash,
       targetLanguageCode: targetLang,
-      translatedCues: translatedCues,
+      translatedCues: List<ParsedSubtitleCue>.unmodifiable(translatedCues),
     );
     if (bindRes.isErr) {
       return Err<SmartTranslationOutcome, EchoError>(bindRes.errorOrNull!);
@@ -232,6 +278,39 @@ final class SmartTranslationService {
         networkBatchCount: networkBatches,
       ),
     );
+  }
+
+  static Result<Map<int, String>, EchoError> _validateBatchResponse(
+    List<GatewayTranslationCue> expectedItems,
+    Result<GatewayTranslationResponse, EchoError> rawRes,
+  ) {
+    if (rawRes.isErr) {
+      return Err<Map<int, String>, EchoError>(rawRes.errorOrNull!);
+    }
+    final byIndex = <int, String>{};
+    for (final row in rawRes.valueOrNull!.translations) {
+      final text = row.text.trim();
+      if (text.isNotEmpty) {
+        byIndex[row.index] = text;
+      }
+    }
+    final missing = <int>[];
+    for (final cue in expectedItems) {
+      final translated = byIndex[cue.index];
+      if (translated == null || translated.trim().isEmpty) {
+        missing.add(cue.index);
+      }
+    }
+    if (missing.isNotEmpty) {
+      return Err<Map<int, String>, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              '翻译供应商漏句（缺少 ${missing.length} 句：${missing.take(5).map((i) => i + 1).join('、')}），已中止且未回填原文',
+        ),
+      );
+    }
+    return Ok<Map<int, String>, EchoError>(byIndex);
   }
 
   /// Exposes a [Stream<TaskProgress>] while executing [translateMediaSecondaryTrack].

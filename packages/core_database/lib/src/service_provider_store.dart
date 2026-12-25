@@ -114,6 +114,9 @@ final class ServiceProviderStore {
             ),
             now,
           );
+          await (db.delete(db.appSettings)
+                ..where((t) => t.key.equals(legacyGatewayUrlKey)))
+              .go();
         }
 
         // 2. Migrate legacy `cover.scraperProvider` and plaintext `cover.tmdbApiKey`.
@@ -147,6 +150,9 @@ final class ServiceProviderStore {
               updatedAt: Value(now),
             ),
           );
+          await (db.delete(db.appSettings)
+                ..where((t) => t.key.equals(legacyCoverProviderKey)))
+              .go();
         }
         if (tmdbPlain.isNotEmpty) {
           final putRes = await secretStore.putSecret(
@@ -199,10 +205,6 @@ final class ServiceProviderStore {
 
   Future<void> _ensureBuiltInRowsExist({int? nowMs}) async {
     final now = nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
-    // Remove defunct Wyzie Subs built-in row (now requires API key / returns 401).
-    await (db.delete(db.serviceProviderInstances)
-          ..where((t) => t.instanceId.equals('builtin_sub_wyzie')))
-        .go();
     // Normalize verbose legacy display name for OpenSubtitles public source.
     await (db.update(db.serviceProviderInstances)
           ..where(
@@ -519,6 +521,63 @@ final class ServiceProviderStore {
         EchoError(
           code: EchoErrorCode.storageError,
           message: '切换供应商开关失败',
+          cause: e,
+        ),
+      );
+    }
+  }
+
+  /// Atomically persists the explicit priority order for [domain].
+  ///
+  /// Instances listed in [orderedInstanceIds] receive ascending priorities
+  /// (`10, 20, 30, ...`); any remaining instances in [domain] keep their
+  /// relative order after them.
+  Future<Result<void, EchoError>> reorderDomainPriorities(
+    String domain,
+    List<String> orderedInstanceIds,
+  ) async {
+    try {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.transaction(() async {
+        final existing = await (db.select(db.serviceProviderInstances)
+              ..where((t) => t.domain.equals(domain))
+              ..orderBy([
+                (t) => OrderingTerm.asc(t.priority),
+                (t) => OrderingTerm.asc(t.displayName),
+              ]))
+            .get();
+        final byId = <String, ServiceProviderInstanceRow>{
+          for (final row in existing) row.instanceId: row,
+        };
+        final ordered = <String>[];
+        final seen = <String>{};
+        for (final id in orderedInstanceIds) {
+          if (byId.containsKey(id) && seen.add(id)) {
+            ordered.add(id);
+          }
+        }
+        for (final row in existing) {
+          if (seen.add(row.instanceId)) {
+            ordered.add(row.instanceId);
+          }
+        }
+        for (var i = 0; i < ordered.length; i++) {
+          await (db.update(db.serviceProviderInstances)
+                ..where((t) => t.instanceId.equals(ordered[i])))
+              .write(
+            ServiceProviderInstancesCompanion(
+              priority: Value((i + 1) * 10),
+              updatedAt: Value(now),
+            ),
+          );
+        }
+      });
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '保存供应商优先级顺序失败',
           cause: e,
         ),
       );

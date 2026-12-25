@@ -15,6 +15,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-style-id-branch',
   'f2-dual-channel-isolation',
   'engine-vfs-no-sdk',
+  'no-legacy-provider-gateway',
   'feature-player-no-media-kit',
   'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
@@ -34,7 +35,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08', 'F1-10']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08', 'F1-09', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -1502,6 +1503,99 @@ void main() {}
             v.detail.contains('media_kit')),
         isTrue,
       );
+    });
+  });
+
+  group('rule F1-09 no-legacy-provider-gateway', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_guard_f109_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('positive allows pure contracts and adapter_providers http usage', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_subtitle/pubspec.yaml',
+        'name: engine_subtitle\ndependencies:\n  core_foundation:\n    path: ../core_foundation\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_subtitle/lib/engine_subtitle.dart',
+        'final class InMemorySubtitleSearchProvider {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_providers/pubspec.yaml',
+        'name: adapter_providers\ndependencies:\n  http: ^1.2.0\n  engine_subtitle:\n    path: ../engine_subtitle\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_providers/lib/adapter_providers.dart',
+        "import 'package:http/http.dart' as http;\nhttp.Client makeClient() => http.Client();\n",
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-legacy-provider-gateway')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('negative catches legacy symbols, http in engine/feature, and adapter_providers import outside apps', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_subtitle/pubspec.yaml',
+        'name: engine_subtitle\ndependencies:\n  http: ^1.2.0\n  adapter_providers:\n    path: ../adapter_providers\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_subtitle/lib/src/bad.dart',
+        '''
+import 'package:http/http.dart' as http;
+import 'package:adapter_providers/adapter_providers.dart';
+void bad(HttpSubtitleGatewayClient g, WyzieSubtitleProvider w, CoverScraperSource s) {
+  final t = ProviderTypeIds.wyzieSubs;
+  print(t);
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-legacy-provider-gateway')
+          .toList();
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_subtitle/pubspec.yaml' &&
+            v.detail.contains('"http"')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_subtitle/pubspec.yaml' &&
+            v.detail.contains('"adapter_providers"')),
+        isTrue,
+      );
+      for (final sym in const <String>[
+        'HttpSubtitleGatewayClient',
+        'WyzieSubtitleProvider',
+        'CoverScraperSource',
+        'wyzieSubs',
+      ]) {
+        expect(
+          violations.any((v) => v.detail.contains(sym)),
+          isTrue,
+          reason: 'Expected violation for $sym, got $violations',
+        );
+      }
     });
   });
 }

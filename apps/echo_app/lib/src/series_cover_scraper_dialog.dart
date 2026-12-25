@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:core_database/core_database.dart' hide Clip;
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'cover_scraper_service.dart';
+import 'cover_asset_replacer.dart';
 import 'providers.dart';
 
 /// Opens the poster scraper dialog for [containerId], saving the selected
@@ -95,17 +97,39 @@ class _SeriesCoverScraperDialogState
 
   Future<void> _search({required bool useSampleFallback}) async {
     if (_loading) return;
-    final settings = ref.read(coverScraperSettingsProvider);
     final scraper = ref.read(coverScraperServiceProvider);
+    final registry = ref.read(contentProviderRegistryProvider);
+    final db = ref.read(echoDatabaseProvider);
     setState(() {
       _loading = true;
       _statusMessage = null;
       _candidates = const <ScrapedCoverCandidate>[];
     });
+    final store = ServiceProviderStore(db: db);
+    final seedRes = await store.ensureSeededAndMigrated();
+    if (seedRes.isErr) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _statusMessage = seedRes.errorOrNull!.message;
+      });
+      return;
+    }
+    final listRes = await store.listByDomain(ServiceDomains.coverScraper);
+    if (listRes.isErr) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _statusMessage = listRes.errorOrNull!.message;
+      });
+      return;
+    }
+    final coverInstances = listRes.valueOrNull!;
     final res = await scraper.searchCandidates(
       seriesTitle: _queryController.text,
       sampleEpisodeTitle: useSampleFallback ? widget.sampleEpisodeTitle : null,
-      settings: settings,
+      registry: registry,
+      instances: coverInstances,
     );
     if (!mounted) return;
     res.fold(
@@ -147,16 +171,35 @@ class _SeriesCoverScraperDialogState
         return;
       }
 
+      final fmt = sniffCoverImageFormat(bytes);
+
+      // Swap cover ownership through the per-library asset_blob_refs ledger
+      // when split storage is mounted so the old cover ref is released.
+      final ledgerReplacer = ref.read(seriesCoverLedgerReplacerProvider);
+      if (ledgerReplacer != null) {
+        final ledgerRes = await ledgerReplacer(
+          containerId: widget.containerId,
+          bytes: bytes,
+          mimeType: fmt.mimeType,
+          extension: fmt.extension,
+        );
+        if (ledgerRes.isErr) {
+          if (!mounted) return;
+          setState(() {
+            _saving = false;
+            _statusMessage = ledgerRes.errorOrNull!.message;
+          });
+          return;
+        }
+      }
+
+      // Transitional read mirror for feature_library until F1-11 migrates it
+      // off EchoDatabase / CasAssetStore.
       final casStore = ref.read(echoCasAssetStoreProvider);
-      final isPng = bytes.length >= 4 &&
-          bytes[0] == 0x89 &&
-          bytes[1] == 0x50 &&
-          bytes[2] == 0x4E &&
-          bytes[3] == 0x47;
       final stored = await casStore.putBytes(
         bytes: bytes,
-        mimeType: isPng ? 'image/png' : 'image/jpeg',
-        extension: isPng ? 'png' : 'jpg',
+        mimeType: fmt.mimeType,
+        extension: fmt.extension,
       );
       final blob = stored.valueOrNull;
       if (blob == null) {

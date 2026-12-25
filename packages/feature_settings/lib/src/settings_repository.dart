@@ -12,7 +12,6 @@ export 'application/settings_port.dart'
     show
         AudioDevicePrefs,
         CoverScraperSettings,
-        CoverScraperSource,
         DictationDeckSettings,
         DictationMediaOption,
         SettingsExitBehavior,
@@ -51,12 +50,8 @@ final class SettingsRepository implements SettingsPort {
   static const String audioEchoPauseDurationMsKey =
       'audio.echoPauseDurationMs';
   static const String audioMinSilenceGapMsKey = 'audio.minSilenceGapMs';
-  static const String subtitleGatewayBaseUrlKey =
-      'cloud.subtitleGatewayBaseUrl';
   static const String coverScraperEnabledKey = 'cover.scraperEnabled';
   static const String coverAutoScrapeKey = 'cover.autoScrapeOnImport';
-  static const String coverScraperProviderKey = 'cover.scraperProvider';
-  static const String coverTmdbApiKey = 'cover.tmdbApiKey';
 
   final EchoDatabase db;
   final DomainEventBus? eventBus;
@@ -328,14 +323,6 @@ final class SettingsRepository implements SettingsPort {
       );
 
   @override
-  Future<bool> hasTmdbCredential() async {
-    final store = ServiceProviderStore(db: db);
-    await store.ensureSeededAndMigrated();
-    final row = (await store.getById('builtin_cover_tmdb')).valueOrNull;
-    return row?.hasCredential == true;
-  }
-
-  @override
   Future<DictationSfxSettings> loadDictationSfx() async {
     final raw = await db.getSetting(DictationSfxSettings.storageKey);
     if (raw == null || raw.isEmpty) return const DictationSfxSettings();
@@ -364,74 +351,18 @@ final class SettingsRepository implements SettingsPort {
   Future<void> markOnboardingCompleted() =>
       db.setSetting(onboardingCompletedKey, jsonEncode(true));
 
-  /// Loads configured subtitle/translation gateway base URL (empty if unset).
-  @override
-  Future<String> loadSubtitleGatewayBaseUrl() async {
-    final raw = await db.getSetting(subtitleGatewayBaseUrlKey);
-    if (raw == null || raw.isEmpty) return '';
-    try {
-      final decoded = jsonDecode(raw);
-      return (decoded is String ? decoded : '').trim();
-    } catch (_) {
-      return '';
-    }
-  }
-
-  /// Validates and persists [baseUrl] (`''` clears configuration back to offline mode).
-  Future<Result<String, EchoError>> saveSubtitleGatewayBaseUrl(
-    String baseUrl,
-  ) async {
-    final normalized = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (normalized.isNotEmpty) {
-      final uri = Uri.tryParse(normalized);
-      if (uri == null ||
-          !uri.hasScheme ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
-        return const Err<String, EchoError>(
-          EchoError(
-            code: EchoErrorCode.invalidInput,
-            message: '网关地址格式无效，请输入以 http:// 或 https:// 开头的服务地址',
-          ),
-        );
-      }
-    }
-    try {
-      await db.setSetting(subtitleGatewayBaseUrlKey, jsonEncode(normalized));
-      return Ok<String, EchoError>(normalized);
-    } catch (e) {
-      return Err<String, EchoError>(
-        EchoError(
-          code: EchoErrorCode.storageError,
-          message: '保存字幕网关地址失败',
-          cause: e,
-        ),
-      );
-    }
-  }
-
-  /// Loads persisted series cover scraper configuration.
+  /// Loads persisted series cover scraper toggle configuration.
   @override
   Future<CoverScraperSettings> loadCoverScraperSettings() async {
     final enabled = _decodeBool(await db.getSetting(coverScraperEnabledKey));
     final autoScrape = _decodeBool(await db.getSetting(coverAutoScrapeKey));
-    final rawProvider = _decodeString(await db.getSetting(coverScraperProviderKey));
-    final rawKey = _decodeString(await db.getSetting(coverTmdbApiKey));
-    final provider = switch (rawProvider) {
-      'tvmaze' => CoverScraperSource.tvmaze,
-      'itunes' => CoverScraperSource.itunes,
-      'tmdb' => CoverScraperSource.tmdb,
-      _ => CoverScraperSource.auto,
-    };
     return CoverScraperSettings(
       enabled: enabled ?? true,
       autoScrapeOnImport: autoScrape ?? true,
-      provider: provider,
-      tmdbApiKey: (rawKey ?? '').trim(),
     );
   }
 
-  /// Persists series cover scraper preferences.
+  /// Persists series cover scraper toggle preferences.
   @override
   Future<void> saveCoverScraperSettings(CoverScraperSettings settings) async {
     await db.setSetting(coverScraperEnabledKey, jsonEncode(settings.enabled));
@@ -439,14 +370,6 @@ final class SettingsRepository implements SettingsPort {
       coverAutoScrapeKey,
       jsonEncode(settings.autoScrapeOnImport),
     );
-    await db.setSetting(
-      coverScraperProviderKey,
-      jsonEncode(settings.provider.name),
-    );
-    // Secrets must live strictly in encrypted SecretStore, never plaintext app_settings.
-    await (db.delete(db.appSettings)
-          ..where((t) => t.key.equals(coverTmdbApiKey)))
-        .go();
   }
 
   @override

@@ -521,7 +521,7 @@ void main() {
     });
 
     testWidgets(
-        'SettingsView configures, validates, probes, and persists subtitleGatewayBaseUrl (#33)',
+        'SettingsView hides legacy gateway card and shows built-in subtitle providers (#149)',
         timeout: const Timeout(Duration(seconds: 30)),
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1000, 900));
@@ -565,12 +565,11 @@ void main() {
         find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Wyzie Subs'), findsNothing);
       expect(find.text('OpenSubtitles'), findsOneWidget);
     });
 
     testWidgets(
-        'SettingsView moves cover scraper to dedicated 刮削器 subpage and removes it from AI 字幕模型管理',
+        'SettingsView moves cover scraper to dedicated 刮削器 subpage with provider list and reorderable 首选刮削源',
         timeout: const Timeout(Duration(seconds: 30)),
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1000, 900));
@@ -606,24 +605,52 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('刮削器'), findsOneWidget);
+      expect(find.text('首选刮削源'), findsOneWidget);
+      expect(find.text('自动推荐'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('settings_cover_scraper_card')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey<String>('settings_tmdb_key_btn')),
+        findsNothing,
+      );
+      // TMDB is unconfigured & disabled -> excluded from 首选刮削源 and test disabled.
+      expect(
+        find.byKey(const ValueKey<String>('settings_cover_preferred_builtin_cover_tmdb')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey<String>('settings_cover_test_builtin_cover_tmdb')),
+            )
+            .onPressed,
+        isNull,
+      );
 
-      final tvmazeChip =
-          find.byKey(const ValueKey<String>('settings_cover_source_tvmaze'));
-      await tester.ensureVisible(tvmazeChip);
-      await tester.tap(tvmazeChip);
+      // Move iTunes above TVmaze and verify persistence + 首选 badge.
+      final moveUpItunes = find.byKey(
+        const ValueKey<String>('settings_cover_move_up_builtin_cover_itunes'),
+      );
+      await tester.ensureVisible(moveUpItunes);
+      await tester.tap(moveUpItunes);
       await tester.pumpAndSettle();
 
-      final saved =
-          await SettingsRepository(db: db).loadCoverScraperSettings();
-      expect(saved.provider, CoverScraperSource.tvmaze);
+      final coverProviders = (await ServiceProviderStore(db: db)
+              .listByDomain(ServiceDomains.coverScraper))
+          .valueOrNull!;
+      expect(coverProviders.first.instanceId, 'builtin_cover_itunes');
+      expect(
+        find.byKey(
+          const ValueKey<String>('settings_cover_preferred_badge_builtin_cover_itunes'),
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('TVmaze ›'), findsOneWidget);
+      expect(find.text('iTunes ›'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')),

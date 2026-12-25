@@ -9,7 +9,6 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
-import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -85,7 +84,6 @@ final class CompositionRootStartupPrefs {
     required this.levelLabel,
     required this.cefrLevel,
     required this.vocabPrefs,
-    required this.subtitleGatewayBaseUrl,
     required this.coverScraperSettings,
     required this.studyPlayback,
     required this.onboardingCompleted,
@@ -99,7 +97,6 @@ final class CompositionRootStartupPrefs {
   final String levelLabel;
   final CefrLevel cefrLevel;
   final VocabRecognitionPrefs vocabPrefs;
-  final String subtitleGatewayBaseUrl;
   final CoverScraperSettings coverScraperSettings;
   final StudyPlaybackSettings studyPlayback;
   final bool onboardingCompleted;
@@ -242,24 +239,9 @@ Future<CompositionRootStartupPrefs> hydrateCompositionRootStartupPrefs({
       ) ??
       false;
 
-  final rawGatewayUrl =
-      await readGlobal(SettingsRepository.subtitleGatewayBaseUrlKey);
-  final subtitleGatewayBaseUrl = (_decodeJsonString(
-            SettingsRepository.subtitleGatewayBaseUrlKey,
-            rawGatewayUrl,
-          ) ??
-          '')
-      .trim();
-
   final rawCoverEnabled =
       await readGlobal(SettingsRepository.coverScraperEnabledKey);
   final rawCoverAuto = await readGlobal(SettingsRepository.coverAutoScrapeKey);
-  final rawCoverProvider =
-      await readGlobal(SettingsRepository.coverScraperProviderKey);
-  final coverProviderName = _decodeJsonString(
-    SettingsRepository.coverScraperProviderKey,
-    rawCoverProvider,
-  );
   final coverScraperSettings = CoverScraperSettings(
     enabled: _decodeJsonBool(
           SettingsRepository.coverScraperEnabledKey,
@@ -271,15 +253,6 @@ Future<CompositionRootStartupPrefs> hydrateCompositionRootStartupPrefs({
           rawCoverAuto,
         ) ??
         true,
-    provider: switch (coverProviderName) {
-      null || '' || 'auto' => CoverScraperSource.auto,
-      'tvmaze' => CoverScraperSource.tvmaze,
-      'itunes' => CoverScraperSource.itunes,
-      'tmdb' => CoverScraperSource.tmdb,
-      _ => throw FormatException(
-          'Unsupported cover scraper source "$coverProviderName" in "${SettingsRepository.coverScraperProviderKey}".',
-        ),
-    },
   );
 
   final rawAutoPause = await readGlobal(SettingsRepository.studyAutoPauseKey);
@@ -321,7 +294,6 @@ Future<CompositionRootStartupPrefs> hydrateCompositionRootStartupPrefs({
     levelLabel: profileAndVocab.levelLabel,
     cefrLevel: profileAndVocab.cefrLevel,
     vocabPrefs: profileAndVocab.vocabPrefs,
-    subtitleGatewayBaseUrl: subtitleGatewayBaseUrl,
     coverScraperSettings: coverScraperSettings,
     studyPlayback: studyPlayback,
     onboardingCompleted: onboardingCompleted,
@@ -768,7 +740,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   DomainEventBus? eventBus,
   IMediaEngine? mediaEngine,
   SecurityBookmarkService? securityBookmarkService,
-  SubtitleGatewayClient? subtitleGatewayClient,
+  ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
@@ -840,7 +812,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           logger: logger,
           mediaEngine: mediaEngine,
           securityBookmarkService: effectiveBookmarks,
-          subtitleGatewayClient: subtitleGatewayClient,
+          contentProviderRegistry: contentProviderRegistry,
           smbTransport: smbTransport,
           hostOs: hostOs,
           hostFormFactor: hostFormFactor,
@@ -853,7 +825,6 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           initialDictationSfx: startupPrefs.dictationSfx,
           initialCefrLevel: startupPrefs.cefrLevel,
           initialVocabPrefs: startupPrefs.vocabPrefs,
-          initialSubtitleGatewayBaseUrl: startupPrefs.subtitleGatewayBaseUrl,
           initialCoverScraperSettings: startupPrefs.coverScraperSettings,
           initialStudyPlayback: startupPrefs.studyPlayback,
           onboardingCompleted: startupPrefs.onboardingCompleted,

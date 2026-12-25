@@ -179,18 +179,12 @@ final class _FakeSettingsPort implements SettingsPort {
   }
 
   @override
-  Future<String> loadSubtitleGatewayBaseUrl() async => '';
-
-  @override
   Future<CoverScraperSettings> loadCoverScraperSettings() async => coverScraper;
 
   @override
   Future<void> saveCoverScraperSettings(CoverScraperSettings settings) async {
     coverScraper = settings;
   }
-
-  @override
-  Future<bool> hasTmdbCredential() async => false;
 
   @override
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(

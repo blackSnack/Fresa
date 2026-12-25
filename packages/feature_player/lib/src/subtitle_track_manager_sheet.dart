@@ -53,7 +53,6 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
     this.initialSearchQuery = '',
     this.sourceScheme = 'local',
     this.sourceUri = '',
-    this.gatewayClient,
     this.translationService,
     this.embeddedInDrawer = false,
   });
@@ -66,7 +65,6 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   final String initialSearchQuery;
   final String sourceScheme;
   final String sourceUri;
-  final SubtitleGatewayClient? gatewayClient;
   final SmartTranslationService? translationService;
   final bool embeddedInDrawer;
 
@@ -95,6 +93,7 @@ class _SubtitleTrackManagerSheetState
   SubtitleSlot? _selectedSlot;
 
   String _selectedAiProviderId = 'local_asr';
+  bool _userSelectedAiSource = false;
   String _selectedAiLang = 'en';
 
   @override
@@ -139,6 +138,16 @@ class _SubtitleTrackManagerSheetState
         _secondaryCandidates =
             sCandRes.valueOrNull ?? const <SubtitleTrackCandidate>[];
         _aiProviders = aiProviders;
+        if (!_userSelectedAiSource &&
+            _selectedSlot == SubtitleSlot.secondaryNative &&
+            aiProviders.isNotEmpty) {
+          _selectedAiProviderId = aiProviders.first.instanceId;
+        } else if (_selectedAiProviderId != 'local_asr' &&
+            !aiProviders.any((p) => p.instanceId == _selectedAiProviderId)) {
+          _selectedAiProviderId =
+              aiProviders.isNotEmpty ? aiProviders.first.instanceId : 'local_asr';
+          _userSelectedAiSource = false;
+        }
         _loading = false;
       }),
       onErr: (error) {
@@ -147,9 +156,6 @@ class _SubtitleTrackManagerSheetState
       },
     );
   }
-
-  SubtitleGatewayClient _gateway() =>
-      widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
 
   List<SubtitleTrackCandidate> _candidatesFor(SubtitleSlot slot) =>
       slot == SubtitleSlot.primaryTarget
@@ -435,7 +441,6 @@ class _SubtitleTrackManagerSheetState
         initialSlot: slot,
         sourceScheme: widget.sourceScheme,
         sourceUri: widget.sourceUri,
-        gatewayClient: widget.gatewayClient,
         onBound: (updated) {
           widget.onTrackUpdated(updated);
         },
@@ -448,14 +453,30 @@ class _SubtitleTrackManagerSheetState
     await _autoAlignSlot(slot, silentOnUnsupported: true);
   }
 
-  Future<void> _runSmartTranslation({required String targetLanguage}) async {
+  Future<void> _runSmartTranslation({
+    required String targetLanguage,
+    required String providerInstanceId,
+  }) async {
     if (_translating) return;
-    final service = widget.translationService ??
-        ref.read(smartTranslationServiceProvider) ??
-        SmartTranslationService(
-          repository: widget.repository,
-          gateway: _gateway(),
-        );
+    final SmartTranslationService service;
+    if (widget.translationService != null) {
+      service = widget.translationService!;
+    } else {
+      final resolved = await resolveSelectedTranslationProvider(
+        store: ref.read(playerServiceProviderStoreProvider),
+        registry: ref.read(playerServiceProviderRegistryProvider),
+        instanceId: providerInstanceId,
+      );
+      if (!mounted) return;
+      if (resolved.isErr) {
+        showEchoToast(context, resolved.errorOrNull!.message, isError: true);
+        return;
+      }
+      service = SmartTranslationService(
+        repository: widget.repository,
+        translationProvider: resolved.valueOrNull!,
+      );
+    }
     final token = CancelToken();
     _translateCancelToken = token;
     setState(() {
@@ -657,6 +678,9 @@ class _SubtitleTrackManagerSheetState
             onTap: () => setState(() {
               _selectedSlot = SubtitleSlot.secondaryNative;
               _selectedAiLang = track?.secondaryLanguageCode ?? 'zh';
+              if (!_userSelectedAiSource && _aiProviders.isNotEmpty) {
+                _selectedAiProviderId = _aiProviders.first.instanceId;
+              }
               _alignStatusText = null;
               _alignStatusIsError = false;
             }),
@@ -856,11 +880,15 @@ class _SubtitleTrackManagerSheetState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               EchoSelectField<String>(
+                key: const ValueKey<String>('sub_ai_provider_select'),
                 label: '来源供应商',
                 dialogTitle: '选择来源供应商',
                 value: effectiveAiSource,
                 options: aiSourceOptions,
-                onChanged: (v) => setState(() => _selectedAiProviderId = v),
+                onChanged: (v) => setState(() {
+                  _selectedAiProviderId = v;
+                  _userSelectedAiSource = true;
+                }),
               ),
               const SizedBox(height: 10),
               EchoSegmentedControl<String>(
@@ -896,6 +924,7 @@ class _SubtitleTrackManagerSheetState
                             ? null
                             : () => _runSmartTranslation(
                                   targetLanguage: _selectedAiLang,
+                                  providerInstanceId: effectiveAiSource,
                                 ),
                         child: Text(_translating ? '翻译中...' : '智能翻译'),
                       ),

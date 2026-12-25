@@ -373,6 +373,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkEngineVfsNoSdk,
   ),
   ArchRuleSpec(
+    catalogId: 'F1-09',
+    id: 'no-legacy-provider-gateway',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F1-09',
+    description:
+        'Forbids legacy HttpSubtitleGatewayClient, WyzieSubtitleProvider, wyzieSubs, CoverScraperSource symbols, package:http in engine_subtitle/engine_media/feature_player/feature_settings, and adapter_providers imports outside apps/ (ADR-0007, #149).',
+    evaluator: _checkNoLegacyProviderGateway,
+  ),
+  ArchRuleSpec(
     catalogId: 'F1-10',
     id: 'feature-player-no-media-kit',
     status: ArchRuleStatus.enabled,
@@ -2684,6 +2693,149 @@ final class _FeaturePlayerMediaKitSymbolVisitor
         line: line,
         detail:
             'feature_player must not reference "$name" directly; use engine_playback ports and opaque VideoRenderSurface (ADR-0007, #150).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    _reportIfForbidden(node.name.lexeme, node.offset);
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    _reportIfForbidden(node.name, node.offset);
+    super.visitSimpleIdentifier(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule F1-09: no-legacy-provider-gateway (ADR-0007, #149)
+// ---------------------------------------------------------------------------
+
+const Set<String> _noHttpProviderPackages = <String>{
+  'engine_subtitle',
+  'engine_media',
+  'feature_player',
+  'feature_settings',
+};
+
+const Set<String> _legacyProviderSymbols = <String>{
+  'HttpSubtitleGatewayClient',
+  'WyzieSubtitleProvider',
+  'wyzieSubs',
+  'CoverScraperSource',
+};
+
+List<ArchViolation> _checkNoLegacyProviderGateway(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+
+  for (final pubspec in snapshot.pubspecs) {
+    if (_noHttpProviderPackages.contains(pubspec.dirName) ||
+        _noHttpProviderPackages.contains(pubspec.packageName)) {
+      for (final dep in pubspec.allDependencies) {
+        if (dep.name == 'http') {
+          violations.add(
+            ArchViolation(
+              ruleId: 'no-legacy-provider-gateway',
+              path: pubspec.relPath,
+              line: dep.line,
+              detail:
+                  '${pubspec.dirName} must not depend on "http"; move provider HTTP code to adapter_providers (ADR-0007, #149).',
+            ),
+          );
+        }
+      }
+    }
+    if (!pubspec.isApp &&
+        (pubspec.dirName.startsWith('engine_') ||
+            pubspec.dirName.startsWith('feature_') ||
+            pubspec.dirName == 'core_foundation')) {
+      for (final dep in pubspec.allDependencies) {
+        if (dep.name == 'adapter_providers') {
+          violations.add(
+            ArchViolation(
+              ruleId: 'no-legacy-provider-gateway',
+              path: pubspec.relPath,
+              line: dep.line,
+              detail:
+                  '${pubspec.dirName} must not depend on "adapter_providers" (ADR-0007, #149).',
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib &&
+        file.scope != ArchScope.appsLib &&
+        file.scope != ArchScope.featureTest) {
+      continue;
+    }
+
+    final forbidHttp = _noHttpProviderPackages.contains(file.packageName);
+    final forbidAdapterProviders = file.scope != ArchScope.appsLib &&
+        (file.packageName.startsWith('engine_') ||
+            file.packageName.startsWith('feature_') ||
+            file.packageName == 'core_foundation');
+
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (forbidHttp && resolved.packageName == 'http') {
+        violations.add(
+          ArchViolation(
+            ruleId: 'no-legacy-provider-gateway',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} "package:http" via "${ref.uri}" (ADR-0007, #149).',
+          ),
+        );
+      }
+      if (forbidAdapterProviders &&
+          (resolved.packageName == 'adapter_providers' ||
+              (resolved.escapedPackageBoundary &&
+                  ref.uri.contains('adapter_providers')))) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'no-legacy-provider-gateway',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} "adapter_providers" via "${ref.uri}" (ADR-0007, #149).',
+          ),
+        );
+      }
+    }
+
+    final visitor = _LegacyProviderSymbolVisitor(file: file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+
+  return violations;
+}
+
+final class _LegacyProviderSymbolVisitor extends RecursiveAstVisitor<void> {
+  _LegacyProviderSymbolVisitor({required this.file});
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _reportIfForbidden(String name, int offset) {
+    if (!_legacyProviderSymbols.contains(name)) return;
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'no-legacy-provider-gateway',
+        path: file.relPath,
+        line: line,
+        detail:
+            'Forbidden legacy provider symbol "$name" must stay removed (ADR-0007, #149).',
       ),
     );
   }
