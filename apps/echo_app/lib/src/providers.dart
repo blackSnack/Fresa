@@ -1048,6 +1048,13 @@ List<Override> buildRootProviderOverrides({
           senseResolver: ref.watch(contextSenseResolverPortProvider),
         ),
       ),
+      playerBlindGlossGlossLanguageProvider.overrideWith(
+        (ref) => LanguageTag.parse(ref.watch(settingsNativeLanguageProvider))
+            .valueOrNull,
+      ),
+      playerBlindGlossPreAnalyzerProvider.overrideWith(
+        (ref) => ref.watch(blindGlossPreAnalyzerProvider),
+      ),
       settingsBlindGlossPackAvailabilityProvider.overrideWith(
         (ref) => _resolveEffectiveBlindGlossAvailability(
           activeId: ref.watch(activeStudyLibraryIdProvider),

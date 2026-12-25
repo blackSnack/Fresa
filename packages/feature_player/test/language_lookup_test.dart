@@ -40,11 +40,20 @@ void main() {
         ).valueOrNull!,
       );
 
+  BlindGlossPreAnalyzer makeSyntheticAnalyzer(
+    LanguageResourcePackAvailability pack,
+  ) =>
+      BlindGlossPreAnalyzer(
+        packPort: _InlineTestPackPort(pack),
+        executor: _InlineTestGlossExecutor(),
+      );
+
   Widget buildHarness({
     required PlayerLaunchRequest request,
     CefrLevel initialLevel = CefrLevel.b1,
     VocabRecognitionPrefs initialPrefs = const VocabRecognitionPrefs.defaults(),
     LanguageResourcePackAvailability? packAvailability,
+    BlindGlossPreAnalyzer? preAnalyzer,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -59,6 +68,11 @@ void main() {
         if (packAvailability != null)
           playerBlindGlossPackAvailabilityProvider
               .overrideWithValue(packAvailability),
+        if (preAnalyzer != null) ...<Override>[
+          playerBlindGlossGlossLanguageProvider
+              .overrideWithValue(LanguageTag('zh-CN')),
+          playerBlindGlossPreAnalyzerProvider.overrideWithValue(preAnalyzer),
+        ],
       ],
       child: EchoDeviceClassScope(
         deviceClass: const DeviceClass(
@@ -92,6 +106,9 @@ void main() {
         sourceScheme: 'asset',
         sourceUri: 'assets/demo/demo_sprite_fright.mp4',
         primaryLanguageCode: 'en',
+        primaryTrackBindingId: 'bind-lang-1',
+        effectiveSubtitleDigest: 'digest-lang-1',
+        primaryLanguageMatchStatus: SubtitleLanguageMatchStatus.matched,
         cues: <PlayerCueItem>[
           PlayerCueItem(
             index: 0,
@@ -107,11 +124,15 @@ void main() {
       final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
       Finder stageText(String s) =>
           find.descendant(of: stage, matching: find.text(s));
+      final pack = makeAvailablePack();
+      final preAnalyzer = makeSyntheticAnalyzer(pack);
+      addTearDown(preAnalyzer.dispose);
 
       await tester.pumpWidget(
         buildHarness(
           request: request,
-          packAvailability: makeAvailablePack(),
+          packAvailability: pack,
+          preAnalyzer: preAnalyzer,
         ),
       );
       await tester.pumpAndSettle();
@@ -139,18 +160,17 @@ void main() {
       expect(stageText('creature'), findsNothing);
       expect(stageText('adorable'), findsOneWidget);
       expect(stageText('cartographers!'), findsOneWidget);
-      // Native gloss appears directly under revealed unfamiliar words in Blind Mode.
+      // Native short gloss from CueGlossSnapshot appears under revealed tokens.
       expect(
-        find.byKey(const ValueKey<String>('blind_gloss_adorable')),
+        find.byKey(const ValueKey<String>('blind_gloss_adorable_0')),
         findsOneWidget,
       );
       expect(
-        tester
-            .widget<Text>(
-              find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
-            )
-            .data,
-        '地图制图师',
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('blind_gloss_cartographer_0')),
+          matching: find.text('地图制图师'),
+        ),
+        findsOneWidget,
       );
 
       // Toggling blindRevealUnfamiliarOnly OFF masks even unfamiliar words immediately
@@ -164,7 +184,7 @@ void main() {
       expect(stageText('adorable'), findsNothing);
       expect(stageText('cartographers!'), findsNothing);
       expect(
-        find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
+        find.byKey(const ValueKey<String>('blind_gloss_cartographer_0')),
         findsNothing,
       );
     });
@@ -300,13 +320,14 @@ void main() {
       await tester.pump();
 
       expect(
-        find.byKey(const ValueKey<String>('blind_gloss_adorable')),
+        find.byKey(const ValueKey<String>('blind_gloss_adorable_0')),
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
+        find.byKey(const ValueKey<String>('blind_gloss_cartographer_0')),
         findsNothing,
       );
+      expect(find.byType(BlindGlossHint), findsNothing);
 
       // Manual tap-to-lookup remains completely unaffected.
       await tester.tap(find.text('cartographers!'));
@@ -315,4 +336,99 @@ void main() {
       expect(fakeSpeaker.spoken.single.text, 'cartographer');
     });
   });
+}
+
+final class _InlineTestPackPort implements LanguageResourcePackPort {
+  _InlineTestPackPort(this.availability);
+
+  final LanguageResourcePackAvailability availability;
+
+  @override
+  Future<Result<LanguageResourcePackAvailability, EchoError>> inspectPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      Ok<LanguageResourcePackAvailability, EchoError>(availability);
+
+  @override
+  Future<Result<LanguageFilterPackData, EchoError>> loadFilterData(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      const Ok<LanguageFilterPackData, EchoError>(
+        LanguageFilterPackData.empty(StudyLibraryId.en),
+      );
+
+  @override
+  Future<Result<void, EchoError>> uninstallPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      const Ok<void, EchoError>(null);
+}
+
+final class _InlineTestGlossExecutor implements CueGlossBatchExecutor {
+  @override
+  Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
+    CueGlossRequest request, {
+    CancelToken? cancelToken,
+    bool highPriority = false,
+  }) async {
+    final rev = request.subtitleRevision;
+    final entries = <CueGlossTokenSnapshot>[];
+    for (final tok in request.tokens) {
+      final lower = tok.surface.toLowerCase();
+      final isAdorable = lower == 'adorable';
+      final isCarto = lower == 'cartographers';
+      final sense = isAdorable
+          ? CoarseSense.create(
+              senseId: 'cs:adorable:a:1',
+              lemma: 'adorable',
+              pos: 'a',
+              shortGloss: '可爱的',
+              glossLanguage: rev.glossLanguage,
+            ).valueOrNull
+          : (isCarto
+              ? CoarseSense.create(
+                  senseId: 'cs:cartographer:n:1',
+                  lemma: 'cartographer',
+                  pos: 'n',
+                  shortGloss: '地图制图师',
+                  glossLanguage: rev.glossLanguage,
+                ).valueOrNull
+              : null);
+      final revealed = isAdorable || isCarto;
+      entries.add(
+        CueGlossTokenSnapshot.create(
+          key: CueGlossEntryKey.create(
+            subtitleRevision: rev,
+            cueId: request.cueId,
+            occurrenceIndex: tok.occurrenceIndex,
+            utf16Span: tok.utf16Span,
+          ).valueOrNull!,
+          surface: tok.surface,
+          lemma: isCarto ? 'cartographer' : lower,
+          pos: isCarto ? 'n' : (isAdorable ? 'a' : null),
+          tokenIndices: <int>[tok.tokenIndex],
+          decision: revealed
+              ? BlindRevealDecision.revealedByLayer0
+              : BlindRevealDecision.maskedByLayer0,
+          familiarity: PersonalFamiliarityState.unknown,
+          layer0Difficulty: isCarto
+              ? ObjectiveCefrLevel.c2
+              : (isAdorable ? ObjectiveCefrLevel.c1 : ObjectiveCefrLevel.a1),
+          coarseSense: sense,
+        ).valueOrNull!,
+      );
+    }
+    return CueGlossSnapshot.create(
+      subtitleRevision: rev,
+      cueId: request.cueId,
+      entries: entries,
+      computedAtMs: 1,
+    );
+  }
+
+  @override
+  Future<void> abortInFlight([String? reason]) async {}
+
+  @override
+  Future<void> dispose() async {}
 }

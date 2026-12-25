@@ -105,6 +105,8 @@ final class PlayerLaunchRequest {
     required this.cues,
     this.initialPositionMs = 0,
     this.primaryLanguageCode,
+    this.primaryTrackBindingId,
+    this.effectiveSubtitleDigest,
     this.primarySlotLabel = '未绑定主字幕',
     this.secondarySlotLabel = '未绑定副字幕',
     this.secondaryOffsetMs = 0,
@@ -124,6 +126,8 @@ final class PlayerLaunchRequest {
   final List<PlayerCueItem> cues;
   final int initialPositionMs;
   final String? primaryLanguageCode;
+  final String? primaryTrackBindingId;
+  final String? effectiveSubtitleDigest;
   final String primarySlotLabel;
   final String secondarySlotLabel;
   final int secondaryOffsetMs;
@@ -158,6 +162,8 @@ final class PlayerLaunchRequest {
           sourceUri == other.sourceUri &&
           initialPositionMs == other.initialPositionMs &&
           primaryLanguageCode == other.primaryLanguageCode &&
+          primaryTrackBindingId == other.primaryTrackBindingId &&
+          effectiveSubtitleDigest == other.effectiveSubtitleDigest &&
           primarySlotLabel == other.primarySlotLabel &&
           secondarySlotLabel == other.secondarySlotLabel &&
           secondaryOffsetMs == other.secondaryOffsetMs &&
@@ -174,6 +180,8 @@ final class PlayerLaunchRequest {
         sourceUri,
         initialPositionMs,
         primaryLanguageCode,
+        primaryTrackBindingId,
+        effectiveSubtitleDigest,
         primarySlotLabel,
         secondarySlotLabel,
         secondaryOffsetMs,

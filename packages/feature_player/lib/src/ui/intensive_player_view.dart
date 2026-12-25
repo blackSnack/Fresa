@@ -8,10 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/blind_gloss_view_model.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import 'blind_gloss_hint.dart';
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
 import 'online_subtitle_search_dialog.dart';
@@ -119,6 +121,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     final controller = ref.read(
       intensivePlayerControllerProvider(widget.request).notifier,
     );
+    final activeRevision = ref.read(
+      playerSubtitleRevisionProvider(uiState.launchRequest),
+    );
     await showEchoModal<void>(
       context: context,
       maxWidth: 480,
@@ -129,6 +134,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
+        subtitleRevision: activeRevision,
         onToggleShadowRecording: controller.toggleShadowRecording,
         onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
@@ -187,6 +193,8 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           sourceUri: latestRequest.sourceUri,
           initialPositionMs: latestRequest.initialPositionMs,
           primaryLanguageCode: snap.primaryLanguageCode,
+          primaryTrackBindingId: snap.primaryBindingId,
+          effectiveSubtitleDigest: computePlayerEffectiveSubtitleDigest(snap),
           primarySlotLabel: snap.primarySlotLabel,
           secondarySlotLabel: snap.secondarySlotLabel,
           secondaryOffsetMs: snap.secondaryOffsetMs,
@@ -1938,6 +1946,12 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                     children: <Widget>[
                       _InteractiveCueText(
                         text: cue?.text ?? '',
+                        cueIndex: cue?.index,
+                        subtitleRevision: ref.watch(
+                          playerSubtitleRevisionProvider(
+                            widget.uiState.launchRequest,
+                          ),
+                        ),
                         displayMode: widget.uiState.displayMode,
                         selectedWord: widget.uiState.selectedWord,
                         isPrimaryLanguageMismatch: widget
@@ -2047,6 +2061,8 @@ class _InteractiveCueText extends ConsumerWidget {
     required this.displayMode,
     required this.selectedWord,
     required this.onTapWord,
+    this.cueIndex,
+    this.subtitleRevision,
     this.isPrimaryLanguageMismatch = false,
   });
 
@@ -2054,6 +2070,8 @@ class _InteractiveCueText extends ConsumerWidget {
   final PlayerSubtitleDisplayMode displayMode;
   final String? selectedWord;
   final ValueChanged<String> onTapWord;
+  final int? cueIndex;
+  final SubtitleRevision? subtitleRevision;
   final bool isPrimaryLanguageMismatch;
 
   @override
@@ -2062,8 +2080,19 @@ class _InteractiveCueText extends ConsumerWidget {
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final userLevel = ref.watch(activeCefrLevelProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
+    final appearancePrefs = ref.watch(subtitleAppearancePrefsProvider);
     final blindGlossAvailable = !isPrimaryLanguageMismatch &&
         ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
+    final cueGlossSnapshot = blindGlossAvailable &&
+            cueIndex != null &&
+            subtitleRevision != null
+        ? ref.watch(
+            playerCueGlossSnapshotProvider((
+              revision: subtitleRevision,
+              cueId: formatBlindGlossCueId(cueIndex!),
+            )),
+          )
+        : null;
     final analyzedTokens = isPrimaryLanguageMismatch
         ? _rawTokensWithoutAnalysis(text)
         : analyzer.analyzeCue(
@@ -2071,6 +2100,10 @@ class _InteractiveCueText extends ConsumerWidget {
             userLevel: userLevel,
             prefs: prefs,
           );
+    final matchedGlossEntries = matchCueGlossEntriesForChunks(
+      text: text,
+      snapshot: cueGlossSnapshot,
+    );
 
     final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
 
@@ -2079,19 +2112,28 @@ class _InteractiveCueText extends ConsumerWidget {
       crossAxisAlignment: WrapCrossAlignment.start,
       spacing: 4,
       runSpacing: isBlind ? 8 : 5,
-      children: analyzedTokens.map((tok) {
+      children: List<Widget>.generate(analyzedTokens.length, (index) {
+        final tok = analyzedTokens[index];
+        final snapshotEntry = index < matchedGlossEntries.length
+            ? matchedGlossEntries[index]
+            : null;
         final isSelected = selectedWord != null &&
             tok.normalized.isNotEmpty &&
             tok.normalized == selectedWord!.toLowerCase();
         final revealInBlind = !isPrimaryLanguageMismatch &&
             prefs.blindRevealUnfamiliarOnly &&
-            tok.isUnfamiliar;
+            (snapshotEntry != null ? snapshotEntry.isRevealed : tok.isUnfamiliar);
         final masked = displayMode == PlayerSubtitleDisplayMode.blind &&
             tok.isWord &&
             !revealInBlind;
-        final highlighted =
-            !isPrimaryLanguageMismatch && !masked && tok.isUnfamiliar;
-        final label = tok.cefr?.label ?? '';
+        final highlighted = !isPrimaryLanguageMismatch &&
+            !masked &&
+            (snapshotEntry != null
+                ? (snapshotEntry.isRevealed && prefs.highlightUnfamiliar)
+                : tok.isUnfamiliar);
+        final label = snapshotEntry != null
+            ? (snapshotEntry.layer0Difficulty?.label ?? '')
+            : (tok.cefr?.label ?? '');
         final surface = tok.surface;
         final parts = _splitTrailingPunctuation(surface);
 
@@ -2259,58 +2301,32 @@ class _InteractiveCueText extends ConsumerWidget {
         if (isBlind &&
             revealInBlind &&
             blindGlossAvailable &&
-            tok.normalized.isNotEmpty) {
-          final gloss = _compactBlindGloss(analyzer.lookup(tok.normalized));
-          if (gloss.isNotEmpty) {
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                tokenButton,
-                const SizedBox(height: 2),
-                Text(
-                  gloss,
-                  key: ValueKey<String>('blind_gloss_${tok.normalized}'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    height: 1.2,
-                  ),
+            appearancePrefs.blindShowGloss &&
+            snapshotEntry != null &&
+            snapshotEntry.isRevealed) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              tokenButton,
+              BlindGlossHint(
+                key: ValueKey<String>(
+                  'blind_gloss_${blindGlossTokenKeySuffix(snapshotEntry, tok.normalized)}',
                 ),
-              ],
-            );
-          }
+                entry: snapshotEntry,
+                color: tokens.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                height: 1.2,
+                topGap: 2,
+              ),
+            ],
+          );
         }
         return tokenButton;
-      }).toList(growable: false),
+      }, growable: false),
     );
   }
-}
-
-String _compactBlindGloss(DictEntry? entry) {
-  if (entry == null) return '';
-  final firstZh = entry.meaningZh
-      .replaceAll(RegExp(r'（[^）]*）|\([^)]*\)'), '')
-      .replaceAll(RegExp(r'^\[[^\]]+\]\s*'), '')
-      .split(RegExp(r'[；;，,/]'))
-      .first
-      .replaceFirst(
-        RegExp(
-          r'^(?:vt|vi|v|n|adj|adv|ad|a|r|s|prep|conj|pron|art|int|num)\.\s*',
-          caseSensitive: false,
-        ),
-        '',
-      )
-      .trim();
-  if (firstZh.isNotEmpty) {
-    return firstZh.length > 8 ? '${firstZh.substring(0, 8)}…' : firstZh;
-  }
-  final cleanedEn = entry.meaningEn.trim();
-  if (cleanedEn.isEmpty) return '';
-  return cleanedEn.length > 18 ? '${cleanedEn.substring(0, 18)}…' : cleanedEn;
 }
 
 ({String word, String punctuation}) _splitTrailingPunctuation(String surface) {

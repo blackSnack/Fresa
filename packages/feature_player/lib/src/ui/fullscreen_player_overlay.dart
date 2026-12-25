@@ -7,10 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/blind_gloss_view_model.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import 'blind_gloss_hint.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
 import 'track_manager_shell.dart';
@@ -310,6 +312,9 @@ class _FullscreenPlayerOverlayState
     _closeAllPanels();
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final activeRevision = ref.read(
+      playerSubtitleRevisionProvider(uiState.launchRequest),
+    );
     await showEchoModal<void>(
       context: context,
       maxWidth: 480,
@@ -320,6 +325,7 @@ class _FullscreenPlayerOverlayState
         languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
+        subtitleRevision: activeRevision,
         onToggleShadowRecording: controller.toggleShadowRecording,
         onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
@@ -427,6 +433,8 @@ class _FullscreenPlayerOverlayState
           sourceUri: latestRequest.sourceUri,
           initialPositionMs: latestRequest.initialPositionMs,
           primaryLanguageCode: snap.primaryLanguageCode,
+          primaryTrackBindingId: snap.primaryBindingId,
+          effectiveSubtitleDigest: computePlayerEffectiveSubtitleDigest(snap),
           primarySlotLabel: snap.primarySlotLabel,
           secondarySlotLabel: snap.secondarySlotLabel,
           secondaryOffsetMs: snap.secondaryOffsetMs,
@@ -1152,6 +1160,17 @@ class _FullscreenPlayerOverlayState
     final vocabPrefs = ref.watch(vocabRecognitionPrefsProvider);
     final blindGlossAvailable = !isMismatch &&
         ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
+    final activeRevision = ref.watch(
+      playerSubtitleRevisionProvider(uiState.launchRequest),
+    );
+    final cueGlossSnapshot = blindGlossAvailable && activeRevision != null
+        ? ref.watch(
+            playerCueGlossSnapshotProvider((
+              revision: activeRevision,
+              cueId: formatBlindGlossCueId(cue.index),
+            )),
+          )
+        : null;
     final isRecording = uiState.shadowingState.isRecording;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
@@ -1166,6 +1185,10 @@ class _FullscreenPlayerOverlayState
             userLevel: activeLevel,
             prefs: vocabPrefs,
           );
+    final matchedGlossEntries = matchCueGlossEntriesForChunks(
+      text: cue.text,
+      snapshot: cueGlossSnapshot,
+    );
     final isBlind = uiState.displayMode == PlayerSubtitleDisplayMode.blind;
     final showTranslation =
         uiState.displayMode == PlayerSubtitleDisplayMode.bilingual &&
@@ -1221,16 +1244,13 @@ class _FullscreenPlayerOverlayState
               spacing: 4,
               runSpacing: isBlind ? 8 : 4,
               children: <Widget>[
-                for (final tok in analyzed)
+                for (var i = 0; i < analyzed.length; i++)
                   _buildSubtitleToken(
                     tokens: tokens,
-                    token: tok,
+                    token: analyzed[i],
                     vocabPrefs: vocabPrefs,
-                    meaningZh: (isBlind &&
-                            tok.isUnfamiliar &&
-                            blindGlossAvailable &&
-                            prefs.blindShowGloss)
-                        ? analyzer.lookup(tok.surface)?.meaningZh
+                    snapshotEntry: i < matchedGlossEntries.length
+                        ? matchedGlossEntries[i]
                         : null,
                     isBlind: isBlind,
                     blindGlossAvailable: blindGlossAvailable,
@@ -1238,12 +1258,12 @@ class _FullscreenPlayerOverlayState
                     fontSize: primaryTextSize,
                     shadows: textShadows,
                     isSelected: uiState.popoverWord?.toLowerCase() ==
-                        tok.surface.toLowerCase(),
-                    onTap: isRecording || !tok.isWord
+                        analyzed[i].surface.toLowerCase(),
+                    onTap: isRecording || !analyzed[i].isWord
                         ? null
                         : () {
                             // Silent lookup — zero toast/snackbar!
-                            unawaited(controller.selectWord(tok.surface));
+                            unawaited(controller.selectWord(analyzed[i].surface));
                             _hideTimer?.cancel();
                           },
                   ),
@@ -1293,7 +1313,7 @@ class _FullscreenPlayerOverlayState
     required EchoStyleTokens tokens,
     required AnalyzedToken token,
     required VocabRecognitionPrefs vocabPrefs,
-    String? meaningZh,
+    CueGlossTokenSnapshot? snapshotEntry,
     required bool isBlind,
     required bool blindGlossAvailable,
     required SubtitleAppearancePrefs prefs,
@@ -1302,12 +1322,18 @@ class _FullscreenPlayerOverlayState
     required bool isSelected,
     required VoidCallback? onTap,
   }) {
-    final revealInBlind =
-        vocabPrefs.blindRevealUnfamiliarOnly && token.isUnfamiliar;
+    final revealInBlind = vocabPrefs.blindRevealUnfamiliarOnly &&
+        (snapshotEntry != null ? snapshotEntry.isRevealed : token.isUnfamiliar);
     final hideWord = isBlind && token.isWord && !revealInBlind;
-    final isUnfamiliar =
-        !hideWord && token.isWord && token.isUnfamiliar && vocabPrefs.highlightUnfamiliar;
-    final cefrLabel = token.cefr?.label ?? '';
+    final isUnfamiliar = !hideWord &&
+        token.isWord &&
+        (snapshotEntry != null
+            ? snapshotEntry.isRevealed
+            : token.isUnfamiliar) &&
+        vocabPrefs.highlightUnfamiliar;
+    final cefrLabel = snapshotEntry != null
+        ? (snapshotEntry.layer0Difficulty?.label ?? '')
+        : (token.cefr?.label ?? '');
     final parts = _splitTrailingPunctuation(token.surface);
 
     final baseStyle = TextStyle(
@@ -1409,26 +1435,25 @@ class _FullscreenPlayerOverlayState
     }
 
     if (isBlind &&
-        isUnfamiliar &&
+        revealInBlind &&
         blindGlossAvailable &&
         prefs.blindShowGloss &&
-        meaningZh != null &&
-        meaningZh.isNotEmpty) {
+        snapshotEntry != null &&
+        snapshotEntry.isRevealed) {
       child = Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           child,
-          const SizedBox(height: 2),
-          Text(
-            meaningZh,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: tokens.mediaOverlayForeground.withValues(alpha: 0.80),
-              fontSize: 10.5,
-              height: 1.15,
-              shadows: shadows,
+          BlindGlossHint(
+            key: ValueKey<String>(
+              'fullscreen_blind_gloss_${blindGlossTokenKeySuffix(snapshotEntry, token.normalized)}',
             ),
+            entry: snapshotEntry,
+            color: tokens.mediaOverlayForeground.withValues(alpha: 0.80),
+            fontSize: 10.5,
+            height: 1.15,
+            topGap: 2,
+            shadows: shadows,
           ),
         ],
       );
