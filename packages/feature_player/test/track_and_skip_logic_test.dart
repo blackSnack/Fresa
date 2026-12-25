@@ -1000,6 +1000,67 @@ void main() {
       expect(batchRes.errorOrNull!.code, EchoErrorCode.invalidInput);
       await standalone.dispose();
     });
+
+    test('load before engine tracks arrive restores persisted track/DSP on updateTracks and preserves existing metadata', () async {
+      await persistence.saveAudioTrackSetting(
+        const MediaAudioTrackSettingRecord(
+          mediaId: 'ep1',
+          trackId: 't2',
+          delayMs: 350,
+          gainDb: -4,
+          languageCode: 'ja',
+          title: 'Japanese',
+          updatedAt: 1700000000000,
+        ),
+        selectAsActive: true,
+      );
+
+      final lateTransport = _SpyPlaybackTransport(
+        tracks: const <PlaybackAudioTrack>[
+          PlaybackAudioTrack(id: 't1', title: 'English', languageCode: 'en'),
+          PlaybackAudioTrack(id: 't2', title: 'Japanese', languageCode: 'ja'),
+        ],
+        initialActiveTrackId: 't1',
+      );
+      final lateController = AudioTrackSessionController(
+        mediaId: 'ep1',
+        containerId: 'series-1',
+        tracks: const <AudioTrackDescriptor>[],
+        persistence: persistence,
+        transport: lateTransport,
+      );
+      addTearDown(() async {
+        await lateController.dispose();
+        await lateTransport.dispose();
+      });
+
+      final loadRes = await lateController.load();
+      expect(loadRes.isOk, isTrue);
+      expect(lateController.state.activeTrackId, isNull);
+
+      // Engine emits probed tracks after load() already completed.
+      lateController.updateTracks(
+        const <AudioTrackDescriptor>[t1, t2],
+        preferredActiveTrackId: 't1',
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(lateController.state.activeTrackId, 't2');
+      expect(lateController.state.activeConfig?.delayMs, 350);
+      expect(lateController.state.activeConfig?.gainDb, -4);
+      expect(lateTransport.selectCalls, isNotEmpty);
+      expect(lateTransport.selectCalls.last.trackId, 't2');
+      expect(lateTransport.selectCalls.last.config?.delayMs, 350);
+      expect(lateTransport.selectCalls.last.config?.gainDb, -4);
+
+      // Both tracks now have persisted metadata, while t2 kept its saved DSP.
+      final saved = (await persistence.loadAudioTrackSettings('ep1')).valueOrNull!;
+      expect(saved.map((s) => s.trackId).toSet(), equals(<String>{'t1', 't2'}));
+      final savedT2 = saved.firstWhere((s) => s.trackId == 't2');
+      expect(savedT2.delayMs, 350);
+      expect(savedT2.gainDb, -4);
+    });
   });
 
   group('InMemoryTrackAndSkipPersistence', () {

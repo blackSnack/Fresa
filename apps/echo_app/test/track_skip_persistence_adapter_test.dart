@@ -170,6 +170,16 @@ void main() {
       expect(updatedCount.valueOrNull, 3);
       final loadedEp2Skip = (await adapter.loadSkipConfig(ep2.id)).valueOrNull!;
       expect(loadedEp2Skip.outroStartMsFor(50 * 60 * 1000), 48 * 60 * 1000);
+
+      // Verify launch context lookup returns containerId, skipConfig, and nextEpisodeId via port.
+      final ep1Launch = (await adapter.loadEpisodeLaunchContext(ep1.id)).valueOrNull!;
+      expect(ep1Launch.containerId, container.id);
+      expect(ep1Launch.nextEpisodeId, ep2.id);
+      expect(ep1Launch.skipConfig.introDurationMs, 90000);
+      expect(ep1Launch.skipConfig.outroDurationMs, 120000);
+
+      final ep3Launch = (await adapter.loadEpisodeLaunchContext(ep3.id)).valueOrNull!;
+      expect(ep3Launch.nextEpisodeId, isNull);
     },
   );
 }

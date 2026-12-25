@@ -10,12 +10,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'application/audio_track_session_controller.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
-import 'subtitle_track_manager_sheet.dart';
 import 'track_manager_shell.dart';
 
 /// Mutually exclusive L4 overlay panels inside the fullscreen player.
@@ -838,8 +836,16 @@ class _FullscreenPlayerOverlayState
                           .duration
                           .inMilliseconds,
                       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
-                      onSaveCurrentEpisode: (cfg) =>
-                          unawaited(controller.updateSkipConfig(cfg)),
+                      onSaveCurrentEpisode: (cfg) {
+                        unawaited(
+                          controller.updateSkipConfig(cfg).then((res) {
+                            final err = res.errorOrNull;
+                            if (err != null && mounted) {
+                              showEchoToast(context, err.message, isError: true);
+                            }
+                          }),
+                        );
+                      },
                       onApplyToSeries: uiState.launchRequest.isSeriesEpisode
                           ? controller.applySkipConfigToSeries
                           : null,
@@ -2325,7 +2331,7 @@ class _FullscreenPlayerOverlayState
                         ),
                       ),
                     )
-                  : _FullscreenTrackManagerHost(
+                  : UnifiedTrackManagerHost(
                       mediaId: uiState.launchRequest.mediaId,
                       title: uiState.launchRequest.title,
                       sourceScheme: uiState.launchRequest.sourceScheme,
@@ -2339,6 +2345,7 @@ class _FullscreenPlayerOverlayState
                           )
                           .audioTrackController,
                       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
+                      embeddedInDrawer: true,
                       onTrackUpdated: _applyAlignedTrack,
                     )),
         ),
@@ -2490,74 +2497,6 @@ class _FullscreenWaveBarsState extends State<_FullscreenWaveBars> {
           ),
         ],
       ],
-    );
-  }
-}
-
-class _FullscreenTrackManagerHost extends StatefulWidget {
-  const _FullscreenTrackManagerHost({
-    required this.mediaId,
-    required this.title,
-    required this.sourceScheme,
-    required this.sourceUri,
-    required this.repository,
-    required this.pickLocalSubtitle,
-    required this.audioController,
-    required this.isSeriesEpisode,
-    required this.onTrackUpdated,
-  });
-
-  final String mediaId;
-  final String title;
-  final String sourceScheme;
-  final String sourceUri;
-  final SubtitleRepository repository;
-  final LocalSubtitlePicker pickLocalSubtitle;
-  final AudioTrackSessionController audioController;
-  final bool isSeriesEpisode;
-  final ValueChanged<AlignedSubtitleTrack> onTrackUpdated;
-
-  @override
-  State<_FullscreenTrackManagerHost> createState() =>
-      _FullscreenTrackManagerHostState();
-}
-
-class _FullscreenTrackManagerHostState
-    extends State<_FullscreenTrackManagerHost> {
-  final ValueNotifier<SubtitleSlot?> _slotController =
-      ValueNotifier<SubtitleSlot?>(null);
-  String? _subtitleDetailTitle;
-
-  @override
-  void dispose() {
-    _slotController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return TrackManagerShell(
-      audioController: widget.audioController,
-      isSeriesEpisode: widget.isSeriesEpisode,
-      embeddedInDrawer: true,
-      subtitleHeaderTitleOverride: _subtitleDetailTitle,
-      onSubtitleBack: () => _slotController.value = null,
-      subtitleTabBuilder: (_) => SubtitleTrackManagerSheet(
-        mediaId: widget.mediaId,
-        repository: widget.repository,
-        pickLocalSubtitle: widget.pickLocalSubtitle,
-        initialSearchQuery: widget.title,
-        sourceScheme: widget.sourceScheme,
-        sourceUri: widget.sourceUri,
-        embeddedInDrawer: true,
-        showOuterHeader: false,
-        slotController: _slotController,
-        onDetailTitleChanged: (nextTitle) {
-          if (!mounted) return;
-          setState(() => _subtitleDetailTitle = nextTitle);
-        },
-        onTrackUpdated: widget.onTrackUpdated,
-      ),
     );
   }
 }

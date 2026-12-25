@@ -76,10 +76,6 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         frameMs: frameMs,
         maxMs: maxMs,
         headers: headers,
-        audioTrackId: audioTrackId,
-        delayMs: delayMs,
-        gainDb: gainDb,
-        preventClipping: preventClipping,
         result: result
       )
       return
@@ -184,6 +180,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           raw != "no" else {
       return tracks.first
     }
+    // `media_kit` emits 1-based libmpv `aid` identifiers; fall back to
+    // AVAssetTrack `trackID` only when outside the 1..count stream index range.
     if let numericId = Int(raw) {
       if numericId >= 1 && numericId <= tracks.count {
         return tracks[numericId - 1]
@@ -228,17 +226,18 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let sampleCount = totalBytes / 2
     guard sampleCount > 0 else { return [] }
     var out = [Int16](repeating: 0, count: sampleCount)
-    out.withUnsafeMutableBytes { rawBuf in
-      if let base = rawBuf.baseAddress {
-        CMBlockBufferCopyDataBytes(
-          block,
-          atOffset: 0,
-          dataLength: sampleCount * 2,
-          destination: base
-        )
+    let status = out.withUnsafeMutableBytes { rawBuf -> OSStatus in
+      guard let base = rawBuf.baseAddress else {
+        return kCMBlockBufferBadPointerParameterErr
       }
+      return CMBlockBufferCopyDataBytes(
+        block,
+        atOffset: 0,
+        dataLength: sampleCount * 2,
+        destination: base
+      )
     }
-    return out
+    return status == noErr ? out : []
   }
 
   private static func makePcmFormatDescription(
@@ -672,12 +671,21 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       var peakLimited = false
 
       var remSilence = min(maxFrames, leadingSilenceFrames)
-      while remSilence > 0 {
-        let take = Int(min(remSilence, Int64(2048)))
-        let zeros = Data(count: take * 2)
-        fh.write(zeros)
-        writtenFrames += Int64(take)
-        remSilence -= Int64(take)
+      do {
+        while remSilence > 0 {
+          let take = Int(min(remSilence, Int64(2048)))
+          let zeros = Data(count: take * 2)
+          try fh.write(contentsOf: zeros)
+          writtenFrames += Int64(take)
+          remSilence -= Int64(take)
+        }
+      } catch {
+        try? fh.close()
+        try? FileManager.default.removeItem(at: outUrl)
+        DispatchQueue.main.async {
+          result(FlutterError(code: "OUTPUT_WRITE_FAILED", message: error.localizedDescription, details: nil))
+        }
+        return
       }
 
       if shouldDecode && writtenFrames < maxFrames {
@@ -691,27 +699,38 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           audioTrackId: audioTrackId
         ) else {
           try? fh.close()
+          try? FileManager.default.removeItem(at: outUrl)
           DispatchQueue.main.async {
             result(FlutterError(code: "NO_AUDIO_STREAM", message: "未找到可用音轨", details: nil))
           }
           return
         }
-        while writtenFrames < maxFrames, let sb = out.copyNextSampleBuffer() {
-          var samples = Self.copySamples(from: sb)
-          if samples.isEmpty { continue }
-          let remaining = Int(min(Int64(samples.count), maxFrames - writtenFrames))
-          if remaining < samples.count {
-            samples = Array(samples.prefix(remaining))
+        do {
+          while writtenFrames < maxFrames, let sb = out.copyNextSampleBuffer() {
+            var samples = Self.copySamples(from: sb)
+            if samples.isEmpty { continue }
+            let remaining = Int(min(Int64(samples.count), maxFrames - writtenFrames))
+            if remaining < samples.count {
+              samples = Array(samples.prefix(remaining))
+            }
+            Self.applyGainAndLimiter(
+              samples: &samples,
+              gainDb: gainDb,
+              preventClipping: preventClipping,
+              peakLimited: &peakLimited
+            )
+            let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+            try fh.write(contentsOf: data)
+            writtenFrames += Int64(samples.count)
           }
-          Self.applyGainAndLimiter(
-            samples: &samples,
-            gainDb: gainDb,
-            preventClipping: preventClipping,
-            peakLimited: &peakLimited
-          )
-          let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
-          fh.write(data)
-          writtenFrames += Int64(samples.count)
+        } catch {
+          reader.cancelReading()
+          try? fh.close()
+          try? FileManager.default.removeItem(at: outUrl)
+          DispatchQueue.main.async {
+            result(FlutterError(code: "OUTPUT_WRITE_FAILED", message: error.localizedDescription, details: nil))
+          }
+          return
         }
         let readerFailed = writtenFrames < maxFrames && reader.status == .failed
         let readerErrorMsg = reader.error?.localizedDescription
@@ -754,98 +773,69 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     frameMs: Int,
     maxMs: Int,
     headers: [String: String],
-    audioTrackId: String?,
-    delayMs: Int64,
-    gainDb: Int64,
-    preventClipping: Bool,
     result: @escaping FlutterResult
   ) {
     DispatchQueue.global(qos: .userInitiated).async {
       let maxF = max(1, maxMs / frameMs)
       var bytes = [UInt8]()
-      var shouldDecode = true
-      var decodeStartMs: Int64 = 0
-      var decodeEndMs: Int64? = nil
-      if delayMs > 0 {
-        let silentFrames = min(maxF, Int(delayMs) / frameMs)
-        bytes.append(contentsOf: repeatElement(0, count: silentFrames))
-        if Int64(maxMs) <= delayMs {
-          shouldDecode = false
-        } else {
-          decodeEndMs = Int64(maxMs) - delayMs
+      guard let (reader, out) = self.openPcmReader(
+        sourcePath: sourcePath,
+        sampleRate: 16000,
+        channels: 1,
+        startMs: 0,
+        endMs: Int64(maxMs),
+        headers: headers,
+        audioTrackId: nil
+      ) else {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "NO_AUDIO_STREAM", message: "未找到可用音轨", details: nil))
         }
-      } else {
-        decodeStartMs = delayMs < 0 ? -delayMs : 0
-        decodeEndMs = Int64(maxMs) + decodeStartMs
+        return
       }
-
-      if shouldDecode && bytes.count < maxF {
-        guard let (reader, out) = self.openPcmReader(
-          sourcePath: sourcePath,
-          sampleRate: 16000,
-          channels: 1,
-          startMs: decodeStartMs,
-          endMs: decodeEndMs,
-          headers: headers,
-          audioTrackId: audioTrackId
-        ) else {
-          DispatchQueue.main.async {
-            result(FlutterError(code: "NO_AUDIO_STREAM", message: "未找到可用音轨", details: nil))
-          }
-          return
-        }
-        let spf = max(1, 16000 * frameMs / 1000)
-        let alpha = 0.9107
-        var hpY = 0.0
-        var prevX = 0.0
-        var prevHp = 0.0
-        var sumSq = 0.0
-        var count = 0
-        var zc = 0
-        var peakLimited = false
-        while bytes.count < maxF, let sb = out.copyNextSampleBuffer() {
-          var samples = Self.copySamples(from: sb)
-          if samples.isEmpty { continue }
-          Self.applyGainAndLimiter(
-            samples: &samples,
-            gainDb: gainDb,
-            preventClipping: preventClipping,
-            peakLimited: &peakLimited
-          )
-          for s in samples {
-            let x = Double(s) / 32768.0
-            hpY = alpha * (hpY + x - prevX)
-            prevX = x
-            sumSq += hpY * hpY
-            if (hpY >= 0 && prevHp < 0) || (hpY < 0 && prevHp >= 0) { zc += 1 }
-            prevHp = hpY
-            count += 1
-            if count >= spf {
-              let e = sqrt(sumSq / Double(count)) * (Double(zc) / Double(count) > 0.35 ? 0.45 : 1.0)
-              let db = 20.0 * log10(e + 1e-5)
-              bytes.append(UInt8(min(255.0, max(0.0, ((db + 60.0) / 60.0 * 255.0).rounded()))))
-              sumSq = 0
-              count = 0
-              zc = 0
-              if bytes.count >= maxF { break }
-            }
+      let spf = max(1, 16000 * frameMs / 1000)
+      let alpha = 0.9107
+      var hpY = 0.0
+      var prevX = 0.0
+      var prevHp = 0.0
+      var sumSq = 0.0
+      var count = 0
+      var zc = 0
+      while bytes.count < maxF, let sb = out.copyNextSampleBuffer() {
+        let samples = Self.copySamples(from: sb)
+        if samples.isEmpty { continue }
+        for s in samples {
+          let x = Double(s) / 32768.0
+          hpY = alpha * (hpY + x - prevX)
+          prevX = x
+          sumSq += hpY * hpY
+          if (hpY >= 0 && prevHp < 0) || (hpY < 0 && prevHp >= 0) { zc += 1 }
+          prevHp = hpY
+          count += 1
+          if count >= spf {
+            let e = sqrt(sumSq / Double(count)) * (Double(zc) / Double(count) > 0.35 ? 0.45 : 1.0)
+            let db = 20.0 * log10(e + 1e-5)
+            bytes.append(UInt8(min(255.0, max(0.0, ((db + 60.0) / 60.0 * 255.0).rounded()))))
+            sumSq = 0
+            count = 0
+            zc = 0
+            if bytes.count >= maxF { break }
           }
         }
-        let readerFailed = bytes.count < maxF && reader.status == .failed
-        let readerErrorMsg = reader.error?.localizedDescription
-        reader.cancelReading()
-        if readerFailed {
-          DispatchQueue.main.async {
-            result(
-              FlutterError(
-                code: "READ_FAILED",
-                message: readerErrorMsg ?? "提取音轨包络中途失败",
-                details: nil
-              )
+      }
+      let readerFailed = bytes.count < maxF && reader.status == .failed
+      let readerErrorMsg = reader.error?.localizedDescription
+      reader.cancelReading()
+      if readerFailed {
+        DispatchQueue.main.async {
+          result(
+            FlutterError(
+              code: "READ_FAILED",
+              message: readerErrorMsg ?? "提取音轨包络中途失败",
+              details: nil
             )
-          }
-          return
+          )
         }
+        return
       }
       DispatchQueue.main.async {
         if bytes.isEmpty {

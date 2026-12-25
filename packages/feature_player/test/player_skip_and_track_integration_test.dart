@@ -314,4 +314,33 @@ void main() {
       expect(ep2Skip.outroStartMsFor(50 * 60 * 1000), 48 * 60 * 1000);
     },
   );
+
+  test('PlayerLaunchRequest equality distinguishes skip and auto-advance fields', () {
+    const base = PlayerLaunchRequest(
+      mediaId: 'ep1',
+      title: 'Ep 1',
+      sourceScheme: 'local',
+      sourceUri: '/ep1.mp4',
+      cues: <PlayerCueItem>[],
+      containerId: 's1',
+      skipIntroMs: 0,
+      skipOutroMs: 0,
+      nextEpisodeId: 'ep2',
+      autoAdvanceFromPreviousOutro: false,
+    );
+    const autoAdv = PlayerLaunchRequest(
+      mediaId: 'ep1',
+      title: 'Ep 1',
+      sourceScheme: 'local',
+      sourceUri: '/ep1.mp4',
+      cues: <PlayerCueItem>[],
+      containerId: 's1',
+      skipIntroMs: 0,
+      skipOutroMs: 0,
+      nextEpisodeId: 'ep2',
+      autoAdvanceFromPreviousOutro: true,
+    );
+    expect(base == autoAdv, isFalse);
+    expect(base.hashCode == autoAdv.hashCode, isFalse);
+  });
 }

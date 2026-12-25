@@ -245,14 +245,14 @@ class _TrackRadioIndicator extends StatelessWidget {
         shape: BoxShape.circle,
         border: Border.all(
           color: selected ? tokens.accentPrimary : tokens.borderSubtle,
-          width: 2,
+          width: tokens.borderWidth,
         ),
       ),
       child: selected
           ? Center(
               child: Container(
-                width: 8,
-                height: 8,
+                width: 10,
+                height: 10,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: tokens.accentPrimary,
@@ -264,12 +264,16 @@ class _TrackRadioIndicator extends StatelessWidget {
   }
 }
 
-/// Explicit confirmation dialog for batch-applying the current episode's
-/// audio track selection, delay, and gain across the series (D38).
-///
-/// Contains no extra checkboxes: all three values apply together to matching
-/// episodes, while unmatched episodes keep their original settings.
-Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) async {
+/// Shared explicit confirmation dialog for series-wide batch apply actions
+/// (D38 audio tracks and D39 skip intro/outro). Contains no extra checkboxes.
+Future<bool> showEchoConfirmSeriesApplyDialog({
+  required BuildContext context,
+  required String message,
+  required Key cancelKey,
+  required Key confirmKey,
+  String title = '应用到整个剧集',
+  String confirmLabel = '确认应用',
+}) async {
   final result = await showDialog<bool>(
     context: context,
     barrierDismissible: true,
@@ -292,7 +296,7 @@ Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) async {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Text(
-                  '应用到整个剧集',
+                  title,
                   style: TextStyle(
                     color: tokens.textPrimary,
                     fontSize: 16,
@@ -301,7 +305,7 @@ Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) async {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '将当前集的音轨选择、延迟与增益一起应用到本剧集其他分集。按语言规则匹配对应音轨，未匹配的分集将保留原有配置。',
+                  message,
                   style: TextStyle(
                     color: tokens.textSecondary,
                     fontSize: 13,
@@ -313,18 +317,14 @@ Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) async {
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: <Widget>[
                     EchoPillButton(
-                      key: const ValueKey<String>(
-                        'audio_apply_series_cancel_btn',
-                      ),
+                      key: cancelKey,
                       label: '取消',
                       onTap: () => Navigator.of(dialogContext).pop(false),
                     ),
                     const SizedBox(width: 10),
                     EchoPillButton(
-                      key: const ValueKey<String>(
-                        'audio_apply_series_confirm_btn',
-                      ),
-                      label: '确认应用',
+                      key: confirmKey,
+                      label: confirmLabel,
                       primary: true,
                       onTap: () => Navigator.of(dialogContext).pop(true),
                     ),
@@ -338,4 +338,18 @@ Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) async {
     },
   );
   return result ?? false;
+}
+
+/// Explicit confirmation dialog for batch-applying the current episode's
+/// audio track selection, delay, and gain across the series (D38).
+///
+/// Contains no extra checkboxes: all three values apply together to matching
+/// episodes, while unmatched episodes keep their original settings.
+Future<bool> showEchoApplyTrackToSeriesDialog(BuildContext context) {
+  return showEchoConfirmSeriesApplyDialog(
+    context: context,
+    message: '将当前集的音轨选择、延迟与增益一起应用到本剧集其他分集。按语言规则匹配对应音轨，未匹配的分集将保留原有配置。',
+    cancelKey: const ValueKey<String>('audio_apply_series_cancel_btn'),
+    confirmKey: const ValueKey<String>('audio_apply_series_confirm_btn'),
+  );
 }

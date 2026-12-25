@@ -146,8 +146,22 @@ final class PlayerLaunchRequest {
           runtimeType == other.runtimeType &&
           mediaId == other.mediaId &&
           sourceUri == other.sourceUri &&
-          initialPositionMs == other.initialPositionMs;
+          initialPositionMs == other.initialPositionMs &&
+          containerId == other.containerId &&
+          skipIntroMs == other.skipIntroMs &&
+          skipOutroMs == other.skipOutroMs &&
+          nextEpisodeId == other.nextEpisodeId &&
+          autoAdvanceFromPreviousOutro == other.autoAdvanceFromPreviousOutro;
 
   @override
-  int get hashCode => Object.hash(mediaId, sourceUri, initialPositionMs);
+  int get hashCode => Object.hash(
+        mediaId,
+        sourceUri,
+        initialPositionMs,
+        containerId,
+        skipIntroMs,
+        skipOutroMs,
+        nextEpisodeId,
+        autoAdvanceFromPreviousOutro,
+      );
 }

@@ -98,7 +98,7 @@ final class AudioTrackSessionController {
     required String mediaId,
     String? containerId,
     required List<AudioTrackDescriptor> tracks,
-    required TrackAndSkipPersistencePort persistence,
+    TrackAndSkipPersistencePort? persistence,
     PlaybackTransportPort? transport,
     String? initialActiveTrackId,
     int Function()? nowMs,
@@ -113,7 +113,7 @@ final class AudioTrackSessionController {
               initialActiveTrackId ?? (tracks.isNotEmpty ? tracks.first.id : null),
         );
 
-  final TrackAndSkipPersistencePort _persistence;
+  final TrackAndSkipPersistencePort? _persistence;
   final PlaybackTransportPort? _transport;
   final int Function() _nowMs;
   final StreamController<AudioTrackSessionState> _stateController =
@@ -124,6 +124,8 @@ final class AudioTrackSessionController {
   int _globalSeq = 0;
   final Map<String, int> _latestTrackRevision = <String, int>{};
   int _latestSelectionRevision = 0;
+  String? _persistedSelectedTrackId;
+  bool _loadedFromPersistence = false;
   bool _disposed = false;
 
   Future<Result<T, EchoError>> _enqueue<T>(
@@ -152,111 +154,197 @@ final class AudioTrackSessionController {
   Stream<AudioTrackSessionState> get stateStream => _stateController.stream;
 
   /// Refreshes the probed track list when playback opens asynchronously,
-  /// preserving loaded per-track configs and persisting track metadata so
-  /// series-wide batch matching can identify episodes (D10, D38).
+  /// restores persisted active track selection/adjustments if `load()` ran
+  /// before tracks were available, and persists newly discovered track metadata
+  /// rows without overwriting existing delay/gain values (D10, D37, D38).
   void updateTracks(
     List<AudioTrackDescriptor> nextTracks, {
     String? preferredActiveTrackId,
   }) {
     if (_disposed) return;
+    final persistedId = _persistedSelectedTrackId;
+    final matchedPersisted = persistedId != null &&
+        nextTracks.any((t) => t.id == persistedId);
     final currentActive = _state.activeTrackId;
-    final nextActive = (currentActive != null &&
-            nextTracks.any((t) => t.id == currentActive))
-        ? currentActive
-        : (preferredActiveTrackId != null &&
-                nextTracks.any((t) => t.id == preferredActiveTrackId)
-            ? preferredActiveTrackId
-            : (nextTracks.isNotEmpty ? nextTracks.first.id : null));
+    final nextActive = matchedPersisted
+        ? persistedId
+        : (currentActive != null &&
+                nextTracks.any((t) => t.id == currentActive))
+            ? currentActive
+            : (preferredActiveTrackId != null &&
+                    nextTracks.any((t) => t.id == preferredActiveTrackId)
+                ? preferredActiveTrackId
+                : (nextTracks.isNotEmpty ? nextTracks.first.id : null));
+    final shouldApplyRestored = _loadedFromPersistence &&
+        nextActive != null &&
+        (matchedPersisted || _state.configsByTrackId.containsKey(nextActive));
+
     _emit(
       _state.copyWith(
         tracks: nextTracks,
         activeTrackId: nextActive,
         clearActiveTrackId: nextActive == null,
+        hasExplicitConfig: shouldApplyRestored || _state.hasExplicitConfig,
       ),
     );
+
+    if (shouldApplyRestored) {
+      unawaited(
+        _enqueue(() async {
+          final transport = _transport;
+          if (transport == null || _disposed) {
+            return const Ok<void, EchoError>(null);
+          }
+          final cfg = _state.configFor(nextActive);
+          final res = transport.currentState.activeAudioTrackId != nextActive
+              ? await transport.selectAudioTrack(nextActive, config: cfg)
+              : await transport.applyAudioTrackConfig(
+                  cfg,
+                  preventClipping: true,
+                );
+          if (res.isErr) {
+            _emit(_state.copyWith(lastErrorMessage: res.errorOrNull!.message));
+          }
+          return res;
+        }),
+      );
+    }
+
+    if (_persistence != null && nextTracks.isNotEmpty) {
+      unawaited(_persistDiscoveredTrackMetadata(nextTracks));
+    }
+  }
+
+  Future<void> _persistDiscoveredTrackMetadata(
+    List<AudioTrackDescriptor> discovered,
+  ) async {
+    final persistence = _persistence;
+    if (persistence == null || _disposed) return;
+    await _enqueue(() async {
+      if (_disposed) return const Ok<void, EchoError>(null);
+      final existingRes =
+          await persistence.loadAudioTrackSettings(_state.mediaId);
+      if (existingRes.isErr || _disposed) {
+        return const Ok<void, EchoError>(null);
+      }
+      final existingIds = <String>{
+        for (final r in existingRes.valueOrNull!) r.trackId,
+      };
+      for (final track in discovered) {
+        if (existingIds.contains(track.id) || _disposed) continue;
+        final res = await persistence.saveAudioTrackSetting(
+          MediaAudioTrackSettingRecord(
+            mediaId: _state.mediaId,
+            trackId: track.id,
+            delayMs: 0,
+            gainDb: 0,
+            languageCode: track.languageCode,
+            title: track.title,
+            isDefault: track.isDefault,
+            updatedAt: _nowMs(),
+          ),
+          selectAsActive: false,
+        );
+        if (res.isErr) return res;
+      }
+      return const Ok<void, EchoError>(null);
+    });
   }
 
   /// Loads persisted active track and per-track settings; applies the active
   /// track's saved settings to [transport] if present.
-  Future<Result<void, EchoError>> load() async {
-    _emit(_state.copyWith(isLoading: true, clearErrorMessage: true));
-
-    final selectedRes =
-        await _persistence.loadSelectedAudioTrackId(_state.mediaId);
-    if (selectedRes.isErr) {
-      final error = selectedRes.errorOrNull!;
-      _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
-      return Err<void, EchoError>(error);
-    }
-
-    final settingsRes =
-        await _persistence.loadAudioTrackSettings(_state.mediaId);
-    if (settingsRes.isErr) {
-      final error = settingsRes.errorOrNull!;
-      _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
-      return Err<void, EchoError>(error);
-    }
-
-    final loadedConfigs = <String, AudioTrackConfig>{};
-    for (final record in settingsRes.valueOrNull!) {
-      final descriptor = _findTrack(record.trackId);
-      final langRaw = record.languageCode ?? descriptor?.languageCode;
-      final language =
-          langRaw != null ? LanguageTag.parse(langRaw).valueOrNull : null;
-      loadedConfigs[record.trackId] = AudioTrackConfig(
-        trackId: record.trackId,
-        delayMs: AudioTrackConfig.snapDelayMs(record.delayMs),
-        gainDb: AudioTrackConfig.clampGainDb(record.gainDb),
-        language: language,
-        title: record.title ?? descriptor?.title,
-        isDefault: descriptor?.isDefault ?? record.isDefault,
+  Future<Result<void, EchoError>> load() {
+    final persistence = _persistence;
+    if (persistence == null) {
+      return Future<Result<void, EchoError>>.value(
+        const Ok<void, EchoError>(null),
       );
     }
+    _emit(_state.copyWith(isLoading: true, clearErrorMessage: true));
+    return _enqueue(() async {
+      final selectedRes =
+          await persistence.loadSelectedAudioTrackId(_state.mediaId);
+      if (selectedRes.isErr) {
+        final error = selectedRes.errorOrNull!;
+        _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
+        return Err<void, EchoError>(error);
+      }
 
-    final loadedSelectedId = selectedRes.valueOrNull;
-    final hasSavedState =
-        loadedSelectedId != null || loadedConfigs.isNotEmpty;
-    final nextActiveTrackId =
-        (loadedSelectedId != null && _findTrack(loadedSelectedId) != null)
-            ? loadedSelectedId
-            : _state.activeTrackId;
+      final settingsRes =
+          await persistence.loadAudioTrackSettings(_state.mediaId);
+      if (settingsRes.isErr) {
+        final error = settingsRes.errorOrNull!;
+        _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
+        return Err<void, EchoError>(error);
+      }
 
-    _emit(
-      _state.copyWith(
-        activeTrackId: nextActiveTrackId,
-        configsByTrackId: loadedConfigs,
-        isLoading: false,
-        hasExplicitConfig: hasSavedState || _state.hasExplicitConfig,
-        clearErrorMessage: true,
-      ),
-    );
+      final loadedConfigs = <String, AudioTrackConfig>{};
+      for (final record in settingsRes.valueOrNull!) {
+        final descriptor = _findTrack(record.trackId);
+        final langRaw = record.languageCode ?? descriptor?.languageCode;
+        final language =
+            langRaw != null ? LanguageTag.parse(langRaw).valueOrNull : null;
+        loadedConfigs[record.trackId] = AudioTrackConfig(
+          trackId: record.trackId,
+          delayMs: AudioTrackConfig.snapDelayMs(record.delayMs),
+          gainDb: AudioTrackConfig.clampGainDb(record.gainDb),
+          language: language,
+          title: record.title ?? descriptor?.title,
+          isDefault: descriptor?.isDefault ?? record.isDefault,
+        );
+      }
 
-    final transport = _transport;
-    if (transport != null && nextActiveTrackId != null) {
-      final activeSaved = loadedConfigs[nextActiveTrackId];
-      if (activeSaved != null) {
-        final Result<void, EchoError> applyRes;
-        if (transport.currentState.activeAudioTrackId != nextActiveTrackId) {
-          applyRes = await transport.selectAudioTrack(
-            nextActiveTrackId,
-            config: activeSaved,
-          );
-        } else {
-          applyRes = await transport.applyAudioTrackConfig(
-            activeSaved,
-            preventClipping: true,
-          );
-        }
-        if (applyRes.isErr) {
-          _emit(
-            _state.copyWith(lastErrorMessage: applyRes.errorOrNull!.message),
-          );
-          return applyRes;
+      final loadedSelectedId = selectedRes.valueOrNull;
+      _persistedSelectedTrackId = loadedSelectedId;
+      _loadedFromPersistence = true;
+      final hasSavedState =
+          loadedSelectedId != null || loadedConfigs.isNotEmpty;
+      final matchedSelected =
+          loadedSelectedId != null && _findTrack(loadedSelectedId) != null;
+      final nextActiveTrackId =
+          matchedSelected ? loadedSelectedId : _state.activeTrackId;
+
+      _emit(
+        _state.copyWith(
+          activeTrackId: nextActiveTrackId,
+          configsByTrackId: loadedConfigs,
+          isLoading: false,
+          hasExplicitConfig: (hasSavedState &&
+                  (matchedSelected ||
+                      (nextActiveTrackId != null &&
+                          loadedConfigs.containsKey(nextActiveTrackId)))) ||
+              _state.hasExplicitConfig,
+          clearErrorMessage: true,
+        ),
+      );
+
+      final transport = _transport;
+      if (transport != null && nextActiveTrackId != null) {
+        final activeSaved = loadedConfigs[nextActiveTrackId];
+        if (activeSaved != null && _findTrack(nextActiveTrackId) != null) {
+          final Result<void, EchoError> applyRes;
+          if (transport.currentState.activeAudioTrackId != nextActiveTrackId) {
+            applyRes = await transport.selectAudioTrack(
+              nextActiveTrackId,
+              config: activeSaved,
+            );
+          } else {
+            applyRes = await transport.applyAudioTrackConfig(
+              activeSaved,
+              preventClipping: true,
+            );
+          }
+          if (applyRes.isErr) {
+            _emit(
+              _state.copyWith(lastErrorMessage: applyRes.errorOrNull!.message),
+            );
+            return applyRes;
+          }
         }
       }
-    }
 
-    return const Ok<void, EchoError>(null);
+      return const Ok<void, EchoError>(null);
+    });
   }
 
   /// Switches the active audio track, immediately enabling that track's saved
@@ -272,6 +360,8 @@ final class AudioTrackSessionController {
       return Err<void, EchoError>(error);
     }
 
+    final previousActiveId = _state.activeTrackId;
+    final previousExplicit = _state.hasExplicitConfig;
     final config = _state.configFor(trackId);
     final selectionRev = ++_latestSelectionRevision;
     _emit(
@@ -295,6 +385,9 @@ final class AudioTrackSessionController {
         if (transportRes.isErr) {
           _emit(
             _state.copyWith(
+              activeTrackId: previousActiveId,
+              clearActiveTrackId: previousActiveId == null,
+              hasExplicitConfig: previousExplicit,
               lastErrorMessage: transportRes.errorOrNull!.message,
             ),
           );
@@ -302,17 +395,26 @@ final class AudioTrackSessionController {
         }
       }
 
-      final persistRes = await _persistence.saveAudioTrackSetting(
-        _recordFromConfig(config, descriptor),
-        selectAsActive: true,
-      );
-      if (persistRes.isErr) {
-        _emit(
-          _state.copyWith(lastErrorMessage: persistRes.errorOrNull!.message),
+      final persistence = _persistence;
+      if (persistence != null) {
+        final persistRes = await persistence.saveAudioTrackSetting(
+          _recordFromConfig(config, descriptor),
+          selectAsActive: true,
         );
-        return persistRes;
+        if (persistRes.isErr) {
+          _emit(
+            _state.copyWith(
+              activeTrackId: previousActiveId,
+              clearActiveTrackId: previousActiveId == null,
+              hasExplicitConfig: previousExplicit,
+              lastErrorMessage: persistRes.errorOrNull!.message,
+            ),
+          );
+          return persistRes;
+        }
       }
 
+      _persistedSelectedTrackId = trackId;
       return const Ok<void, EchoError>(null);
     });
   }
@@ -336,6 +438,8 @@ final class AudioTrackSessionController {
       return Err<void, EchoError>(error);
     }
 
+    final previousConfigs = _state.configsByTrackId;
+    final previousExplicit = _state.hasExplicitConfig;
     final current = _state.configFor(trackId);
     final nextDelay =
         delayMs != null ? AudioTrackConfig.snapDelayMs(delayMs) : current.delayMs;
@@ -343,9 +447,8 @@ final class AudioTrackSessionController {
         gainDb != null ? AudioTrackConfig.clampGainDb(gainDb) : current.gainDb;
     final updated = current.copyWith(delayMs: nextDelay, gainDb: nextGain);
 
-    final nextConfigs = Map<String, AudioTrackConfig>.from(
-      _state.configsByTrackId,
-    )..[trackId] = updated;
+    final nextConfigs = Map<String, AudioTrackConfig>.from(previousConfigs)
+      ..[trackId] = updated;
     final rev = ++_globalSeq;
     _latestTrackRevision[trackId] = rev;
     _emit(
@@ -369,9 +472,15 @@ final class AudioTrackSessionController {
           preventClipping: true,
         );
         if (applyRes.isErr) {
-          _emit(
-            _state.copyWith(lastErrorMessage: applyRes.errorOrNull!.message),
-          );
+          if (_latestTrackRevision[trackId] == rev) {
+            _emit(
+              _state.copyWith(
+                configsByTrackId: previousConfigs,
+                hasExplicitConfig: previousExplicit,
+                lastErrorMessage: applyRes.errorOrNull!.message,
+              ),
+            );
+          }
           return applyRes;
         }
       }
@@ -380,15 +489,24 @@ final class AudioTrackSessionController {
         return const Ok<void, EchoError>(null);
       }
 
-      final persistRes = await _persistence.saveAudioTrackSetting(
-        _recordFromConfig(updated, descriptor),
-        selectAsActive: false,
-      );
-      if (persistRes.isErr) {
-        _emit(
-          _state.copyWith(lastErrorMessage: persistRes.errorOrNull!.message),
+      final persistence = _persistence;
+      if (persistence != null) {
+        final persistRes = await persistence.saveAudioTrackSetting(
+          _recordFromConfig(updated, descriptor),
+          selectAsActive: false,
         );
-        return persistRes;
+        if (persistRes.isErr) {
+          if (_latestTrackRevision[trackId] == rev) {
+            _emit(
+              _state.copyWith(
+                configsByTrackId: previousConfigs,
+                hasExplicitConfig: previousExplicit,
+                lastErrorMessage: persistRes.errorOrNull!.message,
+              ),
+            );
+          }
+          return persistRes;
+        }
       }
 
       return const Ok<void, EchoError>(null);
@@ -421,7 +539,19 @@ final class AudioTrackSessionController {
   /// matching episodes in the series container. Invoke ONLY after explicit user
   /// confirmation (D38).
   Future<Result<SeriesAudioBatchOutcome, EchoError>>
-      applyActiveTrackToSeries() async {
+      applyActiveTrackToSeries() {
+    final persistence = _persistence;
+    if (persistence == null) {
+      const error = EchoError(
+        code: EchoErrorCode.resourceUnavailable,
+        message: '当前环境未挂载剧集持久化存储',
+      );
+      _emit(_state.copyWith(lastErrorMessage: error.message));
+      return Future<Result<SeriesAudioBatchOutcome, EchoError>>.value(
+        const Err<SeriesAudioBatchOutcome, EchoError>(error),
+      );
+    }
+
     final containerId = _state.containerId;
     if (containerId == null || containerId.trim().isEmpty) {
       const error = EchoError(
@@ -429,58 +559,62 @@ final class AudioTrackSessionController {
         message: '当前媒体不属于任何剧集',
       );
       _emit(_state.copyWith(lastErrorMessage: error.message));
-      return const Err<SeriesAudioBatchOutcome, EchoError>(error);
-    }
-
-    final activeTrackId = _state.activeTrackId;
-    final sourceTrack =
-        activeTrackId != null ? _findTrack(activeTrackId) : null;
-    if (sourceTrack == null) {
-      const error = EchoError(
-        code: EchoErrorCode.notFound,
-        message: '当前没有选中的音轨',
+      return Future<Result<SeriesAudioBatchOutcome, EchoError>>.value(
+        const Err<SeriesAudioBatchOutcome, EchoError>(error),
       );
-      _emit(_state.copyWith(lastErrorMessage: error.message));
-      return const Err<SeriesAudioBatchOutcome, EchoError>(error);
     }
 
-    _emit(_state.copyWith(isApplyingBatch: true, clearErrorMessage: true));
+    return _enqueue(() async {
+      final activeTrackId = _state.activeTrackId;
+      final sourceTrack =
+          activeTrackId != null ? _findTrack(activeTrackId) : null;
+      if (sourceTrack == null) {
+        const error = EchoError(
+          code: EchoErrorCode.notFound,
+          message: '当前没有选中的音轨',
+        );
+        _emit(_state.copyWith(lastErrorMessage: error.message));
+        return const Err<SeriesAudioBatchOutcome, EchoError>(error);
+      }
 
-    final candidatesRes =
-        await _persistence.loadSeriesAudioCandidates(containerId);
-    if (candidatesRes.isErr) {
-      final error = candidatesRes.errorOrNull!;
-      _emit(
-        _state.copyWith(
-          isApplyingBatch: false,
-          lastErrorMessage: error.message,
-        ),
+      _emit(_state.copyWith(isApplyingBatch: true, clearErrorMessage: true));
+
+      final candidatesRes =
+          await persistence.loadSeriesAudioCandidates(containerId);
+      if (candidatesRes.isErr) {
+        final error = candidatesRes.errorOrNull!;
+        _emit(
+          _state.copyWith(
+            isApplyingBatch: false,
+            lastErrorMessage: error.message,
+          ),
+        );
+        return Err<SeriesAudioBatchOutcome, EchoError>(error);
+      }
+
+      final matchResult = SeriesAudioTrackMatcher.matchSeriesEpisodes(
+        sourceTrack: sourceTrack,
+        targetEpisodes: candidatesRes.valueOrNull!,
       );
-      return Err<SeriesAudioBatchOutcome, EchoError>(error);
-    }
-
-    final matchResult = SeriesAudioTrackMatcher.matchSeriesEpisodes(
-      sourceTrack: sourceTrack,
-      targetEpisodes: candidatesRes.valueOrNull!,
-    );
-    final outcomeRes = await _persistence.applySeriesAudioTrackConfig(
-      containerId: containerId,
-      sourceConfig: _state.configFor(sourceTrack.id),
-      resolvedTrackIdsByEpisode: matchResult.resolvedTrackIdsByEpisode,
-    );
-    if (outcomeRes.isErr) {
-      final error = outcomeRes.errorOrNull!;
-      _emit(
-        _state.copyWith(
-          isApplyingBatch: false,
-          lastErrorMessage: error.message,
-        ),
+      final outcomeRes = await persistence.applySeriesAudioTrackConfig(
+        containerId: containerId,
+        sourceConfig: _state.configFor(sourceTrack.id),
+        resolvedTrackIdsByEpisode: matchResult.resolvedTrackIdsByEpisode,
       );
-      return Err<SeriesAudioBatchOutcome, EchoError>(error);
-    }
+      if (outcomeRes.isErr) {
+        final error = outcomeRes.errorOrNull!;
+        _emit(
+          _state.copyWith(
+            isApplyingBatch: false,
+            lastErrorMessage: error.message,
+          ),
+        );
+        return Err<SeriesAudioBatchOutcome, EchoError>(error);
+      }
 
-    _emit(_state.copyWith(isApplyingBatch: false, clearErrorMessage: true));
-    return outcomeRes;
+      _emit(_state.copyWith(isApplyingBatch: false, clearErrorMessage: true));
+      return outcomeRes;
+    });
   }
 
   /// Current active track parameters for NEW clipping or alignment operations

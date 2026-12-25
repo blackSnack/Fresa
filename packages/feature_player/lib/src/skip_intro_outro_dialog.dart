@@ -5,6 +5,7 @@ import 'package:core_style/core_style.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'application/track_and_skip_models.dart';
+import 'audio_track_tab_view.dart';
 
 enum _PlayerMoreMenuAction {
   skipIntroOutro,
@@ -129,7 +130,8 @@ Future<void> showSkipIntroOutroDialog({
   int Function()? readCurrentPositionMs,
   int Function()? readTotalDurationMs,
   bool isSeriesEpisode = false,
-  Future<int?> Function(SkipIntroOutroConfig config)? onApplyToSeries,
+  Future<Result<int, EchoError>> Function(SkipIntroOutroConfig config)?
+      onApplyToSeries,
 }) {
   return showDialog<void>(
     context: context,
@@ -168,7 +170,8 @@ class SkipIntroOutroDialog extends StatefulWidget {
   final int Function()? readTotalDurationMs;
   final bool isSeriesEpisode;
   final ValueChanged<SkipIntroOutroConfig> onSaveCurrentEpisode;
-  final Future<int?> Function(SkipIntroOutroConfig config)? onApplyToSeries;
+  final Future<Result<int, EchoError>> Function(SkipIntroOutroConfig config)?
+      onApplyToSeries;
 
   @override
   State<SkipIntroOutroDialog> createState() => _SkipIntroOutroDialogState();
@@ -301,90 +304,32 @@ class _SkipIntroOutroDialogState extends State<SkipIntroOutroDialog> {
   Future<void> _confirmApplyToSeries() async {
     final apply = widget.onApplyToSeries;
     if (apply == null || !_validatePendingFields()) return;
-    final confirmed = await showDialog<bool>(
+    final introLabel = SkipIntroOutroRules.formatMmSs(_config.introDurationMs);
+    final outroLabel = SkipIntroOutroRules.formatMmSs(_config.outroDurationMs);
+    final confirmed = await showEchoConfirmSeriesApplyDialog(
       context: context,
-      barrierDismissible: true,
-      builder: (confirmContext) {
-        final tokens = EchoStyleTokens.of(confirmContext);
-        final introLabel =
-            SkipIntroOutroRules.formatMmSs(_config.introDurationMs);
-        final outroLabel =
-            SkipIntroOutroRules.formatMmSs(_config.outroDurationMs);
-        return Dialog(
-          backgroundColor: tokens.bgSurface,
-          elevation: 0,
-          insetPadding: const EdgeInsets.all(20),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '应用到整个剧集',
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '将片头 $introLabel 与片尾 $outroLabel 一起应用到本剧集其他分集。各集将按自身总时长计算片尾起点，取消则仅保留当前集修改。',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 13,
-                      height: 1.5,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      EchoPillButton(
-                        key: const ValueKey<String>(
-                          'skip_apply_series_cancel_btn',
-                        ),
-                        label: '取消',
-                        onTap: () => Navigator.of(confirmContext).pop(false),
-                      ),
-                      const SizedBox(width: 10),
-                      EchoPillButton(
-                        key: const ValueKey<String>(
-                          'skip_apply_series_confirm_btn',
-                        ),
-                        label: '确认应用',
-                        primary: true,
-                        onTap: () => Navigator.of(confirmContext).pop(true),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
+      message:
+          '将片头 $introLabel 与片尾 $outroLabel 一起应用到本剧集其他分集。各集将按自身总时长计算片尾起点，取消则仅保留当前集修改。',
+      cancelKey: const ValueKey<String>('skip_apply_series_cancel_btn'),
+      confirmKey: const ValueKey<String>('skip_apply_series_confirm_btn'),
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _applyingBatch = true);
+    final result = await apply(_config);
+    if (!mounted) return;
+    result.fold(
+      onOk: (updatedCount) {
+        setState(() {
+          _applyingBatch = false;
+          _appliedToSeries = true;
+        });
+        showEchoToast(context, '已应用到 $updatedCount 集');
+      },
+      onErr: (error) {
+        setState(() => _applyingBatch = false);
+        showEchoToast(context, error.message, isError: true);
       },
     );
-    if (confirmed != true || !mounted) return;
-    setState(() => _applyingBatch = true);
-    final updatedCount = await apply(_config);
-    if (!mounted) return;
-    setState(() {
-      _applyingBatch = false;
-      if (updatedCount != null) {
-        _appliedToSeries = true;
-      }
-    });
-    if (updatedCount != null) {
-      showEchoToast(context, '已应用到 $updatedCount 集');
-    }
   }
 
   @override

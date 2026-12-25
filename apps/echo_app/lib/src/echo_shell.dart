@@ -21,7 +21,6 @@ import '../l10n/app_localizations.dart';
 import 'providers.dart';
 import 'series_cover_scraper_dialog.dart';
 import 'study_library_switcher.dart';
-import 'track_skip_persistence_adapter.dart';
 
 /// Device-identity-driven primary navigation shell enforcing ADR-0005 & Frozen Invariants:
 /// - Desktop & Tablet Landscape: fixed left sidebar (collapses to compact icon rail below
@@ -1519,27 +1518,16 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     int skipOutroMs = 0;
     String? nextEpisodeId;
     final trackPersistence = ref.read(playerTrackAndSkipPersistenceProvider);
-    if (trackPersistence is LibraryTrackAndSkipPersistenceAdapter) {
-      final itemRes = await trackPersistence.mediaLibrary
-          .getMediaItem(trackPersistence.libraryId, detail.id);
-      final record = itemRes.valueOrNull;
-      if (record != null) {
-        containerId = record.containerId;
-        skipIntroMs = record.skipIntroMs;
-        skipOutroMs = record.skipOutroMs;
-        if (containerId != null && containerId.isNotEmpty) {
-          final seriesRes = await trackPersistence.containerAndGroup
-              .loadSeriesDetail(trackPersistence.libraryId, containerId);
-          final eps = seriesRes.valueOrNull?.episodes;
-          if (eps != null) {
-            final idx = eps.indexWhere((e) => e.item.id == detail.id);
-            if (idx >= 0 && idx + 1 < eps.length) {
-              nextEpisodeId = eps[idx + 1].item.id;
-            }
-          }
-        }
-      }
+    if (trackPersistence != null) {
+      final ctxRes = await trackPersistence.loadEpisodeLaunchContext(detail.id);
       if (!mounted) return;
+      final launchCtx = ctxRes.valueOrNull;
+      if (launchCtx != null) {
+        containerId = launchCtx.containerId;
+        skipIntroMs = launchCtx.skipConfig.introDurationMs;
+        skipOutroMs = launchCtx.skipConfig.outroDurationMs;
+        nextEpisodeId = launchCtx.nextEpisodeId;
+      }
     }
 
     releaseActivePlaybackBookmark();

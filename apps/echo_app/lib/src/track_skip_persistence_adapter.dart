@@ -18,6 +18,52 @@ final class LibraryTrackAndSkipPersistenceAdapter
   final ContainerAndGroupPort containerAndGroup;
 
   @override
+  Future<Result<EpisodeLaunchSkipContext, EchoError>> loadEpisodeLaunchContext(
+    String mediaId,
+  ) async {
+    final itemRes = await mediaLibrary.getMediaItem(libraryId, mediaId);
+    if (itemRes.isErr) {
+      return Err<EpisodeLaunchSkipContext, EchoError>(itemRes.errorOrNull!);
+    }
+    final record = itemRes.valueOrNull;
+    if (record == null) {
+      return const Ok<EpisodeLaunchSkipContext, EchoError>(
+        EpisodeLaunchSkipContext(),
+      );
+    }
+    final skipRes = SkipIntroOutroConfig.create(
+      introDurationMs: record.skipIntroMs,
+      outroDurationMs: record.skipOutroMs,
+    );
+    if (skipRes.isErr) {
+      return Err<EpisodeLaunchSkipContext, EchoError>(skipRes.errorOrNull!);
+    }
+    String? nextEpisodeId;
+    final containerId = record.containerId;
+    if (containerId != null && containerId.isNotEmpty) {
+      final seriesRes =
+          await containerAndGroup.loadSeriesDetail(libraryId, containerId);
+      if (seriesRes.isErr) {
+        return Err<EpisodeLaunchSkipContext, EchoError>(
+          seriesRes.errorOrNull!,
+        );
+      }
+      final eps = seriesRes.valueOrNull!.episodes;
+      final idx = eps.indexWhere((e) => e.item.id == mediaId);
+      if (idx >= 0 && idx + 1 < eps.length) {
+        nextEpisodeId = eps[idx + 1].item.id;
+      }
+    }
+    return Ok<EpisodeLaunchSkipContext, EchoError>(
+      EpisodeLaunchSkipContext(
+        containerId: containerId,
+        skipConfig: skipRes.valueOrNull!,
+        nextEpisodeId: nextEpisodeId,
+      ),
+    );
+  }
+
+  @override
   Future<Result<String?, EchoError>> loadSelectedAudioTrackId(
     String mediaId,
   ) async {

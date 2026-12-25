@@ -445,7 +445,7 @@ void main() {
               onSaveCurrentEpisode: (cfg) => saved = cfg,
               onApplyToSeries: (cfg) async {
                 batchApplied = cfg;
-                return 3;
+                return const Ok<int, EchoError>(3);
               },
             ),
           ),

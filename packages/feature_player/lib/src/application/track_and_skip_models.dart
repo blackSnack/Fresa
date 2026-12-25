@@ -558,9 +558,27 @@ final class SeriesAudioBatchOutcome {
       'skippedEpisodeCount: $skippedEpisodeCount)';
 }
 
+/// Launch-time series and skip metadata fetched through [TrackAndSkipPersistencePort]
+/// so callers never downcast to concrete storage adapters (ADR-0007).
+final class EpisodeLaunchSkipContext {
+  const EpisodeLaunchSkipContext({
+    this.containerId,
+    this.skipConfig = SkipIntroOutroConfig.disabled,
+    this.nextEpisodeId,
+  });
+
+  final String? containerId;
+  final SkipIntroOutroConfig skipConfig;
+  final String? nextEpisodeId;
+}
+
 /// Pure-Dart persistence boundary for per-track audio adjustments and
 /// per-episode skip intro/outro settings.
 abstract interface class TrackAndSkipPersistencePort {
+  Future<Result<EpisodeLaunchSkipContext, EchoError>> loadEpisodeLaunchContext(
+    String mediaId,
+  );
+
   Future<Result<String?, EchoError>> loadSelectedAudioTrackId(String mediaId);
 
   Future<Result<List<MediaAudioTrackSettingRecord>, EchoError>>
@@ -801,6 +819,32 @@ final class InMemoryTrackAndSkipPersistence
     }
     _skipConfigsByMedia[mediaId] = config;
     return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<EpisodeLaunchSkipContext, EchoError>> loadEpisodeLaunchContext(
+    String mediaId,
+  ) async {
+    String? containerId;
+    String? nextEpisodeId;
+    for (final entry in _seriesCandidatesByContainer.entries) {
+      final idx = entry.value.indexWhere((e) => e.episodeId == mediaId);
+      if (idx >= 0) {
+        containerId = entry.key;
+        if (idx + 1 < entry.value.length) {
+          nextEpisodeId = entry.value[idx + 1].episodeId;
+        }
+        break;
+      }
+    }
+    return Ok<EpisodeLaunchSkipContext, EchoError>(
+      EpisodeLaunchSkipContext(
+        containerId: containerId,
+        skipConfig:
+            _skipConfigsByMedia[mediaId] ?? SkipIntroOutroConfig.disabled,
+        nextEpisodeId: nextEpisodeId,
+      ),
+    );
   }
 
   @override

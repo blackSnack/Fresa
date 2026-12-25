@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'application/audio_track_session_controller.dart';
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
 import 'online_subtitle_search_dialog.dart';
@@ -20,7 +19,6 @@ import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
-import 'subtitle_track_manager_sheet.dart';
 import 'track_manager_shell.dart';
 
 class _TogglePlayIntent extends Intent {
@@ -220,7 +218,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       context: context,
       maxWidth: 480,
       maxHeightFactor: 0.90,
-      builder: (_) => _UnifiedTrackManagerHost(
+      builder: (_) => UnifiedTrackManagerHost(
         mediaId: currentRequest.mediaId,
         title: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
@@ -258,8 +256,16 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           .duration
           .inMilliseconds,
       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
-      onSaveCurrentEpisode: (cfg) =>
-          unawaited(controller.updateSkipConfig(cfg)),
+      onSaveCurrentEpisode: (cfg) {
+        unawaited(
+          controller.updateSkipConfig(cfg).then((res) {
+            final err = res.errorOrNull;
+            if (err != null && mounted) {
+              showEchoToast(context, err.message, isError: true);
+            }
+          }),
+        );
+      },
       onApplyToSeries: uiState.launchRequest.isSeriesEpisode
           ? controller.applySkipConfigToSeries
           : null,
@@ -508,75 +514,6 @@ class _PlayerHeader extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _UnifiedTrackManagerHost extends StatefulWidget {
-  const _UnifiedTrackManagerHost({
-    required this.mediaId,
-    required this.title,
-    required this.sourceScheme,
-    required this.sourceUri,
-    required this.repository,
-    required this.pickLocalSubtitle,
-    required this.audioController,
-    required this.isSeriesEpisode,
-    required this.onTrackUpdated,
-  });
-
-  final String mediaId;
-  final String title;
-  final String sourceScheme;
-  final String sourceUri;
-  final SubtitleRepository repository;
-  final LocalSubtitlePicker pickLocalSubtitle;
-  final AudioTrackSessionController audioController;
-  final bool isSeriesEpisode;
-  final ValueChanged<AlignedSubtitleTrack> onTrackUpdated;
-
-  @override
-  State<_UnifiedTrackManagerHost> createState() =>
-      _UnifiedTrackManagerHostState();
-}
-
-class _UnifiedTrackManagerHostState extends State<_UnifiedTrackManagerHost> {
-  final ValueNotifier<SubtitleSlot?> _slotController =
-      ValueNotifier<SubtitleSlot?>(null);
-  String? _subtitleDetailTitle;
-
-  @override
-  void dispose() {
-    _slotController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return TrackManagerShell(
-      audioController: widget.audioController,
-      isSeriesEpisode: widget.isSeriesEpisode,
-      subtitleHeaderTitleOverride: _subtitleDetailTitle,
-      subtitleLeadingKey: const ValueKey<String>('sub_mgr_close_btn'),
-      subtitleCloseKey: _subtitleDetailTitle != null
-          ? const ValueKey<String>('track_mgr_close_btn')
-          : const ValueKey<String>('sub_mgr_close_btn'),
-      onSubtitleBack: () => _slotController.value = null,
-      subtitleTabBuilder: (_) => SubtitleTrackManagerSheet(
-        mediaId: widget.mediaId,
-        repository: widget.repository,
-        pickLocalSubtitle: widget.pickLocalSubtitle,
-        initialSearchQuery: widget.title,
-        sourceScheme: widget.sourceScheme,
-        sourceUri: widget.sourceUri,
-        showOuterHeader: false,
-        slotController: _slotController,
-        onDetailTitleChanged: (nextTitle) {
-          if (!mounted) return;
-          setState(() => _subtitleDetailTitle = nextTitle);
-        },
-        onTrackUpdated: widget.onTrackUpdated,
       ),
     );
   }

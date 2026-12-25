@@ -668,6 +668,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     TrackAndSkipPersistencePort? trackAndSkipPersistence,
     PlaybackTransportPort? playbackTransport,
     ValueChanged<AudioTrackConfig?>? onActiveAudioTrackConfigChanged,
+    VoidCallback? onClearActiveAudioTrackConfig,
     VoidCallback? onAdvanceToNextEpisode,
   })  : _shadowingEngine = shadowingEngine,
         _exitBehavior = exitBehavior,
@@ -675,10 +676,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         _playAudioBytes = playAudioBytes,
         _stopAudioBytes = stopAudioBytes,
         _database = database,
-        _trackAndSkipPersistence =
-            trackAndSkipPersistence ?? InMemoryTrackAndSkipPersistence(),
+        _trackAndSkipPersistence = trackAndSkipPersistence,
         _playbackTransport = playbackTransport,
         _onActiveAudioTrackConfigChanged = onActiveAudioTrackConfigChanged,
+        _onClearActiveAudioTrackConfig = onClearActiveAudioTrackConfig,
         _onAdvanceToNextEpisode = onAdvanceToNextEpisode,
         _readShadowAutoCompare = readShadowAutoCompare ?? (() => true),
         _readAutoPauseOnWordTap = readAutoPauseOnWordTap ?? (() => true),
@@ -711,6 +712,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       if (_disposed) return;
       state = state.copyWith(audioTrackState: nextAudio);
       if (nextAudio.hasExplicitConfig) {
+        _emittedActiveAudioConfig = true;
         _onActiveAudioTrackConfigChanged?.call(nextAudio.activeConfig);
       }
     });
@@ -743,8 +745,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   Future<void> _loadPersistedSkipAndAudio() async {
+    final persistence = _trackAndSkipPersistence;
+    if (persistence == null) return;
     final skipRes =
-        await _trackAndSkipPersistence.loadSkipConfig(state.launchRequest.mediaId);
+        await persistence.loadSkipConfig(state.launchRequest.mediaId);
     if (!_disposed && skipRes.isOk) {
       final loaded = skipRes.valueOrNull!;
       if (loaded != state.skipConfig) {
@@ -789,14 +793,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   final IMediaEngine engine;
   final ShadowingEngine? _shadowingEngine;
-  final TrackAndSkipPersistencePort _trackAndSkipPersistence;
+  final TrackAndSkipPersistencePort? _trackAndSkipPersistence;
   final PlaybackTransportPort? _playbackTransport;
   final ValueChanged<AudioTrackConfig?>? _onActiveAudioTrackConfigChanged;
+  final VoidCallback? _onClearActiveAudioTrackConfig;
   VoidCallback? _onAdvanceToNextEpisode;
   final PlaybackSkipStateMachine _skipStateMachine = PlaybackSkipStateMachine();
   late final AudioTrackSessionController _audioTrackController;
   StreamSubscription<AudioTrackSessionState>? _audioTrackSub;
   String _lastAudioTrackSignature = '';
+  bool _emittedActiveAudioConfig = false;
 
   AudioTrackSessionController get audioTrackController => _audioTrackController;
 
@@ -804,23 +810,54 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     _onAdvanceToNextEpisode = handler;
   }
 
-  Future<void> updateSkipConfig(SkipIntroOutroConfig config) async {
+  Future<Result<void, EchoError>> updateSkipConfig(
+    SkipIntroOutroConfig config,
+  ) async {
+    final previous = state.skipConfig;
     state = state.copyWith(skipConfig: config);
-    await _trackAndSkipPersistence.saveSkipConfig(
+    final persistence = _trackAndSkipPersistence;
+    if (persistence == null) {
+      return const Ok<void, EchoError>(null);
+    }
+    final res = await persistence.saveSkipConfig(
       state.launchRequest.mediaId,
       config,
     );
+    if (res.isErr && !_disposed) {
+      state = state.copyWith(skipConfig: previous);
+    }
+    return res;
   }
 
-  Future<int?> applySkipConfigToSeries(SkipIntroOutroConfig config) async {
+  Future<Result<int, EchoError>> applySkipConfigToSeries(
+    SkipIntroOutroConfig config,
+  ) async {
+    final persistence = _trackAndSkipPersistence;
+    if (persistence == null) {
+      return const Err<int, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前环境未挂载剧集持久化存储',
+        ),
+      );
+    }
     final containerId = state.launchRequest.containerId;
-    if (containerId == null || containerId.isEmpty) return null;
-    await updateSkipConfig(config);
-    final res = await _trackAndSkipPersistence.applySeriesSkipConfig(
+    if (containerId == null || containerId.isEmpty) {
+      return const Err<int, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '当前媒体不属于任何剧集',
+        ),
+      );
+    }
+    final saveRes = await updateSkipConfig(config);
+    if (saveRes.isErr) {
+      return Err<int, EchoError>(saveRes.errorOrNull!);
+    }
+    return persistence.applySeriesSkipConfig(
       containerId: containerId,
       config: config,
     );
-    return res.valueOrNull;
   }
   PlayerExitBehavior _exitBehavior;
   final PlayerExitBehavior Function()? _readExitBehavior;
@@ -971,13 +1008,17 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     if (completedSingleLoop) {
       unawaited(engine.clearAbLoop());
     }
-    final nextTrackSig = next.audioTracks
-        .map((t) => '${t.id}:${t.title}:${t.languageCode ?? ''}')
+    final nextTrackDescriptors = _buildTrackDescriptors(next.audioTracks);
+    final nextTrackSig = nextTrackDescriptors
+        .map(
+          (t) =>
+              '${t.id}:${t.title}:${t.languageCode ?? ''}:${t.isDefault ? 1 : 0}',
+        )
         .join('|');
     if (nextTrackSig != _lastAudioTrackSignature) {
       _lastAudioTrackSignature = nextTrackSig;
       _audioTrackController.updateTracks(
-        _buildTrackDescriptors(next.audioTracks),
+        nextTrackDescriptors,
         preferredActiveTrackId: next.activeAudioTrackId,
       );
     }
@@ -1668,6 +1709,9 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     unawaited(_audioTrackSub?.cancel());
     unawaited(_audioTrackController.dispose());
+    if (_emittedActiveAudioConfig) {
+      _onClearActiveAudioTrackConfig?.call();
+    }
     unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
     if (_currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
@@ -1684,6 +1728,7 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
   (ref, request) {
     final engine = ref.watch(playerMediaEngineProvider);
     final shadowing = ref.watch(shadowingEngineProvider);
+    AudioTrackConfig? lastEmittedByThisController;
     final controller = IntensivePlayerController(
       engine: engine,
       request: request,
@@ -1694,10 +1739,18 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
       stopAudioBytes: ref.read(playerStopAudioBytesProvider),
       readShadowAutoCompare: () => ref.read(playerShadowAutoCompareProvider),
       readAutoPauseOnWordTap: () => ref.read(playerAutoPauseOnWordTapProvider),
-      trackAndSkipPersistence: ref.watch(playerTrackAndSkipPersistenceProvider),
-      playbackTransport: ref.watch(playerPlaybackTransportProvider),
+      trackAndSkipPersistence: ref.read(playerTrackAndSkipPersistenceProvider),
+      playbackTransport: ref.read(playerPlaybackTransportProvider),
       onActiveAudioTrackConfigChanged: (cfg) {
+        lastEmittedByThisController = cfg;
         ref.read(playerActiveAudioTrackConfigProvider.notifier).state = cfg;
+      },
+      onClearActiveAudioTrackConfig: () {
+        final notifier =
+            ref.read(playerActiveAudioTrackConfigProvider.notifier);
+        if (identical(notifier.state, lastEmittedByThisController)) {
+          notifier.state = null;
+        }
       },
     );
     ref.listen<PlayerExitBehavior>(playerExitBehaviorProvider, (_, next) {

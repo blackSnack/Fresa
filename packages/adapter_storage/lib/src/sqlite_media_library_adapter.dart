@@ -616,15 +616,38 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
     Set<String>? matchingEpisodeIds,
     Map<String, String>? resolvedTrackIdsByEpisode,
   }) async {
-    final validated = AudioTrackConfig.create(
-      trackId: resolvedTrackIdsByEpisode == null ? trackId : 'placeholder',
-      delayMs: delayMs,
-      gainDb: gainDb,
-    );
-    if (validated.isErr) {
-      return Err<SeriesAudioApplyReport, EchoError>(validated.errorOrNull!);
+    if (delayMs < AudioTrackConfig.minDelayMs ||
+        delayMs > AudioTrackConfig.maxDelayMs) {
+      return Err<SeriesAudioApplyReport, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'delayMs must be within [${AudioTrackConfig.minDelayMs}, ${AudioTrackConfig.maxDelayMs}]: $delayMs',
+        ),
+      );
     }
-    final defaultTrackId = validated.valueOrNull!.trackId;
+    if (gainDb < AudioTrackConfig.minGainDb ||
+        gainDb > AudioTrackConfig.maxGainDb) {
+      return Err<SeriesAudioApplyReport, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'gainDb must be within [${AudioTrackConfig.minGainDb}, ${AudioTrackConfig.maxGainDb}]: $gainDb',
+        ),
+      );
+    }
+    String defaultTrackId = '';
+    if (resolvedTrackIdsByEpisode == null) {
+      final validated = AudioTrackConfig.create(
+        trackId: trackId,
+        delayMs: delayMs,
+        gainDb: gainDb,
+      );
+      if (validated.isErr) {
+        return Err<SeriesAudioApplyReport, EchoError>(validated.errorOrNull!);
+      }
+      defaultTrackId = validated.valueOrNull!.trackId;
+    }
     try {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       final report = await pool.withLibraryDb(

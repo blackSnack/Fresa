@@ -1,10 +1,12 @@
 import 'package:core_style/core_style.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'application/audio_track_session_controller.dart';
 import 'application/track_and_skip_models.dart';
 import 'audio_track_detail_page.dart';
 import 'audio_track_tab_view.dart';
+import 'subtitle_track_manager_sheet.dart';
 
 /// Top-level tab inside the unified Track Manager (`轨道管理`, D30).
 enum TrackManagerTab {
@@ -236,6 +238,86 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Shared host coordinating [TrackManagerShell] and embedded
+/// [SubtitleTrackManagerSheet] across modal and fullscreen drawer surfaces.
+class UnifiedTrackManagerHost extends StatefulWidget {
+  const UnifiedTrackManagerHost({
+    super.key,
+    required this.mediaId,
+    required this.title,
+    required this.sourceScheme,
+    required this.sourceUri,
+    required this.repository,
+    required this.pickLocalSubtitle,
+    required this.audioController,
+    required this.isSeriesEpisode,
+    required this.onTrackUpdated,
+    this.embeddedInDrawer = false,
+  });
+
+  final String mediaId;
+  final String title;
+  final String sourceScheme;
+  final String sourceUri;
+  final SubtitleRepository repository;
+  final LocalSubtitlePicker pickLocalSubtitle;
+  final AudioTrackSessionController audioController;
+  final bool isSeriesEpisode;
+  final ValueChanged<AlignedSubtitleTrack> onTrackUpdated;
+  final bool embeddedInDrawer;
+
+  @override
+  State<UnifiedTrackManagerHost> createState() =>
+      _UnifiedTrackManagerHostState();
+}
+
+class _UnifiedTrackManagerHostState extends State<UnifiedTrackManagerHost> {
+  final ValueNotifier<SubtitleSlot?> _slotController =
+      ValueNotifier<SubtitleSlot?>(null);
+  String? _subtitleDetailTitle;
+
+  @override
+  void dispose() {
+    _slotController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TrackManagerShell(
+      audioController: widget.audioController,
+      isSeriesEpisode: widget.isSeriesEpisode,
+      embeddedInDrawer: widget.embeddedInDrawer,
+      subtitleHeaderTitleOverride: _subtitleDetailTitle,
+      subtitleLeadingKey: widget.embeddedInDrawer
+          ? null
+          : const ValueKey<String>('sub_mgr_close_btn'),
+      subtitleCloseKey: widget.embeddedInDrawer
+          ? null
+          : (_subtitleDetailTitle != null
+              ? const ValueKey<String>('track_mgr_close_btn')
+              : const ValueKey<String>('sub_mgr_close_btn')),
+      onSubtitleBack: () => _slotController.value = null,
+      subtitleTabBuilder: (_) => SubtitleTrackManagerSheet(
+        mediaId: widget.mediaId,
+        repository: widget.repository,
+        pickLocalSubtitle: widget.pickLocalSubtitle,
+        initialSearchQuery: widget.title,
+        sourceScheme: widget.sourceScheme,
+        sourceUri: widget.sourceUri,
+        embeddedInDrawer: widget.embeddedInDrawer,
+        showOuterHeader: false,
+        slotController: _slotController,
+        onDetailTitleChanged: (nextTitle) {
+          if (!mounted) return;
+          setState(() => _subtitleDetailTitle = nextTitle);
+        },
+        onTrackUpdated: widget.onTrackUpdated,
+      ),
     );
   }
 }
