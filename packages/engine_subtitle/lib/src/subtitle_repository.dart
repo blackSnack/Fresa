@@ -699,14 +699,12 @@ final class SubtitleRepository implements SubtitleSnapshotPort {
         );
       }
 
+      final cues = await _readCuePayload(binding.fileBlobHash);
       ParsedSubtitleCue? rawCue;
-      if (startMs != null || endMs != null) {
-        final cues = await _readCuePayload(binding.fileBlobHash);
-        for (final c in cues) {
-          if (c.index == cueIndex) {
-            rawCue = c;
-            break;
-          }
+      for (final c in cues) {
+        if (c.index == cueIndex) {
+          rawCue = c;
+          break;
         }
       }
       final validation = validateCuePatchInput(
@@ -714,6 +712,7 @@ final class SubtitleRepository implements SubtitleSnapshotPort {
         startMs: startMs,
         endMs: endMs,
         rawCue: rawCue,
+        requireRawCue: true,
       );
       if (validation.isErr) {
         return validation;

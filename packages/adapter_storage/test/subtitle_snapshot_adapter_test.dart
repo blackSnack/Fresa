@@ -375,14 +375,15 @@ void main() {
       expect(snap.cues[1].endMs, 6500);
       expect(snap.cues[1].sourceCueIndices, <int>[7]);
 
-      // FTS uses 'und' rather than inventing 'en' or 'zh' when primary is absent.
+      // FTS tags secondary-only rows with the secondary track's evidenced language
+      // instead of dropping it to 'und' (and only uses 'und' when secondary is blank).
       final ftsHits = (await mediaLibrary.searchSubtitleFts(
         StudyLibraryId.en,
         '修正第一句',
       ))
           .valueOrNull!;
       expect(ftsHits, hasLength(1));
-      expect(ftsHits.single.languageCode, 'und');
+      expect(ftsHits.single.languageCode, 'zh');
     });
 
     test('reports primaryLanguageMatchStatus as matched, unknown, and mismatch',

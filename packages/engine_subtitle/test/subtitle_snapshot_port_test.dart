@@ -482,5 +482,50 @@ void main() {
       });
       expect(candidate.languageCode, 'und');
     });
+
+    test('saveCuePatch rejects nonexistent cueIndex and DualTrackAligner ignores empty secondary cues', () async {
+      const srt = '1\n00:00:01,000 --> 00:00:03,000\nHello world.\n';
+      final bind = await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(srt)),
+        fileName: 'demo.en.srt',
+      );
+      final bindingId = bind.valueOrNull!.primaryBindingId!;
+
+      expect(
+        (await repo.saveCuePatch(
+          StudyLibraryId('en'),
+          bindingId: bindingId,
+          cueIndex: 999,
+          editedText: 'Ghost',
+        ))
+            .isErr,
+        isTrue,
+      );
+
+      final aligned = DualTrackAligner.align(
+        primary: const <ParsedSubtitleCue>[
+          ParsedSubtitleCue(
+            index: 0,
+            startMs: 0,
+            endMs: 2000,
+            text: 'Hello',
+            translation: '原有译文',
+          ),
+        ],
+        secondary: const <ParsedSubtitleCue>[
+          ParsedSubtitleCue(
+            index: 0,
+            startMs: 500,
+            endMs: 1800,
+            text: '   ',
+          ),
+        ],
+        secondaryOffsetMs: -1000,
+      );
+      expect(aligned.single.translation, '原有译文');
+    });
   });
 }

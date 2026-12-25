@@ -274,10 +274,11 @@ final class EffectiveSubtitleSnapshot {
       return emptyLabel;
     }
     final canonical = _canonicalizeLanguageCode(languageCode);
-    if (canonical == null) {
+    final trimmed = languageCode?.trim() ?? '';
+    if (canonical == null || trimmed.isEmpty) {
       return '$prefix · 未知语种';
     }
-    return '$prefix · ${languageCode!.trim()}';
+    return '$prefix · $trimmed';
   }
 }
 
@@ -310,12 +311,21 @@ Result<void, EchoError> validateCuePatchInput({
   int? startMs,
   int? endMs,
   ParsedSubtitleCue? rawCue,
+  bool requireRawCue = false,
 }) {
   if (cueIndex < 0) {
     return const Err<void, EchoError>(
       EchoError(
         code: EchoErrorCode.invalidInput,
         message: '字幕句索引不能为负数',
+      ),
+    );
+  }
+  if (requireRawCue && rawCue == null) {
+    return const Err<void, EchoError>(
+      EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '目标字幕句不存在',
       ),
     );
   }

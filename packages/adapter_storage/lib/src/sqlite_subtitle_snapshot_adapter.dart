@@ -89,6 +89,7 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
             startMs: hasTimeUpdate ? (startMs ?? existing?.startMs) : startMs,
             endMs: hasTimeUpdate ? (endMs ?? existing?.endMs) : endMs,
             rawCue: rawCue,
+            requireRawCue: true,
           );
           if (validation.isErr) {
             throw validation.errorOrNull!;
@@ -348,8 +349,10 @@ final class SqliteSubtitleSnapshotAdapter implements SubtitleSnapshotPort {
     String mediaId,
     EffectiveSubtitleSnapshot snapshot,
   ) async {
-    final primaryLang = snapshot.primaryLanguageCode?.trim() ?? '';
-    final languageCode = primaryLang.isEmpty ? 'und' : primaryLang;
+    final rawLang = snapshot.isSecondaryOnly
+        ? snapshot.secondaryLanguageCode?.trim() ?? ''
+        : snapshot.primaryLanguageCode?.trim() ?? '';
+    final languageCode = rawLang.isEmpty ? 'und' : rawLang;
     await db.customStatement(
       'DELETE FROM subtitle_fts WHERE media_id = ?;',
       <Object?>[mediaId],

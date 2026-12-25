@@ -104,8 +104,9 @@ final class DualTrackAligner {
       String? bestText;
 
       for (final s in secondary) {
-        final sStart = s.startMs + secondaryOffsetMs;
-        final sEnd = s.endMs + secondaryOffsetMs;
+        if (s.text.trim().isEmpty) continue;
+        final sStart = math.max<int>(0, s.startMs + secondaryOffsetMs);
+        final sEnd = math.max<int>(sStart, s.endMs + secondaryOffsetMs);
         final overlap =
             math.min<int>(p.endMs, sEnd) - math.max<int>(p.startMs, sStart);
         if (overlap > bestOverlap) {

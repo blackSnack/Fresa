@@ -259,33 +259,37 @@ final class ImportRepository implements ImportDataPort {
         companionSubtitlePaths: subtitlePaths,
         splitBilingual: splitBilingual,
       );
-      res.fold(
-        onOk: (id) {
-          importedIds.add(id);
-          final sidecarName = sidecar == null ? null : p.basename(sidecar);
-          final subLang = sidecarName == null
-              ? null
-              : BaseLanguagePacks.inferKnownLanguageTagFromFileName(sidecarName);
-          final subMatched =
-              subLang != null && targetPack.matchesSubtitleTag(subLang);
-          if (sidecar != null) boundSubs++;
-          previews.add(
-            ImportTrackMatchPreview(
-              mediaTitle: p.basenameWithoutExtension(mediaPath),
-              selectedAudioLabel: '默认音轨（未检测到语种元数据）',
-              audioMatchedLanguage: false,
-              primarySubtitleLabel: sidecarName,
-              primarySubtitleLanguageCode: subLang,
-              primarySubtitleMatched: subMatched,
-            ),
-          );
-        },
-        onErr: (err) {
-          if (err.code == EchoErrorCode.duplicatePath) {
-            duplicatePaths.add(mediaPath);
-          }
-        },
-      );
+      if (res.isOk) {
+        final id = res.valueOrNull!;
+        importedIds.add(id);
+        final boundPrimary = await (db.select(db.subtitleBindings)
+              ..where(
+                (t) =>
+                    t.mediaId.equals(id) &
+                    t.slot.equals(SubtitleSlot.primaryTarget.dbValue),
+              ))
+            .getSingleOrNull();
+        final sidecarName = sidecar == null ? null : p.basename(sidecar);
+        final subLang = boundPrimary?.languageCode;
+        final subMatched =
+            subLang != null && targetPack.matchesSubtitleTag(subLang);
+        if (boundPrimary != null) boundSubs++;
+        previews.add(
+          ImportTrackMatchPreview(
+            mediaTitle: p.basenameWithoutExtension(mediaPath),
+            selectedAudioLabel: '默认音轨（未检测到语种元数据）',
+            audioMatchedLanguage: false,
+            primarySubtitleLabel: boundPrimary != null ? sidecarName : null,
+            primarySubtitleLanguageCode: subLang,
+            primarySubtitleMatched: subMatched,
+          ),
+        );
+      } else {
+        final err = res.errorOrNull!;
+        if (err.code == EchoErrorCode.duplicatePath) {
+          duplicatePaths.add(mediaPath);
+        }
+      }
     }
 
     return Ok<SingleBatchImportResult, EchoError>(

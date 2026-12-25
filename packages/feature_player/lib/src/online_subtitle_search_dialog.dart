@@ -528,11 +528,22 @@ class _OnlineSubtitleSearchDialogState
           .download(item, cancelToken: token)
           .timeout(const Duration(seconds: 15));
     } on TimeoutException {
-      if (!mounted || token.isCancelled) return;
+      token.cancel('download timeout');
+      if (!mounted || _downloadCancelToken != token) return;
       setState(() {
         _bindingCandidateId = null;
         _bindingStage = '';
         _inlineNotice = '下载超时，请重试或换一条字幕';
+        _inlineNoticeIsError = true;
+      });
+      return;
+    } catch (e) {
+      token.cancel('download error');
+      if (!mounted || _downloadCancelToken != token) return;
+      setState(() {
+        _bindingCandidateId = null;
+        _bindingStage = '';
+        _inlineNotice = '下载字幕失败：$e';
         _inlineNoticeIsError = true;
       });
       return;
