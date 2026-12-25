@@ -27,8 +27,10 @@ Future<void> showSeriesCoverScraperDialog({
   final sampleEp =
       detail.episodes.isNotEmpty ? detail.episodes.first.title : null;
 
-  final applied = await showDialog<bool>(
+  final applied = await showEchoModal<bool>(
     context: context,
+    maxWidth: 560,
+    maxHeightFactor: 0.90,
     builder: (_) => _SeriesCoverScraperDialog(
       containerId: detail.id,
       previousCoverHash: detail.coverBlobHash,
@@ -213,176 +215,169 @@ class _SeriesCoverScraperDialogState
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 540),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              EchoModalHeader(
-                title: '刮削剧集封面',
-                centered: false,
-                onClose: _saving ? null : () => Navigator.of(context).pop(false),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey<String>('cover_scraper_query_input'),
-                      controller: _queryController,
-                      onSubmitted: (_) =>
-                          unawaited(_search(useSampleFallback: false)),
-                      decoration: const InputDecoration(
-                        hintText: '输入剧名（中英文均可，例如 Shameless）',
-                        isDense: true,
-                      ),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 540),
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            EchoModalHeader(
+              title: '刮削剧集封面',
+              centered: false,
+              onClose: _saving ? null : () => Navigator.of(context).pop(false),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey<String>('cover_scraper_query_input'),
+                    controller: _queryController,
+                    onSubmitted: (_) =>
+                        unawaited(_search(useSampleFallback: false)),
+                    decoration: const InputDecoration(
+                      hintText: '输入剧名（中英文均可，例如 Shameless）',
+                      isDense: true,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('cover_scraper_search_btn'),
-                    onPressed: _loading || _saving
-                        ? null
-                        : () => unawaited(_search(useSampleFallback: false)),
-                    child: const Text('搜索'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _candidates.isEmpty
-                        ? Center(
-                            child: Text(
-                              _statusMessage ?? '暂无海报候选',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: tokens.textSecondary,
-                                fontSize: 12.5,
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const ValueKey<String>('cover_scraper_search_btn'),
+                  onPressed: _loading || _saving
+                      ? null
+                      : () => unawaited(_search(useSampleFallback: false)),
+                  child: const Text('搜索'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _candidates.isEmpty
+                      ? Center(
+                          child: Text(
+                            _statusMessage ?? '暂无海报候选',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        )
+                      : GridView.builder(
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                            childAspectRatio: 0.68,
+                          ),
+                          itemCount: _candidates.length,
+                          itemBuilder: (_, idx) {
+                            final item = _candidates[idx];
+                            return Material(
+                              key: ValueKey<String>(
+                                'cover_scraper_candidate_$idx',
                               ),
-                            ),
-                          )
-                        : GridView.builder(
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              mainAxisSpacing: 10,
-                              crossAxisSpacing: 10,
-                              childAspectRatio: 0.68,
-                            ),
-                            itemCount: _candidates.length,
-                            itemBuilder: (_, idx) {
-                              final item = _candidates[idx];
-                              return Material(
-                                key: ValueKey<String>(
-                                  'cover_scraper_candidate_$idx',
-                                ),
-                                color: tokens.bgElevated,
-                                borderRadius:
-                                    BorderRadius.circular(tokens.controlRadius),
-                                clipBehavior: Clip.antiAlias,
-                                child: InkWell(
-                                  onTap: _saving
-                                      ? null
-                                      : () => unawaited(_selectCandidate(item)),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: <Widget>[
-                                      Expanded(
-                                        child: FutureBuilder<Uint8List?>(
-                                          future:
-                                              _loadPreviewBytes(item.imageUrl),
-                                          builder: (_, snap) {
-                                            final bytes = snap.data;
-                                            if (bytes != null &&
-                                                bytes.isNotEmpty) {
-                                              return Image.memory(
-                                                bytes,
-                                                fit: BoxFit.cover,
-                                                gaplessPlayback: true,
-                                              );
-                                            }
-                                            if (snap.connectionState ==
-                                                ConnectionState.waiting) {
-                                              return const Center(
-                                                child: SizedBox.square(
-                                                  dimension: 18,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                  ),
-                                                ),
-                                              );
-                                            }
-                                            return DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                gradient:
-                                                    EchoV6Palettes.coverGradient(
-                                                  idx,
+                              color: tokens.bgElevated,
+                              borderRadius:
+                                  BorderRadius.circular(tokens.controlRadius),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: _saving
+                                    ? null
+                                    : () => unawaited(_selectCandidate(item)),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: FutureBuilder<Uint8List?>(
+                                        future:
+                                            _loadPreviewBytes(item.imageUrl),
+                                        builder: (_, snap) {
+                                          final bytes = snap.data;
+                                          if (bytes != null &&
+                                              bytes.isNotEmpty) {
+                                            return Image.memory(
+                                              bytes,
+                                              fit: BoxFit.cover,
+                                              gaplessPlayback: true,
+                                            );
+                                          }
+                                          if (snap.connectionState ==
+                                              ConnectionState.waiting) {
+                                            return const Center(
+                                              child: SizedBox.square(
+                                                dimension: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
                                                 ),
                                               ),
                                             );
-                                          },
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(6),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(
-                                              item.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: tokens.textPrimary,
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w600,
+                                          }
+                                          return DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              gradient:
+                                                  EchoV6Palettes.coverGradient(
+                                                idx,
                                               ),
                                             ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              [
-                                                item.sourceLabel,
-                                                if (item.year != null) item.year!,
-                                              ].join(' · '),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: tokens.textSecondary,
-                                                fontSize: 10,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                          );
+                                        },
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.all(6),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            item.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: tokens.textPrimary,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            [
+                                              item.sourceLabel,
+                                              if (item.year != null) item.year!,
+                                            ].join(' · '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: tokens.textSecondary,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              );
-                            },
-                          ),
+                              ),
+                            );
+                          },
+                        ),
+            ),
+            if (_statusMessage != null && _candidates.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                _statusMessage!,
+                style: TextStyle(color: tokens.danger, fontSize: 12),
               ),
-              if (_statusMessage != null && _candidates.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 6),
-                Text(
-                  _statusMessage!,
-                  style: TextStyle(color: tokens.danger, fontSize: 12),
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
     );
