@@ -9,6 +9,7 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_srs/engine_srs.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -60,6 +61,7 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   contextSenseResolverPortProvider,
   contextGlossPortProvider,
   cueGlossBatchExecutorProvider,
+  reviewSchedulerPortProvider,
   backgroundTaskCenterProvider,
 ]);
 
