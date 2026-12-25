@@ -835,106 +835,106 @@ class _TabletPortraitLayout extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final stackInspector = constraints.maxWidth < 520;
-        return Stack(
-          children: <Widget>[
-            SingleChildScrollView(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _LockedVideoStage(
+                uiState: uiState,
+                controllerRequest: player.request,
+                onTrackUpdated: player.onTrackUpdated,
+                desktop: desktop,
+                onTogglePlay: controller.togglePlayPause,
+                onSeek: (position) => unawaited(
+                  controller.seekToPosition(position),
+                ),
+                onRateSelected: (rate) => unawaited(
+                  controller.setSpeed(rate),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: <Widget>[
-                  _LockedVideoStage(
-                    uiState: uiState,
-                    controllerRequest: player.request,
-                    onTrackUpdated: player.onTrackUpdated,
-                    desktop: desktop,
-                    onTogglePlay: controller.togglePlayPause,
-                    onSeek: (position) => unawaited(
-                      controller.seekToPosition(position),
-                    ),
-                    onRateSelected: (rate) => unawaited(
-                      controller.setSpeed(rate),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  _SubtitleStageCard(
-                    uiState: uiState,
-                    controller: controller,
-                    player: player,
-                    isPhone: false,
-                    onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-                    onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-                    onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
-                    onOpenTrackManager: onOpenTrackManager,
-                  ),
-                  const SizedBox(height: 10),
-                  if (uiState.isClipperExpanded)
-                    clipperPanel
-                  else
-                    _PlayerBottomArea(
+                  Expanded(
+                    child: _SubtitleStageCard(
                       uiState: uiState,
                       controller: controller,
+                      player: player,
+                      isPhone: false,
+                      onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+                      onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+                      onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
                       onOpenTrackManager: onOpenTrackManager,
-                      onOpenSentenceStudy: onOpenSentenceStudy,
                     ),
-                  const SizedBox(height: 10),
-                  if (stackInspector)
-                    Column(
-                      key: const ValueKey<String>('tablet_stacked_inspector'),
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        _DictionaryInspectorCard(
-                          uiState: uiState,
-                          customBuilder: player.customWordLookupBuilder,
-                        ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          height: 300,
-                          child: _SyncedTranscriptCard(
-                            cues: uiState.launchRequest.cues,
-                            activeIndex: uiState.activeCueIndex,
-                            onTapCue: controller.jumpToCue,
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    SizedBox(
-                      key: const ValueKey<String>('tablet_two_col_inspector'),
-                      height: 360,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Expanded(
-                            child: SingleChildScrollView(
-                              child: _DictionaryInspectorCard(
-                                uiState: uiState,
-                                customBuilder: player.customWordLookupBuilder,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _SyncedTranscriptCard(
-                              cues: uiState.launchRequest.cues,
-                              activeIndex: uiState.activeCueIndex,
-                              onTapCue: controller.jumpToCue,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TabletTranscriptFloatingButton(
+                    uiState: uiState,
+                    controller: controller,
+                  ),
                 ],
               ),
-            ),
-            Positioned(
-              right: 8,
-              top: 190,
-              child: _TabletTranscriptFloatingButton(
-                uiState: uiState,
-                controller: controller,
-              ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              if (uiState.isClipperExpanded)
+                clipperPanel
+              else
+                _PlayerBottomArea(
+                  uiState: uiState,
+                  controller: controller,
+                  onOpenTrackManager: onOpenTrackManager,
+                  onOpenSentenceStudy: onOpenSentenceStudy,
+                ),
+              const SizedBox(height: 10),
+              if (stackInspector)
+                Column(
+                  key: const ValueKey<String>('tablet_stacked_inspector'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _DictionaryInspectorCard(
+                      uiState: uiState,
+                      customBuilder: player.customWordLookupBuilder,
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 300,
+                      child: _SyncedTranscriptCard(
+                        cues: uiState.launchRequest.cues,
+                        activeIndex: uiState.activeCueIndex,
+                        onTapCue: controller.jumpToCue,
+                      ),
+                    ),
+                  ],
+                )
+              else
+                SizedBox(
+                  key: const ValueKey<String>('tablet_two_col_inspector'),
+                  height: 360,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Expanded(
+                        child: SingleChildScrollView(
+                          child: _DictionaryInspectorCard(
+                            uiState: uiState,
+                            customBuilder: player.customWordLookupBuilder,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _SyncedTranscriptCard(
+                          cues: uiState.launchRequest.cues,
+                          activeIndex: uiState.activeCueIndex,
+                          onTapCue: controller.jumpToCue,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );
@@ -1934,7 +1934,11 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
           boxShadow: tokens.cardShadows,
         ),
         child: cuesEmpty
-            ? const _EmptySubtitleGuide()
+            ? _EmptySubtitleGuide(
+                onLocal: widget.onOpenLocalSubtitleImport,
+                onOnline: widget.onOpenOnlineSubtitleNotice,
+                onAi: widget.onOpenAiSubtitleNotice,
+              )
             : widget.uiState.isSubtitleHidden
                 ? Text(
                     '字幕已隐藏',
@@ -2044,15 +2048,78 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
 }
 
 class _EmptySubtitleGuide extends StatelessWidget {
-  const _EmptySubtitleGuide();
+  const _EmptySubtitleGuide({
+    required this.onLocal,
+    required this.onOnline,
+    required this.onAi,
+  });
+
+  final VoidCallback? onLocal;
+  final VoidCallback? onOnline;
+  final VoidCallback? onAi;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Text(
-      '当前资源尚未绑定字幕',
-      textAlign: TextAlign.center,
-      style: TextStyle(color: tokens.textTertiary, fontSize: 13),
+    final pillShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      side: tokens.subtleBorderSide,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          '当前资源尚未绑定字幕',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: tokens.textTertiary, fontSize: 13),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          alignment: WrapAlignment.center,
+          children: <Widget>[
+            OutlinedButton(
+              key: const ValueKey<String>('empty_sub_local_btn'),
+              onPressed: onLocal,
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: pillShape,
+              ),
+              child: const Text('本地外挂字幕'),
+            ),
+            OutlinedButton(
+              key: const ValueKey<String>('empty_sub_online_btn'),
+              onPressed: onOnline,
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                shape: pillShape,
+              ),
+              child: const Text('在线检索字幕'),
+            ),
+            FilledButton(
+              key: const ValueKey<String>('empty_sub_ai_btn'),
+              onPressed: onAi,
+              style: FilledButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: tokens.accentPrimary,
+                foregroundColor: tokens.onAccentPrimary,
+                shape: pillShape,
+              ),
+              child: const Text('AI 生成字幕'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

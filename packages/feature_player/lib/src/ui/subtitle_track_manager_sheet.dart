@@ -983,7 +983,7 @@ class _SubtitleTrackManagerSheetState
             children: <Widget>[
               _ActionRow(
                 key: const ValueKey<String>('sub_import_local_btn'),
-                title: '导入本地字幕',
+                title: '本地外挂字幕',
                 trailingLabel: 'SRT / ASS / VTT',
                 onTap: () => _importLocalSubtitle(slot),
               ),

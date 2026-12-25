@@ -51,6 +51,9 @@ void main() {
     LocalSubtitlePicker? picker,
     ServiceProviderRegistry? providerRegistry,
     MediaAudioEnvelopeExtractor? envelopeExtractor,
+    VoidCallback? onOpenLocalSubtitleImport,
+    VoidCallback? onOpenOnlineSubtitleNotice,
+    VoidCallback? onOpenAiSubtitleNotice,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -86,6 +89,9 @@ void main() {
             body: IntensivePlayerView(
               request: request,
               onBack: () {},
+              onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
+              onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
+              onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
             ),
           ),
         ),
@@ -100,20 +106,28 @@ void main() {
     }
   }
 
-  void expectMinimalEmptyGuide(WidgetTester tester) {
+  void expectEmptySubtitleGuide(WidgetTester tester) {
     expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('empty_sub_local_btn')),
-      findsNothing,
+      findsOneWidget,
     );
     expect(
       find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-      findsNothing,
+      findsOneWidget,
     );
     expect(
       find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
+      findsOneWidget,
+    );
+    expect(find.text('本地外挂字幕'), findsOneWidget);
+    expect(find.text('在线检索字幕'), findsOneWidget);
+    expect(find.text('AI 生成字幕'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('empty_sub_ai_progress')),
       findsNothing,
     );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
     assertNoWhisperCopy(tester);
   }
 
@@ -218,7 +232,7 @@ void main() {
     });
 
     testWidgets(
-        'renders the minimalist unsubtitled guide without mentioning Whisper anywhere',
+        'renders inline 3-action unsubtitled guide with honest AI unavailable notice and no Whisper copy',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -232,24 +246,101 @@ void main() {
       );
 
       await tester.pumpWidget(
-        buildHarness(request: request, overrideRepo: repo),
+        buildHarness(
+          request: request,
+          overrideRepo: repo,
+          providerRegistry: ServiceProviderRegistry(),
+        ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
+      expectEmptySubtitleGuide(tester);
+
+      await tester.tap(find.byKey(const ValueKey<String>('empty_sub_ai_btn')));
+      await tester.pump();
+      expect(find.text('AI 生成字幕：未安装 / 本阶段不提供'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('empty_sub_local_btn')),
+        find.byKey(const ValueKey<String>('empty_sub_ai_progress')),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
-        findsNothing,
-      );
+      expect(find.byType(LinearProgressIndicator), findsNothing);
       assertNoWhisperCopy(tester);
+
+      // Local action opens track manager with canonical '本地外挂字幕' label.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty_sub_local_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('sub_import_local_btn')),
+          matching: find.text('本地外挂字幕'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('导入本地字幕'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('sub_mgr_close_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('sub_mgr_close_btn')));
+      await tester.pumpAndSettle();
+
+      // Online action opens online subtitle search dialog directly.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty_sub_online_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(OnlineSubtitleSearchDialog), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('online_sub_close_btn')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('online_sub_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      assertNoWhisperCopy(tester);
+    });
+
+    testWidgets(
+        'wires explicit local, online and AI callbacks from unsubtitled guide',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var localCalls = 0;
+      var onlineCalls = 0;
+      var aiCalls = 0;
+      const request = PlayerLaunchRequest(
+        mediaId: 'm-empty-cb',
+        title: 'Callback Guide Video',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/unsubtitled_cb.mp4',
+        cues: <PlayerCueItem>[],
+      );
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          onOpenLocalSubtitleImport: () => localCalls++,
+          onOpenOnlineSubtitleNotice: () => onlineCalls++,
+          onOpenAiSubtitleNotice: () => aiCalls++,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('empty_sub_local_btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey<String>('empty_sub_online_btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey<String>('empty_sub_ai_btn')));
+      await tester.pump();
+
+      expect(localCalls, 1);
+      expect(onlineCalls, 1);
+      expect(aiCalls, 1);
     });
 
     testWidgets(
@@ -439,10 +530,13 @@ Welcome aboard our explorer.
         ),
       );
       await tester.pumpAndSettle();
-      expectMinimalEmptyGuide(tester);
+      expectEmptySubtitleGuide(tester);
 
-      // Open Track Manager from the minimalist empty state
-      await _openTrackManagerFromSubtitleStage(tester);
+      // Open Track Manager from the inline local subtitle guide action
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty_sub_local_btn')),
+      );
+      await tester.pumpAndSettle();
 
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_primary_slot_card')),
@@ -631,7 +725,7 @@ Welcome aboard our explorer.
         ),
       );
       await tester.pumpAndSettle();
-      expectMinimalEmptyGuide(tester);
+      expectEmptySubtitleGuide(tester);
 
       // 1. Open Track Manager, choose primary slot, open Online Subtitle Search Dialog, search & bind
       await _openTrackManagerFromSubtitleStage(tester);
