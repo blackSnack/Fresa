@@ -1,25 +1,17 @@
-import 'package:core_database/core_database.dart';
-import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:test/test.dart';
 
 void main() {
   late CoreEnDictionary dictionary;
   late CefrAnalyzer analyzer;
-  late EchoDatabase db;
-  late DomainEventBus bus;
 
   setUp(() {
     dictionary = CoreEnDictionary.inMemory();
     analyzer = CefrAnalyzer(dictionary: dictionary);
-    db = EchoDatabase.inMemory();
-    bus = DomainEventBus();
   });
 
-  tearDown(() async {
+  tearDown(() {
     dictionary.dispose();
-    await bus.dispose();
-    await db.close();
   });
 
   group('EnglishLemmatizer', () {
@@ -95,54 +87,9 @@ void main() {
     });
   });
 
-  group('LanguageProfileService, isolation & pronunciation contract', () {
-    test('defaults en profile to A1 starting level, auto-add OFF, and isolates prefs by language', () async {
-      final service = LanguageProfileService(db: db, eventBus: bus);
-
-      final enProfile = (await service.loadProfile('en')).valueOrNull!;
-      expect(enProfile.cefrLevel, 'A1');
-      expect(enProfile.packInstalled, isTrue);
-
-      final prefs = (await service.loadRecognitionPrefs('en')).valueOrNull!;
-      expect(prefs.highlightUnfamiliar, isTrue);
-      expect(prefs.blindRevealUnfamiliarOnly, isTrue);
-      expect(prefs.autoAddToFlashcards, isFalse);
-
-      // Updating ja threshold does not leak into en
-      final events = <LanguageChangedEvent>[];
-      final sub = bus.on<LanguageChangedEvent>().listen(events.add);
-      await service.updateCefrLevel('ja', CefrLevel.a2);
-      await Future<void>.delayed(Duration.zero);
-
-      expect((await service.loadProfile('en')).valueOrNull!.cefrLevel, 'A1');
-      expect((await service.loadProfile('ja')).valueOrNull!.cefrLevel, 'A2');
-      expect(events.single.languageCode, 'ja');
-      expect(events.single.cefrLevel, 'A2');
-      await sub.cancel();
-    });
-
-    test('saves word flashcard only on explicit manual invocation & distinguishes UK/US speaker', () async {
-      final service = LanguageProfileService(db: db, eventBus: bus);
+  group('CEFR descriptors & pronunciation contract', () {
+    test('distinguishes UK/US pronunciation speaker calls', () async {
       final entry = analyzer.lookup('adorable')!;
-
-      expect(await db.select(db.flashcards).get(), isEmpty);
-
-      final savedRes = await service.saveWordToFlashcard(
-        languageCode: 'en',
-        entry: entry,
-        contextSentence: 'Look at this adorable creature.',
-        contextTrans: '快看这只可爱的小生物。',
-        mediaId: 'demo-sprite-fright',
-        timestampMs: 2500,
-      );
-      expect(savedRes.isOk, isTrue);
-
-      final cards = await db.select(db.flashcards).get();
-      expect(cards, hasLength(1));
-      expect(cards.single.cardType, 'word');
-      expect(cards.single.frontText, 'adorable');
-      expect(cards.single.languageCode, 'en');
-
       final speaker = FakePronunciationSpeaker();
       await speaker.speak(entry.lemma, accent: PronunciationAccent.uk);
       await speaker.speak(entry.lemma, accent: PronunciationAccent.us);

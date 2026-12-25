@@ -2,11 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
-import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -95,9 +96,12 @@ void main() {
   test(
       'root overrides bind library, dictation, and player to one SubtitleSnapshotPort and keep all 5 consumers cue- and ms-identical (#153)',
       () async {
+    final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+    addTearDown(bundle.closeAll);
     final container = ProviderContainer(
       overrides: buildRootProviderOverrides(
         database: db,
+        storageBundle: bundle,
         storageRoot: tempDir,
         initialActiveLibraryId: StudyLibraryId.en,
         initialCefrLevel: CefrLevel.b1,
@@ -127,9 +131,46 @@ void main() {
     expect(container.read(playerActiveLibraryIdProvider), StudyLibraryId.en);
 
     // Media A: dual track + pre-offset raw patch + independent primary/secondary offsets.
+    // Import into study_en.sqlite first so DictationScheduler (pure per-library ports)
+    // resolves the exact same media ID against sharedPort.
+    final dualMediaRes = await bundle.mediaLibrary.importMediaItem(
+      StudyLibraryId.en,
+      NewMediaItemRequest(
+        mediaType: 'video',
+        title: 'Dual Patched Video',
+        sourceScheme: MediaSourceScheme.local,
+        sourceUri: dualVideo.path,
+      ),
+    );
+    expect(dualMediaRes.isOk, isTrue);
+    final dualMediaId = dualMediaRes.valueOrNull!.id;
+    expect(
+      (await bundle.mediaLibrary.saveSubtitleBinding(
+        StudyLibraryId.en,
+        SubtitleBindingRecord(
+          id: 'sb-dual-mirror',
+          mediaId: dualMediaId,
+          slot: SubtitleSlot.primaryTarget,
+          originType: 'local_file',
+          languageCode: 'en',
+          fileBlobHash: 'b' * 64,
+          updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+        ),
+        payload: SubtitlePayloadRecord(
+          sha256: 'b' * 64,
+          payloadJson:
+              '[{"index":0,"startMs":1000,"endMs":3000,"text":"Original first line."}]',
+          byteSize: 70,
+          createdAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+          updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+        ),
+      ))
+          .isOk,
+      isTrue,
+    );
     await _seedMediaItem(
       db,
-      id: 'media_dual_patched',
+      id: dualMediaId,
       title: 'Dual Patched Video',
       sourceUri: dualVideo.path,
     );
@@ -148,10 +189,10 @@ void main() {
       sourceUri: jaVideo.path,
     );
 
-    final subRepo = SubtitleRepository(db: db);
+    final subRepo = DriftSubtitleRepository(db: db);
 
     final dualBindRes = await subRepo.bindLocalSubtitle(
-      mediaId: 'media_dual_patched',
+      mediaId: dualMediaId,
       slot: SubtitleSlot.primaryTarget,
       languageCode: 'en',
       bytes: _srtBytes(
@@ -164,7 +205,7 @@ void main() {
     final primaryBindingId = dualBindRes.valueOrNull!.primaryBindingId!;
 
     final dualSecRes = await subRepo.bindLocalSubtitle(
-      mediaId: 'media_dual_patched',
+      mediaId: dualMediaId,
       slot: SubtitleSlot.secondaryNative,
       languageCode: 'zh',
       bytes: _srtBytes(
@@ -188,7 +229,7 @@ void main() {
 
     expect(
       (await subRepo.updateTrackOffset(
-        mediaId: 'media_dual_patched',
+        mediaId: dualMediaId,
         slot: SubtitleSlot.primaryTarget,
         offsetMs: 500,
       ))
@@ -197,7 +238,7 @@ void main() {
     );
     expect(
       (await subRepo.updateTrackOffset(
-        mediaId: 'media_dual_patched',
+        mediaId: dualMediaId,
         slot: SubtitleSlot.secondaryNative,
         offsetMs: 200,
       ))
@@ -243,7 +284,7 @@ void main() {
     // --- Consumer Check for Media A (dual patched + offsets) ---
     final snapRes = await sharedPort.loadEffectiveSnapshot(
       StudyLibraryId.en,
-      'media_dual_patched',
+      dualMediaId,
       cefrLevel: 'B1',
     );
     expect(snapRes.isOk, isTrue);
@@ -266,7 +307,7 @@ void main() {
     // 1. LibraryRepository.loadMediaDetail
     final libraryDetail = (await container
             .read(libraryRepositoryProvider)
-            .loadMediaDetail('media_dual_patched'))
+            .loadMediaDetail(dualMediaId))
         .valueOrNull!;
     expect(libraryDetail.primaryLanguageMatchStatus, snap.primaryLanguageMatchStatus);
     expect(libraryDetail.isPrimaryLanguageMismatch, isFalse);
@@ -338,7 +379,7 @@ void main() {
     expect(batchRes.isOk, isTrue);
     final batch = batchRes.valueOrNull!;
     final dualDictationItems =
-        batch.where((i) => i.mediaId == 'media_dual_patched').toList();
+        batch.where((i) => i.mediaId == dualMediaId).toList();
     expect(
       dualDictationItems.map((i) => (i.sentenceText, i.translationText)).toList(),
       snap.cues.map((c) => (c.text, c.translation)).toList(),
@@ -417,7 +458,7 @@ void main() {
       title: 'Shell JA Mismatch',
       sourceUri: jaVideo.path,
     );
-    final subRepo = SubtitleRepository(db: db);
+    final subRepo = DriftSubtitleRepository(db: db);
     final bindRes = await subRepo.bindLocalSubtitle(
       mediaId: 'shell_ja_media',
       slot: SubtitleSlot.primaryTarget,
@@ -449,10 +490,13 @@ void main() {
       isTrue,
     );
 
+    final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+    addTearDown(bundle.closeAll);
     await tester.pumpWidget(
       ProviderScope(
         overrides: buildRootProviderOverrides(
           database: db,
+          storageBundle: bundle,
           storageRoot: tempDir,
           initialActiveLibraryId: StudyLibraryId.en,
           initialCefrLevel: CefrLevel.b1,

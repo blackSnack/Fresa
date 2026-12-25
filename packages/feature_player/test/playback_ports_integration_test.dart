@@ -12,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_player_ports.dart';
+
 final class _RecordingAudioExtractionPort implements AudioExtractionPort {
   AudioExtractionRequest? lastRequest;
 
@@ -113,6 +115,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...requiredFakePlayerPortOverrides(),
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
             audioSessionBridgeProvider.overrideWithValue(
               FakeAudioSessionBridge(),
@@ -120,7 +123,7 @@ void main() {
             playerVideoRenderSurfaceProvider.overrideWithValue(fakeSurface),
             videoSurfaceWidgetBuilderProvider.overrideWithValue(
               (context, surface, overlayBuilder) {
-                mountedSurface = surface;
+                mountedSurface = surface as VideoRenderSurface;
                 return ColoredBox(
                   key: const ValueKey<String>('fake_opaque_video_surface'),
                   color: tokens.bgSurface,
@@ -223,6 +226,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...requiredFakePlayerPortOverrides(),
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
             audioSessionBridgeProvider.overrideWithValue(
               FakeAudioSessionBridge(),

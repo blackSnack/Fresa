@@ -2,15 +2,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:meta/meta.dart';
 import 'package:riverpod/riverpod.dart';
 
-/// Algorithm-agnostic binary review rating matching `review_logs.rating`.
-enum ReviewRating {
-  forgot(1),
-  easy(3);
-
-  const ReviewRating(this.value);
-
-  final int value;
-}
+export 'package:core_foundation/core_foundation.dart' show ReviewRating;
 
 /// Persisted review-memory state passed across [ReviewSchedulerPort] without
 /// exposing algorithm-specific names to UI callers.

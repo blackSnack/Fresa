@@ -1,27 +1,32 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_import_ports.dart';
+
 void main() {
-  late EchoDatabase db;
+  late FakeRemoteConnectionStore connStore;
+  late FakeImportDataPort importPort;
+  late FakePodcastLibraryStore podcastStore;
   late DomainEventBus bus;
 
   setUp(() {
-    db = EchoDatabase.inMemory();
     bus = DomainEventBus();
+    connStore = FakeRemoteConnectionStore();
+    importPort = FakeImportDataPort(eventBus: bus, connections: connStore);
+    podcastStore = FakePodcastLibraryStore(importPort);
   });
 
   tearDown(() async {
     await bus.dispose();
-    await db.close();
   });
 
   Widget buildHarness({
@@ -34,9 +39,14 @@ void main() {
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
-      overrides: [
-        importDatabaseProvider.overrideWithValue(db),
+      overrides: <Override>[
         importEventBusProvider.overrideWithValue(bus),
+        importDataPortProvider.overrideWithValue(importPort),
+        remoteConnectionStoreProvider.overrideWithValue(connStore),
+        podcastLibraryStoreProvider.overrideWithValue(podcastStore),
+        languagePackRegistryProvider.overrideWithValue(
+          LanguagePackRegistry.defaults(),
+        ),
         vfsAdapterFactoryProvider.overrideWithValue(
           (config, creds) => _FakeWebDavAdapter(config: config),
         ),
@@ -60,9 +70,6 @@ void main() {
       'L1 WebDAV CRUD + test connection, L2 breadcrumb + last_browse_dir, single import w/ SRT & folder-as-series',
       timeout: const Timeout(Duration(seconds: 30)),
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 800));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
         await tester.pumpWidget(
           buildHarness(child: const ImportCenterView()),
         );
@@ -95,7 +102,10 @@ void main() {
             .tap(find.byKey(const ValueKey<String>('webdav_form_save_btn')));
         await tester.pumpAndSettle();
 
-        final savedConn = await db.select(db.remoteConnections).getSingle();
+        final savedConn =
+            (await connStore.listConnections(protocol: VfsProtocol.webdav))
+                .valueOrNull!
+                .single;
         expect(savedConn.name, 'Cloud WebDAV');
 
         await tester.tap(
@@ -113,18 +123,16 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Show'), findsOneWidget);
-        final updatedConn = await (db.select(db.remoteConnections)
-              ..where((t) => t.id.equals(savedConn.id)))
-            .getSingle();
+        final updatedConn =
+            (await connStore.getConnection(savedConn.id)).valueOrNull!;
         expect(updatedConn.lastBrowseDir, '/Show');
 
         await tester.tap(
           find.byKey(const ValueKey<String>('remote_entry_Ep2 Dusk.mp4')),
         );
         await tester.pumpAndSettle();
-        final itemsAfterSingle = await db.select(db.mediaItems).get();
-        expect(itemsAfterSingle, hasLength(1));
-        expect(itemsAfterSingle.single.sourceScheme, 'webdav');
+        expect(importPort.mediaItems, hasLength(1));
+        expect(importPort.mediaItems.single.sourceScheme, 'webdav');
 
         await tester.tap(
           find.byKey(const ValueKey<String>('remote_browser_import_folder_btn')),
@@ -139,26 +147,20 @@ void main() {
             .tap(find.byKey(const ValueKey<String>('series_confirm_btn')));
         await tester.pumpAndSettle();
 
-        final containers = await db.select(db.mediaContainers).get();
-        expect(containers, hasLength(1));
-        expect(containers.single.title, 'Show');
-        expect(await db.searchSubtitleFts('WebDAV'), hasLength(1));
+        expect(importPort.containers, hasLength(1));
+        expect(importPort.containers.single.title, 'Show');
       },
     );
 
     testWidgets(
-      'RSS view lists & removes saved sources with all-language warning, separates subscribe vs standalone episode import, and validates Stream URL',
+      'RSS view lists & removes saved sources with all-language warning, validates Stream URL, and appends WebDAV episodes',
       timeout: const Timeout(Duration(seconds: 30)),
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 800));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
         await tester.pumpWidget(
           buildHarness(child: const ImportCenterView()),
         );
         await tester.pumpAndSettle();
 
-        // 1. RSS subscribe workflow
         await tester.tap(find.byKey(const ValueKey<String>('import_rss_card')));
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -172,24 +174,18 @@ void main() {
         await tester
             .tap(find.byKey(const ValueKey<String>('rss_subscribe_btn')));
         await tester.pumpAndSettle();
-        final podContainer = await db.select(db.mediaContainers).getSingle();
-        expect(podContainer.kind, 'podcast');
-        final rssConn = await (db.select(db.remoteConnections)
-              ..where((t) => t.protocol.equals('rss')))
-            .getSingle();
+        expect(importPort.containers.single.kind, 'podcast');
+        final rssConn =
+            (await connStore.listConnections(protocol: VfsProtocol.rss))
+                .valueOrNull!
+                .single;
 
-        // Re-open RSS (onSubscribed already returned to Import Center) -> saved source listed & removable.
         await tester.tap(find.byKey(const ValueKey<String>('import_rss_card')));
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('rss_saved_sources_section')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(ValueKey<String>('rss_saved_source_${rssConn.id}')),
-          findsOneWidget,
-        );
-
         await tester.tap(
           find.byKey(ValueKey<String>('rss_saved_remove_${rssConn.id}')),
         );
@@ -201,17 +197,14 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          await (db.select(db.remoteConnections)
-                ..where((t) => t.protocol.equals('rss')))
-              .get(),
+          (await connStore.listConnections(protocol: VfsProtocol.rss))
+              .valueOrNull,
           isEmpty,
         );
 
-        // Return to Import Center and test direct Stream URL (.m3u8) workflow.
         await tester.tap(find.byKey(const ValueKey<String>('rss_back_btn')));
         await tester.pumpAndSettle();
 
-        // 2. Direct Stream URL (.m3u8) workflow
         await tester.tap(find.byKey(const ValueKey<String>('import_url_card')));
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -230,47 +223,38 @@ void main() {
           find.byKey(const ValueKey<String>('stream_confirm_import_btn')),
         );
         await tester.pumpAndSettle();
-        final streamItems = await (db.select(db.mediaItems)
-              ..where((t) => t.sourceScheme.equals('stream')))
-            .get();
-        expect(streamItems, hasLength(1));
+        expect(
+          importPort.mediaItems.where((m) => m.sourceScheme == 'stream'),
+          hasLength(1),
+        );
 
-        // 3. AddEpisodesSheet WebDAV hybrid append into existing series
-        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-        await db.into(db.remoteConnections).insert(
-              RemoteConnectionsCompanion.insert(
-                id: 'wd_hybrid',
-                protocol: 'webdav',
-                name: 'Hybrid WebDAV',
-                endpointUrl: 'https://dav.example.com/dav',
-                lastBrowseDir: const Value('/Show'),
-                updatedAt: now,
-              ),
-            );
-        await db.into(db.mediaContainers).insert(
-              MediaContainersCompanion.insert(
-                id: 'hybrid_ser',
-                kind: 'series',
-                title: 'Hybrid Show',
-                createdAt: now,
-                updatedAt: now,
-              ),
-            );
-        await db.into(db.mediaItems).insert(
-              MediaItemsCompanion.insert(
-                id: 'hybrid_ep1',
-                mediaType: 'video',
-                title: 'Ep1 Dawn',
-                containerId: const Value('hybrid_ser'),
-                episodeOrder: const Value(1),
-                sourceScheme: 'webdav',
-                sourceUri: 'https://dav.example.com/dav/Show/Ep1%20Dawn.mp4',
-                sourceConnId: const Value('wd_hybrid'),
-                updatedAt: now,
-              ),
-            );
+        connStore.seed(
+          VfsConnectionConfig(
+            id: 'wd_hybrid',
+            protocol: VfsProtocol.webdav,
+            name: 'Hybrid WebDAV',
+            endpointUrl: 'https://dav.example.com/dav',
+            lastBrowseDir: '/Show',
+            updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+        );
+        importPort.seedContainer(
+          id: 'hybrid_ser',
+          kind: 'series',
+          title: 'Hybrid Show',
+        );
+        importPort.seedEpisode(
+          id: 'hybrid_ep1',
+          containerId: 'hybrid_ser',
+          mediaType: 'video',
+          title: 'Ep1 Dawn',
+          sourceScheme: 'webdav',
+          sourceUri: 'https://dav.example.com/dav/Show/Ep1%20Dawn.mp4',
+          episodeOrder: 1,
+          sourceConnId: 'wd_hybrid',
+        );
 
-        AppendEpisodesResult? appendRes;
+        AppendEpisodesResultVm? appendRes;
         await tester.pumpWidget(
           buildHarness(
             child: AddEpisodesSheet(

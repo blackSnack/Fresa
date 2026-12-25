@@ -79,6 +79,7 @@ void main() {
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
         hostFormFactor: DeviceFormFactor.desktop,
         animateDictationBreathing: false,

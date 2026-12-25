@@ -1,29 +1,23 @@
+import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_settings_ports.dart';
+
 void main() {
   group('Stage 2D Audio Routing Settings (#26)', () {
-    late EchoDatabase db;
-    late DomainEventBus bus;
-    late FakeAudioSessionBridge audioBridge;
+    late FakeSettingsPort settingsPort;
 
     setUp(() {
-      db = EchoDatabase.inMemory();
-      bus = DomainEventBus();
-      audioBridge = FakeAudioSessionBridge();
-    });
-
-    tearDown(() async {
-      await bus.dispose();
-      await db.close();
+      settingsPort = FakeSettingsPort();
     });
 
     testWidgets(
@@ -32,16 +26,27 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(1280, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
+        final audioBridge = FakeAudioSessionBridge();
+        final coordinator = AudioFocusCoordinator(sessionBridge: audioBridge);
+        addTearDown(() {
+          // Match apps/echo_app/lib/src/providers.dart: unawaited disposal avoids
+          // blocking FakeAsync on broadcast StreamSubscription.cancel().
+          unawaited(coordinator.dispose());
+          unawaited(audioBridge.dispose());
+        });
+
         String? syncedIn;
         String? syncedOut;
         final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [
-              settingsDatabaseProvider.overrideWithValue(db),
-              settingsEventBusProvider.overrideWithValue(bus),
-              settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+            overrides: <Override>[
+              ...buildBaseSettingsOverrides(
+                settingsPort: settingsPort,
+                audioBridge: audioBridge,
+                audioFocusCoordinator: coordinator,
+              ),
               settingsIsDesktopPlatformProvider.overrideWithValue(true),
               settingsOnAudioDevicesChangedProvider.overrideWithValue(
                 (inId, outId) {
@@ -77,7 +82,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(routingCard, findsOneWidget);
 
-        // Select AirPods A2DP as output independently
+        // Select AirPods A2DP as output independently.
         final outDropdown = find.byKey(
           const ValueKey<String>('settings_audio_output_dropdown'),
         );
@@ -88,7 +93,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(syncedOut, 'out_airpods_a2dp');
 
-        // Select HFP microphone -> triggers explicit HFP quality downgrade warning
+        // Select HFP microphone -> triggers explicit HFP quality downgrade warning.
         final inDropdown = find.byKey(
           const ValueKey<String>('settings_audio_input_dropdown'),
         );
@@ -104,7 +109,8 @@ void main() {
           findsOneWidget,
         );
 
-        final persisted = await SettingsRepository(db: db).loadAudioDevicePrefs();
+        final persisted =
+            (await settingsPort.loadAudioDevicePrefs()).valueOrNull!;
         expect(persisted.preferredInputDeviceId, 'in_airpods_hfp');
         expect(persisted.preferredOutputDeviceId, 'out_airpods_a2dp');
       },
@@ -116,13 +122,22 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(390, 844));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
+        final audioBridge = FakeAudioSessionBridge();
+        final coordinator = AudioFocusCoordinator(sessionBridge: audioBridge);
+        addTearDown(() {
+          unawaited(coordinator.dispose());
+          unawaited(audioBridge.dispose());
+        });
+
         final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [
-              settingsDatabaseProvider.overrideWithValue(db),
-              settingsEventBusProvider.overrideWithValue(bus),
-              settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+            overrides: <Override>[
+              ...buildBaseSettingsOverrides(
+                settingsPort: settingsPort,
+                audioBridge: audioBridge,
+                audioFocusCoordinator: coordinator,
+              ),
               settingsIsDesktopPlatformProvider.overrideWithValue(false),
             ],
             child: EchoDeviceClassScope(
@@ -166,20 +181,28 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(1280, 960));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
+        final audioBridge = FakeAudioSessionBridge();
+        final coordinator = AudioFocusCoordinator(sessionBridge: audioBridge);
         final recorder = SimulatedShadowAudioRecorder(emitInitialBurst: true);
-        addTearDown(recorder.dispose);
+        addTearDown(() {
+          unawaited(recorder.dispose());
+          unawaited(coordinator.dispose());
+          unawaited(audioBridge.dispose());
+        });
         final playedWavs = <Uint8List>[];
         StudyPlaybackSettings? syncedStudy;
 
         final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
         await tester.pumpWidget(
           ProviderScope(
-            overrides: [
-              settingsDatabaseProvider.overrideWithValue(db),
-              settingsEventBusProvider.overrideWithValue(bus),
-              settingsAudioSessionBridgeProvider.overrideWithValue(audioBridge),
+            overrides: <Override>[
+              ...buildBaseSettingsOverrides(
+                settingsPort: settingsPort,
+                audioBridge: audioBridge,
+                audioFocusCoordinator: coordinator,
+                shadowRecorder: recorder,
+              ),
               settingsIsDesktopPlatformProvider.overrideWithValue(true),
-              settingsShadowAudioRecorderProvider.overrideWithValue(recorder),
               settingsPlayTestAudioProvider.overrideWithValue((bytes) async {
                 playedWavs.add(bytes);
               }),
@@ -207,17 +230,20 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // #13: redundant anti-HFP toggle is removed (protection defaults on).
+        // Redundant anti-HFP toggle is removed (protection defaults on).
         expect(
           find.byKey(const ValueKey<String>('settings_shadow_anti_hfp_switch')),
           findsNothing,
         );
-        // #14: study switches live inside 播放与退出 (outside audio_routing_card).
-        final routingCard = find.byKey(const ValueKey<String>('audio_routing_card'));
+        // Study switches live inside 播放与退出 (outside audio_routing_card).
+        final routingCard =
+            find.byKey(const ValueKey<String>('audio_routing_card'));
         expect(
           find.descendant(
             of: routingCard,
-            matching: find.byKey(const ValueKey<String>('audio_routing_auto_pause_switch')),
+            matching: find.byKey(
+              const ValueKey<String>('audio_routing_auto_pause_switch'),
+            ),
           ),
           findsNothing,
         );
@@ -228,7 +254,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(syncedStudy?.autoPauseOnWordTap, isFalse);
 
-        // #12: Speaker chime test emits valid RIFF/WAVE bytes.
+        // Speaker chime test emits valid RIFF/WAVE bytes.
         final spkBtn =
             find.byKey(const ValueKey<String>('settings_test_speaker_btn'));
         await tester.ensureVisible(spkBtn);
@@ -241,8 +267,9 @@ void main() {
           findsOneWidget,
         );
 
-        // #12: Mic test captures PCM burst, shows status, and plays back normalized WAV.
-        final micBtn = find.byKey(const ValueKey<String>('settings_test_mic_btn'));
+        // Mic test captures PCM burst, shows status, and plays back normalized WAV.
+        final micBtn =
+            find.byKey(const ValueKey<String>('settings_test_mic_btn'));
         await tester.ensureVisible(micBtn);
         await tester.tap(micBtn);
         await tester.pump();
@@ -254,14 +281,16 @@ void main() {
         final stopBtn = find.text('停止并回放');
         await tester.ensureVisible(stopBtn);
         await tester.tap(stopBtn);
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
         await tester.pumpAndSettle();
         expect(playedWavs, hasLength(2));
         expect(String.fromCharCodes(playedWavs.last.sublist(0, 4)), 'RIFF');
-        expect(
-          find.textContaining('麦克风正常'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('麦克风正常'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 200));
       },
     );
   });

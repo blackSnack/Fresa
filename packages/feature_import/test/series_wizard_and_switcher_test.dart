@@ -1,13 +1,15 @@
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_import_ports.dart';
 
 final class _FakeVfsAdapter implements VfsAdapter {
   @override
@@ -53,54 +55,40 @@ void main() {
   testWidgets(
       'NewSeriesConfirmView appends deduplicated episodes to an existing series',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
-    final bus = DomainEventBus();
-    addTearDown(bus.dispose);
+    final port = FakeImportDataPort()
+      ..seedContainer(id: 's-1', kind: 'series', title: 'Existing Show')
+      ..seedEpisode(
+        id: 'ep-1',
+        containerId: 's-1',
+        mediaType: 'video',
+        sourceScheme: 'local',
+        sourceUri: '/videos/Ep1.mp4',
+        title: 'Ep1',
+        episodeOrder: 1,
+      );
 
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.mediaContainers).insert(
-          MediaContainersCompanion.insert(
-            id: 's-1',
-            kind: 'series',
-            title: 'Existing Show',
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-    await db.into(db.mediaItems).insert(
-          MediaItemsCompanion.insert(
-            id: 'ep-1',
-            containerId: const Value('s-1'),
-            mediaType: 'video',
-            sourceScheme: 'local',
-            sourceUri: '/videos/Ep1.mp4',
-            title: 'Ep1',
-            episodeOrder: const Value(1),
-            updatedAt: now,
-          ),
-        );
-
-    AppendEpisodesResult? appendedResult;
+    AppendEpisodesResultVm? appendedResult;
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     await tester.pumpWidget(
       ProviderScope(
         overrides: <Override>[
-          importDatabaseProvider.overrideWithValue(db),
-          importEventBusProvider.overrideWithValue(bus),
+          importDataPortProvider.overrideWithValue(port),
+          languagePackRegistryProvider.overrideWithValue(
+            LanguagePackRegistry.defaults(),
+          ),
         ],
         child: MaterialApp(
           theme: buildEchoTheme(tokens, Brightness.light),
           home: Scaffold(
             body: NewSeriesConfirmView(
               initialTitle: 'New Name',
-              initialEpisodes: const <SeriesEpisodeDraft>[
-                SeriesEpisodeDraft(
+              initialEpisodes: const <SeriesEpisodeDraftVm>[
+                SeriesEpisodeDraftVm(
                   filePath: '/videos/Ep1.mp4',
                   title: 'Ep1',
                   mediaType: 'video',
                 ),
-                SeriesEpisodeDraft(
+                SeriesEpisodeDraftVm(
                   filePath: '/videos/Ep2.mp4',
                   title: 'Ep2',
                   mediaType: 'video',
@@ -129,8 +117,8 @@ void main() {
   testWidgets(
       'RemoteBrowserView exposes connection switcher dropdown when multiple connections share protocol',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final port = FakeImportDataPort();
+    final connStore = FakeRemoteConnectionStore();
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final connA = VfsConnectionConfig(
       id: 'c-1',
@@ -146,13 +134,17 @@ void main() {
       endpointUrl: 'smb://192.168.1.3/videos',
       updatedAt: now,
     );
+    connStore
+      ..seed(connA)
+      ..seed(connB);
     VfsConnectionConfig? switchedTo;
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
     await tester.pumpWidget(
       ProviderScope(
         overrides: <Override>[
-          importDatabaseProvider.overrideWithValue(db),
+          importDataPortProvider.overrideWithValue(port),
+          remoteConnectionStoreProvider.overrideWithValue(connStore),
           remoteConnectionsProvider(VfsProtocol.smb).overrideWith(
             (ref) async => <VfsConnectionConfig>[connA, connB],
           ),
@@ -172,7 +164,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey<String>('remote_browser_conn_switcher')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('remote_browser_conn_switcher')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('书房 SMB').last);
     await tester.pumpAndSettle();

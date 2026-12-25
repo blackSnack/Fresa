@@ -28,6 +28,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'adapters/core_en_dictionary_port_adapter.dart';
+import 'adapters/media_kit_cas_backend.dart';
 import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'cas_audio_player.dart';
 import 'cover_asset_replacer.dart';
@@ -76,7 +78,7 @@ Future<bool> _backfillLibraryEntryMetadata({
   final existingCoverHash = entry.coverBlobHash;
   final hasCoverBytes = existingCoverHash != null &&
       existingCoverHash.isNotEmpty &&
-      (await casStore.readBytes(existingCoverHash)) != null;
+      (await casStore.readBytes(existingCoverHash)).valueOrNull != null;
   final needsDuration = entry.durationMs <= 0;
   final needsCover = entry.mediaType == 'video' && !hasCoverBytes;
   if (!needsDuration && !needsCover) return false;
@@ -94,10 +96,11 @@ Future<bool> _backfillLibraryEntryMetadata({
   final metadata = result.valueOrNull;
   if (metadata == null) return false;
 
-  var companion = const MediaItemsCompanion();
+  int? durationToWrite;
+  String? coverToWrite;
   var changed = false;
   if (needsDuration && metadata.durationMs > 0) {
-    companion = companion.copyWith(durationMs: Value(metadata.durationMs));
+    durationToWrite = metadata.durationMs;
     changed = true;
   }
   final frame = metadata.firstFrameJpeg;
@@ -109,13 +112,16 @@ Future<bool> _backfillLibraryEntryMetadata({
     );
     final blob = stored.valueOrNull;
     if (blob != null) {
-      companion = companion.copyWith(coverBlobHash: Value(blob.sha256));
+      coverToWrite = blob.sha256;
       changed = true;
     }
   }
   if (!changed) return false;
-  await (db.update(db.mediaItems)..where((t) => t.id.equals(entry.id)))
-      .write(companion);
+  await DriftMediaMetadataWriteAdapter(db).updateMediaMetadata(
+    mediaId: entry.id,
+    durationMs: durationToWrite,
+    coverBlobHash: coverToWrite,
+  );
   return true;
 }
 
@@ -148,11 +154,12 @@ Future<bool> _backfillSeriesContainerMetadata({
     });
   if (episodes.isEmpty) return false;
 
+  final writer = DriftMediaMetadataWriteAdapter(db);
   var changed = false;
   var containerCoverHash = container.coverBlobHash;
   var hasContainerCover = containerCoverHash != null &&
       containerCoverHash.isNotEmpty &&
-      (await casStore.readBytes(containerCoverHash)) != null;
+      (await casStore.readBytes(containerCoverHash)).valueOrNull != null;
 
   if (!hasContainerCover &&
       scraper != null &&
@@ -205,10 +212,9 @@ Future<bool> _backfillSeriesContainerMetadata({
         if (blob == null) return false;
         containerCoverHash = blob.sha256;
         hasContainerCover = true;
-        await (db.update(db.mediaContainers)
-              ..where((t) => t.id.equals(container.id)))
-            .write(
-          MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+        await writer.updateContainerCover(
+          containerId: container.id,
+          coverBlobHash: blob.sha256,
         );
         changed = true;
       }
@@ -234,10 +240,11 @@ Future<bool> _backfillSeriesContainerMetadata({
     final metadata = result.valueOrNull;
     if (metadata == null) continue;
 
-    var companion = const MediaItemsCompanion();
+    int? epDurationToWrite;
+    String? epCoverToWrite;
     var epChanged = false;
     if (needsDuration && metadata.durationMs > 0) {
-      companion = companion.copyWith(durationMs: Value(metadata.durationMs));
+      epDurationToWrite = metadata.durationMs;
       epChanged = true;
     }
     final frame = metadata.firstFrameJpeg;
@@ -249,20 +256,22 @@ Future<bool> _backfillSeriesContainerMetadata({
       );
       final blob = stored.valueOrNull;
       if (blob != null) {
-        companion = companion.copyWith(coverBlobHash: Value(blob.sha256));
+        epCoverToWrite = blob.sha256;
         epChanged = true;
         containerCoverHash = blob.sha256;
         hasContainerCover = true;
-        await (db.update(db.mediaContainers)
-              ..where((t) => t.id.equals(container.id)))
-            .write(
-          MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+        await writer.updateContainerCover(
+          containerId: container.id,
+          coverBlobHash: blob.sha256,
         );
       }
     }
     if (epChanged) {
-      await (db.update(db.mediaItems)..where((t) => t.id.equals(ep.id)))
-          .write(companion);
+      await writer.updateMediaMetadata(
+        mediaId: ep.id,
+        durationMs: epDurationToWrite,
+        coverBlobHash: epCoverToWrite,
+      );
       changed = true;
     }
   }
@@ -303,11 +312,41 @@ final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
   );
 });
 
-/// Shared transitional [SubtitleSnapshotPort] backed by [echoDatabaseProvider]
-/// until Library, Dictation, and Player migrate off the legacy single DB onto
-/// per-library SQLite databases (`storageBundle.subtitleSnapshot`).
+/// Shared transitional [SubtitleSnapshotPort] backed by [echoDatabaseProvider].
+final echoSubtitleRepositoryProvider = Provider<SubtitleRepository>(
+  (ref) => DriftSubtitleRepository(db: ref.watch(echoDatabaseProvider)),
+);
+
 final echoSubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort>(
-  (ref) => SubtitleRepository(db: ref.watch(echoDatabaseProvider)),
+  (ref) => ref.watch(echoSubtitleRepositoryProvider),
+);
+
+/// Composition-root HTTP client used for WebDAV, RSS, stream probing, and
+/// content provider adapters (moved out of `feature_import` per ADR-0007).
+final vfsHttpClientProvider = Provider<http.Client>((ref) {
+  final client = http.Client();
+  ref.onDispose(client.close);
+  return client;
+});
+
+/// Shared [ServiceProviderStorePort] backed by [echoDatabaseProvider].
+final serviceProviderStoreProvider = Provider<ServiceProviderStorePort>(
+  (ref) => ServiceProviderStore(db: ref.watch(echoDatabaseProvider)),
+);
+
+/// Shared [ProviderQuotaPort] backed by [echoDatabaseProvider].
+final providerQuotaPortProvider = Provider<ProviderQuotaPort>(
+  (ref) => ProviderQuotaTracker(db: ref.watch(echoDatabaseProvider)),
+);
+
+/// Shared [MediaMetadataWritePort] backed by [echoDatabaseProvider].
+final mediaMetadataWritePortProvider = Provider<MediaMetadataWritePort>(
+  (ref) => DriftMediaMetadataWriteAdapter(ref.watch(echoDatabaseProvider)),
+);
+
+/// Shared [AppSettingStorePort] backed by [echoDatabaseProvider].
+final appSettingStoreProvider = Provider<AppSettingStorePort>(
+  (ref) => DriftAppSettingsStore(ref.watch(echoDatabaseProvider)),
 );
 
 /// Active physical study library pointer owned by the composition root.
@@ -505,6 +544,7 @@ final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
   final logger = ref.watch(echoLoggerProvider);
   final player = CasAudioBytesPlayer(
     storageRoot: ref.watch(appStorageRootProvider),
+    backendFactory: MediaKitCasPlaybackBackend.create,
     onError: (err) {
       unawaited(
         logger.error('CAS audio playback error: ${err.message}', err.cause),
@@ -546,6 +586,7 @@ final echoAudioFocusCoordinatorProvider = Provider<AudioFocusCoordinator>((ref) 
 final dictationSfxBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
   final player = CasAudioBytesPlayer(
     storageRoot: ref.watch(appStorageRootProvider),
+    backendFactory: MediaKitCasPlaybackBackend.create,
   );
   ref.onDispose(() {
     unawaited(player.dispose());
@@ -811,6 +852,7 @@ List<Override> buildRootProviderOverrides({
   SqliteStorageBundle? storageBundle,
   BackgroundTaskCenterPort? backgroundTaskCenter,
   StudyLibraryId? initialActiveLibraryId,
+  LanguagePackRegistry? languagePackRegistry,
   LanguageResourcePackPort? languageResourcePackPort,
   LemmaDifficultyPort? lemmaDifficultyPort,
   ContextSenseResolverPort? contextSenseResolverPort,
@@ -867,6 +909,12 @@ List<Override> buildRootProviderOverrides({
       const UnavailableMediaMetadataProbe();
 
   return <Override>[
+    languagePackRegistryProvider.overrideWithValue(
+      languagePackRegistry ?? LanguagePackRegistry.defaults(),
+    ),
+    dictionaryPortProvider.overrideWith(
+      (ref) => CoreEnDictionaryPortAdapter(ref.watch(coreEnDictionaryProvider)),
+    ),
     clipTimelineStrategyProvider.overrideWithValue(effectiveClipStrategy),
     reviewSchedulerPortProvider.overrideWithValue(
       reviewScheduler ?? const FsrsReviewScheduler(),
@@ -902,7 +950,11 @@ List<Override> buildRootProviderOverrides({
       ).port;
     }),
     videoSurfaceWidgetBuilderProvider.overrideWithValue(
-      buildMediaKitVideoSurface,
+      (context, surface, overlayBuilder) => buildMediaKitVideoSurface(
+        context,
+        surface as VideoRenderSurface,
+        overlayBuilder,
+      ),
     ),
     playerVideoRenderSurfaceProvider.overrideWith((ref) {
       if (mediaEngine != null && playbackTransport == null) return null;
@@ -1050,10 +1102,21 @@ List<Override> buildRootProviderOverrides({
     if (coreEnDictionary != null) ...<Override>[
       coreEnDictionaryProvider.overrideWithValue(coreEnDictionary),
       dictationCoreDictionaryProvider.overrideWithValue(coreEnDictionary),
+    ] else ...<Override>[
+      coreEnDictionaryProvider.overrideWith((ref) {
+        final dict = CoreEnDictionary.inMemory();
+        ref.onDispose(dict.dispose);
+        return dict;
+      }),
+      dictationCoreDictionaryProvider.overrideWith(
+        (ref) => ref.watch(coreEnDictionaryProvider),
+      ),
     ],
     if (logger != null) echoLoggerProvider.overrideWithValue(logger),
     if (assetStringLoader != null)
-      assetStringLoaderProvider.overrideWithValue(assetStringLoader),
+      assetStringLoaderProvider.overrideWithValue(assetStringLoader)
+    else
+      assetStringLoaderProvider.overrideWithValue(rootBundle.loadString),
     playerMediaEngineProvider.overrideWith((ref) {
       final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
       final raw = mediaEngine ??
@@ -1269,14 +1332,28 @@ List<Override> buildRootProviderOverrides({
             : null,
       );
     }),
-    sourceExistsCheckProvider.overrideWithValue(
-      (scheme, uri) async {
+    sourceExistsCheckProvider.overrideWith(
+      (ref) => (scheme, uri, {String? bookmarkRef}) async {
         if (scheme == 'asset') return true;
         if (scheme == 'local') {
-          if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
-            return effectiveBookmarks.exists(uri);
+          final target = (bookmarkRef != null && bookmarkRef.isNotEmpty)
+              ? bookmarkRef
+              : uri;
+          if (target.startsWith(SecurityBookmarkService.schemePrefix)) {
+            final existsRes = await effectiveBookmarks.exists(target);
+            if (existsRes.isErr) {
+              unawaited(
+                ref.read(echoLoggerProvider).error(
+                      'Security bookmark exists check failed for "$target": '
+                      '${existsRes.errorOrNull!.message}',
+                      existsRes.errorOrNull!.cause,
+                    ),
+              );
+              return false;
+            }
+            return existsRes.valueOrNull ?? false;
           }
-          return File(uri).existsSync();
+          return File(target).existsSync();
         }
         return true;
       },
@@ -1315,32 +1392,60 @@ List<Override> buildRootProviderOverrides({
       (ref) => ref.watch(pronunciationSpeakerProvider),
     ),
     // Tab 1: Library
-    libraryDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     librarySubtitleSnapshotPortProvider
         .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
     libraryEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     libraryCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    subtitlePayloadStoreProvider.overrideWith(
+      (ref) => DriftSubtitlePayloadStore(ref.watch(echoDatabaseProvider)),
+    ),
+    libraryRepositoryProvider.overrideWith(
+      (ref) => LibraryRepository(
+        db: ref.watch(echoDatabaseProvider),
+        snapshotPort: ref.watch(echoSubtitleSnapshotPortProvider),
+        activeLanguageCode: ref.watch(settingsActiveLanguageProvider),
+        cefrLevel: ref.watch(activeCefrLevelProvider).label,
+        sourceExistsCheck: ref.watch(sourceExistsCheckProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+      ),
+    ),
+    smartDeleteServiceProvider.overrideWith(
+      (ref) => SmartDeleteService(
+        db: ref.watch(echoDatabaseProvider),
+        casStore: ref.watch(echoCasAssetStoreProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+      ),
+    ),
+    demoSeederProvider.overrideWith(
+      (ref) => DemoSeeder(
+        db: ref.watch(echoDatabaseProvider),
+        loadAssetString: ref.watch(assetStringLoaderProvider),
+      ),
+    ),
     libraryActiveLanguageCodeProvider.overrideWith(
       (ref) => ref.watch(settingsActiveLanguageProvider),
     ),
     libraryActiveLanguageNameProvider.overrideWith(
-      (ref) => BaseLanguagePacks.displayNameFor(
-        ref.watch(settingsActiveLanguageProvider),
-      ),
+      (ref) {
+        final code = ref.watch(settingsActiveLanguageProvider);
+        return ref.watch(languagePackRegistryProvider).displayNameOrNull(code) ??
+            code;
+      },
     ),
     libraryActiveLevelLabelProvider.overrideWith((ref) {
       final code = ref.watch(settingsActiveLanguageProvider);
       final cefr = ref.watch(activeCefrLevelProvider);
-      return BaseLanguagePacks.requireByCode(code)
+      return ref
+          .watch(languagePackRegistryProvider)
+          .requireSummaryByCode(code)
           .displayLabelForCefr(cefr.label);
     }),
     seedBundledDemoProvider.overrideWithValue(seedBundledDemo),
     libraryMetadataBackfillerProvider.overrideWith((ref) {
       final db = ref.watch(echoDatabaseProvider);
-      final casStore = ref.watch(libraryCasAssetStoreProvider);
+      final casStore = ref.watch(echoCasAssetStoreProvider);
       final probe = hasExplicitMetadataProbe
           ? fallbackMetadataProbe
           : (mediaEngine == null
@@ -1365,19 +1470,39 @@ List<Override> buildRootProviderOverrides({
           );
     }),
     // Tab 4: Import
-    importDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
     importEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     importCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    importRepositoryProvider.overrideWith(
+      (ref) => ImportRepository(
+        db: ref.watch(echoDatabaseProvider),
+        bookmarkService: effectiveBookmarks,
+        casStore: ref.watch(echoCasAssetStoreProvider),
+        metadataProbe: ref.watch(importMediaMetadataProbeProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+        languagePackRegistry: ref.watch(languagePackRegistryProvider),
+      ),
+    ),
+    remoteConnectionStoreProvider.overrideWith(
+      (ref) => RemoteConnectionRepository(
+        db: ref.watch(echoDatabaseProvider),
+      ),
+    ),
+    podcastLibraryStoreProvider.overrideWith(
+      (ref) => DriftPodcastLibraryStore(
+        db: ref.watch(echoDatabaseProvider),
+      ),
+    ),
     importActiveLanguageCodeProvider.overrideWith(
       (ref) => ref.watch(settingsActiveLanguageProvider),
     ),
     importActiveLanguageNameProvider.overrideWith(
-      (ref) => BaseLanguagePacks.displayNameFor(
-        ref.watch(settingsActiveLanguageProvider),
-      ),
+      (ref) {
+        final code = ref.watch(settingsActiveLanguageProvider);
+        return ref.watch(languagePackRegistryProvider).displayNameOrNull(code) ??
+            code;
+      },
     ),
     importMediaMetadataProbeProvider.overrideWith((ref) {
       if (hasExplicitMetadataProbe) return fallbackMetadataProbe;
@@ -1421,10 +1546,23 @@ List<Override> buildRootProviderOverrides({
       ),
     ),
     // Player
-    playerDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    subtitleRepositoryProvider
+        .overrideWith((ref) => ref.watch(echoSubtitleRepositoryProvider)),
     playerSubtitleSnapshotPortProvider
         .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
+    playerServiceProviderStoreProvider
+        .overrideWith((ref) => ref.watch(serviceProviderStoreProvider)),
+    playerProviderQuotaPortProvider
+        .overrideWith((ref) => ref.watch(providerQuotaPortProvider)),
+    playerMediaMetadataWritePortProvider
+        .overrideWith((ref) => ref.watch(mediaMetadataWritePortProvider)),
+    languageProfileServiceProvider.overrideWith(
+      (ref) => DriftLanguageProfileService(
+        db: ref.watch(echoDatabaseProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+        languagePackRegistry: ref.watch(languagePackRegistryProvider),
+      ),
+    ),
     playerActiveLibraryIdProvider
         .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
     if (storageBundle != null)
@@ -1440,15 +1578,31 @@ List<Override> buildRootProviderOverrides({
     casAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
     // Tab 3: Flashcards
-    flashcardsDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    flashcardsAppSettingStoreProvider
+        .overrideWith((ref) => ref.watch(appSettingStoreProvider)),
+    flashcardRepositoryProvider.overrideWith(
+      (ref) => DriftFlashcardRepository(
+        db: ref.watch(echoDatabaseProvider),
+        casStore: ref.watch(echoCasAssetStoreProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+        scheduler: ref.watch(reviewSchedulerPortProvider),
+      ),
+    ),
     flashcardsEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     flashcardsCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
     // Tab 2: Dictation
-    dictationDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    dictationLibraryIdProvider
+        .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
+    dictationLearningRecordPortProvider
+        .overrideWith((ref) => ref.watch(learningRecordPortProvider)),
+    dictationMediaLibraryPortProvider
+        .overrideWith((ref) => ref.watch(mediaLibraryPortProvider)),
+    dictationContainerAndGroupPortProvider
+        .overrideWith((ref) => ref.watch(containerAndGroupPortProvider)),
+    dictationStudyLibraryLifecyclePortProvider
+        .overrideWith((ref) => ref.watch(studyLibraryLifecyclePortProvider)),
     dictationSubtitleSnapshotPortProvider
         .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
     dictationEventBusProvider
@@ -1456,15 +1610,44 @@ List<Override> buildRootProviderOverrides({
     dictationCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
     // Tab 5: Profile & Settings
-    settingsDatabaseProvider
-        .overrideWith((ref) => ref.watch(echoDatabaseProvider)),
+    settingsPortProvider.overrideWith(
+      (ref) => SettingsRepository(
+        db: ref.watch(echoDatabaseProvider),
+        eventBus: ref.watch(domainEventBusProvider),
+        languagePackRegistry: ref.watch(languagePackRegistryProvider),
+      ),
+    ),
+    settingsStorageMaintenancePortProvider.overrideWith(
+      (ref) => StorageMaintenanceService(
+        db: ref.watch(echoDatabaseProvider),
+        storageRoot: ref.watch(appStorageRootProvider),
+      ),
+    ),
+    settingsProviderCatalogPortProvider.overrideWith(
+      (ref) => DriftSettingsProviderCatalog(
+        db: ref.watch(echoDatabaseProvider),
+      ),
+    ),
+    settingsProviderReorderCallbackProvider.overrideWith(
+      (ref) => (domain, ids) => ref
+          .read(serviceProviderStoreProvider)
+          .reorderDomainPriorities(domain, ids),
+    ),
+    settingsExportLogsProvider.overrideWith(
+      (ref) => () {
+        final root = ref.read(appStorageRootProvider);
+        final logger = ref.read(echoLoggerProvider);
+        final base = root ?? logger.logDirectory.parent;
+        return logger.exportSanitizedArchive(
+          Directory('${base.path}${Platform.pathSeparator}exported_logs'),
+        );
+      },
+    ),
     settingsEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     settingsFeatureFlagsProvider
         .overrideWith((ref) => ref.watch(featureFlagsProvider)),
     settingsLoggerProvider.overrideWith((ref) => ref.watch(echoLoggerProvider)),
-    settingsStorageRootProvider
-        .overrideWith((ref) => ref.watch(appStorageRootProvider)),
     settingsOnThemeModeChangedProvider.overrideWith(
       (ref) => (mode) => ref.read(themeModeProvider.notifier).state = mode,
     ),

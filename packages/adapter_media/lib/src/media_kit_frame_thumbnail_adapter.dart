@@ -461,7 +461,13 @@ final class FrameThumbnailMetadataProbe implements MediaMetadataProbe {
     String sourceUri, {
     required String mediaType,
     Map<String, String> httpHeaders = const <String, String>{},
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<MediaMetadata, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '元数据探测已取消'),
+      );
+    }
     final handleRes = MediaSourceHandle.create(
       uri: sourceUri,
       scheme: MpvAudioFilterBuilder.inferScheme(sourceUri),

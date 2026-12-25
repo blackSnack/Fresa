@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/echo_shell.dart';
 import 'package:echo_app/src/providers.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 
 Widget _pumpEchoHarness({
   required EchoDatabase db,
+  required SqliteStorageBundle storageBundle,
   FakeMediaEngine? mediaEngine,
   HostOperatingSystem hostOs = HostOperatingSystem.windows,
   DeviceFormFactor hostFormFactor = DeviceFormFactor.desktop,
@@ -23,6 +26,8 @@ Widget _pumpEchoHarness({
   return ProviderScope(
     overrides: buildRootProviderOverrides(
       database: db,
+      storageBundle: storageBundle,
+      initialActiveLibraryId: StudyLibraryId.en,
       assetStringLoader: (assetPath) async =>
           File(assetPath).readAsStringSync(),
       mediaEngine: mediaEngine ?? FakeMediaEngine(),
@@ -36,13 +41,21 @@ Widget _pumpEchoHarness({
 
 void main() {
   late EchoDatabase db;
+  late Directory tempDir;
+  late SqliteStorageBundle storageBundle;
 
   setUp(() {
+    tempDir = Directory.systemTemp.createTempSync('echo_shell_test_');
     db = EchoDatabase.inMemory();
+    storageBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
   });
 
   tearDown(() async {
+    await storageBundle.closeAll();
     await db.close();
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
   });
 
   group('EchoShell responsive navigation & theme invariants', () {
@@ -55,6 +68,7 @@ void main() {
       await tester.pumpWidget(
         _pumpEchoHarness(
           db: db,
+          storageBundle: storageBundle,
           hostOs: HostOperatingSystem.ios,
           hostFormFactor: DeviceFormFactor.phone,
         ),
@@ -99,6 +113,7 @@ void main() {
       await tester.pumpWidget(
         _pumpEchoHarness(
           db: db,
+          storageBundle: storageBundle,
           hostOs: HostOperatingSystem.ios,
           hostFormFactor: DeviceFormFactor.tablet,
         ),
@@ -128,7 +143,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpWidget(_pumpEchoHarness(db: db, storageBundle: storageBundle));
       await tester.pumpAndSettle();
 
       final sidebarFinder =
@@ -214,7 +229,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      await tester.pumpWidget(_pumpEchoHarness(db: db));
+      await tester.pumpWidget(_pumpEchoHarness(db: db, storageBundle: storageBundle));
       await tester.pumpAndSettle();
 
       final badgeFinder =
@@ -259,6 +274,8 @@ void main() {
           ProviderScope(
             overrides: buildRootProviderOverrides(
               database: db,
+              storageBundle: storageBundle,
+              initialActiveLibraryId: StudyLibraryId.en,
               assetStringLoader: (assetPath) async =>
                   File(assetPath).readAsStringSync(),
               mediaEngine: engine,
@@ -310,6 +327,7 @@ void main() {
             await tester.pumpWidget(
               _pumpEchoHarness(
                 db: db,
+                storageBundle: storageBundle,
                 hostOs: HostOperatingSystem.windows,
                 hostFormFactor: DeviceFormFactor.desktop,
               ),
@@ -367,6 +385,7 @@ void main() {
           await tester.pumpWidget(
             _pumpEchoHarness(
               db: db,
+              storageBundle: storageBundle,
               hostOs: HostOperatingSystem.ios,
               hostFormFactor: DeviceFormFactor.tablet,
             ),
@@ -432,6 +451,7 @@ void main() {
         await tester.pumpWidget(
           _pumpEchoHarness(
             db: db,
+            storageBundle: storageBundle,
             hostOs: HostOperatingSystem.windows,
             hostFormFactor: DeviceFormFactor.desktop,
           ),

@@ -8,27 +8,24 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
-  core_database:
-    path: ../core_database
   core_foundation:
     path: ../core_foundation
   core_style:
     path: ../core_style
-  drift: ^2.26.0
   engine_language:
     path: ../engine_language
+  engine_library:
+    path: ../engine_library
   engine_media:
     path: ../engine_media
-  engine_subtitle:
-    path: ../engine_subtitle
   engine_vfs:
     path: ../engine_vfs
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1
-  http: ^1.2.0
   material_ui: ^1.1.0
   path: ^1.9.0
+  riverpod: ^2.6.1
 
 dev_dependencies:
   flutter_lints: ^6.0.0

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -11,7 +12,6 @@ import 'package:echo_app/src/platform_audio_extractor.dart';
 import 'package:echo_app/src/platform_pronunciation_speaker.dart';
 import 'package:echo_app/src/platform_shadow_recorder.dart';
 import 'package:echo_app/src/providers.dart';
-import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
@@ -405,12 +405,38 @@ void main() {
               updatedAt: now + 100000,
             ),
           );
+      final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+      addTearDown(bundle.closeAll);
+      final putBlobRes = await bundle.assetLedger.putAssetBytes(
+        StudyLibraryId.en,
+        bytes: casBytes,
+        mimeType: 'audio/mp4',
+        extension: 'm4a',
+        ownerKind: AssetOwnerKind.dictation,
+        ownerId: 'dict-detached-255',
+      );
+      expect(putBlobRes.isOk, isTrue, reason: '${putBlobRes.errorOrNull}');
+      final saveDictRes = await bundle.learningRecords.saveDictationItem(
+        StudyLibraryId.en,
+        DictationItemRecord(
+          id: 'dict-detached-255',
+          languageCode: 'en',
+          sourceKind: 'intensive',
+          clipId: 'clip-detached-255',
+          sentenceText: 'Offline audio stays clear.',
+          audioBlobHash: putBlobRes.valueOrNull!.sha256,
+          updatedAt: now + 100000,
+        ),
+      );
+      expect(saveDictRes.isOk, isTrue, reason: '${saveDictRes.errorOrNull}');
 
       final playbackLog = <({Uint8List bytes, double speed})>[];
       await tester.pumpWidget(
         ProviderScope(
           overrides: buildRootProviderOverrides(
             database: db,
+            storageBundle: bundle,
+            initialActiveLibraryId: StudyLibraryId.en,
             storageRoot: tempDir,
             assetStringLoader: (path) async => File(path).readAsStringSync(),
             mediaEngine: FakeMediaEngine(),

@@ -1062,14 +1062,13 @@ void main() {
         }
       }
       final maintenanceFile = File(
-        p.join('..', 'feature_settings', 'lib', 'src',
-            'storage_maintenance_service.dart'),
+        p.join('lib', 'src', 'drift_storage_maintenance_service.dart'),
       );
       expect(await maintenanceFile.exists(), isTrue);
       expect(
         (await maintenanceFile.readAsString()).contains('deleteSync'),
         isFalse,
-        reason: 'Found forbidden deleteSync in storage_maintenance_service.dart',
+        reason: 'Found forbidden deleteSync in drift_storage_maintenance_service.dart',
       );
     });
 

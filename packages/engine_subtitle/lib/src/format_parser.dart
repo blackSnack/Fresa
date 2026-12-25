@@ -2,8 +2,6 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 
-import 'subtitle_models.dart';
-
 /// Stage 2: Parses SRT, VTT, ASS, SSA, LRC, and SMI into normalized cues,
 /// and rejects Blu-ray/DVD image subtitle tracks (`.sup` / `.sub`).
 final class FormatParser {

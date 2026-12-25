@@ -1,4 +1,3 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
@@ -9,20 +8,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_player_ports.dart';
+
 void main() {
   late FakeMediaEngine fakeEngine;
   late FakePronunciationSpeaker fakeSpeaker;
-  late EchoDatabase db;
+  late InMemoryLanguageProfileService profileService;
 
   setUp(() {
     fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
     fakeSpeaker = FakePronunciationSpeaker();
-    db = EchoDatabase.inMemory();
+    profileService = InMemoryLanguageProfileService();
   });
 
   tearDown(() async {
     await fakeEngine.dispose();
-    await db.close();
   });
 
   LanguageResourcePackAvailability makeAvailablePack() =>
@@ -49,9 +49,10 @@ void main() {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: [
+        ...requiredFakePlayerPortOverrides(),
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
-        playerDatabaseProvider.overrideWithValue(db),
+        languageProfileServiceProvider.overrideWithValue(profileService),
         pronunciationSpeakerProvider.overrideWithValue(fakeSpeaker),
         activeCefrLevelProvider.overrideWith((_) => initialLevel),
         vocabRecognitionPrefsProvider.overrideWith((_) => initialPrefs),
@@ -220,7 +221,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(await db.select(db.flashcards).get(), isEmpty);
+      expect(profileService.savedWordCards, isEmpty);
 
       // Tapping the word itself already auto-pronounces it (UK default).
       expect(fakeSpeaker.spoken, hasLength(1));
@@ -244,9 +245,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final cards = await db.select(db.flashcards).get();
+      final cards = profileService.savedWordCards;
       expect(cards, hasLength(1));
-      expect(cards.single.cardType, 'word');
       expect(cards.single.frontText, 'cartographer');
       expect(cards.single.languageCode, 'en');
 

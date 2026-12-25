@@ -1,5 +1,5 @@
-export 'src/dictation_grader.dart';
-export 'src/dictation_models.dart';
-export 'src/dictation_providers.dart';
-export 'src/dictation_scheduler.dart';
-export 'src/dictation_view.dart';
+export 'src/application/dictation_grader.dart';
+export 'src/application/dictation_models.dart';
+export 'src/application/dictation_providers.dart';
+export 'src/application/dictation_scheduler.dart';
+export 'src/ui/dictation_view.dart';

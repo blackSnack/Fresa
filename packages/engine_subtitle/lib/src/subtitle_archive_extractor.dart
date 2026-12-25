@@ -57,7 +57,13 @@ final class SubtitleArchiveExtractor {
     String? preferredLanguage,
     int? season,
     int? episode,
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<List<ExtractedSubtitleEntry>, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '字幕解压已取消'),
+      );
+    }
     if (bytes.isEmpty) {
       return const Err<List<ExtractedSubtitleEntry>, EchoError>(
         EchoError(code: EchoErrorCode.invalidInput, message: '下载的字幕文件内容为空'),

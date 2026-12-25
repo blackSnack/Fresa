@@ -5,6 +5,7 @@ import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,7 @@ void main() {
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
         hostFormFactor: DeviceFormFactor.desktop,
         animateDictationBreathing: false,

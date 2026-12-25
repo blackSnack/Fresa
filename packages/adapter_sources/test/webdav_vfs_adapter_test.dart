@@ -3,7 +3,6 @@ import 'dart:typed_data';
 
 import 'package:adapter_sources/adapter_sources.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:engine_vfs/engine_vfs.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';

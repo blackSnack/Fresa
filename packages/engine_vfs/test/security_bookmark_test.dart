@@ -21,9 +21,9 @@ void main() {
               ..writeAsBytesSync(<int>[1, 2, 3]);
 
         const service = LocalPathBookmarkService();
-        final ref = await service.createBookmark(mediaFile.path);
+        final ref = (await service.createBookmark(mediaFile.path)).valueOrNull!;
         expect(ref, mediaFile.path);
-        expect(await service.exists(ref), isTrue);
+        expect((await service.exists(ref)).valueOrNull, isTrue);
 
         final accessRes = await service.acquireAccess(ref);
         expect(accessRes.isOk, isTrue);
@@ -35,7 +35,7 @@ void main() {
         expect(handle.isReleased, isTrue);
 
         mediaFile.deleteSync();
-        expect(await service.exists(ref), isFalse);
+        expect((await service.exists(ref)).valueOrNull, isFalse);
         final resolvedErr = await service.acquireAccess(ref);
         expect(resolvedErr.errorOrNull?.code, EchoErrorCode.fileMoved);
       },
@@ -75,16 +75,17 @@ void main() {
           stopNative: (path) async => stoppedPaths.add(path),
         );
 
-        final created = await service.createBookmark(resolvedPath);
+        final created =
+            (await service.createBookmark(resolvedPath)).valueOrNull!;
         expect(created, 'local-bookmark://BASE64_BOOKMARK_TOKEN');
 
         // exists() must pair stopAccessing and leave zero active leases.
-        expect(await service.exists(created), isTrue);
+        expect((await service.exists(created)).valueOrNull, isTrue);
         expect(stoppedPaths, <String>[resolvedPath]);
         expect(service.activeAccessCount, 0);
 
         // resolvePath() must also release immediately.
-        expect(await service.resolvePath(created), resolvedPath);
+        expect((await service.resolvePath(created)).valueOrNull, resolvedPath);
         expect(stoppedPaths, hasLength(2));
         expect(service.activeAccessCount, 0);
 
@@ -142,7 +143,7 @@ void main() {
         mode = 'moved';
         final movedRes = await service.acquireAccess(created);
         expect(movedRes.errorOrNull?.code, EchoErrorCode.fileMoved);
-        expect(await service.exists(created), isFalse);
+        expect((await service.exists(created)).valueOrNull, isFalse);
         expect(service.activeAccessCount, 0);
         expect(stoppedPaths, hasLength(6));
 

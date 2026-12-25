@@ -1,5 +1,3 @@
-import 'package:core_database/core_database.dart';
-import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:test/test.dart';
 
@@ -107,26 +105,6 @@ void main() {
       expect(BaseLanguagePacks.inferKnownLanguageTagFromFileName('Doc.zh-CN.srt'), 'zh');
       expect(BaseLanguagePacks.inferKnownLanguageTagFromFileName('Drama.kor.srt'), 'ko');
       expect(BaseLanguagePacks.inferKnownLanguageTagFromFileName('Film.fr.srt'), 'und');
-    });
-
-    test('LanguageProfileService initializes new profiles at each language starting level and keeps existing levels', () async {
-      final db = EchoDatabase.inMemory();
-      final bus = DomainEventBus();
-      try {
-        final service = LanguageProfileService(db: db, eventBus: bus);
-        for (final pack in BaseLanguagePacks.all) {
-          final created = (await service.loadProfile(pack.code)).valueOrNull!;
-          expect(created.cefrLevel, pack.startingLevel.cefrLevel.label);
-        }
-
-        // Existing saved level is preserved on subsequent load.
-        await service.updateCefrLevel('en', CefrLevel.c1);
-        final reloaded = (await service.loadProfile('en')).valueOrNull!;
-        expect(reloaded.cefrLevel, 'C1');
-      } finally {
-        await bus.dispose();
-        await db.close();
-      }
     });
   });
 }

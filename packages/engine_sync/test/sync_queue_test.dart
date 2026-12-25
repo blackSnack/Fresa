@@ -1,57 +1,73 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_sync/engine_sync.dart';
 import 'package:test/test.dart';
 
+final class _FakeRemoteJobStore implements RemoteJobStore {
+  final Map<String, RemoteJobRecord> _items = <String, RemoteJobRecord>{};
+
+  @override
+  Future<Result<void, EchoError>> insertJob(RemoteJobRecord job) async {
+    if (_items.containsKey(job.jobId)) {
+      return const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.storageError, message: 'exists'),
+      );
+    }
+    _items[job.jobId] = job;
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> updateJob(
+    String jobId, {
+    String? status,
+    double? progressFraction,
+    String? resultMediaId,
+    String? errorCode,
+  }) async {
+    final prev = _items[jobId];
+    if (prev == null) return const Ok<void, EchoError>(null);
+    _items[jobId] = prev.copyWith(
+      status: status,
+      progressFraction: progressFraction,
+      resultMediaId: resultMediaId,
+      errorCode: errorCode,
+    );
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<RemoteJobRecord?, EchoError>> getJob(String jobId) async =>
+      Ok<RemoteJobRecord?, EchoError>(_items[jobId]);
+}
+
 void main() {
-  late EchoDatabase db;
-  late DriftSyncOperationQueue queue;
-
-  setUp(() {
-    db = EchoDatabase.inMemory();
-    queue = DriftSyncOperationQueue(db);
-  });
-
-  tearDown(() => db.close());
-
-  test('appends, reads, and marks local operations by Relay cursor', () async {
-    final operation = SyncOperation.create(
-      deviceId: 'device-a',
-      entityType: 'flashcard',
-      entityId: 'card-1',
-      kind: SyncOperationKind.upsert,
-      payload: <String, Object?>{'status': 'active'},
+  test('pure-Dart RemoteJobStore contract stores, updates, and rejects duplicates', () async {
+    final store = _FakeRemoteJobStore();
+    const job = RemoteJobRecord(
+      jobId: 'job-1',
+      requesterDeviceId: 'iphone-1',
+      serviceTypeId: 'builtin.import.youtube',
+      manifestId: 'mf-1',
+      status: 'queued',
+      progressFraction: 0.0,
       createdAt: 1000,
+      expiresAt: 2000,
     );
 
-    final append = await queue.append(operation);
-    expect(append, isA<Ok<SyncOperation, EchoError>>());
-
-    final pending = await queue.pending();
-    expect(pending.valueOrNull, hasLength(1));
-    expect(pending.valueOrNull!.single.opId, operation.opId);
-    expect(pending.valueOrNull!.single.localSeq, isNotNull);
-
-    final mark = await queue.markPushed(
-      operationIds: <String>[operation.opId],
-      cursor: 7,
+    expect((await store.insertJob(job)).isOk, isTrue);
+    expect(
+      (await store.insertJob(job)).errorOrNull?.code,
+      EchoErrorCode.storageError,
     );
-    expect(mark, isA<Ok<void, EchoError>>());
-    expect((await queue.pending()).valueOrNull, isEmpty);
-  });
-
-  test('keeps duplicate operation ids inside the Result contract', () async {
-    final operation = SyncOperation.create(
-      deviceId: 'device-a',
-      entityType: 'media_progress',
-      entityId: 'media-1',
-      kind: SyncOperationKind.appendLog,
-      payload: <String, Object?>{'positionMs': 100},
-      createdAt: 1000,
+    await store.updateJob(
+      'job-1',
+      status: 'completed',
+      progressFraction: 1.0,
+      resultMediaId: 'media-1',
     );
-    expect((await queue.append(operation)).isOk, isTrue);
-    final duplicate = await queue.append(operation);
-    expect(duplicate, isA<Err<SyncOperation, EchoError>>());
-    expect(duplicate.errorOrNull?.code, EchoErrorCode.storageError);
+    final loaded = (await store.getJob('job-1')).valueOrNull;
+    expect(loaded?.status, 'completed');
+    expect(loaded?.progressFraction, 1.0);
+    expect(loaded?.resultMediaId, 'media-1');
   });
 }

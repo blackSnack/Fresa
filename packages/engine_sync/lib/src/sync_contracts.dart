@@ -39,11 +39,13 @@ abstract interface class SyncRelayTransport {
   Future<Result<SyncPushAck, EchoError>> push({
     required String sessionId,
     required List<SealedSyncEnvelope> envelopes,
+    CancelToken? cancelToken,
   });
 
   Future<Result<SyncPullPage, EchoError>> pull({
     required String sessionId,
     required int afterCursor,
+    CancelToken? cancelToken,
   });
 }
 

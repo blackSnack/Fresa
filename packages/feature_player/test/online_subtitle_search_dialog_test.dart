@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -11,6 +10,8 @@ import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
 
 final class _FakeSubProvider implements SubtitleSearchProvider {
   _FakeSubProvider({
@@ -91,31 +92,13 @@ Uint8List _zipTwoSubtitles() {
 
 void main() {
   group('OnlineSubtitleSearchDialog (#45)', () {
-    late EchoDatabase db;
-    late ServiceProviderStore store;
-    late SubtitleRepository subRepo;
+    late InMemoryServiceProviderStore store;
+    late InMemorySubtitleRepository subRepo;
 
     setUp(() async {
-      db = EchoDatabase.inMemory();
-      store = ServiceProviderStore(db: db);
+      store = InMemoryServiceProviderStore();
       await store.ensureSeededAndMigrated();
-      subRepo = SubtitleRepository(db: db);
-
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm1',
-              mediaType: 'video',
-              title: 'Friends.S01E02.1080p.mkv',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/friends.mkv',
-              updatedAt: now,
-            ),
-          );
-    });
-
-    tearDown(() async {
-      await db.close();
+      subRepo = InMemorySubtitleRepository();
     });
 
     Widget wrapDialog({
@@ -145,12 +128,14 @@ void main() {
                 height: size.height,
                 child: OnlineSubtitleSearchDialog(
                   mediaId: mediaId,
-                  repository: subRepo,
+                  repository: PlayerSubtitleTrackFacade(subRepo),
                   initialQuery: initialQuery,
                   initialSlot: initialSlot,
-                  providerStore: store,
-                  providerRegistry: registry,
-                  aggregator: SubtitleSearchAggregator(),
+                  searchFacade: PlayerSubtitleSearchFacade(
+                    store: store,
+                    registry: registry,
+                    aggregator: SubtitleSearchAggregator(),
+                  ),
                   onRequestAiSubtitles: onRequestAi,
                   onBound: onBound ?? (_) {},
                 ),
@@ -192,7 +177,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('consent_accept_btn')));
       await tester.pumpAndSettle();
 
-      expect(await store.hasKeylessSubtitleConsent(), isTrue);
+      expect((await store.hasKeylessSubtitleConsent()).valueOrNull, isTrue);
       expect(find.byKey(const ValueKey<String>('online_sub_wide_layout')), findsOneWidget);
       expect(find.text('Friends.S01E02.en'), findsOneWidget);
     });
@@ -540,9 +525,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_empty-lang')));
       await tester.pumpAndSettle();
 
-      var bindings = await db.select(db.subtitleBindings).get();
+      var bindings = subRepo.activeBindingsFor('m1');
       expect(bindings, hasLength(1));
-      expect(bindings.single.slot, 'primary_target');
+      expect(bindings.single.slot, SubtitleSlot.primaryTarget);
       expect(bindings.single.languageCode, 'und');
 
       // Secondary slot with 'Unknown' language -> 'und' (never 'zh')
@@ -558,12 +543,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_unknown-lang')));
       await tester.pumpAndSettle();
 
-      bindings = await db.select(db.subtitleBindings).get();
-      final bySlot = <String, String>{
+      bindings = subRepo.activeBindingsFor('m1');
+      final bySlot = <SubtitleSlot, String>{
         for (final row in bindings) row.slot: row.languageCode,
       };
-      expect(bySlot['primary_target'], 'und');
-      expect(bySlot['secondary_native'], 'und');
+      expect(bySlot[SubtitleSlot.primaryTarget], 'und');
+      expect(bySlot[SubtitleSlot.secondaryNative], 'und');
     });
 
     testWidgets(
@@ -623,7 +608,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('检测到双语字幕'), findsNothing);
       expect(boundTrack, isNull);
-      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+      expect(subRepo.bindingsFor('m1'), isEmpty);
 
       // Re-open and choose '仅作单轨' -> single primary binding only
       await tester.tap(find.byKey(const ValueKey<String>('online_sub_bind_bi1')));
@@ -632,14 +617,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(boundTrack, isNotNull);
-      var bindings = await db.select(db.subtitleBindings).get();
+      var bindings = subRepo.activeBindingsFor('m1');
       expect(bindings, hasLength(1));
-      expect(bindings.single.slot, 'primary_target');
+      expect(bindings.single.slot, SubtitleSlot.primaryTarget);
       expect(bindings.single.languageCode, 'und');
 
       // Re-open and choose '拆分双轨' -> primary + secondary bindings
       await tester.pumpWidget(const SizedBox.shrink());
-      await db.delete(db.subtitleBindings).go();
+      subRepo.bindings.clear();
       boundTrack = null;
       await tester.pumpWidget(
         wrapDialog(
@@ -655,13 +640,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(boundTrack, isNotNull);
-      bindings = await db.select(db.subtitleBindings).get();
+      bindings = subRepo.activeBindingsFor('m1');
       expect(bindings, hasLength(2));
-      final bySlot = <String, String>{
+      final bySlot = <SubtitleSlot, String>{
         for (final row in bindings) row.slot: row.languageCode,
       };
-      expect(bySlot['primary_target'], 'und');
-      expect(bySlot['secondary_native'], 'und');
+      expect(bySlot[SubtitleSlot.primaryTarget], 'und');
+      expect(bySlot[SubtitleSlot.secondaryNative], 'und');
     });
 
     testWidgets(
@@ -721,7 +706,7 @@ void main() {
 
       expect(find.text('选择压缩包内的字幕'), findsNothing);
       expect(boundTrack, isNull);
-      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+      expect(subRepo.bindingsFor('m1'), isEmpty);
     });
 
     testWidgets(
@@ -730,17 +715,6 @@ void main() {
       await store.grantKeylessSubtitleConsent(
         enableInstanceIds: const <String>['builtin_sub_osv3'],
       );
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm2',
-              mediaType: 'video',
-              title: 'Other.Show.S01E01.mkv',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/other.mkv',
-              updatedAt: now,
-            ),
-          );
       const bilingualSrt =
           '1\n00:00:00,500 --> 00:00:02,500\nHello world\n你好世界\n';
       final registry = ServiceProviderRegistry();
@@ -799,7 +773,7 @@ void main() {
 
       expect(find.text('检测到双语字幕'), findsNothing);
       expect(boundTrack, isNull);
-      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+      expect(subRepo.bindingsFor('m1'), isEmpty);
 
       // Re-open bilingual prompt inside a live Navigator, then unmount only
       // OnlineSubtitleSearchDialog to verify its child dialog route closes.
@@ -827,11 +801,13 @@ void main() {
                       height: 700,
                       child: OnlineSubtitleSearchDialog(
                         mediaId: 'm1',
-                        repository: subRepo,
+                        repository: PlayerSubtitleTrackFacade(subRepo),
                         initialQuery: 'Friends.S01E02.1080p.mkv',
-                        providerStore: store,
-                        providerRegistry: registry,
-                        aggregator: SubtitleSearchAggregator(),
+                        searchFacade: PlayerSubtitleSearchFacade(
+                          store: store,
+                          registry: registry,
+                          aggregator: SubtitleSearchAggregator(),
+                        ),
                         onBound: (t) => boundTrack = t,
                       ),
                     );
@@ -853,7 +829,7 @@ void main() {
 
       expect(find.text('检测到双语字幕'), findsNothing);
       expect(boundTrack, isNull);
-      expect(await db.select(db.subtitleBindings).get(), isEmpty);
+      expect(subRepo.bindingsFor('m1'), isEmpty);
     });
   });
 }

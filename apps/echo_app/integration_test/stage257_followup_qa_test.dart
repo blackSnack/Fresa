@@ -6,7 +6,6 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
-import 'package:engine_language/engine_language.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';

@@ -4,6 +4,8 @@
 library;
 
 export 'src/background_task_manager.dart';
+export 'src/feature_ports.dart';
 export 'src/library_models.dart';
 export 'src/library_port_providers.dart';
 export 'src/library_ports.dart';
+export 'src/store_ports.dart';

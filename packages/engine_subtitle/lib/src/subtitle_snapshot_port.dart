@@ -6,24 +6,11 @@ import 'package:crypto/crypto.dart';
 
 import 'audio_subtitle_aligner.dart';
 import 'dual_track_aligner.dart';
-import 'subtitle_models.dart';
 import 'subtitle_normalizer.dart';
 import 'subtitle_segmenter.dart';
 
-/// Match status between a bound primary subtitle language and its owning study
-/// library (D12–D14).
-enum SubtitleLanguageMatchStatus {
-  /// Primary language metadata clearly matches the study library language.
-  matched,
-
-  /// Primary language metadata is explicitly known and differs from the study
-  /// library language. Playback/subtitles/AB loop stay active, while analysis,
-  /// flashcard creation, and dictation generation from this subtitle pause.
-  mismatch,
-
-  /// No primary binding exists or the language metadata is undetermined (`und`).
-  unknown,
-}
+export 'package:core_foundation/core_foundation.dart'
+    show SubtitleLanguageMatchStatus;
 
 const Map<String, String> _baseLanguageAliases = <String, String>{
   'en': 'en',

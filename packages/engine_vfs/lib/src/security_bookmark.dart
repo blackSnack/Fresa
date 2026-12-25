@@ -58,9 +58,9 @@ final class BookmarkAccessHandle {
 abstract interface class SecurityBookmarkService {
   static const String schemePrefix = 'local-bookmark://';
 
-  Future<String> createBookmark(String rawPath);
-  Future<String> resolvePath(String storedReference);
-  Future<bool> exists(String storedReference);
+  Future<Result<String, EchoError>> createBookmark(String rawPath);
+  Future<Result<String, EchoError>> resolvePath(String storedReference);
+  Future<Result<bool, EchoError>> exists(String storedReference);
 
   Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
     String storedReference,
@@ -99,17 +99,19 @@ final class LocalPathBookmarkService implements SecurityBookmarkService {
   const LocalPathBookmarkService();
 
   @override
-  Future<String> createBookmark(String rawPath) async => rawPath;
+  Future<Result<String, EchoError>> createBookmark(String rawPath) async =>
+      Ok<String, EchoError>(rawPath);
 
   @override
-  Future<String> resolvePath(String storedReference) async => storedReference;
+  Future<Result<String, EchoError>> resolvePath(String storedReference) async =>
+      Ok<String, EchoError>(storedReference);
 
   @override
-  Future<bool> exists(String storedReference) async {
+  Future<Result<bool, EchoError>> exists(String storedReference) async {
     final res = await acquireAccess(storedReference);
-    if (res.isErr) return false;
+    if (res.isErr) return const Ok<bool, EchoError>(false);
     await res.valueOrNull!.release();
-    return true;
+    return const Ok<bool, EchoError>(true);
   }
 
   @override
@@ -188,23 +190,25 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
   }
 
   @override
-  Future<String> createBookmark(String rawPath) async {
+  Future<Result<String, EchoError>> createBookmark(String rawPath) async {
     if (rawPath.startsWith(SecurityBookmarkService.schemePrefix)) {
-      return rawPath;
+      return Ok<String, EchoError>(rawPath);
     }
     final creator = _createNative;
-    if (creator == null) return rawPath;
+    if (creator == null) return Ok<String, EchoError>(rawPath);
     try {
       final token = await creator(rawPath);
       if (token != null && token.isNotEmpty) {
-        return token.startsWith(SecurityBookmarkService.schemePrefix)
-            ? token
-            : '${SecurityBookmarkService.schemePrefix}$token';
+        return Ok<String, EchoError>(
+          token.startsWith(SecurityBookmarkService.schemePrefix)
+              ? token
+              : '${SecurityBookmarkService.schemePrefix}$token',
+        );
       }
     } catch (_) {
       // Fall back cleanly to raw path when native creation is unavailable.
     }
-    return rawPath;
+    return Ok<String, EchoError>(rawPath);
   }
 
   Future<Result<BookmarkResolveResult, EchoError>> _resolveInternal(
@@ -308,24 +312,24 @@ final class DelegatedSecurityBookmarkService implements SecurityBookmarkService 
   }
 
   @override
-  Future<String> resolvePath(String storedReference) async {
+  Future<Result<String, EchoError>> resolvePath(String storedReference) async {
     final accessRes = await acquireAccess(storedReference);
-    if (accessRes.isErr) return storedReference;
+    if (accessRes.isErr) return Err<String, EchoError>(accessRes.errorOrNull!);
     final handle = accessRes.valueOrNull!;
     try {
-      return handle.resolvedPath;
+      return Ok<String, EchoError>(handle.resolvedPath);
     } finally {
       await handle.release();
     }
   }
 
   @override
-  Future<bool> exists(String storedReference) async {
+  Future<Result<bool, EchoError>> exists(String storedReference) async {
     final accessRes = await acquireAccess(storedReference);
-    if (accessRes.isErr) return false;
+    if (accessRes.isErr) return const Ok<bool, EchoError>(false);
     final handle = accessRes.valueOrNull!;
     try {
-      return true;
+      return const Ok<bool, EchoError>(true);
     } finally {
       await handle.release();
     }

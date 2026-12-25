@@ -2,19 +2,27 @@ import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_settings_ports.dart';
+
 void main() {
   testWidgets(
-      'ProfileTabView opens TaskCenterView, groups by language, switches tabs, and supports start/pause/resume/retry/cancel',
+      'ProfileTabView opens TaskCenterView, groups by registered language packs (including synthetic fr), switches tabs, and supports start/pause/resume/retry/cancel',
       (tester) async {
     final gateEn = Completer<void>();
     final gateEs = Completer<void>();
+    final gateFr = Completer<void>();
     var failRetryOnce = true;
+
+    final registry =
+        LanguagePackRegistry.defaults().withPack(syntheticFrenchPack);
+    final settingsPort = FakeSettingsPort(registry: registry);
 
     final manager = BackgroundTaskManager(
       mediaLibrary: _StubMediaLibraryPort(),
@@ -71,7 +79,27 @@ void main() {
       },
     );
 
-    // 3. Failed task in finished tab -> user taps 重试.
+    // 3. Synthetic 6th language pack (fr) task proves zero hardcoded 5-language map.
+    final frHandle = manager.submit(
+      taskId: 'fr-queued',
+      taskType: 'subtitle_import',
+      title: '法语字幕导入',
+      autoStart: false,
+      binding: BackgroundTaskBinding(
+        libraryId: StudyLibraryId('fr'),
+        mediaId: 'm-fr',
+        sourceIdentity: const MediaSourceIdentity(
+          scheme: MediaSourceScheme.local,
+          uri: '/media/fr.mp4',
+        ),
+      ),
+      work: (ctx) async {
+        await gateFr.future;
+        return const Ok<void, EchoError>(null);
+      },
+    );
+
+    // 4. Failed task in finished tab -> user taps 重试.
     final retryHandle = manager.submit(
       taskId: 'ja-retry',
       taskType: 'generic',
@@ -96,7 +124,7 @@ void main() {
     );
     await retryHandle.result;
 
-    // 4. Stale D24 task in finished tab -> shows 结果已过期 and NO retry button.
+    // 5. Stale D24 task in finished tab -> shows 结果已过期 and NO retry button.
     final staleHandle = manager.submit(
       taskId: 'en-stale',
       taskType: 'subtitle_import',
@@ -122,6 +150,10 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: <Override>[
+          ...buildBaseSettingsOverrides(
+            settingsPort: settingsPort,
+            registry: registry,
+          ),
           backgroundTaskCenterProvider.overrideWithValue(manager),
         ],
         child: EchoDeviceClassScope(
@@ -139,19 +171,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open secondary page 我的 -> 任务中心.
-    await tester
-        .tap(find.byKey(const ValueKey<String>('profile_open_task_center_btn')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('profile_open_task_center_btn')),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('任务中心'), findsOneWidget);
-    // Language groups in 进行中 tab.
     expect(find.text('英语'), findsOneWidget);
     expect(find.text('西班牙语'), findsOneWidget);
+    expect(find.text('法语'), findsOneWidget);
     expect(find.text('英语字幕导入'), findsOneWidget);
     expect(find.text('西语元数据补全'), findsOneWidget);
+    expect(find.text('法语字幕导入'), findsOneWidget);
 
-    // Pause then resume the running English task.
     await tester.tap(find.byKey(const ValueKey<String>('task_pause_en-active')));
     await tester.pumpAndSettle();
     expect(manager.snapshotOf('en-active')?.status, BackgroundTaskStatus.paused);
@@ -168,7 +200,6 @@ void main() {
       BackgroundTaskStatus.running,
     );
 
-    // Start the queued Spanish task.
     await tester.tap(find.byKey(const ValueKey<String>('task_start_es-queued')));
     await tester.pumpAndSettle();
     expect(
@@ -176,7 +207,13 @@ void main() {
       BackgroundTaskStatus.running,
     );
 
-    // Cancel the English task.
+    await tester.tap(find.byKey(const ValueKey<String>('task_start_fr-queued')));
+    await tester.pumpAndSettle();
+    expect(
+      manager.snapshotOf('fr-queued')?.status,
+      BackgroundTaskStatus.running,
+    );
+
     await tester
         .tap(find.byKey(const ValueKey<String>('task_cancel_en-active')));
     await tester.pumpAndSettle();
@@ -187,13 +224,15 @@ void main() {
     gateEn.complete();
     await enHandle.result;
 
-    // Switch to 已完成 tab: verify stale label, no retry for stale, and retry works for failed.
     await tester
         .tap(find.byKey(const ValueKey<String>('task_center_tab_finished')));
     await tester.pumpAndSettle();
     expect(find.text('已失效的迟到任务'), findsOneWidget);
     expect(find.text('结果已过期'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('task_retry_en-stale')), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('task_retry_en-stale')),
+      findsNothing,
+    );
     expect(find.text('日语任务重试'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey<String>('task_retry_ja-retry')));
@@ -204,16 +243,35 @@ void main() {
     );
 
     gateEs.complete();
+    gateFr.complete();
     await esHandle.result;
+    await frHandle.result;
     await tester.pumpAndSettle();
 
-    // Navigate back to 我的 hub.
-    await tester.tap(find.byKey(const ValueKey<String>('task_center_back_btn')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('task_center_back_btn')));
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey<String>('profile_open_task_center_btn')),
       findsOneWidget,
     );
+  });
+
+  test('TaskCenterUseCase falls back to raw library code when pack unregistered',
+      () {
+    final manager = BackgroundTaskManager(
+      mediaLibrary: _StubMediaLibraryPort(),
+      learningRecords: _StubLearningRecordPort(),
+      maxConcurrentTasks: 1,
+    );
+    addTearDown(manager.dispose);
+
+    final useCase = TaskCenterUseCase(
+      manager,
+      LanguagePackRegistry.defaults(),
+    );
+    expect(useCase.languageLabel(StudyLibraryId('fr')), 'fr');
+    expect(useCase.languageLabel(StudyLibraryId.en), '英语');
   });
 }
 

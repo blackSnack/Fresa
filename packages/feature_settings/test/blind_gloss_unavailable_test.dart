@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -8,26 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_settings_ports.dart';
+
 void main() {
-  late Directory tempDir;
-  late EchoDatabase db;
-  late DomainEventBus eventBus;
-  late EchoLogger logger;
+  late FakeSettingsPort settingsPort;
 
   setUp(() {
-    tempDir = Directory.systemTemp.createTempSync('echo_settings_gloss_test_');
-    db = EchoDatabase.inMemory();
-    eventBus = DomainEventBus();
-    logger = EchoLogger(logDirectory: Directory('${tempDir.path}/logs'));
-  });
-
-  tearDown(() async {
-    await logger.dispose();
-    await eventBus.dispose();
-    await db.close();
-    if (tempDir.existsSync()) {
-      tempDir.deleteSync(recursive: true);
-    }
+    settingsPort = FakeSettingsPort();
   });
 
   Widget buildSettings({
@@ -39,10 +23,7 @@ void main() {
     return ProviderScope(
       key: scopeKey,
       overrides: <Override>[
-        settingsDatabaseProvider.overrideWithValue(db),
-        settingsEventBusProvider.overrideWithValue(eventBus),
-        settingsLoggerProvider.overrideWithValue(logger),
-        settingsStorageRootProvider.overrideWithValue(tempDir),
+        ...buildBaseSettingsOverrides(settingsPort: settingsPort),
         settingsBlindGlossPackAvailabilityProvider
             .overrideWithValue(availability),
         if (onBlindGlossChanged != null)

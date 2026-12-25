@@ -1,8 +1,6 @@
 import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
-
-import 'subtitle_models.dart';
 import 'subtitle_provider_contracts.dart';
 import 'subtitle_provider_models.dart';
 import 'subtitle_repository.dart';
@@ -103,10 +101,14 @@ final class SmartTranslationService {
     }
 
     // 2. Check permanent local cache keyed by `(primaryBlobHash, targetLang)`.
-    final cachedCues = await repository.loadCachedSmartTranslation(
+    final cachedRes = await repository.loadCachedSmartTranslation(
       primaryBlobHash: primaryHash,
       targetLanguageCode: targetLang,
     );
+    if (cachedRes.isErr) {
+      return Err<SmartTranslationOutcome, EchoError>(cachedRes.errorOrNull!);
+    }
+    final cachedCues = cachedRes.valueOrNull;
     if (cachedCues != null && cachedCues.isNotEmpty) {
       final rebindRes = await repository.bindSmartTranslationTrack(
         mediaId: mediaId,

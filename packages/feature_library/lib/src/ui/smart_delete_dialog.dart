@@ -1,0 +1,140 @@
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../application/library_view_models.dart';
+
+/// Displays the non-destructive Smart Delete confirmation dialog.
+///
+/// The original source is never removed from disk. The primary action keeps
+/// learning records, while the secondary action can purge associated records.
+Future<SmartDeleteMode?> showSmartDeleteDialog(
+  BuildContext context, {
+  required String title,
+  required SmartDeleteImpactVm impact,
+  bool isSeries = false,
+}) {
+  return showEchoModal<SmartDeleteMode>(
+    context: context,
+    maxWidth: 380,
+    contentPadding: const EdgeInsets.all(20),
+    builder: (dialogContext) => _SmartDeleteDialogBody(
+      title: title,
+      impact: impact,
+      isSeries: isSeries,
+    ),
+  );
+}
+
+class _SmartDeleteDialogBody extends StatelessWidget {
+  const _SmartDeleteDialogBody({
+    required this.title,
+    required this.impact,
+    required this.isSeries,
+  });
+
+  final String title;
+  final SmartDeleteImpactVm impact;
+  final bool isSeries;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final keepAction = FilledButton(
+      key: ValueKey<String>(
+        impact.hasLearningRecords
+            ? 'smart_delete_keep_btn'
+            : 'smart_delete_confirm_btn',
+      ),
+      style: FilledButton.styleFrom(
+        backgroundColor: tokens.accentPrimary,
+        foregroundColor: tokens.onAccentPrimary,
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.controlRadius),
+        ),
+      ),
+      onPressed: () => Navigator.of(context).pop(
+        impact.hasLearningRecords
+            ? SmartDeleteMode.keepLearningRecords
+            : SmartDeleteMode.deleteWithRecords,
+      ),
+      child: Text(
+        impact.hasLearningRecords ? '仅移除原资源，保留学习记录' : '从资料库移除',
+      ),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          '从资料库移除',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: tokens.textPrimary,
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '仅从当前学习语库移除，不会删除设备上的原文件',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: tokens.textSecondary,
+            fontSize: 12.5,
+          ),
+        ),
+        if (impact.hasLearningRecords) ...<Widget>[
+          const SizedBox(height: 12),
+          Text(
+            '「$title」含 ${impact.clipCount} 条切片、${impact.flashcardCount} 张闪卡、${impact.dictationCount} 条听写记录。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontSize: 12.5,
+            ),
+          ),
+        ],
+        const SizedBox(height: 18),
+        KeyedSubtree(
+          key: impact.hasLearningRecords
+              ? null
+              : const ValueKey<String>('smart_delete_keep_btn'),
+          child: keepAction,
+        ),
+        if (impact.hasLearningRecords) ...<Widget>[
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              key: const ValueKey<String>('smart_delete_purge_btn'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: tokens.danger,
+                side: BorderSide(color: tokens.danger),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                ),
+              ),
+              onPressed: () => Navigator.of(context).pop(
+                SmartDeleteMode.deleteWithRecords,
+              ),
+              child: const Text('同时删除关联学习记录'),
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        TextButton(
+          key: const ValueKey<String>('smart_delete_cancel_btn'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(
+            '取消',
+            style: TextStyle(color: tokens.textSecondary),
+          ),
+        ),
+      ],
+    );
+  }
+}

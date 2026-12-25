@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
@@ -11,6 +10,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
 
 void main() {
   late FakeMediaEngine fakeEngine;
@@ -59,6 +60,7 @@ void main() {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: <Override>[
+        ...requiredFakePlayerPortOverrides(),
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
         clipTimelineStrategyProvider.overrideWithValue(
@@ -165,24 +167,18 @@ void main() {
     });
 
     testWidgets('already saved flashcard shows delete action', (tester) async {
-      final db = EchoDatabase.inMemory();
-      addTearDown(db.close);
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.flashcards).insert(
-            FlashcardsCompanion.insert(
-              id: 'fc-cartographer',
-              languageCode: 'en',
-              cardType: 'word',
-              frontText: 'cartographer',
-              dueAt: now,
-              updatedAt: now,
-            ),
-          );
+      final profiles = InMemoryLanguageProfileService()
+        ..savedWordCards.add((
+          id: 'fc-cartographer',
+          languageCode: 'en',
+          lemma: 'cartographer',
+          frontText: 'cartographer',
+        ));
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(
         appHarness(
-          overrides: [playerDatabaseProvider.overrideWithValue(db)],
+          overrides: [languageProfileServiceProvider.overrideWithValue(profiles)],
         ),
       );
       await tester.pumpAndSettle();
@@ -233,27 +229,15 @@ void main() {
     testWidgets(
         'playback progress is persisted so continue learning resumes at the saved position',
         (tester) async {
-      final db = EchoDatabase.inMemory();
-      addTearDown(db.close);
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: request.mediaId,
-              mediaType: 'video',
-              title: request.title,
-              sourceScheme: 'asset',
-              sourceUri: request.sourceUri,
-              updatedAt: now,
-              lastPositionMs: const Value(0),
-            ),
-          );
+      final writer = InMemoryMediaMetadataWritePort();
       final container = ProviderContainer(
         overrides: [
+          ...requiredFakePlayerPortOverrides(),
           playerMediaEngineProvider.overrideWithValue(fakeEngine),
           audioSessionBridgeProvider.overrideWithValue(
             FakeAudioSessionBridge(),
           ),
-          playerDatabaseProvider.overrideWithValue(db),
+          playerMediaMetadataWritePortProvider.overrideWithValue(writer),
         ],
       );
       addTearDown(container.dispose);
@@ -263,10 +247,7 @@ void main() {
       await fakeEngine.pause();
       await tester.pump(const Duration(milliseconds: 100));
 
-      final row = await (db.select(db.mediaItems)
-            ..where((item) => item.id.equals(request.mediaId)))
-          .getSingle();
-      expect(row.lastPositionMs, 7000);
+      expect(writer.lastPositionByMediaId[request.mediaId], 7000);
     });
 
     testWidgets('clipper preview restores the entry playback position on close',
@@ -350,6 +331,7 @@ void main() {
         final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
         return ProviderScope(
           overrides: [
+            ...requiredFakePlayerPortOverrides(),
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
             audioSessionBridgeProvider.overrideWithValue(
               FakeAudioSessionBridge(),

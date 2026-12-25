@@ -275,4 +275,48 @@ void main() {
     expect(bundle.lifecycle.isLibraryOpen(StudyLibraryId.en), isFalse);
     expect(bundle.lifecycle.activeLeaseCount(StudyLibraryId.en), 0);
   });
+
+  test(
+      'concurrent read and write on en survive unpin/switch to es, close en cleanly, and reopen en with saved progress',
+      () async {
+    await bundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.en);
+    await bundle.lifecycle.pinForegroundLibrary(StudyLibraryId.en);
+    final imported = (await bundle.mediaLibrary.importMediaItem(
+      StudyLibraryId.en,
+      const NewMediaItemRequest(
+        mediaType: 'video',
+        title: 'Concurrent Switch Target',
+        sourceScheme: MediaSourceScheme.asset,
+        sourceUri: 'assets/demo.mp4',
+      ),
+    ))
+        .valueOrNull!;
+
+    final readFuture = bundle.mediaLibrary.listLibraryEntries(StudyLibraryId.en);
+    final writeFuture = bundle.mediaLibrary.updatePlaybackPosition(
+      StudyLibraryId.en,
+      imported.id,
+      42000,
+    );
+    expect((await writeFuture).isOk, isTrue);
+    expect((await bundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.es)).isOk,
+        isTrue);
+    expect((await bundle.lifecycle.pinForegroundLibrary(StudyLibraryId.es)).isOk,
+        isTrue);
+    expect(
+      (await bundle.lifecycle.unpinForegroundLibrary(StudyLibraryId.en)).isOk,
+      isTrue,
+    );
+    expect((await readFuture).isOk, isTrue);
+    expect(bundle.lifecycle.isLibraryOpen(StudyLibraryId.en), isFalse);
+    expect(bundle.lifecycle.activeLeaseCount(StudyLibraryId.en), 0);
+
+    final reloaded = (await bundle.mediaLibrary.getMediaItem(
+      StudyLibraryId.en,
+      imported.id,
+    ))
+        .valueOrNull;
+    expect(reloaded?.lastPositionMs, 42000);
+    expect(bundle.lifecycle.isLibraryOpen(StudyLibraryId.en), isFalse);
+  });
 }

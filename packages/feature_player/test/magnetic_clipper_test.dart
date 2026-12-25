@@ -12,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_player_ports.dart';
+
 final class _FakeAudioExtractionPort implements AudioExtractionPort {
   AudioExtractionRequest? lastRequest;
 
@@ -253,6 +255,7 @@ void main() {
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       return ProviderScope(
         overrides: [
+          ...requiredFakePlayerPortOverrides(),
           playerMediaEngineProvider.overrideWithValue(engine),
           audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
           clipTimelineStrategyProvider.overrideWithValue(
@@ -324,6 +327,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            ...requiredFakePlayerPortOverrides(),
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
             audioSessionBridgeProvider.overrideWithValue(
               FakeAudioSessionBridge(),

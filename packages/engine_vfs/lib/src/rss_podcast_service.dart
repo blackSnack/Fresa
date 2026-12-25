@@ -1,7 +1,6 @@
 import 'package:core_foundation/core_foundation.dart';
 
 import 'rss_models.dart';
-import 'vfs_models.dart';
 
 /// Pure-Dart RSS/Atom podcast orchestration service over [RssFeedClient],
 /// [RemoteConnectionStore], and [PodcastLibraryStore].

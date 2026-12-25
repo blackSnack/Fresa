@@ -1,7 +1,5 @@
 import 'package:core_foundation/core_foundation.dart';
 
-import 'vfs_models.dart';
-
 /// Parsed podcast episode normalized across RSS 2.0 and Atom feeds.
 final class ParsedPodcastEpisode {
   const ParsedPodcastEpisode({

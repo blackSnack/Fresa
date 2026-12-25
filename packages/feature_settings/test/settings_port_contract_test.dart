@@ -1,271 +1,19 @@
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
-import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Pure in-memory [SettingsPort] fake proving Settings & Onboarding tests
-/// require ZERO Drift or database dependencies (#146 AC3).
-final class _FakeSettingsPort implements SettingsPort {
-  _FakeSettingsPort({
-    Map<String, String>? initialLevels,
-  }) {
-    for (final pack in BaseLanguagePacks.all) {
-      levels[pack.code] = initialLevels?[pack.code] ?? pack.startingLevel.cefrLevel.label;
-    }
-  }
-
-  final Map<String, String> levels = <String, String>{};
-  final Map<String, VocabRecognitionPrefs> vocabPrefs =
-      <String, VocabRecognitionPrefs>{};
-  final List<String> loadedProfileLanguages = <String>[];
-  String nativeLanguage = 'zh-Hans';
-  String styleId = EchoStyleRegistry.defaultStyleId;
-  bool subtitleAutoAlign = true;
-  bool onboardingCompleted = false;
-  StudyPlaybackSettings studyPlayback = const StudyPlaybackSettings();
-  SettingsExitBehavior exitBehavior = SettingsExitBehavior.pauseAndClose;
-  bool shadowAutoCompare = true;
-  int clipMaxDurationSec = 20;
-  ShadowingConfig shadowingConfig = const ShadowingConfig();
-  AudioDevicePrefs audioDevicePrefs = const AudioDevicePrefs();
-  CoverScraperSettings coverScraper = const CoverScraperSettings();
-  DictationSfxSettings dictationSfx = const DictationSfxSettings();
-
-  @override
-  Future<String> loadOrCreateInstallId() async => 'fake-install-id';
-
-  @override
-  Future<Result<SettingsLanguageProfile, EchoError>> loadLanguageProfile(
-    String languageCode,
-  ) async {
-    loadedProfileLanguages.add(languageCode);
-    final pack = BaseLanguagePacks.requireByCode(languageCode);
-    final level = levels[languageCode] ?? pack.startingLevel.cefrLevel.label;
-    return Ok<SettingsLanguageProfile, EchoError>(
-      SettingsLanguageProfile(
-        languageCode: languageCode,
-        levelLabel: level,
-        packInstalled: languageCode == 'en',
-      ),
-    );
-  }
-
-  @override
-  Future<Result<SettingsLanguageProfile, EchoError>> updateCefrLevel(
-    String languageCode,
-    CefrLevel level,
-  ) async {
-    levels[languageCode] = level.label;
-    return Ok<SettingsLanguageProfile, EchoError>(
-      SettingsLanguageProfile(
-        languageCode: languageCode,
-        levelLabel: level.label,
-        packInstalled: languageCode == 'en',
-      ),
-    );
-  }
-
-  @override
-  Future<Result<VocabRecognitionPrefs, EchoError>> loadVocabPrefs(
-    String languageCode,
-  ) async =>
-      Ok<VocabRecognitionPrefs, EchoError>(
-        vocabPrefs[languageCode] ?? const VocabRecognitionPrefs.defaults(),
-      );
-
-  @override
-  Future<Result<void, EchoError>> saveVocabPrefs(
-    String languageCode,
-    VocabRecognitionPrefs prefs,
-  ) async {
-    vocabPrefs[languageCode] = prefs;
-    return const Ok<void, EchoError>(null);
-  }
-
-  @override
-  Future<StudyPlaybackSettings> loadStudyPlaybackSettings() async =>
-      studyPlayback;
-
-  @override
-  Future<void> saveStudyPlaybackSettings(StudyPlaybackSettings settings) async {
-    studyPlayback = settings;
-  }
-
-  @override
-  Future<SettingsExitBehavior> loadExitBehavior() async => exitBehavior;
-
-  @override
-  Future<void> saveExitBehavior(SettingsExitBehavior behavior) async {
-    exitBehavior = behavior;
-  }
-
-  @override
-  Future<bool> loadShadowAutoCompare() async => shadowAutoCompare;
-
-  @override
-  Future<void> saveShadowAutoCompare(bool enabled) async {
-    shadowAutoCompare = enabled;
-  }
-
-  @override
-  Future<int> loadClipMaxDurationSec() async => clipMaxDurationSec;
-
-  @override
-  Future<void> saveClipMaxDurationSec(int seconds) async {
-    clipMaxDurationSec = seconds;
-  }
-
-  @override
-  Future<ShadowingConfig> loadShadowingConfig() async => shadowingConfig;
-
-  @override
-  Future<void> saveShadowingConfig(ShadowingConfig config) async {
-    shadowingConfig = config;
-  }
-
-  @override
-  Future<AudioDevicePrefs> loadAudioDevicePrefs() async => audioDevicePrefs;
-
-  @override
-  Future<void> saveAudioDevicePrefs(AudioDevicePrefs prefs) async {
-    audioDevicePrefs = prefs;
-  }
-
-  @override
-  Future<void> saveThemeModeName(String modeName) async {}
-
-  @override
-  Future<String?> loadStyleId() async => styleId;
-
-  @override
-  Future<void> saveStyleId(String styleId) async {
-    this.styleId = styleId;
-  }
-
-  @override
-  Future<String> loadNativeLanguageCode() async => nativeLanguage;
-
-  @override
-  Future<void> saveNativeLanguageCode(String code) async {
-    nativeLanguage = code;
-  }
-
-  @override
-  Future<bool> loadSubtitleAutoAlign() async => subtitleAutoAlign;
-
-  @override
-  Future<void> saveSubtitleAutoAlign(bool enabled) async {
-    subtitleAutoAlign = enabled;
-  }
-
-  @override
-  Future<DictationSfxSettings> loadDictationSfx() async => dictationSfx;
-
-  @override
-  Future<void> saveDictationSfx(DictationSfxSettings settings) async {
-    dictationSfx = settings;
-  }
-
-  @override
-  Future<bool> loadOnboardingCompleted() async => onboardingCompleted;
-
-  @override
-  Future<void> markOnboardingCompleted() async {
-    onboardingCompleted = true;
-  }
-
-  @override
-  Future<CoverScraperSettings> loadCoverScraperSettings() async => coverScraper;
-
-  @override
-  Future<void> saveCoverScraperSettings(CoverScraperSettings settings) async {
-    coverScraper = settings;
-  }
-
-  @override
-  Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
-    String languageCode,
-  ) async =>
-      const Ok<DictationDeckSettings, EchoError>(DictationDeckSettings());
-
-  @override
-  Future<Result<void, EchoError>> saveDictationConfig(
-    String languageCode,
-    DictationDeckSettings config,
-  ) async =>
-      const Ok<void, EchoError>(null);
-
-  @override
-  Future<List<DictationMediaOption>> loadMediaOptions(
-    String languageCode,
-  ) async =>
-      const <DictationMediaOption>[];
-}
-
-final class _FakeMaintenancePort implements SettingsStorageMaintenancePort {
-  @override
-  Future<Result<StorageStats, EchoError>> inspectStorage() async =>
-      const Ok<StorageStats, EchoError>(
-        StorageStats(
-          tempCacheBytes: 2048,
-          persistentAssetBytes: 4096,
-          orphanBlobCount: 1,
-        ),
-      );
-
-  @override
-  Future<Result<StorageCleanupReport, EchoError>> cleanCacheAndOrphans() async =>
-      const Ok<StorageCleanupReport, EchoError>(
-        StorageCleanupReport(
-          deletedTempBytes: 2048,
-          deletedOrphanCount: 1,
-          preservedPersistentBytes: 4096,
-        ),
-      );
-}
-
-final class _FakeProviderCatalogPort implements SettingsProviderCatalogPort {
-  @override
-  Future<void> ensureSeededAndMigrated() async {}
-
-  @override
-  Future<Result<List<ServiceProviderInstance>, EchoError>> listByDomain(
-    String domain,
-  ) async =>
-      const Ok<List<ServiceProviderInstance>, EchoError>(
-        <ServiceProviderInstance>[],
-      );
-
-  @override
-  Future<Result<void, EchoError>> setEnabled(
-    String instanceId,
-    bool enabled,
-  ) async =>
-      const Ok<void, EchoError>(null);
-
-  @override
-  Future<Result<ServiceProviderInstance, EchoError>> saveInstance(
-    ServiceProviderInstance instance, {
-    String? secretPlaintext,
-  }) async =>
-      Ok<ServiceProviderInstance, EchoError>(instance);
-
-  @override
-  Future<Result<void, EchoError>> deleteInstance(String instanceId) async =>
-      const Ok<void, EchoError>(null);
-
-  @override
-  Future<String?> loadQuotaLabel(ServiceProviderInstance instance) async => null;
-}
+import 'support/fake_settings_ports.dart';
 
 void main() {
   Widget wrapWithPorts({
-    required _FakeSettingsPort port,
+    required FakeSettingsPort port,
     required Widget child,
+    LanguagePackRegistry? registry,
     String initialLanguage = 'en',
     CefrLevel initialCefr = CefrLevel.a1,
     Map<String, String> mirrors = const <String, String>{},
@@ -275,11 +23,10 @@ void main() {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: <Override>[
-        settingsPortProvider.overrideWithValue(port),
-        settingsStorageMaintenancePortProvider
-            .overrideWithValue(_FakeMaintenancePort()),
-        settingsProviderCatalogPortProvider
-            .overrideWithValue(_FakeProviderCatalogPort()),
+        ...buildBaseSettingsOverrides(
+          settingsPort: port,
+          registry: registry,
+        ),
         settingsActiveLanguageProvider.overrideWith((_) => initialLanguage),
         settingsCefrLevelProvider.overrideWith((_) => initialCefr),
         settingsLanguageLevelMirrorsProvider.overrideWith((_) async => mirrors),
@@ -306,7 +53,7 @@ void main() {
   testWidgets(
       'SettingsView enforces single-confirm switch, read-only inactive badges, own-scale labels, and initial ladder language without Drift',
       (tester) async {
-    final port = _FakeSettingsPort();
+    final port = FakeSettingsPort();
     final switchedTo = <String>[];
     var failNextSwitch = false;
 
@@ -329,7 +76,8 @@ void main() {
           return Ok<StudyLanguageSwitchOutcome, EchoError>(
             StudyLanguageSwitchOutcome(
               languageCode: code,
-              levelLabel: BaseLanguagePacks.requireByCode(code)
+              levelLabel: LanguagePackRegistry.defaults()
+                  .requireByCode(code)
                   .startingLevel
                   .displayLabel,
               cefrLevel: CefrLevel.a1,
@@ -351,7 +99,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('日语 · 等级阶梯'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('settings_lang_semantic_unavailable_notice')),
+      find.byKey(
+        const ValueKey<String>('settings_lang_semantic_unavailable_notice'),
+      ),
       findsOneWidget,
     );
 
@@ -392,7 +142,6 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('A1 入门'), findsNothing);
-    // Row badges show ONLY own-scale labels (no CEFR double labels inside row badges).
     for (final code in const <String>['en', 'es', 'ja', 'zh', 'ko']) {
       expect(
         find.descendant(
@@ -428,7 +177,7 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('settings_lang_row_zh')));
     await tester.pumpAndSettle();
     expect(find.text('切换学习语言？'), findsOneWidget);
-    expect(find.byType(EchoCefrLadderCard), findsOneWidget); // Only main ladder, none in dialog.
+    expect(find.byType(EchoCefrLadderCard), findsOneWidget);
     await tester
         .tap(find.byKey(const ValueKey<String>('settings_switch_lang_cancel')));
     await tester.pumpAndSettle();
@@ -459,9 +208,102 @@ void main() {
   });
 
   testWidgets(
+      'Synthetic 6th language pack (fr) renders row, switches seamlessly, uses starting level A1, and shows semantic-unavailable notice',
+      (tester) async {
+    final extendedRegistry =
+        LanguagePackRegistry.defaults().withPack(syntheticFrenchPack);
+    final port = FakeSettingsPort(registry: extendedRegistry);
+
+    await tester.pumpWidget(
+      wrapWithPorts(
+        port: port,
+        registry: extendedRegistry,
+        initialLanguage: 'en',
+        initialCefr: CefrLevel.b1,
+        child: const SettingsView(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_nav_langs_btn')));
+    await tester.pumpAndSettle();
+
+    final frRow = find.byKey(const ValueKey<String>('settings_lang_row_fr'));
+    expect(frRow, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('settings_lang_level_fr')),
+        matching: find.text('A1'),
+      ),
+      findsOneWidget,
+    );
+
+    // Switch to synthetic 6th pack `fr`.
+    await tester.ensureVisible(frRow);
+    await tester.tap(frRow);
+    await tester.pumpAndSettle();
+    expect(find.text('切换学习语言？'), findsOneWidget);
+    expect(find.textContaining('法语'), findsWidgets);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_switch_lang_confirm')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('法语 · 等级阶梯'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey<String>('settings_lang_semantic_unavailable_notice'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(syntheticFrenchPack.semanticUnavailableNoticeZh),
+      findsOneWidget,
+    );
+
+    // Opening level picker for active `fr` uses its registered display name.
+    await tester
+        .tap(find.byKey(const ValueKey<String>('settings_lang_level_fr')));
+    await tester.pumpAndSettle();
+    expect(find.text('法语 · 选择等级'), findsOneWidget);
+  });
+
+  testWidgets(
+      'OnboardingFlowView renders synthetic 6th language pack (fr) with semantic-unavailable notice',
+      (tester) async {
+    final extendedRegistry =
+        LanguagePackRegistry.defaults().withPack(syntheticFrenchPack);
+    final port = FakeSettingsPort(registry: extendedRegistry);
+
+    await tester.pumpWidget(
+      wrapWithPorts(
+        port: port,
+        registry: extendedRegistry,
+        initialLanguage: 'fr',
+        initialCefr: CefrLevel.a1,
+        child: OnboardingFlowView(onFinished: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('法语'), findsOneWidget);
+    expect(find.text('法语 · 等级阶梯'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey<String>('onboarding_semantic_unavailable_notice'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(syntheticFrenchPack.semanticUnavailableNoticeZh),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
       'Native language stays decoupled from UI locale, cache cleanup copy cites shared downloads, general prefs sit above 3 tabs, and ASR models are static unavailable',
       (tester) async {
-    final port = _FakeSettingsPort();
+    final port = FakeSettingsPort();
     final localeUpdates = <Locale>[];
 
     await tester.pumpWidget(
@@ -476,7 +318,6 @@ void main() {
     expect(find.text('母语（释义语言）'), findsOneWidget);
     expect(find.textContaining('界面语言切换'), findsNothing);
 
-    // Switch native language from zh-Hans -> English: UI locale callback must NOT fire.
     await tester
         .tap(find.byKey(const ValueKey<String>('settings_native_lang_dropdown')));
     await tester.pumpAndSettle();
@@ -485,7 +326,6 @@ void main() {
     expect(port.nativeLanguage, 'en');
     expect(localeUpdates, isEmpty);
 
-    // Cache cleanup retention copy explicitly protects other libraries' shared downloads.
     final cleanBtn =
         find.byKey(const ValueKey<String>('settings_clean_cache_btn'));
     await tester.ensureVisible(cleanBtn);
@@ -496,19 +336,20 @@ void main() {
         .tap(find.byKey(const ValueKey<String>('settings_clean_cache_cancel')));
     await tester.pumpAndSettle();
 
-    // Subtitle page: 通用字幕偏好 sits ABOVE the 3 tabs; AI 字幕模型 shows static 未安装.
     await tester
         .tap(find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')));
     await tester.pumpAndSettle();
-    final generalRect = tester
-        .getRect(find.byKey(const ValueKey<String>('settings_subtitles_general_prefs')));
+    final generalRect = tester.getRect(
+      find.byKey(const ValueKey<String>('settings_subtitles_general_prefs')),
+    );
     final tabRect = tester.getRect(
       find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
     );
     expect(generalRect.bottom, lessThan(tabRect.top));
 
-    await tester
-        .tap(find.byKey(const ValueKey<String>('settings_subtitle_auto_align_switch')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('settings_subtitle_auto_align_switch')),
+    );
     await tester.pumpAndSettle();
     expect(port.subtitleAutoAlign, isFalse);
 
@@ -523,7 +364,7 @@ void main() {
   testWidgets(
       'OnboardingFlowView decouples native language from UI locale and initializes ladder to active language',
       (tester) async {
-    final port = _FakeSettingsPort();
+    final port = FakeSettingsPort();
     final localeUpdates = <Locale>[];
 
     await tester.pumpWidget(
@@ -540,7 +381,9 @@ void main() {
     expect(find.text('母语（释义语言）'), findsOneWidget);
     expect(find.text('韩语 · 等级阶梯'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('onboarding_semantic_unavailable_notice')),
+      find.byKey(
+        const ValueKey<String>('onboarding_semantic_unavailable_notice'),
+      ),
       findsOneWidget,
     );
 
@@ -552,5 +395,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(port.nativeLanguage, 'ja');
     expect(localeUpdates, isEmpty);
+  });
+
+  test('required port placeholders throw UnboundPortError when not overridden',
+      () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    expect(
+      () => container.read(settingsPortProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsStorageMaintenancePortProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsProviderCatalogPortProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsEventBusProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsLoggerProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsAudioSessionBridgeProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsAudioFocusCoordinatorProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsShadowAudioRecorderProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
+    expect(
+      () => container.read(settingsLanguagePackSummariesProvider),
+      throwsA(isA<UnboundPortError>()),
+    );
   });
 }
