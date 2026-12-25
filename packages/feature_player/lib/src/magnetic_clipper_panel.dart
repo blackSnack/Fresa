@@ -3,13 +3,14 @@ import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 
@@ -75,6 +76,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
   IMediaEngine? _mediaEngine;
+  FrameThumbnailPort? _thumbnailPort;
+  late ClipTimelineStrategy _clipStrategy;
   ClipThumbnailFetcher? _thumbnailFetcherOverride;
   int _auditionGeneration = 0;
   bool _auditioning = false;
@@ -117,10 +120,12 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   int _pinchAnchorTimeMs = 0;
   double _pinchAnchorFraction = 0.5;
 
-  double get _deepestSpanMs => MagneticSnapMath.deepestZoomSpanMs(
+  double get _deepestSpanMs => _clipStrategy
+      .deepestZoomSpanMs(
         durationMs: _safeDurationMs,
         maxClipDurationMs: _maxClipDurationMs,
-      ).toDouble();
+      )
+      .toDouble();
 
   int _safeDurationFor(MagneticClipperPanel panel) {
     final cueMax = panel.request.cues.fold<int>(
@@ -133,7 +138,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   int get _safeDurationMs => _safeDurationFor(widget);
 
   int get _maxClipDurationMs => math.max(
-        MagneticSnapMath.minSpanMs,
+        _clipStrategy.minSpanMs,
         ref.read(playerClipMaxDurationSecProvider) * 1000,
       );
 
@@ -168,7 +173,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final start = cue?.startMs ?? 0;
     final proposedEnd = cue == null
         ? math.min(5000, _safeDurationMs)
-        : math.max(start + MagneticSnapMath.minSpanMs, cue.endMs);
+        : math.max(start + _clipStrategy.minSpanMs, cue.endMs);
     return _clampSelectionDuration(
       ClipSelection(
         startMs: start.clamp(0, _safeDurationMs).toInt(),
@@ -185,7 +190,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final deepest = _deepestSpanMs.toInt();
     final preferred = math.max(30000, cueLength * 4);
     _baseViewportSpanMs = preferred.clamp(deepest, duration).toInt();
-    _zoomProgress = MagneticSnapMath.zoomProgressForSpan(
+    _zoomProgress = _clipStrategy.zoomProgressForSpan(
       durationMs: duration,
       maxClipDurationMs: _maxClipDurationMs,
       spanMs: _baseViewportSpanMs,
@@ -203,6 +208,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   @override
   void initState() {
     super.initState();
+    _clipStrategy = ref.read(clipTimelineStrategyProvider);
     _selection = _selectionForCue(widget.activeCue);
     _resetViewport();
     _computeTargetSamples();
@@ -211,11 +217,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _clipStrategy = ref.read(clipTimelineStrategyProvider);
     _mediaEngine = ref.read(playerMediaEngineProvider);
     // Cache providers that async continuations need after the element may
     // already be deactivated: reading them lazily from timers or fetch
     // callbacks would hit "looking up a deactivated widget's ancestor".
     _thumbnailFetcherOverride = ref.read(clipThumbnailFetcherProvider);
+    _thumbnailPort = _thumbnailFetcherOverride == null
+        ? ref.read(frameThumbnailPortProvider)
+        : null;
     _scheduleThumbnailStrip();
     // Publish the initial clip selection so the player shows clip-relative
     // duration/progress and can clamp preview seeks to the clip. Deferred to
@@ -250,27 +260,13 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   /// so the very first build after a zoom/pan already renders cached frames or
   /// starts loading the right tiles instead of waiting for a post-frame tick.
   void _computeTargetSamples() {
-    const sampleCount = 12;
-    final start = _viewStartMs;
-    final span = math.max(1, _viewEndMs - _viewStartMs);
-    final maxMs = math.max(start, _safeDurationMs);
-    final targets = <int>[];
-    void addTarget(int sampleMs) {
-      if (targets.length >= sampleCount || targets.contains(sampleMs)) return;
-      targets.add(sampleMs);
-    }
-
-    // The main player is already decoded at the cue's first frame when the
-    // clipper opens. Prioritise that timestamp so a real image appears before
-    // the isolated workers finish the rest of the overview.
-    addTarget(_selection.startMs.clamp(start, maxMs).toInt());
-    for (var index = 0; index < sampleCount; index++) {
-      addTarget(
-        (start + ((index + 0.5) * span / sampleCount).round())
-            .clamp(0, maxMs)
-            .toInt(),
-      );
-    }
+    final targets = _clipStrategy.computeThumbnailSampleTimes(
+      viewStartMs: _viewStartMs,
+      viewEndMs: _viewEndMs,
+      totalDurationMs: _safeDurationMs,
+      prioritySampleMs: _selection.startMs,
+      sampleCount: 12,
+    );
     _targetSamples
       ..clear()
       ..addAll(targets);
@@ -365,32 +361,46 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     }
   }
 
+  static MediaSourceScheme _schemeFromString(String raw) =>
+      MediaSourceScheme.tryParse(raw) ?? MediaSourceScheme.local;
+
   Future<Uint8List?> _fetchThumbnail(Duration position) async {
     final override = _thumbnailFetcherOverride;
     if (override != null) {
       return override(widget.request.playableUri, position);
     }
-    final engine = _mediaEngine;
-    if (engine is MediaKitEngineAdapter) {
-      // The main player is already open and paused at the cue start when the
-      // panel mounts. Reuse that decoded frame for the first tile instead of
-      // waiting for an isolated mpv worker to cold-start. Remaining samples
-      // continue through the worker pool and never disturb live playback.
-      final livePosition = engine.currentState.position.inMilliseconds;
-      final targetPosition = position.inMilliseconds;
-      if (!_liveFrameAttempted &&
-          targetPosition == _selection.startMs &&
-          (livePosition - targetPosition).abs() <= 1000) {
-        _liveFrameAttempted = true;
-        try {
-          final frame = await engine.captureCurrentFrame(maxWidth: 96);
-          if (frame.isOk) return frame.valueOrNull?.jpegBytes;
-        } catch (_) {
-          // Fall through to the isolated worker when the live surface is not
-          // ready yet (for example during the first native video frame).
+    final thumbnailPort = _thumbnailPort;
+    if (thumbnailPort != null) {
+      final engine = _mediaEngine;
+      if (engine != null) {
+        final livePosition = engine.currentState.position.inMilliseconds;
+        final targetPosition = position.inMilliseconds;
+        if (!_liveFrameAttempted &&
+            targetPosition == _selection.startMs &&
+            (livePosition - targetPosition).abs() <= 1000) {
+          _liveFrameAttempted = true;
+          try {
+            final frame = await engine.captureCurrentFrame(maxWidth: 96);
+            if (frame.isOk) return frame.valueOrNull?.jpegBytes;
+          } catch (_) {
+            // Fall through to the isolated thumbnail worker pool.
+          }
         }
       }
-      return engine.captureFrameAt(position, maxWidth: 96);
+      final sourceRes = MediaSourceHandle.create(
+        uri: widget.request.playableUri,
+        scheme: _schemeFromString(widget.request.sourceScheme),
+        httpHeaders: widget.request.httpHeaders ?? const <String, String>{},
+      );
+      if (sourceRes.isErr) return null;
+      final thumbRes = await thumbnailPort.captureThumbnail(
+        FrameThumbnailRequest(
+          source: sourceRes.valueOrNull!,
+          position: position,
+          maxWidth: 96,
+        ),
+      );
+      return thumbRes.valueOrNull;
     }
     return null;
   }
@@ -469,8 +479,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     // leave delayed timers behind when there is no extraction backend. The
     // fetcher override is cached from didChangeDependencies, so this check
     // never touches ref once the element is deactivated.
-    if (_thumbnailFetcherOverride == null &&
-        _mediaEngine is! MediaKitEngineAdapter) {
+    if (_thumbnailFetcherOverride == null && _thumbnailPort == null) {
       return;
     }
     if (epoch != _thumbnailEpoch ||
@@ -547,7 +556,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     }());
   }
 
-  int _spanForProgress(double progress) => MagneticSnapMath.spanForZoomProgress(
+  int _spanForProgress(double progress) => _clipStrategy.spanForZoomProgress(
         durationMs: _safeDurationMs,
         maxClipDurationMs: _maxClipDurationMs,
         progress: progress,
@@ -761,6 +770,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final repo = ref.read(clipRepositoryProvider);
     if (repo == null) return '当前离线预览模式尚未挂载数据库，无法保存切片';
     final title = rawTitle.trim().isEmpty ? '精听切片' : rawTitle.trim();
+    final trackConfig = ref.read(playerActiveAudioTrackConfigProvider);
+    final activeTrackId =
+        trackConfig?.trackId ?? _mediaEngine?.currentState.activeAudioTrackId;
     final res = await repo.createClip(
       mediaId: widget.request.mediaId,
       sourceUri: widget.request.sourceUri,
@@ -770,6 +782,11 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       endMs: _selection.endMs,
       transcriptText: widget.activeCue?.text ?? '',
       translationText: widget.activeCue?.translation ?? '',
+      httpHeaders: widget.request.httpHeaders,
+      audioTrackId: activeTrackId,
+      delayMs: trackConfig?.delayMs ?? 0,
+      gainDb: trackConfig?.gainDb ?? 0,
+      preventClipping: true,
     );
     if (!mounted) return null;
     return res.fold(
@@ -867,7 +884,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           // slides the window left instead of doing nothing, without moving
           // the timeline viewport.
           next = _clampSelectionDuration(
-            MagneticSnapMath.panSelection(
+            _clipStrategy.panSelection(
               current: origin,
               deltaMs: rawStart - origin.startMs,
               durationMs: _safeDurationMs,
@@ -884,7 +901,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           suppressAutoPan = true;
         } else {
           next = _clampSelectionDuration(
-            MagneticSnapMath.adjustStart(
+            _clipStrategy.adjustStart(
               current: origin,
               rawStartMs: rawStart,
               durationMs: _safeDurationMs,
@@ -900,7 +917,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           // right moves the selected window right (so it can be pulled out of
           // a narrow full-video overview) but never auto-pans the timeline.
           next = _clampSelectionDuration(
-            MagneticSnapMath.panSelection(
+            _clipStrategy.panSelection(
               current: origin,
               deltaMs: rawEnd - origin.endMs,
               durationMs: _safeDurationMs,
@@ -917,7 +934,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           suppressAutoPan = true;
         } else {
           next = _clampSelectionDuration(
-            MagneticSnapMath.adjustEnd(
+            _clipStrategy.adjustEnd(
               current: origin,
               rawEndMs: rawEnd,
               durationMs: _safeDurationMs,
@@ -928,7 +945,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         }
       case _DragHandleMode.pan:
         next = _clampSelectionDuration(
-          MagneticSnapMath.panSelection(
+          _clipStrategy.panSelection(
             current: origin,
             deltaMs: _dragAccumulatedMs,
             durationMs: _safeDurationMs,
@@ -1229,7 +1246,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                               .round()
                               .clamp(0, maxStart)
                               .toInt();
-                      final progress = MagneticSnapMath.zoomProgressForSpan(
+                      final progress = _clipStrategy.zoomProgressForSpan(
                         durationMs: duration,
                         maxClipDurationMs: _maxClipDurationMs,
                         spanMs: span,

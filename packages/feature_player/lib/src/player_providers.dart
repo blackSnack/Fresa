@@ -7,12 +7,12 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
-import 'package:flutter/foundation.dart' show ValueChanged, immutable;
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
-import 'media_kit_engine_adapter.dart';
 import 'player_models.dart';
 import 'subtitle_track_manager_sheet.dart';
 
@@ -228,15 +228,33 @@ final shadowingEngineProvider = Provider<ShadowingEngine>((ref) {
   return engine;
 });
 
-/// Shared media engine seam overridden at app root (`MediaKitEngineAdapter`)
-/// or in tests (`FakeMediaEngine`).
-final playerMediaEngineProvider = Provider<IMediaEngine>((ref) {
-  final engine = MediaKitEngineAdapter();
-  ref.onDispose(() {
-    unawaited(engine.dispose());
-  });
-  return engine;
-});
+/// Fail-fast shared media engine seam overridden at app root
+/// (`TransportMediaEngineBridge` over `PlaybackTransportPort`) or in tests
+/// (`FakeMediaEngine`).
+final playerMediaEngineProvider = Provider<IMediaEngine>(
+  (ref) => requirePortOverride('playerMediaEngine', moduleName: 'feature_player'),
+);
+
+/// Builder mounting an opaque [VideoRenderSurface] without leaking concrete
+/// video SDK types into `feature_player` (ADR-0007).
+typedef VideoSurfaceWidgetBuilder = Widget Function(
+  BuildContext context,
+  VideoRenderSurface surface,
+  Widget Function(BuildContext context, VoidCallback onExitFullscreen)
+      fullscreenOverlayBuilder,
+);
+
+/// Opaque render surface owned by the active `PlaybackTransportPort`.
+final playerVideoRenderSurfaceProvider =
+    Provider<VideoRenderSurface?>((ref) => null);
+
+/// Composition-root widget builder for [playerVideoRenderSurfaceProvider].
+final videoSurfaceWidgetBuilderProvider =
+    Provider<VideoSurfaceWidgetBuilder?>((ref) => null);
+
+/// Optional per-track audio adjustment forwarded when saving a clip.
+final playerActiveAudioTrackConfigProvider =
+    StateProvider<AudioTrackConfig?>((ref) => null);
 
 /// Optional database seam for subtitle & vocabulary persistence inside [IntensivePlayerView].
 /// Defaults to `null` so isolated player widget tests only needing playback do
@@ -425,9 +443,9 @@ final pronunciationSpeakerProvider = Provider<PronunciationSpeaker>((ref) {
   return speaker;
 });
 
-/// Optional timeline thumbnail seam. When null the clipper asks the active
-/// [MediaKitEngineAdapter] to capture isolated frames; tests can override this
-/// to supply deterministic image bytes without native media engines.
+/// Optional timeline thumbnail seam. When null the clipper asks
+/// [frameThumbnailPortProvider] to capture isolated frames; tests can
+/// override this to supply deterministic image bytes without native engines.
 typedef ClipThumbnailFetcher = Future<Uint8List?> Function(
   String uri,
   Duration position,

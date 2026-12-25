@@ -30,6 +30,11 @@ final class ClipRepository {
     required int endMs,
     required String transcriptText,
     String translationText = '',
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+    bool preventClipping = true,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
@@ -56,6 +61,11 @@ final class ClipRepository {
         sourceUri: sourceUri,
         startMs: startMs,
         endMs: endMs,
+        httpHeaders: httpHeaders,
+        audioTrackId: audioTrackId,
+        delayMs: delayMs,
+        gainDb: gainDb,
+        preventClipping: preventClipping,
         cancelToken: cancelToken,
         onProgress: onProgress,
       );

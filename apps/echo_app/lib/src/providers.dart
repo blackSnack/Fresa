@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_media/adapter_media.dart';
 import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
@@ -11,6 +12,7 @@ import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -544,6 +546,10 @@ List<Override> buildRootProviderOverrides({
   EchoLogger? logger,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
+  PlaybackTransportPort? playbackTransport,
+  FrameThumbnailPort? frameThumbnailPort,
+  AudioExtractionPort? audioExtractionPort,
+  ClipTimelineStrategy? clipTimelineStrategy,
   MediaMetadataProbe? mediaMetadataProbe,
   LocalSubtitlePicker? localSubtitlePicker,
   LocalMediaPicker? localMediaPicker,
@@ -580,14 +586,51 @@ List<Override> buildRootProviderOverrides({
       securityBookmarkService ?? PlatformSecurityBookmarkService();
   final effectiveAudioBridge =
       audioSessionBridge ?? MethodChannelAudioSessionBridge();
-  final effectiveMetadataProbe = mediaMetadataProbe ??
-      (mediaEngine == null
-          ? EngineMediaMetadataProbe(
-              engineFactory: () => MediaKitEngineAdapter.forMetadataProbe(),
-            )
-          : const UnavailableMediaMetadataProbe());
+  final effectiveClipStrategy =
+      clipTimelineStrategy ?? const MagneticClipTimelineStrategy();
+  final hasExplicitMetadataProbe = mediaMetadataProbe != null;
+  final fallbackMetadataProbe = mediaMetadataProbe ??
+      const UnavailableMediaMetadataProbe();
 
   return <Override>[
+    clipTimelineStrategyProvider.overrideWithValue(effectiveClipStrategy),
+    frameThumbnailPortProvider.overrideWith((ref) {
+      if (frameThumbnailPort != null) return frameThumbnailPort;
+      final adapter = MediaKitFrameThumbnailAdapter();
+      ref.onDispose(() {
+        unawaited(adapter.dispose());
+      });
+      return adapter;
+    }),
+    if (playbackTransport != null)
+      playbackTransportPortProvider.overrideWithValue(playbackTransport)
+    else if (mediaEngine == null)
+      playbackTransportPortProvider.overrideWith((ref) {
+        final adapter = MediaKitEngineAdapter(
+          thumbnailPort: ref.watch(frameThumbnailPortProvider),
+        );
+        ref.onDispose(() {
+          unawaited(adapter.dispose());
+        });
+        return adapter;
+      }),
+    audioExtractionPortProvider.overrideWith((ref) {
+      if (audioExtractionPort != null) return audioExtractionPort;
+      final root = ref.watch(appStorageRootProvider);
+      return PlatformAudioExtractor(
+        tempDirectory: root != null
+            ? Directory('${root.path}${Platform.pathSeparator}TempCache')
+            : null,
+        bookmarkService: effectiveBookmarks,
+      ).port;
+    }),
+    videoSurfaceWidgetBuilderProvider.overrideWithValue(
+      buildMediaKitVideoSurface,
+    ),
+    playerVideoRenderSurfaceProvider.overrideWith((ref) {
+      if (mediaEngine != null && playbackTransport == null) return null;
+      return ref.watch(playbackTransportPortProvider).renderSurface;
+    }),
     if (hostOs != null) hostOperatingSystemProvider.overrideWithValue(hostOs),
     if (hostFormFactor != null)
       hostDeviceFormFactorProvider.overrideWithValue(hostFormFactor),
@@ -697,8 +740,16 @@ List<Override> buildRootProviderOverrides({
     if (logger != null) echoLoggerProvider.overrideWithValue(logger),
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
-    if (mediaEngine != null)
-      playerMediaEngineProvider.overrideWithValue(mediaEngine),
+    playerMediaEngineProvider.overrideWith((ref) {
+      if (mediaEngine != null) return mediaEngine;
+      final bridge = TransportMediaEngineBridge(
+        ref.watch(playbackTransportPortProvider),
+      );
+      ref.onDispose(() {
+        unawaited(bridge.dispose());
+      });
+      return bridge;
+    }),
     onboardingCompletedProvider.overrideWith((_) => onboardingCompleted),
     if (initialThemeMode != null) ...<Override>[
       themeModeProvider.overrideWith((_) => initialThemeMode),
@@ -805,6 +856,9 @@ List<Override> buildRootProviderOverrides({
     }),
     audioExtractorProvider.overrideWith((ref) {
       if (audioExtractor != null) return audioExtractor;
+      if (audioExtractionPort != null) {
+        return AudioExtractionPortAdapter(audioExtractionPort);
+      }
       final root = ref.watch(appStorageRootProvider);
       return PlatformAudioExtractor(
         tempDirectory: root != null
@@ -859,9 +913,16 @@ List<Override> buildRootProviderOverrides({
     libraryMetadataBackfillerProvider.overrideWith((ref) {
       final db = ref.watch(echoDatabaseProvider);
       final casStore = ref.watch(libraryCasAssetStoreProvider);
+      final probe = hasExplicitMetadataProbe
+          ? fallbackMetadataProbe
+          : (mediaEngine == null
+              ? FrameThumbnailMetadataProbe(
+                  thumbnailPort: ref.watch(frameThumbnailPortProvider),
+                )
+              : fallbackMetadataProbe);
       return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
             db: db,
-            probe: effectiveMetadataProbe,
+            probe: probe,
             casStore: casStore,
             entry: entry,
             bookmarkService: effectiveBookmarks,
@@ -876,7 +937,15 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     importCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
-    importMediaMetadataProbeProvider.overrideWithValue(effectiveMetadataProbe),
+    importMediaMetadataProbeProvider.overrideWith((ref) {
+      if (hasExplicitMetadataProbe) return fallbackMetadataProbe;
+      if (mediaEngine == null) {
+        return FrameThumbnailMetadataProbe(
+          thumbnailPort: ref.watch(frameThumbnailPortProvider),
+        );
+      }
+      return fallbackMetadataProbe;
+    }),
     vfsAdapterFactoryProvider.overrideWith((ref) {
       final client = ref.watch(vfsHttpClientProvider);
       final injectedSmb = ref.watch(smbTransportProvider);
@@ -996,9 +1065,9 @@ List<Override> buildRootProviderOverrides({
       (ref) => (inputId, outputId) {
         ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
         ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
-        final engine = ref.read(playerMediaEngineProvider);
-        if (engine is MediaKitEngineAdapter) {
-          unawaited(engine.setPreferredOutputDevice(outputId));
+        if (mediaEngine == null || playbackTransport != null) {
+          final transport = ref.read(playbackTransportPortProvider);
+          unawaited(transport.setPreferredOutputDevice(outputId));
         }
         unawaited(
           ref

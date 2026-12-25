@@ -4,6 +4,7 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -115,6 +116,12 @@ void main() {
       return ProviderScope(
         overrides: [
           playerMediaEngineProvider.overrideWithValue(engine),
+          clipTimelineStrategyProvider.overrideWithValue(
+            const MagneticClipTimelineStrategy(),
+          ),
+          frameThumbnailPortProvider.overrideWithValue(
+            InMemoryFrameThumbnailPort(),
+          ),
           if (thumbnailFetcher != null)
             clipThumbnailFetcherProvider.overrideWithValue(thumbnailFetcher),
         ],
@@ -171,6 +178,12 @@ void main() {
         ProviderScope(
           overrides: [
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
+            clipTimelineStrategyProvider.overrideWithValue(
+              const MagneticClipTimelineStrategy(),
+            ),
+            frameThumbnailPortProvider.overrideWithValue(
+              InMemoryFrameThumbnailPort(),
+            ),
             playerDatabaseProvider.overrideWithValue(db),
             playerEventBusProvider.overrideWithValue(bus),
           ],

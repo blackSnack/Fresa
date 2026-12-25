@@ -1,7 +1,6 @@
 export 'src/fullscreen_player_overlay.dart';
 export 'src/intensive_player_view.dart';
 export 'src/magnetic_clipper_panel.dart';
-export 'src/media_kit_engine_adapter.dart';
 export 'src/online_subtitle_search_dialog.dart';
 export 'src/player_models.dart';
 export 'src/player_providers.dart';

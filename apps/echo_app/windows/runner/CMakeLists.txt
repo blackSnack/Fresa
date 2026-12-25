@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "media_extractor_core.cpp"
   "media_extractor_plugin.cpp"
   "native_file_dialog_plugin.cpp"
   "native_tts_plugin.cpp"

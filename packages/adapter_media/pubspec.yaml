@@ -1,5 +1,5 @@
 name: adapter_media
-description: Concrete media playback, render surface, frame thumbnail, and audio extraction adapters (Stage 2.95 F1-01 skeleton).
+description: Concrete media_kit playback transport, opaque render surface, frame thumbnail pool, and platform audio extraction adapters (ADR-0007).
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -10,7 +10,17 @@ environment:
 dependencies:
   core_foundation:
     path: ../core_foundation
+  engine_media:
+    path: ../engine_media
+  engine_playback:
+    path: ../engine_playback
+  flutter:
+    sdk: flutter
+  media_kit: ^1.2.5
+  media_kit_libs_video: ^1.0.7
+  media_kit_video: ^2.0.1
 
 dev_dependencies:
-  lints: ^6.0.0
-  test: ^1.25.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

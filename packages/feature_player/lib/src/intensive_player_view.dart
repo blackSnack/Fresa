@@ -11,11 +11,9 @@ import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
-import 'media_kit_engine_adapter.dart';
 import 'online_subtitle_search_dialog.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
@@ -918,17 +916,17 @@ class _PhonePortraitLayout extends StatelessWidget {
   }
 }
 
-/// Fullscreen controls live in a route pushed by `media_kit_video`, so they
-/// cannot rely on the player page's gesture or hover state. This widget owns
-/// its keyboard handling, click-to-toggle behaviour and 3s auto-hide timer.
+/// Fullscreen controls live in a route pushed by the render-surface host, so
+/// they cannot rely on the player page's gesture or hover state. This widget
+/// owns its keyboard handling, click-to-toggle behaviour and 3s auto-hide timer.
 class _FullscreenPlayerControls extends ConsumerWidget {
   const _FullscreenPlayerControls({
-    required this.state,
+    required this.onExitFullscreen,
     required this.request,
     required this.desktop,
   });
 
-  final VideoState state;
+  final VoidCallback onExitFullscreen;
   final PlayerLaunchRequest request;
   final bool desktop;
 
@@ -951,7 +949,7 @@ class _FullscreenPlayerControls extends ConsumerWidget {
     return FullscreenPlayerOverlay(
       request: request,
       desktop: desktop,
-      onExitFullscreen: () => unawaited(state.exitFullscreen()),
+      onExitFullscreen: onExitFullscreen,
     );
   }
 }
@@ -981,8 +979,8 @@ class _PlayerBottomBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    // The fullscreen route pushed by media_kit_video has no Material ancestor,
-    // so an unadorned InkWell here threw "No Material widget found" and the
+    // The fullscreen route pushed by the render-surface host has no Material
+    // ancestor, so an unadorned InkWell here threw "No Material widget found" and the
     // whole fullscreen surface turned into a red ErrorWidget. Providing our
     // own transparent Material keeps the controls valid in both the inline
     // stage and the fullscreen route.
@@ -1188,7 +1186,7 @@ class _ClipPreviewProgressBar extends StatelessWidget {
   }
 }
 
-class _LockedVideoStage extends StatefulWidget {
+class _LockedVideoStage extends ConsumerStatefulWidget {
   const _LockedVideoStage({
     required this.engine,
     required this.uiState,
@@ -1211,11 +1209,10 @@ class _LockedVideoStage extends StatefulWidget {
   final bool desktop;
 
   @override
-  State<_LockedVideoStage> createState() => _LockedVideoStageState();
+  ConsumerState<_LockedVideoStage> createState() => _LockedVideoStageState();
 }
 
-class _LockedVideoStageState extends State<_LockedVideoStage> {
-  final GlobalKey _videoKey = GlobalKey();
+class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
   Timer? _hideTimer;
   bool _controlsVisible = false;
 
@@ -1249,26 +1246,18 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
     unawaited(widget.onTogglePlay());
   }
 
-  Widget _buildVideoControls(VideoState state) {
-    if (!state.isFullscreen()) return const SizedBox.shrink();
-    return _FullscreenPlayerControls(
-      state: state,
-      request: widget.uiState.launchRequest,
-      desktop: widget.desktop,
-    );
-  }
-
   void _toggleFullscreen() {
-    final videoState = _videoKey.currentState;
-    if (videoState is VideoState) {
-      unawaited(videoState.toggleFullscreen());
+    final surface = ref.read(playerVideoRenderSurfaceProvider);
+    if (surface != null) {
+      unawaited(surface.toggleFullscreen());
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final engine = widget.engine;
+    final renderSurface = ref.watch(playerVideoRenderSurfaceProvider);
+    final surfaceBuilder = ref.watch(videoSurfaceWidgetBuilderProvider);
     final uiState = widget.uiState;
     final desktop = widget.desktop;
     final fillHeight = widget.fillHeight;
@@ -1283,13 +1272,14 @@ class _LockedVideoStageState extends State<_LockedVideoStage> {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (engine is MediaKitEngineAdapter)
-            Video(
-              key: _videoKey,
-              controller: engine.videoController,
-              controls: _buildVideoControls,
-              subtitleViewConfiguration: const SubtitleViewConfiguration(
-                visible: false,
+          if (renderSurface != null && surfaceBuilder != null)
+            surfaceBuilder(
+              context,
+              renderSurface,
+              (context, onExitFullscreen) => _FullscreenPlayerControls(
+                onExitFullscreen: onExitFullscreen,
+                request: uiState.launchRequest,
+                desktop: desktop,
               ),
             )
           else
