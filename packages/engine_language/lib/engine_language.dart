@@ -1,4 +1,5 @@
 export 'src/blind_gloss_pipeline.dart';
+export 'src/blind_gloss_pre_analyzer.dart';
 export 'src/blind_token_filter.dart';
 export 'src/cefr_analyzer.dart';
 export 'src/context_gloss_port_providers.dart';

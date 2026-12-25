@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:crypto/crypto.dart';
 
 import 'audio_subtitle_aligner.dart';
 import 'dual_track_aligner.dart';
@@ -303,6 +305,57 @@ abstract interface class SubtitleSnapshotPort {
     String? editedText,
     String? editedTrans,
   });
+}
+
+/// Computes a deterministic, collision-free SHA-256 hex digest of the effective
+/// primary subtitle track state in [snapshot] for use in the 6-tuple
+/// `SubtitleRevision` fingerprint (ADR-0009).
+///
+/// Intentionally excludes secondary-track translations and raw `cefrLevel`
+/// metadata so unrelated secondary edits never invalidate primary blind-gloss
+/// snapshots; segmentation changes are captured via the effective cue list.
+/// Returns `null` when no primary subtitle track is bound.
+String? computeEffectiveSubtitleDigest(EffectiveSubtitleSnapshot snapshot) {
+  final bindingId = snapshot.primaryBindingId?.trim();
+  if (bindingId == null || bindingId.isEmpty) {
+    return null;
+  }
+
+  final buffer = StringBuffer();
+  void writeField(String value) {
+    final byteLen = utf8.encode(value).length;
+    buffer
+      ..write(byteLen)
+      ..write(':')
+      ..write(value)
+      ..write('|');
+  }
+
+  final normalizedScale = snapshot.primaryScale.isFinite
+      ? (snapshot.primaryScale == 0.0 ? 0.0 : snapshot.primaryScale)
+          .toStringAsFixed(6)
+      : snapshot.primaryScale.toString();
+
+  writeField('v1');
+  writeField(snapshot.libraryId.value);
+  writeField(snapshot.mediaId);
+  writeField(bindingId);
+  writeField(snapshot.primaryLanguageCode ?? '');
+  writeField(snapshot.primaryOriginType ?? '');
+  writeField(snapshot.primaryOffsetMs.toString());
+  writeField(snapshot.primarySegmentCount.toString());
+  writeField(normalizedScale);
+  writeField(snapshot.cues.length.toString());
+
+  for (final cue in snapshot.cues) {
+    writeField(cue.index.toString());
+    writeField(cue.startMs.toString());
+    writeField(cue.endMs.toString());
+    writeField(cue.text);
+    writeField(cue.sourceCueIndices.join(','));
+  }
+
+  return sha256.convert(utf8.encode(buffer.toString())).toString();
 }
 
 /// Validates a non-destructive cue patch's raw bounds before persisting.
