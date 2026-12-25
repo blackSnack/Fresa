@@ -920,5 +920,46 @@ void main() {
           await sendPending.timeout(const Duration(seconds: 2));
       expect(sendCancelRes.errorOrNull?.code, EchoErrorCode.cancelled);
     });
+
+    test('ValidatedProviderHttp discards response streams on 3xx redirects and oversized content-length', () async {
+      var redirectStreamCancelled = false;
+      var oversizedStreamCancelled = false;
+      final sc = StreamController<List<int>>(
+        onCancel: () => redirectStreamCancelled = true,
+      );
+      final big = StreamController<List<int>>(
+        onCancel: () => oversizedStreamCancelled = true,
+      );
+      addTearDown(sc.close);
+      addTearDown(big.close);
+      final client = MockClient.streaming((req, _) async {
+        if (req.url.path == '/redir') {
+          return http.StreamedResponse(
+            sc.stream,
+            302,
+            headers: const <String, String>{
+              'location': 'https://origin.example.com/big',
+            },
+          );
+        }
+        return http.StreamedResponse(
+          big.stream,
+          200,
+          headers: const <String, String>{'content-length': '99999999'},
+        );
+      });
+      final res = await ValidatedProviderHttp.send(
+        client: client,
+        method: 'GET',
+        uri: Uri.parse('https://origin.example.com/redir'),
+        dnsLookup: (_) async => <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+        ],
+      );
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, EchoErrorCode.invalidInput);
+      expect(redirectStreamCancelled, isTrue);
+      expect(oversizedStreamCancelled, isTrue);
+    });
   });
 }

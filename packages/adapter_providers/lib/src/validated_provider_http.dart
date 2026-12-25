@@ -36,6 +36,10 @@ final class ValidatedProviderHttp {
         effectivePort(a) == effectivePort(b);
   }
 
+  static void _discardStream(Stream<List<int>> stream) {
+    unawaited(stream.listen((_) {}, onError: (_) {}).cancel());
+  }
+
   static Future<
       Result<({int statusCode, Uint8List body, Map<String, String> headers}),
           EchoError>> send({
@@ -100,9 +104,17 @@ final class ValidatedProviderHttp {
         }
         final streamed = sendRes.valueOrNull!;
 
+        if (cancelToken?.isCancelled ?? false) {
+          _discardStream(streamed.stream);
+          return const Err(
+            EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+          );
+        }
+
         if (streamed.statusCode >= 300 &&
             streamed.statusCode < 400 &&
             streamed.headers['location'] != null) {
+          _discardStream(streamed.stream);
           final nextUri = currentUri.resolve(streamed.headers['location']!);
           if (!_sameOrigin(currentUri, nextUri)) {
             currentHeaders = Map<String, String>.fromEntries(
@@ -124,6 +136,7 @@ final class ValidatedProviderHttp {
         final declaredLen =
             int.tryParse(streamed.headers['content-length'] ?? '');
         if (declaredLen != null && declaredLen > maxBytes) {
+          _discardStream(streamed.stream);
           return Err(
             EchoError(
               code: EchoErrorCode.invalidInput,
@@ -135,7 +148,7 @@ final class ValidatedProviderHttp {
         final buffer = BytesBuilder(copy: false);
         var received = 0;
         final bodyCompleter = Completer<Result<Uint8List, EchoError>>();
-        late final StreamSubscription<List<int>> sub;
+        StreamSubscription<List<int>>? sub;
         Timer? bodyTimer;
         void Function()? cancelListener;
         void finish(Result<Uint8List, EchoError> result) {
@@ -144,19 +157,10 @@ final class ValidatedProviderHttp {
           if (cancelListener != null) {
             cancelToken?.removeListener(cancelListener);
           }
-          unawaited(sub.cancel());
+          if (sub != null) {
+            unawaited(sub.cancel());
+          }
           bodyCompleter.complete(result);
-        }
-
-        if (cancelToken != null) {
-          cancelListener = () {
-            finish(
-              const Err(
-                EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
-              ),
-            );
-          };
-          cancelToken.addListener(cancelListener);
         }
 
         sub = streamed.stream.listen(
@@ -217,16 +221,28 @@ final class ValidatedProviderHttp {
           },
           cancelOnError: true,
         );
-        bodyTimer = Timer(timeout, () {
-          finish(
-            Err(
-              EchoError(
-                code: EchoErrorCode.networkError,
-                message: '请求服务超时（${currentUri.host}）',
+        if (cancelToken != null && !bodyCompleter.isCompleted) {
+          cancelListener = () {
+            finish(
+              const Err(
+                EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
               ),
-            ),
-          );
-        });
+            );
+          };
+          cancelToken.addListener(cancelListener);
+        }
+        if (!bodyCompleter.isCompleted) {
+          bodyTimer = Timer(timeout, () {
+            finish(
+              Err(
+                EchoError(
+                  code: EchoErrorCode.networkError,
+                  message: '请求服务超时（${currentUri.host}）',
+                ),
+              ),
+            );
+          });
+        }
         final bodyRes = await bodyCompleter.future;
         if (bodyRes.isErr) {
           return Err(bodyRes.errorOrNull!);
@@ -269,6 +285,18 @@ final class ValidatedProviderHttp {
     required String host,
     CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      unawaited(
+        future.then(
+          (resp) => _discardStream(resp.stream),
+          onError: (_) {},
+        ),
+      );
+      return const Err(
+        EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+      );
+    }
+
     final completer = Completer<Result<http.StreamedResponse, EchoError>>();
     Timer? timer;
     void Function()? cancelListener;
@@ -293,23 +321,24 @@ final class ValidatedProviderHttp {
       cancelToken.addListener(cancelListener);
     }
 
-    timer = Timer(timeout, () {
-      finish(
-        Err(
-          EchoError(
-            code: EchoErrorCode.networkError,
-            message: '请求服务超时（$host）',
+    if (!completer.isCompleted) {
+      timer = Timer(timeout, () {
+        finish(
+          Err(
+            EchoError(
+              code: EchoErrorCode.networkError,
+              message: '请求服务超时（$host）',
+            ),
           ),
-        ),
-      );
-    });
+        );
+      });
+    }
 
     unawaited(
       future.then(
         (resp) {
           if (completer.isCompleted) {
-            // Caller cancelled/timed out before response arrived; drain silently.
-            unawaited(resp.stream.listen((_) {}, onError: (_) {}).cancel());
+            _discardStream(resp.stream);
             return;
           }
           finish(Ok(resp));
