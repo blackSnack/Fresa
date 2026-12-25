@@ -23,8 +23,7 @@ class SubtitleProvidersSettingsView extends ConsumerStatefulWidget {
 class _SubtitleProvidersSettingsViewState
     extends ConsumerState<SubtitleProvidersSettingsView> {
   List<ServiceProviderInstance> _instances = const <ServiceProviderInstance>[];
-  Map<String, ProviderQuotaSnapshot> _quotas =
-      const <String, ProviderQuotaSnapshot>{};
+  Map<String, String> _quotaLabels = const <String, String>{};
   bool _loading = true;
   final Map<String, String> _probeMessages = <String, String>{};
   final Map<String, bool> _probeErrors = <String, bool>{};
@@ -50,28 +49,53 @@ class _SubtitleProvidersSettingsViewState
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    await store.ensureSeededAndMigrated();
-    final res = await store.listByDomain(widget.domain);
-    if (!mounted) return;
-    if (res.isErr) {
-      setState(() => _loading = false);
-      showEchoToast(context, res.errorOrNull!.message, isError: true);
-      return;
-    }
-    final items = res.valueOrNull!;
-    final tracker = ProviderQuotaTracker(db: store.db);
-    final quotas = <String, ProviderQuotaSnapshot>{};
-    for (final item in items) {
-      final snap = await tracker.loadSnapshot(item);
-      if (snap != null) {
-        quotas[item.instanceId] = snap;
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final List<ServiceProviderInstance> items;
+    final quotaLabels = <String, String>{};
+    if (catalogPort != null) {
+      await catalogPort.ensureSeededAndMigrated();
+      final res = await catalogPort.listByDomain(widget.domain);
+      if (!mounted) return;
+      if (res.isErr) {
+        setState(() => _loading = false);
+        showEchoToast(context, res.errorOrNull!.message, isError: true);
+        return;
+      }
+      items = res.valueOrNull!;
+      for (final item in items) {
+        final label = await catalogPort.loadQuotaLabel(item);
+        if (label != null && label.isNotEmpty) {
+          quotaLabels[item.instanceId] = label;
+        }
+      }
+    } else {
+      final store = ref.read(settingsServiceProviderStoreProvider);
+      await store.ensureSeededAndMigrated();
+      final res = await store.listByDomain(widget.domain);
+      if (!mounted) return;
+      if (res.isErr) {
+        setState(() => _loading = false);
+        showEchoToast(context, res.errorOrNull!.message, isError: true);
+        return;
+      }
+      items = res.valueOrNull!;
+      final tracker = ProviderQuotaTracker(db: store.db);
+      for (final item in items) {
+        final snap = await tracker.loadSnapshot(item);
+        if (snap != null) {
+          if (snap.hasDailyDownloadLimit) {
+            quotaLabels[item.instanceId] =
+                '今日剩余 ${snap.remaining}/${snap.dailyLimit} 次 · ${snap.formatResetTimeLocal()} 重置';
+          } else if (snap.rateLimitLabel != null) {
+            quotaLabels[item.instanceId] = '已配置 · ${snap.rateLimitLabel}';
+          }
+        }
       }
     }
     if (!mounted) return;
     setState(() {
       _instances = items;
-      _quotas = quotas;
+      _quotaLabels = quotaLabels;
       _loading = false;
     });
   }
@@ -81,8 +105,12 @@ class _SubtitleProvidersSettingsViewState
   }
 
   Future<void> _toggleEnabled(ServiceProviderInstance item, bool enabled) async {
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    final res = await store.setEnabled(item.instanceId, enabled);
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final res = catalogPort != null
+        ? await catalogPort.setEnabled(item.instanceId, enabled)
+        : await ref
+            .read(settingsServiceProviderStoreProvider)
+            .setEnabled(item.instanceId, enabled);
     if (!mounted) return;
     res.fold(
       onOk: (_) {
@@ -124,8 +152,12 @@ class _SubtitleProvidersSettingsViewState
   }
 
   Future<void> _deleteInstance(ServiceProviderInstance item) async {
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    final res = await store.deleteInstance(item.instanceId);
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final res = catalogPort != null
+        ? await catalogPort.deleteInstance(item.instanceId)
+        : await ref
+            .read(settingsServiceProviderStoreProvider)
+            .deleteInstance(item.instanceId);
     if (!mounted) return;
     res.fold(
       onOk: (_) {
@@ -143,17 +175,23 @@ class _SubtitleProvidersSettingsViewState
       builder: (_) => _OfficialSecretDialog(item: item),
     );
     if (saved == null || !mounted) return;
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    final res = await store.saveInstance(
-      item.copyWith(
-        syncScope: saved.syncScope,
-        enabled: saved.secretPlaintext != null &&
-                saved.secretPlaintext!.trim().isNotEmpty
-            ? true
-            : (saved.secretPlaintext == '' ? false : item.enabled),
-      ),
-      secretPlaintext: saved.secretPlaintext,
+    final updated = item.copyWith(
+      syncScope: saved.syncScope,
+      enabled: saved.secretPlaintext != null &&
+              saved.secretPlaintext!.trim().isNotEmpty
+          ? true
+          : (saved.secretPlaintext == '' ? false : item.enabled),
     );
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final res = catalogPort != null
+        ? await catalogPort.saveInstance(
+            updated,
+            secretPlaintext: saved.secretPlaintext,
+          )
+        : await ref.read(settingsServiceProviderStoreProvider).saveInstance(
+              updated,
+              secretPlaintext: saved.secretPlaintext,
+            );
     if (!mounted) return;
     res.fold(
       onOk: (_) {
@@ -179,7 +217,6 @@ class _SubtitleProvidersSettingsViewState
     );
     if (result == null || !mounted) return;
 
-    final store = ref.read(settingsServiceProviderStoreProvider);
     final config = <String, Object?>{
       'baseUrl': result.baseUrl,
       if (result.model.isNotEmpty) 'model': result.model,
@@ -203,10 +240,16 @@ class _SubtitleProvidersSettingsViewState
             syncScope: result.syncScope,
           );
 
-    final res = await store.saveInstance(
-      target,
-      secretPlaintext: result.secretPlaintext,
-    );
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final res = catalogPort != null
+        ? await catalogPort.saveInstance(
+            target,
+            secretPlaintext: result.secretPlaintext,
+          )
+        : await ref.read(settingsServiceProviderStoreProvider).saveInstance(
+              target,
+              secretPlaintext: result.secretPlaintext,
+            );
     if (!mounted) return;
     res.fold(
       onOk: (_) {
@@ -406,12 +449,9 @@ class _SubtitleProvidersSettingsViewState
     if (!item.hasCredential) {
       return ProviderQuotaTracker.unconfiguredHintFor(item.typeId);
     }
-    final quota = _quotas[item.instanceId];
-    if (quota != null && quota.hasDailyDownloadLimit) {
-      return '今日剩余 ${quota.remaining}/${quota.dailyLimit} 次 · ${quota.formatResetTimeLocal()} 重置';
-    }
-    if (quota != null && quota.rateLimitLabel != null) {
-      return '已配置 · ${quota.rateLimitLabel}';
+    final label = _quotaLabels[item.instanceId];
+    if (label != null && label.isNotEmpty) {
+      return label;
     }
     return '已配置';
   }

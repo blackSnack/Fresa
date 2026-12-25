@@ -79,7 +79,11 @@ class _EchoShellState extends ConsumerState<EchoShell>
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
       if (!mounted) return;
-      final level = CefrLevel.parse(event.cefrLevel, fallback: CefrLevel.a1);
+      if (event.languageCode != ref.read(settingsActiveLanguageProvider)) {
+        return;
+      }
+      final pack = BaseLanguagePacks.requireByCode(event.languageCode);
+      final level = pack.toCefrLevel(event.cefrLevel);
       ref.read(activeCefrLevelProvider.notifier).state = level;
       ref.read(dictationCefrLevelProvider.notifier).state = level;
       ref.read(settingsCefrLevelProvider.notifier).state = level;
@@ -140,6 +144,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     final l10n = AppLocalizations.of(context);
     final tokens = EchoStyleTokens.of(context);
     final activeTab = ref.watch(activeTabProvider);
+    final activeLanguageCode = ref.watch(settingsActiveLanguageProvider);
     final activeCefr = ref.watch(activeCefrLevelProvider);
     final isZenMode = ref.watch(dictationZenModeProvider);
     final animateBreathing = ref.watch(dictationAnimateBreathingProvider) &&
@@ -255,6 +260,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
                       key: const ValueKey<String>('echo_desktop_sidebar'),
                       destinations: destinations,
                       activeTab: activeTab,
+                      activeLanguageCode: activeLanguageCode,
                       activeCefr: activeCefr,
                       compactRail: compactRail,
                       onSelectTab: (tab) => _selectTab(ref, tab),
@@ -489,6 +495,7 @@ class _DesktopSidebar extends StatelessWidget {
     super.key,
     required this.destinations,
     required this.activeTab,
+    required this.activeLanguageCode,
     required this.activeCefr,
     required this.compactRail,
     required this.onSelectTab,
@@ -497,6 +504,7 @@ class _DesktopSidebar extends StatelessWidget {
 
   final List<_NavDestination> destinations;
   final EchoNavTab activeTab;
+  final String activeLanguageCode;
   final CefrLevel activeCefr;
   final bool compactRail;
   final ValueChanged<EchoNavTab> onSelectTab;
@@ -505,6 +513,11 @@ class _DesktopSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final pack = BaseLanguagePacks.requireByCode(activeLanguageCode);
+    final levelText = activeLanguageCode == 'en'
+        ? '${activeCefr.label} ${activeCefr.descriptorZh}'
+        : pack.displayLabelForCefr(activeCefr.label);
+    final shortLevel = pack.displayLabelForCefr(activeCefr.label);
 
     return Container(
       width: compactRail ? EchoShell.sidebarRailWidth : EchoShell.sidebarWidth,
@@ -519,7 +532,7 @@ class _DesktopSidebar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Tooltip(
-            message: '英语 · ${activeCefr.label} ${activeCefr.descriptorZh}',
+            message: '${pack.displayNameZh} · $levelText',
             child: Material(
               key: const ValueKey<String>('sidebar_lang_badge'),
               color: tokens.bgElevated,
@@ -537,7 +550,7 @@ class _DesktopSidebar extends StatelessWidget {
                   child: compactRail
                       ? Center(
                           child: Text(
-                            activeCefr.label,
+                            shortLevel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -555,7 +568,7 @@ class _DesktopSidebar extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
                                   Text(
-                                    '英语',
+                                    pack.displayNameZh,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -565,7 +578,7 @@ class _DesktopSidebar extends StatelessWidget {
                                     ),
                                   ),
                                   Text(
-                                    '${activeCefr.label} ${activeCefr.descriptorZh}',
+                                    levelText,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

@@ -6,175 +6,25 @@ import 'package:drift/drift.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 
-/// Controls what happens when the intensive player is dismissed.
-enum SettingsExitBehavior {
-  pauseAndClose,
-  miniFloatingPlayer,
-}
+import 'application/settings_port.dart';
 
-/// Shared JSON contract under `app_settings` key `'dictation.config.<lang>'`.
-final class DictationDeckSettings {
-  const DictationDeckSettings({
-    this.batchSize = 10,
-    this.enableClipsAndFavorites = true,
-    this.enableIntensiveCues = true,
-    this.enableMistakePool = true,
-    this.excludedMediaIds = const <String>[],
-    this.defaultInputMode = 'wordByWord',
-  });
-
-  final int batchSize;
-  final bool enableClipsAndFavorites;
-  final bool enableIntensiveCues;
-  final bool enableMistakePool;
-  final List<String> excludedMediaIds;
-
-  /// `'wordByWord'` (default) or `'fullSentence'`.
-  final String defaultInputMode;
-
-  DictationDeckSettings copyWith({
-    int? batchSize,
-    bool? enableClipsAndFavorites,
-    bool? enableIntensiveCues,
-    bool? enableMistakePool,
-    List<String>? excludedMediaIds,
-    String? defaultInputMode,
-  }) {
-    return DictationDeckSettings(
-      batchSize: batchSize ?? this.batchSize,
-      enableClipsAndFavorites:
-          enableClipsAndFavorites ?? this.enableClipsAndFavorites,
-      enableIntensiveCues: enableIntensiveCues ?? this.enableIntensiveCues,
-      enableMistakePool: enableMistakePool ?? this.enableMistakePool,
-      excludedMediaIds: excludedMediaIds ?? this.excludedMediaIds,
-      defaultInputMode: defaultInputMode ?? this.defaultInputMode,
-    );
-  }
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'batchSize': batchSize,
-        'enableClipsAndFavorites': enableClipsAndFavorites,
-        'enableIntensiveCues': enableIntensiveCues,
-        'enableMistakePool': enableMistakePool,
-        'excludedMediaIds': excludedMediaIds,
-        'defaultInputMode': defaultInputMode,
-      };
-
-  factory DictationDeckSettings.fromJson(Map<String, dynamic> json) {
-    final rawExcluded = json['excludedMediaIds'] as List<dynamic>? ?? const [];
-    final modeRaw = json['defaultInputMode'] as String?;
-    return DictationDeckSettings(
-      batchSize: (json['batchSize'] as num?)?.toInt() ?? 10,
-      enableClipsAndFavorites: json['enableClipsAndFavorites'] as bool? ?? true,
-      enableIntensiveCues: json['enableIntensiveCues'] as bool? ?? true,
-      enableMistakePool: json['enableMistakePool'] as bool? ?? true,
-      excludedMediaIds:
-          rawExcluded.map((e) => e.toString()).toList(growable: false),
-      defaultInputMode:
-          modeRaw == 'fullSentence' ? 'fullSentence' : 'wordByWord',
-    );
-  }
-}
-
-/// Active media option listed in Dictation Deck Configuration checkboxes.
-final class DictationMediaOption {
-  const DictationMediaOption({
-    required this.id,
-    required this.title,
-  });
-
-  final String id;
-  final String title;
-}
-
-/// Persisted study playback preferences for tap-to-pause & background audio.
-final class StudyPlaybackSettings {
-  const StudyPlaybackSettings({
-    this.autoPauseOnWordTap = true,
-    this.backgroundPlayback = true,
-  });
-
-  final bool autoPauseOnWordTap;
-  final bool backgroundPlayback;
-
-  StudyPlaybackSettings copyWith({
-    bool? autoPauseOnWordTap,
-    bool? backgroundPlayback,
-  }) {
-    return StudyPlaybackSettings(
-      autoPauseOnWordTap: autoPauseOnWordTap ?? this.autoPauseOnWordTap,
-      backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
-    );
-  }
-}
-
-/// Persisted independent input & output audio device IDs for Anti-HFP shadowing.
-final class AudioDevicePrefs {
-  const AudioDevicePrefs({
-    this.preferredInputDeviceId,
-    this.preferredOutputDeviceId,
-  });
-
-  final String? preferredInputDeviceId;
-  final String? preferredOutputDeviceId;
-
-  AudioDevicePrefs copyWith({
-    String? preferredInputDeviceId,
-    bool clearInput = false,
-    String? preferredOutputDeviceId,
-    bool clearOutput = false,
-  }) {
-    return AudioDevicePrefs(
-      preferredInputDeviceId: clearInput
-          ? null
-          : (preferredInputDeviceId ?? this.preferredInputDeviceId),
-      preferredOutputDeviceId: clearOutput
-          ? null
-          : (preferredOutputDeviceId ?? this.preferredOutputDeviceId),
-    );
-  }
-}
-
-/// Metadata source used to fetch poster covers for TV series containers.
-enum CoverScraperSource {
-  auto,
-  tvmaze,
-  itunes,
-  tmdb,
-}
-
-/// Persisted configuration for optional TV series cover scraping.
-final class CoverScraperSettings {
-  const CoverScraperSettings({
-    this.enabled = true,
-    this.autoScrapeOnImport = true,
-    this.provider = CoverScraperSource.auto,
-    this.tmdbApiKey = '',
-  });
-
-  final bool enabled;
-  final bool autoScrapeOnImport;
-  final CoverScraperSource provider;
-  final String tmdbApiKey;
-
-  CoverScraperSettings copyWith({
-    bool? enabled,
-    bool? autoScrapeOnImport,
-    CoverScraperSource? provider,
-    String? tmdbApiKey,
-  }) {
-    return CoverScraperSettings(
-      enabled: enabled ?? this.enabled,
-      autoScrapeOnImport: autoScrapeOnImport ?? this.autoScrapeOnImport,
-      provider: provider ?? this.provider,
-      tmdbApiKey: tmdbApiKey ?? this.tmdbApiKey,
-    );
-  }
-}
+export 'application/settings_port.dart'
+    show
+        AudioDevicePrefs,
+        CoverScraperSettings,
+        CoverScraperSource,
+        DictationDeckSettings,
+        DictationMediaOption,
+        SettingsExitBehavior,
+        SettingsLanguageProfile,
+        SettingsPort,
+        StudyLanguageSwitchCallback,
+        StudyLanguageSwitchOutcome,
+        StudyPlaybackSettings;
 
 /// Repository persisting Stage 1 Profile identity, CEFR profiles, vocab
 /// recognition toggles, study settings, theme/locale, and dictation deck rules.
-final class SettingsRepository {
+final class SettingsRepository implements SettingsPort {
   SettingsRepository({
     required this.db,
     this.eventBus,
@@ -187,6 +37,7 @@ final class SettingsRepository {
   static const String onboardingCompletedKey = 'app.onboardingCompleted';
   static const String studyAutoPauseKey = 'study.autoPauseOnWordTap';
   static const String studyBackgroundKey = 'study.backgroundPlayback';
+  static const String studySubtitleAutoAlignKey = 'study.subtitleAutoAlign';
   static const String studyExitBehaviorKey = 'study.exitBehavior';
   static const String studyShadowAutoCompareKey = 'study.shadowAutoCompare';
   static const String studyClipMaxDurationSecKey = 'study.clipMaxDurationSec';
@@ -211,6 +62,7 @@ final class SettingsRepository {
   final DomainEventBus? eventBus;
   final LanguageProfileService _profileService;
 
+  @override
   Future<String> loadOrCreateInstallId() async {
     final existing = await db.getSetting(installIdKey);
     if (existing != null && existing.isNotEmpty) {
@@ -221,28 +73,53 @@ final class SettingsRepository {
     return generated;
   }
 
-  Future<Result<LanguageProfile, EchoError>> loadLanguageProfile(
+  @override
+  Future<Result<SettingsLanguageProfile, EchoError>> loadLanguageProfile(
     String languageCode,
-  ) =>
-      _profileService.loadProfile(languageCode);
+  ) async {
+    final res = await _profileService.loadProfile(languageCode);
+    return res.map(
+      (profile) => SettingsLanguageProfile(
+        languageCode: profile.languageCode,
+        levelLabel: profile.cefrLevel,
+        packInstalled: profile.packInstalled,
+        packVersion: profile.packVersion,
+        updatedAt: profile.updatedAt,
+      ),
+    );
+  }
 
-  Future<Result<LanguageProfile, EchoError>> updateCefrLevel(
+  @override
+  Future<Result<SettingsLanguageProfile, EchoError>> updateCefrLevel(
     String languageCode,
     CefrLevel level,
-  ) =>
-      _profileService.updateCefrLevel(languageCode, level);
+  ) async {
+    final res = await _profileService.updateCefrLevel(languageCode, level);
+    return res.map(
+      (profile) => SettingsLanguageProfile(
+        languageCode: profile.languageCode,
+        levelLabel: profile.cefrLevel,
+        packInstalled: profile.packInstalled,
+        packVersion: profile.packVersion,
+        updatedAt: profile.updatedAt,
+      ),
+    );
+  }
 
+  @override
   Future<Result<VocabRecognitionPrefs, EchoError>> loadVocabPrefs(
     String languageCode,
   ) =>
       _profileService.loadRecognitionPrefs(languageCode);
 
+  @override
   Future<Result<void, EchoError>> saveVocabPrefs(
     String languageCode,
     VocabRecognitionPrefs prefs,
   ) =>
       _profileService.saveRecognitionPrefs(languageCode, prefs);
 
+  @override
   Future<StudyPlaybackSettings> loadStudyPlaybackSettings() async {
     final autoPauseRaw = await db.getSetting(studyAutoPauseKey);
     final bgRaw = await db.getSetting(studyBackgroundKey);
@@ -254,6 +131,7 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<void> saveStudyPlaybackSettings(StudyPlaybackSettings settings) async {
     await db.setSetting(
       studyAutoPauseKey,
@@ -265,6 +143,7 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<SettingsExitBehavior> loadExitBehavior() async {
     final raw = await db.getSetting(studyExitBehaviorKey);
     final value = _decodeString(raw);
@@ -273,27 +152,32 @@ final class SettingsRepository {
         : SettingsExitBehavior.pauseAndClose;
   }
 
+  @override
   Future<void> saveExitBehavior(SettingsExitBehavior behavior) => db.setSetting(
         studyExitBehaviorKey,
         jsonEncode(behavior.name),
       );
 
+  @override
   Future<bool> loadShadowAutoCompare() async {
     final raw = await db.getSetting(studyShadowAutoCompareKey);
     return _decodeBool(raw) ?? true;
   }
 
+  @override
   Future<void> saveShadowAutoCompare(bool enabled) => db.setSetting(
         studyShadowAutoCompareKey,
         jsonEncode(enabled),
       );
 
+  @override
   Future<int> loadClipMaxDurationSec() async {
     final raw = await db.getSetting(studyClipMaxDurationSecKey);
     final value = _decodeInt(raw);
     return clipMaxDurationOptions.contains(value) ? value! : 20;
   }
 
+  @override
   Future<void> saveClipMaxDurationSec(int seconds) => db.setSetting(
         studyClipMaxDurationSecKey,
         jsonEncode(
@@ -301,6 +185,7 @@ final class SettingsRepository {
         ),
       );
 
+  @override
   Future<ShadowingConfig> loadShadowingConfig() async {
     final audioPrefs = await loadAudioDevicePrefs();
     final repeatCount = _decodeInt(
@@ -338,6 +223,7 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<void> saveShadowingConfig(ShadowingConfig config) async {
     await db.setSetting(
       audioEchoAutoPauseKey,
@@ -372,6 +258,7 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<AudioDevicePrefs> loadAudioDevicePrefs() async {
     final inRaw = await db.getSetting(audioPreferredInputKey);
     final outRaw = await db.getSetting(audioPreferredOutputKey);
@@ -383,6 +270,7 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<void> saveAudioDevicePrefs(AudioDevicePrefs prefs) async {
     await db.setSetting(
       audioPreferredInputKey,
@@ -394,15 +282,18 @@ final class SettingsRepository {
     );
   }
 
+  @override
   Future<void> saveThemeModeName(String modeName) =>
       db.setSetting(themeModeKey, jsonEncode(modeName));
 
+  @override
   Future<String?> loadStyleId() async {
     final raw = await db.getSetting(styleIdKey);
     if (raw == null || raw.isEmpty) return null;
     return jsonDecode(raw) as String?;
   }
 
+  @override
   Future<void> saveStyleId(String styleId) =>
       db.setSetting(styleIdKey, jsonEncode(styleId));
 
@@ -411,6 +302,7 @@ final class SettingsRepository {
 
   static const String nativeLanguageKey = 'app.nativeLanguage';
 
+  @override
   Future<String> loadNativeLanguageCode() async {
     final raw = _decodeString(await db.getSetting(nativeLanguageKey));
     if (raw != null && raw.isNotEmpty) return raw;
@@ -419,9 +311,31 @@ final class SettingsRepository {
     return 'zh-Hans';
   }
 
+  @override
   Future<void> saveNativeLanguageCode(String code) =>
       db.setSetting(nativeLanguageKey, jsonEncode(code));
 
+  @override
+  Future<bool> loadSubtitleAutoAlign() async {
+    final raw = await db.getSetting(studySubtitleAutoAlignKey);
+    return _decodeBool(raw) ?? true;
+  }
+
+  @override
+  Future<void> saveSubtitleAutoAlign(bool enabled) => db.setSetting(
+        studySubtitleAutoAlignKey,
+        jsonEncode(enabled),
+      );
+
+  @override
+  Future<bool> hasTmdbCredential() async {
+    final store = ServiceProviderStore(db: db);
+    await store.ensureSeededAndMigrated();
+    final row = (await store.getById('builtin_cover_tmdb')).valueOrNull;
+    return row?.hasCredential == true;
+  }
+
+  @override
   Future<DictationSfxSettings> loadDictationSfx() async {
     final raw = await db.getSetting(DictationSfxSettings.storageKey);
     if (raw == null || raw.isEmpty) return const DictationSfxSettings();
@@ -433,21 +347,25 @@ final class SettingsRepository {
     }
   }
 
+  @override
   Future<void> saveDictationSfx(DictationSfxSettings settings) => db.setSetting(
         DictationSfxSettings.storageKey,
         jsonEncode(settings.toJson()),
       );
 
+  @override
   Future<bool> loadOnboardingCompleted() async {
     final raw = await db.getSetting(onboardingCompletedKey);
     if (raw == null || raw.isEmpty) return false;
     return jsonDecode(raw) as bool? ?? false;
   }
 
+  @override
   Future<void> markOnboardingCompleted() =>
       db.setSetting(onboardingCompletedKey, jsonEncode(true));
 
   /// Loads configured subtitle/translation gateway base URL (empty if unset).
+  @override
   Future<String> loadSubtitleGatewayBaseUrl() async {
     final raw = await db.getSetting(subtitleGatewayBaseUrlKey);
     if (raw == null || raw.isEmpty) return '';
@@ -493,6 +411,7 @@ final class SettingsRepository {
   }
 
   /// Loads persisted series cover scraper configuration.
+  @override
   Future<CoverScraperSettings> loadCoverScraperSettings() async {
     final enabled = _decodeBool(await db.getSetting(coverScraperEnabledKey));
     final autoScrape = _decodeBool(await db.getSetting(coverAutoScrapeKey));
@@ -513,6 +432,7 @@ final class SettingsRepository {
   }
 
   /// Persists series cover scraper preferences.
+  @override
   Future<void> saveCoverScraperSettings(CoverScraperSettings settings) async {
     await db.setSetting(coverScraperEnabledKey, jsonEncode(settings.enabled));
     await db.setSetting(
@@ -529,6 +449,7 @@ final class SettingsRepository {
         .go();
   }
 
+  @override
   Future<Result<DictationDeckSettings, EchoError>> loadDictationConfig(
     String languageCode,
   ) async {
@@ -554,6 +475,7 @@ final class SettingsRepository {
     }
   }
 
+  @override
   Future<Result<void, EchoError>> saveDictationConfig(
     String languageCode,
     DictationDeckSettings config,
@@ -578,6 +500,7 @@ final class SettingsRepository {
     }
   }
 
+  @override
   Future<List<DictationMediaOption>> loadMediaOptions(
     String languageCode,
   ) async {

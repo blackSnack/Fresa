@@ -1,3 +1,4 @@
+export 'src/application/library_port.dart';
 export 'src/demo_seeder.dart';
 export 'src/library_home_view.dart';
 export 'src/library_models.dart';

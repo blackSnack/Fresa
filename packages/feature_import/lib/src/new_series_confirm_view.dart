@@ -2,11 +2,12 @@ import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'application/import_port.dart';
 import 'import_providers.dart';
-import 'import_repository.dart';
 
 /// Confirmation screen for creating a virtual series from scanned local files,
 /// enforcing real-time duplicate name protection and natural/custom episode order.
@@ -40,13 +41,7 @@ class NewSeriesConfirmView extends ConsumerStatefulWidget {
 class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   late final TextEditingController _titleController;
   late List<SeriesEpisodeDraft> _episodes;
-  List<({String id, String title, int episodeCount, Set<String> sourceKeys})>
-      _existingSeries = const <({
-    String id,
-    String title,
-    int episodeCount,
-    Set<String> sourceKeys,
-  })>[];
+  List<ExistingSeriesSummary> _existingSeries = const <ExistingSeriesSummary>[];
   bool _appendMode = false;
   String? _selectedSeriesId;
   String? _duplicateError;
@@ -63,7 +58,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   }
 
   Future<void> _loadExistingSeries() async {
-    final items = await ref.read(importRepositoryProvider).listExistingSeries();
+    final items = await ref.read(importDataPortProvider).listExistingSeries();
     if (!mounted) return;
     setState(() {
       _existingSeries = items;
@@ -73,8 +68,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
     });
   }
 
-  ({String id, String title, int episodeCount, Set<String> sourceKeys})?
-      get _selectedSeries {
+  ExistingSeriesSummary? get _selectedSeries {
     for (final s in _existingSeries) {
       if (s.id == _selectedSeriesId) return s;
     }
@@ -100,8 +94,8 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
       setState(() => _duplicateError = '剧集名称不能为空');
       return;
     }
-    final repo = ref.read(importRepositoryProvider);
-    final taken = await repo.isSeriesNameTaken(trimmed);
+    final port = ref.read(importDataPortProvider);
+    final taken = await port.isContainerNameTaken(trimmed, kind: 'series');
     if (!mounted || _titleController.text.trim() != trimmed) return;
     setState(() {
       _duplicateError = taken ? '已存在同名剧集，请修改名称' : null;
@@ -117,8 +111,8 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
         _submitting = true;
         _submitError = null;
       });
-      final repo = ref.read(importRepositoryProvider);
-      final res = await repo.appendEpisodesToSeries(
+      final port = ref.read(importDataPortProvider);
+      final res = await port.appendEpisodesToSeries(
         containerId: target.id,
         candidates: _episodes,
         lastBrowseDir: widget.browseDirectory,
@@ -148,8 +142,8 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
       _submitError = null;
     });
 
-    final repo = ref.read(importRepositoryProvider);
-    final res = await repo.createVirtualSeries(
+    final port = ref.read(importDataPortProvider);
+    final res = await port.createVirtualSeries(
       title: _titleController.text,
       episodes: _episodes,
       lastBrowseDir: widget.browseDirectory,
@@ -174,6 +168,8 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final activeLangCode = ref.watch(importActiveLanguageCodeProvider);
+    final activePack = BaseLanguagePacks.requireByCode(activeLangCode);
     final dupCount = _appendMode
         ? _episodes.where(_isEpisodeDuplicateInSelected).length
         : 0;
@@ -425,8 +421,18 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                               itemBuilder: (_, idx) {
                                 final ep = _episodes[idx];
                                 final isDup = _isEpisodeDuplicateInSelected(ep);
-                                final hasSub = ep.sidecarSubtitlePath != null ||
-                                    ep.preloadedSubtitleBytes != null;
+                                final subName = ep.preloadedSubtitleFileName ??
+                                    ep.sidecarSubtitlePath;
+                                final subLang = subName == null
+                                    ? null
+                                    : BaseLanguagePacks
+                                        .inferKnownLanguageTagFromFileName(
+                                        subName,
+                                      );
+                                final subMatched = subLang != null &&
+                                    activePack.matchesSubtitleTag(subLang);
+                                final hasSub = subName != null &&
+                                    subName.trim().isNotEmpty;
                                 return Container(
                                   key: ValueKey<String>('series_ep_${ep.filePath}'),
                                   margin: const EdgeInsets.only(bottom: 8),
@@ -477,13 +483,15 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
                                             Text(
                                               isDup
                                                   ? '已存在 · 追加时自动去重跳过'
-                                                  : (hasSub
-                                                      ? '已匹配同目录外挂字幕'
-                                                      : '未检测到同名外挂字幕'),
+                                                  : (subMatched
+                                                      ? '音轨：默认音轨 · 主字幕已匹配（$subLang）'
+                                                      : (hasSub
+                                                          ? '音轨：默认音轨 · 外挂字幕语种未匹配，稍后可确认或添加'
+                                                          : '音轨：默认音轨 · 主字幕未匹配（稍后可添加）')),
                                               style: TextStyle(
                                                 color: isDup
                                                     ? tokens.textTertiary
-                                                    : (hasSub
+                                                    : (subMatched
                                                         ? tokens.accentAcoustic
                                                         : tokens.textSecondary),
                                                 fontSize: 11,

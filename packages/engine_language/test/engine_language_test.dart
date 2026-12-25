@@ -96,11 +96,11 @@ void main() {
   });
 
   group('LanguageProfileService, isolation & pronunciation contract', () {
-    test('defaults en profile to B1, auto-add OFF, and isolates prefs by language', () async {
+    test('defaults en profile to A1 starting level, auto-add OFF, and isolates prefs by language', () async {
       final service = LanguageProfileService(db: db, eventBus: bus);
 
       final enProfile = (await service.loadProfile('en')).valueOrNull!;
-      expect(enProfile.cefrLevel, 'B1');
+      expect(enProfile.cefrLevel, 'A1');
       expect(enProfile.packInstalled, isTrue);
 
       final prefs = (await service.loadRecognitionPrefs('en')).valueOrNull!;
@@ -114,7 +114,7 @@ void main() {
       await service.updateCefrLevel('ja', CefrLevel.a2);
       await Future<void>.delayed(Duration.zero);
 
-      expect((await service.loadProfile('en')).valueOrNull!.cefrLevel, 'B1');
+      expect((await service.loadProfile('en')).valueOrNull!.cefrLevel, 'A1');
       expect((await service.loadProfile('ja')).valueOrNull!.cefrLevel, 'A2');
       expect(events.single.languageCode, 'ja');
       expect(events.single.cefrLevel, 'A2');

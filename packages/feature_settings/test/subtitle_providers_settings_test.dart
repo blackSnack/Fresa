@@ -62,12 +62,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Enter 设置 → 字幕 → 字幕供应商
+        // Enter 设置 → 字幕 (通用字幕偏好 above 3 tabs)
         await tester.tap(find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')));
         await tester.pumpAndSettle();
+        expect(find.text('通用字幕偏好'), findsOneWidget);
         expect(find.text('字幕供应商'), findsOneWidget);
-        expect(find.text('翻译供应商'), findsOneWidget);
-        expect(find.text('AI 字幕模型管理'), findsOneWidget);
+        expect(find.text('智能翻译'), findsOneWidget);
+        expect(find.text('AI 字幕模型'), findsOneWidget);
 
         await tester.tap(
           find.byKey(const ValueKey<String>('settings_nav_subtitle_providers_btn')),
@@ -210,7 +211,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('settings_nav_subtitles_btn')));
         await tester.pumpAndSettle();
 
-        // Check AI models page no longer renders legacy gateway card
+        // Switch directly to AI 字幕模型 tab -> verify legacy gateway card is absent
         await tester.tap(find.byKey(const ValueKey<String>('settings_nav_models_btn')));
         await tester.pumpAndSettle();
         expect(
@@ -218,9 +219,7 @@ void main() {
           findsNothing,
         );
 
-        // Back to 字幕 -> 翻译供应商
-        await tester.tap(find.byKey(const ValueKey<String>('settings_back_btn')));
-        await tester.pumpAndSettle();
+        // Switch directly to 智能翻译 tab
         await tester.tap(
           find.byKey(const ValueKey<String>('settings_nav_translation_providers_btn')),
         );

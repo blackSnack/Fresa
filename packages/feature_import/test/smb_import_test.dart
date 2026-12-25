@@ -186,7 +186,11 @@ void main() {
           find.byKey(const ValueKey<String>('remote_browser_import_folder_btn')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('已匹配同目录外挂字幕'), findsOneWidget);
+        expect(
+          find.text('音轨：默认音轨 · 外挂字幕语种未匹配，稍后可确认或添加'),
+          findsOneWidget,
+        );
+        expect(find.text('音轨：默认音轨 · 主字幕未匹配（稍后可添加）'), findsOneWidget);
         await tester
             .tap(find.byKey(const ValueKey<String>('series_confirm_btn')));
         await tester.pumpAndSettle();

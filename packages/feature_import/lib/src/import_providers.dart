@@ -56,6 +56,16 @@ final importRepositoryProvider = Provider<ImportRepository>((ref) {
   );
 });
 
+/// Pure-Dart import port isolating Import Center & series wizard views and
+/// Drift-free widget tests from `EchoDatabase`.
+final importDataPortProvider = Provider<ImportDataPort>(
+  (ref) => ref.watch(importRepositoryProvider),
+);
+
+/// Active target study language shown in Import Center header (`导入到：...`).
+final importActiveLanguageCodeProvider = StateProvider<String>((ref) => 'en');
+final importActiveLanguageNameProvider = StateProvider<String>((ref) => '英语');
+
 /// Injectable SMB low-level transport seam overridden by the composition root.
 final smbTransportProvider = Provider<SmbTransport?>((ref) => null);
 

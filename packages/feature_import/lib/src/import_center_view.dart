@@ -35,6 +35,8 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   String? _statusMessage;
   bool _isError = false;
   bool _busy = false;
+  List<ImportTrackMatchPreview> _lastMatchPreviews =
+      const <ImportTrackMatchPreview>[];
 
   String? _pendingSeriesTitle;
   String? _pendingSeriesDir;
@@ -255,14 +257,17 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     PickedLocalFiles picked, {
     String? fallbackMediaType,
   }) async {
-    final repo = ref.read(importRepositoryProvider);
-    final res = await repo.importPickedFiles(
+    final port = ref.read(importDataPortProvider);
+    final activeLangCode = ref.read(importActiveLanguageCodeProvider);
+    final res = await port.importPickedFiles(
       picked,
       fallbackMediaType: fallbackMediaType,
+      targetLanguageCode: activeLangCode,
     );
     if (!mounted) return;
     res.fold(
       onOk: (summary) {
+        setState(() => _lastMatchPreviews = summary.matchPreviews);
         if (summary.importedMediaIds.isNotEmpty) {
           final subNote = summary.autoBoundSubtitleCount > 0
               ? '，并自动匹配绑定 ${summary.autoBoundSubtitleCount} 条同名外挂字幕'
@@ -384,6 +389,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     }
 
     final tokens = EchoStyleTokens.of(context);
+    final activeLangName = ref.watch(importActiveLanguageNameProvider);
     final isPhoneDevice =
         EchoDeviceClassScope.of(context).formFactor == DeviceFormFactor.phone;
 
@@ -420,12 +426,55 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        '导入',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Container(
+                          key: const ValueKey<String>(
+                            'import_target_library_badge',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.bgElevated,
+                            borderRadius:
+                                BorderRadius.circular(tokens.pillRadius),
+                            border: Border.fromBorderSide(
+                              tokens.subtleBorderSide,
+                            ),
+                          ),
+                          child: Text(
+                            '导入到：$activeLangName学习语库',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   Text(
-                    '导入',
+                    '来源配置全局共享，导入内容仅加入当前学习语库',
+                    key: const ValueKey<String>('import_target_library_hint'),
                     style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
+                      color: tokens.textSecondary,
+                      fontSize: 12,
                     ),
                   ),
                   if (_statusMessage != null) ...<Widget>[
@@ -449,6 +498,68 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                           color: _isError ? tokens.danger : tokens.textPrimary,
                           fontSize: 13,
                         ),
+                      ),
+                    ),
+                  ],
+                  if (_lastMatchPreviews.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const ValueKey<String>('import_match_preview_card'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: tokens.bgSurface,
+                        borderRadius:
+                            BorderRadius.circular(tokens.cardRadius),
+                        border: Border.fromBorderSide(tokens.subtleBorderSide),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Text(
+                            '自动匹配结果',
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final preview in _lastMatchPreviews) ...<Widget>[
+                            Text(
+                              preview.mediaTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '音轨：${preview.selectedAudioLabel}',
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            Text(
+                              preview.primarySubtitleMatched &&
+                                      preview.primarySubtitleLabel != null
+                                  ? '主字幕：${preview.primarySubtitleLabel}（${preview.primarySubtitleLanguageCode ?? '已匹配'}）'
+                                  : (preview.primarySubtitleLabel != null
+                                      ? '外挂字幕：${preview.primarySubtitleLabel}（语种未匹配，稍后可在字幕管理确认）'
+                                      : '主字幕：未匹配（稍后可添加）'),
+                              style: TextStyle(
+                                color: preview.primarySubtitleMatched
+                                    ? tokens.accentAcoustic
+                                    : tokens.textSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                        ],
                       ),
                     ),
                   ],

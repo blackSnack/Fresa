@@ -4,35 +4,14 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
-/// Current storage usage breakdown across `TempCache/` and `PersistentAssets/`.
-final class StorageStats {
-  const StorageStats({
-    required this.tempCacheBytes,
-    required this.persistentAssetBytes,
-    required this.orphanBlobCount,
-  });
+import 'application/settings_port.dart';
 
-  final int tempCacheBytes;
-  final int persistentAssetBytes;
-  final int orphanBlobCount;
-}
-
-/// Summary returned after [StorageMaintenanceService.cleanCacheAndOrphans].
-final class StorageCleanupReport {
-  const StorageCleanupReport({
-    required this.deletedTempBytes,
-    required this.deletedOrphanCount,
-    required this.preservedPersistentBytes,
-  });
-
-  final int deletedTempBytes;
-  final int deletedOrphanCount;
-  final int preservedPersistentBytes;
-}
+export 'application/settings_port.dart'
+    show SettingsStorageMaintenancePort, StorageCleanupReport, StorageStats;
 
 /// Inspects and reclaims `TempCache/` and zero-ref `asset_blobs` orphans
 /// while strictly preserving 100% of active `PersistentAssets/` clip audio.
-final class StorageMaintenanceService {
+final class StorageMaintenanceService implements SettingsStorageMaintenancePort {
   StorageMaintenanceService({
     required this.db,
     this.storageRoot,
@@ -41,6 +20,7 @@ final class StorageMaintenanceService {
   final EchoDatabase db;
   final Directory? storageRoot;
 
+  @override
   Future<Result<StorageStats, EchoError>> inspectStorage() async {
     try {
       final tempBytes = await _directorySizeBytes(_tempCacheDir());
@@ -74,6 +54,7 @@ final class StorageMaintenanceService {
 
   /// Deletes `TempCache/` contents and `asset_blobs` where `ref_count <= 0`.
   /// Active `PersistentAssets/` (`ref_count > 0`) are never touched.
+  @override
   Future<Result<StorageCleanupReport, EchoError>> cleanCacheAndOrphans() async {
     try {
       var deletedTempBytes = 0;

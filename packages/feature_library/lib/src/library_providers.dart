@@ -5,6 +5,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'application/library_port.dart';
 import 'demo_seeder.dart';
 import 'library_models.dart';
 import 'library_repository.dart';
@@ -38,6 +39,11 @@ final smartDeleteServiceProvider = Provider<SmartDeleteService>((ref) {
   );
 });
 
+/// Pure-Dart Smart Delete port used by confirmation workflows and tests.
+final smartDeletePortProviderInLibrary = Provider<SmartDeleteDataPort>(
+  (ref) => ref.watch(smartDeleteServiceProvider),
+);
+
 final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
   return LibraryRepository(
     db: ref.watch(libraryDatabaseProvider),
@@ -46,6 +52,17 @@ final libraryRepositoryProvider = Provider<LibraryRepository>((ref) {
     eventBus: ref.watch(libraryEventBusProvider),
   );
 });
+
+/// Pure-Dart Library port isolating `LibraryHomeView`, `MediaDetailView`,
+/// `SeriesDetailView`, and Drift-free widget tests from `EchoDatabase`.
+final libraryDataPortProvider = Provider<LibraryDataPort>(
+  (ref) => ref.watch(libraryRepositoryProvider),
+);
+
+/// Active study language label shown in the Library header pill (`资料库`).
+final libraryActiveLanguageCodeProvider = StateProvider<String>((ref) => 'en');
+final libraryActiveLanguageNameProvider = StateProvider<String>((ref) => '英语');
+final libraryActiveLevelLabelProvider = StateProvider<String>((ref) => 'A1');
 
 /// Loads a persisted CAS image for a Library card. Missing or unreadable blobs
 /// resolve to null so the card can render its normal V6 cover fallback.
@@ -96,11 +113,14 @@ final libraryMetadataBackfillerProvider =
 final libraryRefreshTickProvider = StateProvider<int>((ref) => 0);
 
 final libraryCustomGroupsProvider =
-    FutureProvider<List<CustomGroup>>((ref) async {
+    FutureProvider<List<LibraryCustomGroup>>((ref) async {
   ref.watch(libraryRefreshTickProvider);
-  final repo = ref.watch(libraryRepositoryProvider);
-  final res = await repo.loadCustomGroups();
-  return res.fold(onOk: (v) => v, onErr: (_) => const <CustomGroup>[]);
+  final port = ref.watch(libraryDataPortProvider);
+  final res = await port.loadCustomGroups();
+  return res.fold(
+    onOk: (v) => v,
+    onErr: (_) => const <LibraryCustomGroup>[],
+  );
 });
 
 final libraryEntriesProvider = FutureProvider<List<LibraryEntry>>((ref) async {
@@ -110,8 +130,8 @@ final libraryEntriesProvider = FutureProvider<List<LibraryEntry>>((ref) async {
     await seeder.seedIfNeeded();
   }
 
-  final repo = ref.watch(libraryRepositoryProvider);
-  final res = await repo.loadLibraryEntries(
+  final port = ref.watch(libraryDataPortProvider);
+  final res = await port.loadLibraryEntries(
     filter: ref.watch(libraryFilterProvider),
     customGroupId: ref.watch(librarySelectedGroupIdProvider),
     sort: ref.watch(librarySortProvider),
@@ -124,14 +144,14 @@ final mediaDetailProvider =
     FutureProvider.family<Result<MediaDetailSnapshot, EchoError>, String>(
         (ref, mediaId) async {
   ref.watch(libraryRefreshTickProvider);
-  final repo = ref.watch(libraryRepositoryProvider);
-  return repo.loadMediaDetail(mediaId);
+  final port = ref.watch(libraryDataPortProvider);
+  return port.loadMediaDetail(mediaId);
 });
 
 final seriesDetailProvider =
     FutureProvider.family<Result<SeriesDetailSnapshot, EchoError>, String>(
         (ref, containerId) async {
   ref.watch(libraryRefreshTickProvider);
-  final repo = ref.watch(libraryRepositoryProvider);
-  return repo.loadSeriesDetail(containerId);
+  final port = ref.watch(libraryDataPortProvider);
+  return port.loadSeriesDetail(containerId);
 });

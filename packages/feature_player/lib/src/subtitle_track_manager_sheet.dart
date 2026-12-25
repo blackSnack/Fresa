@@ -685,7 +685,7 @@ class _SubtitleTrackManagerSheetState
           ),
       const EchoSelectOption<String>(
         value: 'local_asr',
-        label: '端侧本地模型',
+        label: '端侧本地模型（未安装）',
       ),
     ];
     final effectiveAiSource =
@@ -882,7 +882,7 @@ class _SubtitleTrackManagerSheetState
                       key: const ValueKey<String>('sub_ai_gen_btn'),
                       onPressed: () => showEchoToast(
                         context,
-                        '请先在「设置 → 字幕 → AI 字幕模型管理」准备端侧模型',
+                        'AI 生成字幕：未安装 / 本阶段不提供',
                       ),
                       child: const Text('AI 生成字幕'),
                     ),

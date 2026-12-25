@@ -10,6 +10,7 @@ import 'package:engine_language/engine_language.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'application/settings_port.dart';
 import 'settings_repository.dart';
 import 'storage_maintenance_service.dart';
 
@@ -94,10 +95,22 @@ final settingsOnDictationSfxChangedProvider =
 final settingsPlaySfxAssetProvider =
     Provider<Future<void> Function(String assetPath, int volume)?>((ref) => null);
 final settingsActiveLanguageProvider = StateProvider<String>((ref) => 'en');
-final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
+final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.a1);
+final settingsSubtitleAutoAlignProvider = StateProvider<bool>((ref) => true);
 final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
   (ref) => const VocabRecognitionPrefs.defaults(),
 );
+
+/// Read-only per-language level mirror labels displayed on inactive language
+/// rows without opening or creating unused study libraries (D1, D2, D4).
+final settingsLanguageLevelMirrorsProvider =
+    FutureProvider<Map<String, String>>((ref) async => const <String, String>{});
+
+/// Verified study-language switch hook injected by the app composition root
+/// (or by pure-port widget tests). When null, SettingsView falls back to reading
+/// the active profile through [settingsPortProvider] after user confirmation.
+final settingsOnSwitchStudyLanguageProvider =
+    Provider<StudyLanguageSwitchCallback?>((ref) => null);
 
 /// Availability of the active learning language's semantic resource pack for
 /// the "盲听显示极简释义" control (ADR-0009 §5, #170).
@@ -144,6 +157,11 @@ final settingsServiceProvidersRevisionProvider = StateProvider<int>((ref) => 0);
 final settingsServiceProviderStoreProvider = Provider<ServiceProviderStore>(
   (ref) => ServiceProviderStore(db: ref.watch(settingsDatabaseProvider)),
 );
+
+/// Optional pure-Dart catalog port overriding [settingsServiceProviderStoreProvider]
+/// in Drift-free widget tests or port-backed hosts.
+final settingsProviderCatalogPortProvider =
+    Provider<SettingsProviderCatalogPort?>((ref) => null);
 
 /// Optional health-probe callback injected at app bootstrap so `feature_settings`
 /// stays decoupled from `engine_subtitle`.
@@ -240,6 +258,12 @@ final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
   );
 });
 
+/// Pure-Dart settings persistence port used by Settings/Onboarding widgets and
+/// Drift-free contract tests. Defaults to [settingsRepositoryProvider].
+final settingsPortProvider = Provider<SettingsPort>(
+  (ref) => ref.watch(settingsRepositoryProvider),
+);
+
 final storageMaintenanceProvider = Provider<StorageMaintenanceService>((ref) {
   return StorageMaintenanceService(
     db: ref.watch(settingsDatabaseProvider),
@@ -247,13 +271,20 @@ final storageMaintenanceProvider = Provider<StorageMaintenanceService>((ref) {
   );
 });
 
+/// Pure-Dart storage maintenance port used by cache cleanup UI and tests.
+final settingsStorageMaintenancePortProvider =
+    Provider<SettingsStorageMaintenancePort>(
+  (ref) => ref.watch(storageMaintenanceProvider),
+);
+
 final settingsInstallIdProvider = FutureProvider<String>((ref) async {
-  return ref.watch(settingsRepositoryProvider).loadOrCreateInstallId();
+  return ref.watch(settingsPortProvider).loadOrCreateInstallId();
 });
 
 final settingsStorageStatsProvider = FutureProvider<StorageStats>((ref) async {
   ref.watch(settingsRefreshTickProvider);
-  final res = await ref.watch(storageMaintenanceProvider).inspectStorage();
+  final res =
+      await ref.watch(settingsStorageMaintenancePortProvider).inspectStorage();
   return res.fold(
     onOk: (v) => v,
     onErr: (_) => const StorageStats(
@@ -268,7 +299,7 @@ final settingsDictationConfigProvider =
     FutureProvider<DictationDeckSettings>((ref) async {
   ref.watch(settingsRefreshTickProvider);
   final lang = ref.watch(settingsActiveLanguageProvider);
-  final res = await ref.watch(settingsRepositoryProvider).loadDictationConfig(lang);
+  final res = await ref.watch(settingsPortProvider).loadDictationConfig(lang);
   return res.fold(onOk: (v) => v, onErr: (_) => const DictationDeckSettings());
 });
 
@@ -276,13 +307,13 @@ final settingsMediaOptionsProvider =
     FutureProvider<List<DictationMediaOption>>((ref) async {
   ref.watch(settingsRefreshTickProvider);
   final lang = ref.watch(settingsActiveLanguageProvider);
-  return ref.watch(settingsRepositoryProvider).loadMediaOptions(lang);
+  return ref.watch(settingsPortProvider).loadMediaOptions(lang);
 });
 
 final settingsStudyPlaybackProvider =
     FutureProvider<StudyPlaybackSettings>((ref) async {
   ref.watch(settingsRefreshTickProvider);
-  return ref.watch(settingsRepositoryProvider).loadStudyPlaybackSettings();
+  return ref.watch(settingsPortProvider).loadStudyPlaybackSettings();
 });
 
 /// Persisted action used when dismissing the intensive player.
@@ -330,5 +361,5 @@ final settingsAudioDevicesProvider =
 final settingsAudioDevicePrefsProvider =
     FutureProvider<AudioDevicePrefs>((ref) async {
   ref.watch(settingsRefreshTickProvider);
-  return ref.watch(settingsRepositoryProvider).loadAudioDevicePrefs();
+  return ref.watch(settingsPortProvider).loadAudioDevicePrefs();
 });

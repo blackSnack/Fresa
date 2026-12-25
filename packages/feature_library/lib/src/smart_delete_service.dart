@@ -2,48 +2,17 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
+import 'application/library_port.dart';
+
 export 'package:core_foundation/core_foundation.dart' show SmartDeleteMode;
-
-/// Counts of learning records attached to a target media item or series.
-final class SmartDeleteImpact {
-  const SmartDeleteImpact({
-    required this.clipCount,
-    required this.flashcardCount,
-    required this.dictationCount,
-    this.episodeCount = 1,
-  });
-
-  final int clipCount;
-  final int flashcardCount;
-  final int dictationCount;
-  final int episodeCount;
-
-  bool get hasLearningRecords =>
-      clipCount > 0 || flashcardCount > 0 || dictationCount > 0;
-}
-
-/// Summary returned after Smart Delete completes.
-final class SmartDeleteReport {
-  const SmartDeleteReport({
-    required this.removedMediaCount,
-    required this.detachedClipCount,
-    required this.deletedClipCount,
-    required this.deletedFlashcardCount,
-    required this.releasedBlobCount,
-  });
-
-  final int removedMediaCount;
-  final int detachedClipCount;
-  final int deletedClipCount;
-  final int deletedFlashcardCount;
-  final int releasedBlobCount;
-}
+export 'application/library_port.dart'
+    show SmartDeleteDataPort, SmartDeleteImpact, SmartDeleteReport;
 
 /// Non-destructive media & series removal state machine.
 ///
 /// Guarantees frozen invariant DEC-08: NEVER deletes the user's original
 /// local video or audio files on disk.
-final class SmartDeleteService {
+final class SmartDeleteService implements SmartDeleteDataPort {
   SmartDeleteService({
     required this.db,
     required this.casStore,
@@ -55,6 +24,7 @@ final class SmartDeleteService {
   final DomainEventBus? eventBus;
 
   /// Inspects clips, flashcards, and dictation items tied to [mediaId].
+  @override
   Future<Result<SmartDeleteImpact, EchoError>> inspectMediaReferences(
     String mediaId,
   ) async {
@@ -94,6 +64,7 @@ final class SmartDeleteService {
   }
 
   /// Inspects all active episodes belonging to series [containerId].
+  @override
   Future<Result<SmartDeleteImpact, EchoError>> inspectSeriesReferences(
     String containerId,
   ) async {
@@ -149,6 +120,7 @@ final class SmartDeleteService {
   }
 
   /// Soft-deletes [mediaId] according to [mode] without touching disk files.
+  @override
   Future<Result<SmartDeleteReport, EchoError>> deleteMedia({
     required String mediaId,
     required SmartDeleteMode mode,
@@ -183,6 +155,7 @@ final class SmartDeleteService {
   }
 
   /// Removes virtual series [containerId] and processes all active episodes.
+  @override
   Future<Result<SmartDeleteReport, EchoError>> deleteSeries({
     required String containerId,
     required SmartDeleteMode mode,
