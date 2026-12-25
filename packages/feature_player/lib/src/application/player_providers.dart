@@ -781,6 +781,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         _onAdvanceToNextEpisode = onAdvanceToNextEpisode,
         _blindGlossPreAnalyzer = blindGlossPreAnalyzer,
         _readStudyLanguage = readStudyLanguage,
+        _boundLibraryId = readStudyLanguage?.call(),
         _readGlossLanguage = readGlossLanguage,
         _readBlindGlossPackAvailability = readBlindGlossPackAvailability,
         _readBlindGlossUserLevel = readBlindGlossUserLevel,
@@ -790,7 +791,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         super(
           PlayerUiState(
             launchRequest: request,
-            playback: engine.currentState,
+            playback: engine.currentState.sourceUri == null ||
+                    engine.currentState.sourceUri == request.playableUri
+                ? engine.currentState
+                : const MediaPlaybackState(),
             activeCueIndex: _cueIndexAtPosition(
               request.cues,
               request.initialPositionMs,
@@ -807,10 +811,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     _audioTrackController = AudioTrackSessionController(
       mediaId: request.mediaId,
       containerId: request.containerId,
-      tracks: _buildTrackDescriptors(engine.currentState.audioTracks),
+      tracks: const <AudioTrackDescriptor>[],
       persistence: _trackAndSkipPersistence,
       transport: _playbackTransport,
-      initialActiveTrackId: engine.currentState.activeAudioTrackId,
+      isSessionActive: _isAudioSessionActive,
     );
     _audioTrackSub = _audioTrackController.stateStream.listen((nextAudio) {
       if (_disposed) return;
@@ -876,11 +880,17 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     if (_disposed) return;
     final failure = res.errorOrNull;
     if (failure != null) {
+      if (failure.code == EchoErrorCode.cancelled) return;
+      _initialOpenCompleted = true;
+      _initialOpenSucceeded = false;
       state = state.copyWith(
         playback: state.playback.copyWith(errorMessage: failure.message),
       );
       return;
     }
+    _initialOpenCompleted = true;
+    _initialOpenSucceeded = true;
+    _syncAudioTracksIfMatching(engine.currentState);
     final openAction = _skipStateMachine.onEpisodeOpened(
       episodeId: request.mediaId,
       config: state.skipConfig,
@@ -905,6 +915,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   void Function()? _onAdvanceToNextEpisode;
   final BlindGlossPreAnalyzer? _blindGlossPreAnalyzer;
   final StudyLibraryId Function()? _readStudyLanguage;
+  final StudyLibraryId? _boundLibraryId;
   final LanguageTag? Function()? _readGlossLanguage;
   final LanguageResourcePackAvailability Function()?
       _readBlindGlossPackAvailability;
@@ -916,10 +927,56 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   final PlaybackSkipStateMachine _skipStateMachine = PlaybackSkipStateMachine();
   late final AudioTrackSessionController _audioTrackController;
   StreamSubscription<AudioTrackSessionState>? _audioTrackSub;
-  String _lastAudioTrackSignature = '';
+  List<AudioTrackDescriptor>? _lastAudioTracks;
   bool _emittedActiveAudioConfig = false;
+  bool _initialOpenCompleted = false;
+  bool _initialOpenSucceeded = false;
 
   AudioTrackSessionController get audioTrackController => _audioTrackController;
+
+  bool _isAudioSessionActive() {
+    if (_disposed) return false;
+    final readLib = _readStudyLanguage;
+    final boundLib = _boundLibraryId;
+    if (readLib == null || boundLib == null) return true;
+    return readLib() == boundLib;
+  }
+
+  /// Invalidates in-flight audio track metadata writes when the active study
+  /// library changes away from the library bound at player launch.
+  void notifyStudyLibraryChanged(StudyLibraryId nextLibraryId) {
+    if (_boundLibraryId != null && nextLibraryId != _boundLibraryId) {
+      _audioTrackController.invalidateSession();
+    }
+  }
+
+  bool _matchesCurrentSource(MediaPlaybackState next) {
+    if (!_initialOpenCompleted || !_initialOpenSucceeded) return false;
+    return next.sourceUri == state.launchRequest.playableUri;
+  }
+
+  static bool _sameTrackDescriptors(
+    List<AudioTrackDescriptor>? a,
+    List<AudioTrackDescriptor> b,
+  ) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _syncAudioTracksIfMatching(MediaPlaybackState next) {
+    if (_disposed || !_matchesCurrentSource(next)) return;
+    final nextTrackDescriptors = _buildTrackDescriptors(next.audioTracks);
+    if (!_sameTrackDescriptors(_lastAudioTracks, nextTrackDescriptors)) {
+      _lastAudioTracks = nextTrackDescriptors;
+      _audioTrackController.updateTracks(
+        nextTrackDescriptors,
+        preferredActiveTrackId: next.activeAudioTrackId,
+      );
+    }
+  }
 
   void setAdvanceToNextEpisodeHandler(void Function()? handler) {
     _onAdvanceToNextEpisode = handler;
@@ -1039,6 +1096,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   static const int _shadowWavTrailingSilenceMs = 120;
 
   void _onPlaybackState(MediaPlaybackState next) {
+    if (_disposed) return;
     final posMs = next.position.inMilliseconds;
     if (state.isClipperExpanded) {
       final end = state.clipEndMs;
@@ -1114,20 +1172,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     if (completedSingleLoop) {
       unawaited(engine.clearAbLoop());
     }
-    final nextTrackDescriptors = _buildTrackDescriptors(next.audioTracks);
-    final nextTrackSig = nextTrackDescriptors
-        .map(
-          (t) =>
-              '${t.id}:${t.title}:${t.languageCode ?? ''}:${t.isDefault ? 1 : 0}',
-        )
-        .join('|');
-    if (nextTrackSig != _lastAudioTrackSignature) {
-      _lastAudioTrackSignature = nextTrackSig;
-      _audioTrackController.updateTracks(
-        nextTrackDescriptors,
-        preferredActiveTrackId: next.activeAudioTrackId,
-      );
-    }
+    _syncAudioTracksIfMatching(next);
 
     final skipContext = state.isClipperExpanded
         ? SkipPlaybackContext.clipPreview
@@ -1952,6 +1997,7 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
   (ref, request) {
     final engine = ref.watch(playerMediaEngineProvider);
     final shadowing = ref.watch(shadowingEngineProvider);
+    var activeLibraryId = ref.read(playerActiveLibraryIdProvider);
     AudioTrackConfig? lastEmittedByThisController;
     final activeTrackNotifier =
         ref.read(playerActiveAudioTrackConfigProvider.notifier);
@@ -1980,7 +2026,7 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
       trackAndSkipPersistence: ref.read(playerTrackAndSkipPersistenceProvider),
       playbackTransport: ref.read(playerPlaybackTransportProvider),
       blindGlossPreAnalyzer: ref.watch(playerBlindGlossPreAnalyzerProvider),
-      readStudyLanguage: () => ref.read(playerActiveLibraryIdProvider),
+      readStudyLanguage: () => activeLibraryId,
       readGlossLanguage: () => ref.read(playerBlindGlossGlossLanguageProvider),
       readBlindGlossPackAvailability: () =>
           ref.read(playerBlindGlossPackAvailabilityProvider),
@@ -2002,7 +2048,9 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     ref.listen<PlayerExitBehavior>(playerExitBehaviorProvider, (_, next) {
       controller.setExitBehavior(next);
     });
-    ref.listen<StudyLibraryId>(playerActiveLibraryIdProvider, (_, __) {
+    ref.listen<StudyLibraryId>(playerActiveLibraryIdProvider, (_, next) {
+      activeLibraryId = next;
+      controller.notifyStudyLibraryChanged(next);
       controller.syncBlindGlossPreAnalysis();
     });
     ref.listen<LanguageTag?>(playerBlindGlossGlossLanguageProvider, (_, __) {

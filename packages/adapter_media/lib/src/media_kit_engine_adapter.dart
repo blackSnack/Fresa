@@ -28,9 +28,11 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     );
     _subs.addAll(<StreamSubscription<dynamic>>[
       _player.stream.playing.listen((playing) {
+        if (_isOpening) return;
         _emitState(_state.copyWith(isPlaying: playing));
       }),
       _player.stream.duration.listen((dur) {
+        if (_isOpening) return;
         if (dur > Duration.zero) {
           _loadWatchdog?.cancel();
           _lastErrorText = null;
@@ -50,20 +52,14 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         // native subtitle output disabled even when an embedded track is
         // auto-selected by mpv after the media opens.
         unawaited(_disableEmbeddedSubtitles());
-        final mapped = tracks.audio
-            .where((a) => a.id != 'auto' && a.id != 'no')
-            .map(
-              (a) => PlaybackAudioTrack(
-                id: a.id,
-                title: a.title ?? a.language ?? 'Track ${a.id}',
-                languageCode: a.language,
-              ),
-            )
-            .toList(growable: false);
+        if (_isOpening || _openFailed) return;
+        final mapped = _mapAudioTracks(tracks);
+        final activeId = _resolveActiveTrackId(mapped);
         _emitState(
           _state.copyWith(
             audioTracks: mapped,
-            activeAudioTrackId: _player.state.track.audio.id,
+            activeAudioTrackId: activeId,
+            clearActiveAudioTrackId: activeId == null,
           ),
         );
       }),
@@ -88,8 +84,37 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   PlaybackTransportState _state = const PlaybackTransportState();
   bool _isRewindingLoop = false;
+  bool _isOpening = false;
+  bool _openFailed = false;
+  int _openGeneration = 0;
   String? _lastErrorText;
   Timer? _loadWatchdog;
+
+  static const Result<void, EchoError> _cancelledOpenResult =
+      Err<void, EchoError>(
+    EchoError(
+      code: EchoErrorCode.cancelled,
+      message: '媒体正在切换，已取消旧请求',
+    ),
+  );
+
+  String? _resolveActiveTrackId(List<PlaybackAudioTrack> mapped) {
+    final raw = _player.state.track.audio.id;
+    return mapped.any((t) => t.id == raw) ? raw : null;
+  }
+
+  static List<PlaybackAudioTrack> _mapAudioTracks(Tracks tracks) {
+    return tracks.audio
+        .where((a) => a.id != 'auto' && a.id != 'no')
+        .map(
+          (a) => PlaybackAudioTrack(
+            id: a.id,
+            title: a.title ?? a.language ?? 'Track ${a.id}',
+            languageCode: a.language,
+          ),
+        )
+        .toList(growable: false);
+  }
 
   static const Duration _loadWatchdogDelay = Duration(seconds: 10);
 
@@ -109,6 +134,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   /// Surfaces libmpv errors (tcp/file/demuxer/decoder/video-output) to the UI.
   void _onPlayerLog(PlayerLog log) {
+    if (_isOpening) return;
     if (log.level != 'error') return;
     _reportError(log.text.trim());
   }
@@ -131,6 +157,27 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   Future<void> _configureNativePlayback() async {
     await _setMpvProperty('cache-on-disk', 'no');
+  }
+
+  Future<void> _applyNativeAudioProperties({
+    required int delayMs,
+    required int gainDb,
+    required bool preventClipping,
+  }) async {
+    final delaySec = MpvAudioFilterBuilder.buildAudioDelaySeconds(delayMs);
+    final afChain = MpvAudioFilterBuilder.buildAudioFilterChain(
+      gainDb: gainDb,
+      preventClipping: preventClipping,
+    );
+    final volumePercent =
+        MpvAudioFilterBuilder.buildPlaybackVolumePercent(gainDb);
+    await _setMpvProperty('audio-delay', delaySec);
+    await _setMpvProperty('af', afChain);
+    await _setMpvProperty(
+      'volume-max',
+      MpvAudioFilterBuilder.playbackVolumeMax,
+    );
+    await _setMpvProperty('volume', volumePercent);
   }
 
   void _armLoadWatchdog(String uri) {
@@ -160,9 +207,37 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     MediaSourceHandle source, {
     Duration initialPosition = Duration.zero,
   }) async {
+    final openGen = ++_openGeneration;
+    _isOpening = true;
+    _openFailed = false;
+    _loopController.clearLoop();
     _loadWatchdog?.cancel();
+    _lastErrorText = null;
+    _throttler.shouldEmit(force: true);
+    _emitState(
+      _state.copyWith(
+        source: source,
+        position: initialPosition,
+        duration: Duration.zero,
+        isPlaying: false,
+        audioTracks: const <PlaybackAudioTrack>[],
+        clearActiveAudioTrackId: true,
+        clearActiveTrackConfig: true,
+        clearAbLoop: true,
+        clearErrorMessage: true,
+      ),
+      emitPosition: true,
+    );
     try {
       await _configureNativePlayback();
+      if (openGen != _openGeneration) return _cancelledOpenResult;
+      await _applyNativeAudioProperties(
+        delayMs: 0,
+        gainDb: 0,
+        preventClipping: true,
+      );
+      if (openGen != _openGeneration) return _cancelledOpenResult;
+      // media_kit resets PlayerState inside stop(open: true) before open() returns.
       await _player.open(
         Media(
           source.uri,
@@ -171,15 +246,23 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         ),
         play: false,
       );
+      if (openGen != _openGeneration) return _cancelledOpenResult;
       await _disableEmbeddedSubtitles();
+      if (openGen != _openGeneration) return _cancelledOpenResult;
+      _isOpening = false;
       _throttler.shouldEmit(force: true);
-      _lastErrorText = null;
+      final mapped = _mapAudioTracks(_player.state.tracks);
+      final activeId = _resolveActiveTrackId(mapped);
       _emitState(
         _state.copyWith(
           source: source,
           position: initialPosition,
           duration: _player.state.duration,
           isPlaying: false,
+          audioTracks: mapped,
+          activeAudioTrackId: activeId,
+          clearActiveAudioTrackId: activeId == null,
+          clearActiveTrackConfig: true,
           clearAbLoop: true,
           clearErrorMessage: true,
         ),
@@ -188,6 +271,9 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
       _armLoadWatchdog(source.uri);
       return const Ok<void, EchoError>(null);
     } catch (e) {
+      if (openGen != _openGeneration) return _cancelledOpenResult;
+      _isOpening = false;
+      _openFailed = true;
       _reportError('打开媒体失败：$e');
       return Err<void, EchoError>(
         EchoError(
@@ -339,6 +425,8 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     String trackId, {
     AudioTrackConfig? config,
   }) async {
+    final openGen = _openGeneration;
+    if (_isOpening || _openFailed) return _cancelledOpenResult;
     try {
       final match = _player.state.tracks.audio.cast<AudioTrack?>().firstWhere(
             (t) => t?.id == trackId,
@@ -362,9 +450,15 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         );
       }
       await _player.setAudioTrack(match);
+      if (openGen != _openGeneration || _isOpening || _openFailed) {
+        return _cancelledOpenResult;
+      }
       if (config != null) {
         final cfgRes = await applyAudioTrackConfig(config);
         if (cfgRes.isErr) return cfgRes;
+      }
+      if (openGen != _openGeneration || _isOpening || _openFailed) {
+        return _cancelledOpenResult;
       }
       _emitState(
         _state.copyWith(
@@ -389,6 +483,8 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     AudioTrackConfig config, {
     bool preventClipping = true,
   }) async {
+    final openGen = _openGeneration;
+    if (_isOpening || _openFailed) return _cancelledOpenResult;
     try {
       final match = _player.state.tracks.audio.cast<AudioTrack?>().firstWhere(
             (t) => t?.id == config.trackId,
@@ -404,15 +500,18 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
       }
       if (_player.state.track.audio.id != config.trackId) {
         await _player.setAudioTrack(match);
+        if (openGen != _openGeneration || _isOpening || _openFailed) {
+          return _cancelledOpenResult;
+        }
       }
-      final delaySec =
-          MpvAudioFilterBuilder.buildAudioDelaySeconds(config.delayMs);
-      final afChain = MpvAudioFilterBuilder.buildAudioFilterChain(
+      await _applyNativeAudioProperties(
+        delayMs: config.delayMs,
         gainDb: config.gainDb,
         preventClipping: preventClipping,
       );
-      await _setMpvProperty('audio-delay', delaySec);
-      await _setMpvProperty('af', afChain);
+      if (openGen != _openGeneration || _isOpening || _openFailed) {
+        return _cancelledOpenResult;
+      }
       _emitState(
         _state.copyWith(
           activeAudioTrackId: config.trackId,
@@ -531,6 +630,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   }
 
   void _onRawPosition(Duration pos) {
+    if (_isOpening) return;
     if (pos > Duration.zero && _state.errorMessage != null) {
       _lastErrorText = null;
       _emitState(_state.copyWith(clearErrorMessage: true));
@@ -561,6 +661,8 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   @override
   Future<void> dispose() async {
+    ++_openGeneration;
+    _isOpening = false;
     _loadWatchdog?.cancel();
     for (final s in _subs) {
       await s.cancel();

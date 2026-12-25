@@ -102,9 +102,11 @@ final class AudioTrackSessionController {
     PlaybackTransportPort? transport,
     String? initialActiveTrackId,
     int Function()? nowMs,
+    bool Function()? isSessionActive,
   })  : _persistence = persistence,
         _transport = transport,
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
+        _isSessionActive = isSessionActive,
         _state = AudioTrackSessionState(
           mediaId: mediaId,
           containerId: containerId,
@@ -116,17 +118,37 @@ final class AudioTrackSessionController {
   final TrackAndSkipPersistencePort? _persistence;
   final PlaybackTransportPort? _transport;
   final int Function() _nowMs;
+  final bool Function()? _isSessionActive;
   final StreamController<AudioTrackSessionState> _stateController =
       StreamController<AudioTrackSessionState>.broadcast();
 
   AudioTrackSessionState _state;
   Future<void> _mutationChain = Future<void>.value();
   int _globalSeq = 0;
+  int _sessionGeneration = 0;
   final Map<String, int> _latestTrackRevision = <String, int>{};
   int _latestSelectionRevision = 0;
   String? _persistedSelectedTrackId;
   bool _loadedFromPersistence = false;
   bool _disposed = false;
+
+  bool _isActive(int generation) =>
+      !_disposed &&
+      generation == _sessionGeneration &&
+      (_isSessionActive?.call() ?? true);
+
+  Result<T, EchoError> _cancelledSession<T>() => const Err<Never, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: '音轨会话已失效',
+        ),
+      ) as Result<T, EchoError>;
+
+  /// Invalidates all in-flight asynchronous reads, transport updates, and
+  /// metadata writes started before this call (e.g., workspace switch).
+  void invalidateSession() {
+    _sessionGeneration++;
+  }
 
   Future<Result<T, EchoError>> _enqueue<T>(
     Future<Result<T, EchoError>> Function() action,
@@ -161,7 +183,8 @@ final class AudioTrackSessionController {
     List<AudioTrackDescriptor> nextTracks, {
     String? preferredActiveTrackId,
   }) {
-    if (_disposed) return;
+    final gen = _sessionGeneration;
+    if (!_isActive(gen)) return;
     final persistedId = _persistedSelectedTrackId;
     final matchedPersisted = persistedId != null &&
         nextTracks.any((t) => t.id == persistedId);
@@ -192,7 +215,7 @@ final class AudioTrackSessionController {
       unawaited(
         _enqueue(() async {
           final transport = _transport;
-          if (transport == null || _disposed) {
+          if (transport == null || !_isActive(gen)) {
             return const Ok<void, EchoError>(null);
           }
           final cfg = _state.configFor(nextActive);
@@ -202,7 +225,7 @@ final class AudioTrackSessionController {
                   cfg,
                   preventClipping: true,
                 );
-          if (res.isErr) {
+          if (res.isErr && _isActive(gen)) {
             _emit(_state.copyWith(lastErrorMessage: res.errorOrNull!.message));
           }
           return res;
@@ -211,30 +234,35 @@ final class AudioTrackSessionController {
     }
 
     if (_persistence != null && nextTracks.isNotEmpty) {
-      unawaited(_persistDiscoveredTrackMetadata(nextTracks));
+      unawaited(_persistDiscoveredTrackMetadata(nextTracks, generation: gen));
     }
   }
 
   Future<void> _persistDiscoveredTrackMetadata(
-    List<AudioTrackDescriptor> discovered,
-  ) async {
+    List<AudioTrackDescriptor> discovered, {
+    required int generation,
+  }) async {
     final persistence = _persistence;
-    if (persistence == null || _disposed) return;
+    if (persistence == null || !_isActive(generation)) return;
+    final targetMediaId = _state.mediaId;
     await _enqueue(() async {
-      if (_disposed) return const Ok<void, EchoError>(null);
+      if (!_isActive(generation)) return const Ok<void, EchoError>(null);
       final existingRes =
-          await persistence.loadAudioTrackSettings(_state.mediaId);
-      if (existingRes.isErr || _disposed) {
+          await persistence.loadAudioTrackSettings(targetMediaId);
+      if (existingRes.isErr || !_isActive(generation)) {
         return const Ok<void, EchoError>(null);
       }
       final existingIds = <String>{
         for (final r in existingRes.valueOrNull!) r.trackId,
       };
       for (final track in discovered) {
-        if (existingIds.contains(track.id) || _disposed) continue;
+        if (!_isActive(generation)) {
+          return const Ok<void, EchoError>(null);
+        }
+        if (existingIds.contains(track.id)) continue;
         final res = await persistence.saveAudioTrackSetting(
           MediaAudioTrackSettingRecord(
-            mediaId: _state.mediaId,
+            mediaId: targetMediaId,
             trackId: track.id,
             delayMs: 0,
             gainDb: 0,
@@ -245,7 +273,7 @@ final class AudioTrackSessionController {
           ),
           selectAsActive: false,
         );
-        if (res.isErr) return res;
+        if (res.isErr || !_isActive(generation)) return res;
       }
       return const Ok<void, EchoError>(null);
     });
@@ -255,15 +283,32 @@ final class AudioTrackSessionController {
   /// track's saved settings to [transport] if present.
   Future<Result<void, EchoError>> load() {
     final persistence = _persistence;
+    final gen = _sessionGeneration;
     if (persistence == null) {
       return Future<Result<void, EchoError>>.value(
         const Ok<void, EchoError>(null),
       );
     }
+    if (!_isActive(gen)) {
+      return Future<Result<void, EchoError>>.value(_cancelledSession<void>());
+    }
+    final targetMediaId = _state.mediaId;
     _emit(_state.copyWith(isLoading: true, clearErrorMessage: true));
     return _enqueue(() async {
+      if (!_isActive(gen)) {
+        if (!_disposed && _state.isLoading) {
+          _emit(_state.copyWith(isLoading: false));
+        }
+        return _cancelledSession<void>();
+      }
       final selectedRes =
-          await persistence.loadSelectedAudioTrackId(_state.mediaId);
+          await persistence.loadSelectedAudioTrackId(targetMediaId);
+      if (!_isActive(gen)) {
+        if (!_disposed && _state.isLoading) {
+          _emit(_state.copyWith(isLoading: false));
+        }
+        return _cancelledSession<void>();
+      }
       if (selectedRes.isErr) {
         final error = selectedRes.errorOrNull!;
         _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
@@ -271,7 +316,13 @@ final class AudioTrackSessionController {
       }
 
       final settingsRes =
-          await persistence.loadAudioTrackSettings(_state.mediaId);
+          await persistence.loadAudioTrackSettings(targetMediaId);
+      if (!_isActive(gen)) {
+        if (!_disposed && _state.isLoading) {
+          _emit(_state.copyWith(isLoading: false));
+        }
+        return _cancelledSession<void>();
+      }
       if (settingsRes.isErr) {
         final error = settingsRes.errorOrNull!;
         _emit(_state.copyWith(isLoading: false, lastErrorMessage: error.message));
@@ -334,7 +385,7 @@ final class AudioTrackSessionController {
               preventClipping: true,
             );
           }
-          if (applyRes.isErr) {
+          if (applyRes.isErr && _isActive(gen)) {
             _emit(
               _state.copyWith(lastErrorMessage: applyRes.errorOrNull!.message),
             );
@@ -350,6 +401,10 @@ final class AudioTrackSessionController {
   /// Switches the active audio track, immediately enabling that track's saved
   /// delay and gain (D31, D37), and persists the selection.
   Future<Result<void, EchoError>> selectTrack(String trackId) async {
+    final gen = _sessionGeneration;
+    if (!_isActive(gen)) {
+      return _cancelledSession<void>();
+    }
     final descriptor = _findTrack(trackId);
     if (descriptor == null) {
       final error = EchoError(
@@ -372,7 +427,23 @@ final class AudioTrackSessionController {
       ),
     );
 
+    void rollbackIfLatest() {
+      if (!_disposed && selectionRev == _latestSelectionRevision) {
+        _emit(
+          _state.copyWith(
+            activeTrackId: previousActiveId,
+            clearActiveTrackId: previousActiveId == null,
+            hasExplicitConfig: previousExplicit,
+          ),
+        );
+      }
+    }
+
     return _enqueue(() async {
+      if (!_isActive(gen)) {
+        rollbackIfLatest();
+        return _cancelledSession<void>();
+      }
       // Skip superseded intermediate switches triggered during rapid taps.
       if (selectionRev != _latestSelectionRevision) {
         return const Ok<void, EchoError>(null);
@@ -382,6 +453,10 @@ final class AudioTrackSessionController {
       if (transport != null) {
         final transportRes =
             await transport.selectAudioTrack(trackId, config: config);
+        if (!_isActive(gen)) {
+          rollbackIfLatest();
+          return _cancelledSession<void>();
+        }
         if (transportRes.isErr) {
           _emit(
             _state.copyWith(
@@ -395,12 +470,21 @@ final class AudioTrackSessionController {
         }
       }
 
+      if (!_isActive(gen)) {
+        rollbackIfLatest();
+        return _cancelledSession<void>();
+      }
+
       final persistence = _persistence;
       if (persistence != null) {
         final persistRes = await persistence.saveAudioTrackSetting(
           _recordFromConfig(config, descriptor),
           selectAsActive: true,
         );
+        if (!_isActive(gen)) {
+          rollbackIfLatest();
+          return _cancelledSession<void>();
+        }
         if (persistRes.isErr) {
           _emit(
             _state.copyWith(
@@ -428,6 +512,10 @@ final class AudioTrackSessionController {
     int? delayMs,
     int? gainDb,
   }) async {
+    final gen = _sessionGeneration;
+    if (!_isActive(gen)) {
+      return _cancelledSession<void>();
+    }
     final descriptor = _findTrack(trackId);
     if (descriptor == null) {
       final error = EchoError(
@@ -459,7 +547,22 @@ final class AudioTrackSessionController {
       ),
     );
 
+    void rollbackIfLatest() {
+      if (!_disposed && _latestTrackRevision[trackId] == rev) {
+        _emit(
+          _state.copyWith(
+            configsByTrackId: previousConfigs,
+            hasExplicitConfig: previousExplicit,
+          ),
+        );
+      }
+    }
+
     return _enqueue(() async {
+      if (!_isActive(gen)) {
+        rollbackIfLatest();
+        return _cancelledSession<void>();
+      }
       // Coalesce rapid slider drags so older async writes never overwrite newer values.
       if (_latestTrackRevision[trackId] != rev) {
         return const Ok<void, EchoError>(null);
@@ -471,6 +574,10 @@ final class AudioTrackSessionController {
           updated,
           preventClipping: true,
         );
+        if (!_isActive(gen)) {
+          rollbackIfLatest();
+          return _cancelledSession<void>();
+        }
         if (applyRes.isErr) {
           if (_latestTrackRevision[trackId] == rev) {
             _emit(
@@ -485,6 +592,10 @@ final class AudioTrackSessionController {
         }
       }
 
+      if (!_isActive(gen)) {
+        rollbackIfLatest();
+        return _cancelledSession<void>();
+      }
       if (_latestTrackRevision[trackId] != rev) {
         return const Ok<void, EchoError>(null);
       }
@@ -495,6 +606,10 @@ final class AudioTrackSessionController {
           _recordFromConfig(updated, descriptor),
           selectAsActive: false,
         );
+        if (!_isActive(gen)) {
+          rollbackIfLatest();
+          return _cancelledSession<void>();
+        }
         if (persistRes.isErr) {
           if (_latestTrackRevision[trackId] == rev) {
             _emit(
@@ -564,7 +679,22 @@ final class AudioTrackSessionController {
       );
     }
 
+    final gen = _sessionGeneration;
+    if (!_isActive(gen)) {
+      return Future<Result<SeriesAudioBatchOutcome, EchoError>>.value(
+        _cancelledSession<SeriesAudioBatchOutcome>(),
+      );
+    }
+
+    Result<SeriesAudioBatchOutcome, EchoError> cancelBatch() {
+      if (!_disposed && _state.isApplyingBatch) {
+        _emit(_state.copyWith(isApplyingBatch: false));
+      }
+      return _cancelledSession<SeriesAudioBatchOutcome>();
+    }
+
     return _enqueue(() async {
+      if (!_isActive(gen)) return cancelBatch();
       final activeTrackId = _state.activeTrackId;
       final sourceTrack =
           activeTrackId != null ? _findTrack(activeTrackId) : null;
@@ -581,6 +711,7 @@ final class AudioTrackSessionController {
 
       final candidatesRes =
           await persistence.loadSeriesAudioCandidates(containerId);
+      if (!_isActive(gen)) return cancelBatch();
       if (candidatesRes.isErr) {
         final error = candidatesRes.errorOrNull!;
         _emit(
@@ -601,6 +732,7 @@ final class AudioTrackSessionController {
         sourceConfig: _state.configFor(sourceTrack.id),
         resolvedTrackIdsByEpisode: matchResult.resolvedTrackIdsByEpisode,
       );
+      if (!_isActive(gen)) return cancelBatch();
       if (outcomeRes.isErr) {
         final error = outcomeRes.errorOrNull!;
         _emit(
@@ -671,6 +803,7 @@ final class AudioTrackSessionController {
 
   Future<void> dispose() async {
     if (_disposed) return;
+    _sessionGeneration++;
     _disposed = true;
     await _stateController.close();
   }

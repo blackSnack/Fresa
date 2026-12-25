@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:core_foundation/core_foundation.dart';
 
@@ -61,19 +62,38 @@ final class MpvAudioFilterBuilder {
     return (clamped / 1000.0).toStringAsFixed(3);
   }
 
-  /// Builds a `libmpv` `af` filter chain applying [gainDb] and optional
-  /// anti-clipping peak limiting (`alimiter`) when boosting above `0 dB`.
+  /// Upper bound for `libmpv`'s `volume` property (`250%` ≈ `+23.88 dB` on
+  /// mpv's cubic curve), covering [AudioTrackConfig.maxGainDb] (`+20 dB`).
+  static const String playbackVolumeMax = '250';
+
+  /// Converts integer decibels into `libmpv`'s cubic `volume` percentage
+  /// (`linear = (volume / 100)^3`, so `volume = 100 * 10^(gainDb / 60)`).
+  ///
+  /// Stock prebuilt `media_kit` `libmpv` builds omit FFmpeg's `volume`,
+  /// `alimiter`, and `aresample` filters, so live playback applies per-track
+  /// gain through native `volume` (with `volume-max` set to
+  /// [playbackVolumeMax]) instead of `lavfi`.
+  static String buildPlaybackVolumePercent(int gainDb) {
+    final clamped = AudioTrackConfig.clampGainDb(gainDb);
+    if (clamped == 0) return '100';
+    final volume = 100.0 * math.pow(10.0, clamped / 60.0);
+    return volume.toStringAsFixed(4);
+  }
+
+  /// Returns the `libmpv` `af` filter chain for live playback.
+  ///
+  /// Always returns `''` because stock prebuilt `media_kit` `libmpv` builds
+  /// omit FFmpeg's `volume`, `alimiter`, and `aresample` filters; sending
+  /// `lavfi=[volume=...]` triggers `AVFilterGraph` errors and disables the
+  /// audio stream. Live gain uses [buildPlaybackVolumePercent] (note: stock
+  /// prebuilt `libmpv` lacks a dynamic live limiter, so hot peaks clamp at
+  /// `<= 1.0` in mpv's mixer; soft-knee `0.95` peak limiting runs in native
+  /// clip/PCM extraction inside `media_extractor_core.cpp`).
   static String buildAudioFilterChain({
     required int gainDb,
     bool preventClipping = true,
-  }) {
-    final clamped = AudioTrackConfig.clampGainDb(gainDb);
-    if (clamped == 0) return '';
-    if (clamped > 0 && preventClipping) {
-      return 'lavfi=[volume=${clamped}dB,alimiter=limit=0.95:attack=5:release=50:level=disabled]';
-    }
-    return 'lavfi=[volume=${clamped}dB]';
-  }
+  }) =>
+      '';
 
   /// Infers a [MediaSourceScheme] from a raw URI when adapting legacy string
   /// callers (`IMediaEngine.open` / `AudioExtractor.extractClip`).
