@@ -1,15 +1,155 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+final class _FakeAudioExtractionPort implements AudioExtractionPort {
+  AudioExtractionRequest? lastRequest;
+
+  @override
+  Future<Result<ExtractedAudioClip, EchoError>> extractClip(
+    AudioExtractionRequest request, {
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) async {
+    lastRequest = request;
+    final bytes = Uint8List.fromList(<int>[
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70,
+      0x4D, 0x34, 0x41, 0x20,
+      0x00, 0x00, 0x00, 0x00,
+      0x4D, 0x34, 0x41, 0x20,
+      0x6D, 0x70, 0x34, 0x32,
+      ...List<int>.filled(1024, 0x11),
+    ]);
+    return Ok<ExtractedAudioClip, EchoError>(
+      ExtractedAudioClip(
+        m4aBytes: bytes,
+        durationMs: request.endMs - request.startMs,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<ExtractedPcmAudio, EchoError>> extractPcm16(
+    PcmExtractionRequest request, {
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) async =>
+      throw UnimplementedError();
+}
+
+final class _InMemoryLearningRecordPort implements LearningRecordPort {
+  final List<AssetBlobRecord> blobs = <AssetBlobRecord>[];
+  final List<AssetBlobRef> refs = <AssetBlobRef>[];
+  final List<ClipRecord> clips = <ClipRecord>[];
+  final List<FlashcardRecord> flashcards = <FlashcardRecord>[];
+  final List<DictationItemRecord> dictationItems = <DictationItemRecord>[];
+  StudyLibraryId? lastLibraryId;
+
+  @override
+  Future<Result<AtomicClipCommitResult, EchoError>> saveClipBundleAtomically(
+    StudyLibraryId libraryId,
+    AtomicClipCommitRequest request, {
+    MediaTaskExpectation? expectation,
+  }) async {
+    lastLibraryId = libraryId;
+    final hash = 'a' * 64;
+    final blob = AssetBlobRecord(
+      sha256: hash,
+      mimeType: request.mimeType,
+      byteSize: request.audioBytes.length,
+      localRelPath:
+          'PersistentAssets/${libraryId.value}/${hash.substring(0, 2)}/$hash.${request.extension}',
+      syncedRemote: request.syncedRemote,
+      createdAt: request.clip.createdAt,
+    );
+    blobs.add(blob);
+    final clip = ClipRecord(
+      id: request.clip.id,
+      mediaId: request.clip.mediaId,
+      languageCode: libraryId.value,
+      title: request.clip.title,
+      startMs: request.clip.startMs,
+      endMs: request.clip.endMs,
+      transcriptJson: request.clip.transcriptJson,
+      audioBlobHash: hash,
+      createdAt: request.clip.createdAt,
+      updatedAt: request.clip.updatedAt,
+    );
+    final card = FlashcardRecord(
+      id: request.flashcard.id,
+      languageCode: libraryId.value,
+      cardType: request.flashcard.cardType,
+      frontText: request.flashcard.frontText,
+      backMeaning: request.flashcard.backMeaning,
+      contextSentence: request.flashcard.contextSentence,
+      contextTrans: request.flashcard.contextTrans,
+      mediaId: request.flashcard.mediaId,
+      clipId: request.flashcard.clipId,
+      timestampMs: request.flashcard.timestampMs,
+      audioBlobHash: hash,
+      dueAt: request.flashcard.dueAt,
+      updatedAt: request.flashcard.updatedAt,
+    );
+    final dict = DictationItemRecord(
+      id: request.dictationItem.id,
+      languageCode: libraryId.value,
+      sourceKind: request.dictationItem.sourceKind,
+      mediaId: request.dictationItem.mediaId,
+      clipId: request.dictationItem.clipId,
+      sentenceText: request.dictationItem.sentenceText,
+      translationText: request.dictationItem.translationText,
+      audioBlobHash: hash,
+      updatedAt: request.dictationItem.updatedAt,
+    );
+    clips.add(clip);
+    flashcards.add(card);
+    dictationItems.add(dict);
+    refs.addAll(<AssetBlobRef>[
+      AssetBlobRef.create(
+        libraryId: libraryId,
+        blobSha256: hash,
+        ownerKind: AssetOwnerKind.clip,
+        ownerId: clip.id,
+      ).valueOrNull!,
+      AssetBlobRef.create(
+        libraryId: libraryId,
+        blobSha256: hash,
+        ownerKind: AssetOwnerKind.flashcard,
+        ownerId: card.id,
+      ).valueOrNull!,
+      AssetBlobRef.create(
+        libraryId: libraryId,
+        blobSha256: hash,
+        ownerKind: AssetOwnerKind.dictation,
+        ownerId: dict.id,
+      ).valueOrNull!,
+    ]);
+    return Ok<AtomicClipCommitResult, EchoError>(
+      AtomicClipCommitResult(
+        assetBlob: blob,
+        clip: clip,
+        flashcard: card,
+        dictationItem: dict,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError(
+        'Unexpected call: ${invocation.memberName}',
+      );
+}
 
 final class _SpyMediaEngine implements IMediaEngine {
   _SpyMediaEngine(this.delegate);
@@ -89,19 +229,16 @@ final class _SpyMediaEngine implements IMediaEngine {
 
 void main() {
   late FakeMediaEngine fakeEngine;
-  late EchoDatabase db;
   late DomainEventBus bus;
 
   setUp(() {
     fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
-    db = EchoDatabase.inMemory();
     bus = DomainEventBus();
   });
 
   tearDown(() async {
     await bus.dispose();
     await fakeEngine.dispose();
-    await db.close();
   });
 
   group('Ticket #8: In-place Magnetic Clipper & multi-module sync', () {
@@ -175,6 +312,14 @@ void main() {
         ],
       );
 
+      final extractor = _FakeAudioExtractionPort();
+      final records = _InMemoryLearningRecordPort();
+      final clipUseCase = ClipUseCase(
+        audioExtractionPort: extractor,
+        learningRecords: records,
+        eventBus: bus,
+      );
+
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       await tester.pumpWidget(
         ProviderScope(
@@ -189,7 +334,8 @@ void main() {
             frameThumbnailPortProvider.overrideWithValue(
               InMemoryFrameThumbnailPort(),
             ),
-            playerDatabaseProvider.overrideWithValue(db),
+            playerActiveLibraryIdProvider.overrideWith((_) => StudyLibraryId.en),
+            clipUseCaseProvider.overrideWithValue(clipUseCase),
             playerEventBusProvider.overrideWithValue(bus),
           ],
           child: EchoDeviceClassScope(
@@ -295,27 +441,31 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
       await tester.pumpAndSettle();
 
-      final blobs = await db.select(db.assetBlobs).get();
-      expect(blobs, hasLength(1));
-      expect(blobs.single.mimeType, 'audio/mp4');
-      expect(blobs.single.byteSize, lessThanOrEqualTo(100000));
-      expect(blobs.single.refCount, 1);
+      expect(records.blobs, hasLength(1));
+      expect(records.blobs.single.mimeType, 'audio/mp4');
+      expect(records.blobs.single.byteSize, lessThanOrEqualTo(100000));
+      expect(records.refs, hasLength(3));
+      expect(
+        records.refs.map((r) => r.ownerKind).toSet(),
+        <AssetOwnerKind>{
+          AssetOwnerKind.clip,
+          AssetOwnerKind.flashcard,
+          AssetOwnerKind.dictation,
+        },
+      );
 
-      final clips = await db.select(db.clips).get();
-      expect(clips, hasLength(1));
-      expect(clips.single.title, 'Cartographer 10s Segment');
-      expect(clips.single.audioBlobHash, blobs.single.sha256);
+      expect(records.clips, hasLength(1));
+      expect(records.clips.single.title, 'Cartographer 10s Segment');
+      expect(records.clips.single.audioBlobHash, records.blobs.single.sha256);
 
-      final cards = await db.select(db.flashcards).get();
-      expect(cards, hasLength(1));
-      expect(cards.single.cardType, 'clip');
+      expect(records.flashcards, hasLength(1));
+      expect(records.flashcards.single.cardType, 'clip');
 
-      final dicts = await db.select(db.dictationItems).get();
-      expect(dicts, hasLength(1));
-      expect(dicts.single.sourceKind, 'intensive');
+      expect(records.dictationItems, hasLength(1));
+      expect(records.dictationItems.single.sourceKind, 'intensive');
 
       expect(clipEvents, hasLength(1));
-      expect(clipEvents.single.clipId, clips.single.id);
+      expect(clipEvents.single.clipId, records.clips.single.id);
     });
 
     testWidgets(

@@ -1,4 +1,5 @@
 export 'src/application/audio_track_session_controller.dart';
+export 'src/application/clip_use_case.dart';
 export 'src/application/track_and_skip_models.dart';
 export 'src/audio_track_detail_page.dart';
 export 'src/audio_track_tab_view.dart';

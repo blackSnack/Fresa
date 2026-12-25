@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:engine_library/engine_library.dart';
 
@@ -7,6 +10,7 @@ import 'database_connection_pool.dart';
 import 'sqlite_asset_ledger_helpers.dart';
 import 'sqlite_error_mapper.dart';
 import 'storage_mappers.dart';
+import 'storage_paths.dart';
 
 /// Concrete [LearningRecordPort] maintaining independent `asset_blob_refs` rows
 /// for clips, flashcards, and dictation items, and decoupled `review_logs`.
@@ -72,6 +76,320 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     }
     final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, removed);
     return reclaimed.relPathsToDelete;
+  }
+
+  static final RegExp _safeExtensionPattern = RegExp(r'^[a-zA-Z0-9]+$');
+
+  @override
+  Future<Result<AtomicClipCommitResult, EchoError>> saveClipBundleAtomically(
+    StudyLibraryId libraryId,
+    AtomicClipCommitRequest request, {
+    MediaTaskExpectation? expectation,
+  }) async {
+    final audioBytes = Uint8List.fromList(request.audioBytes);
+    if (audioBytes.isEmpty) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片音频数据不能为空',
+        ),
+      );
+    }
+    final normalizedMimeType = request.mimeType.trim();
+    if (normalizedMimeType.isEmpty) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片 MIME 类型不能为空',
+        ),
+      );
+    }
+    final cleanExt = request.extension.startsWith('.')
+        ? request.extension.substring(1).trim().toLowerCase()
+        : request.extension.trim().toLowerCase();
+    if (cleanExt.isEmpty || !_safeExtensionPattern.hasMatch(cleanExt)) {
+      return Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '非法切片文件扩展名：${request.extension}',
+        ),
+      );
+    }
+    final clip = request.clip;
+    final card = request.flashcard;
+    final dictation = request.dictationItem;
+    if (clip.id.trim().isEmpty ||
+        card.id.trim().isEmpty ||
+        dictation.id.trim().isEmpty) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片、闪卡与听写条目 ID 不能为空',
+        ),
+      );
+    }
+    if (clip.endMs <= clip.startMs) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '结束时间必须大于开始时间',
+        ),
+      );
+    }
+    if (card.clipId != clip.id || dictation.clipId != clip.id) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '闪卡与听写条目的 clipId 必须与切片 ID 一致',
+        ),
+      );
+    }
+    if (card.mediaId != clip.mediaId || dictation.mediaId != clip.mediaId) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片、闪卡与听写条目的 mediaId 必须一致',
+        ),
+      );
+    }
+    if (expectation != null) {
+      if (expectation.libraryId != libraryId) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '任务目标学习语库与写入库不一致',
+          ),
+        );
+      }
+      if (expectation.mediaId != clip.mediaId) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '任务目标媒体与写入条目不一致',
+          ),
+        );
+      }
+    }
+    if (clip.languageCode.trim().toLowerCase() != libraryId.value ||
+        card.languageCode.trim().toLowerCase() != libraryId.value ||
+        dictation.languageCode.trim().toLowerCase() != libraryId.value) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片关联记录语言与目标学习语库不一致',
+        ),
+      );
+    }
+
+    final hash = sha256.convert(audioBytes).toString();
+    final callerHashes = <String?>[
+      AssetLedgerTx.normalizeSha(clip.audioBlobHash),
+      AssetLedgerTx.normalizeSha(card.audioBlobHash),
+      AssetLedgerTx.normalizeSha(dictation.audioBlobHash),
+    ];
+    for (final callerHash in callerHashes) {
+      if (callerHash != null && callerHash != hash) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '传入的音频哈希与实际音频字节不一致',
+          ),
+        );
+      }
+    }
+
+    final normalizedClipThumb = AssetLedgerTx.normalizeSha(clip.thumbBlobHash);
+    final normalizedCardThumb = AssetLedgerTx.normalizeSha(card.thumbBlobHash);
+    final normalizedClip = ClipRecord(
+      id: clip.id,
+      mediaId: clip.mediaId,
+      languageCode: libraryId.value,
+      title: clip.title,
+      startMs: clip.startMs,
+      endMs: clip.endMs,
+      transcriptJson: clip.transcriptJson,
+      audioBlobHash: hash,
+      thumbBlobHash: normalizedClipThumb,
+      isSourceDetached: clip.isSourceDetached,
+      createdAt: clip.createdAt,
+      updatedAt: clip.updatedAt,
+    );
+    final normalizedCard = FlashcardRecord(
+      id: card.id,
+      languageCode: libraryId.value,
+      cardType: card.cardType,
+      frontText: card.frontText,
+      backMeaning: card.backMeaning,
+      contextSentence: card.contextSentence,
+      contextTrans: card.contextTrans,
+      mediaId: card.mediaId,
+      clipId: card.clipId,
+      timestampMs: card.timestampMs,
+      audioBlobHash: hash,
+      thumbBlobHash: normalizedCardThumb,
+      cefrLevel: card.cefrLevel,
+      status: card.status,
+      fsrsStability: card.fsrsStability,
+      fsrsDifficulty: card.fsrsDifficulty,
+      dueAt: card.dueAt,
+      reps: card.reps,
+      lapses: card.lapses,
+      updatedAt: card.updatedAt,
+    );
+    final normalizedDictation = DictationItemRecord(
+      id: dictation.id,
+      languageCode: libraryId.value,
+      sourceKind: dictation.sourceKind,
+      mediaId: dictation.mediaId,
+      clipId: dictation.clipId,
+      cueIndex: dictation.cueIndex,
+      sentenceText: dictation.sentenceText,
+      translationText: dictation.translationText,
+      audioBlobHash: hash,
+      mistakeCount: dictation.mistakeCount,
+      lastPracticedAt: dictation.lastPracticedAt,
+      updatedAt: dictation.updatedAt,
+    );
+
+    final relPath = persistFiles
+        ? StoragePaths.buildLibraryAssetRelPath(
+            libraryId: libraryId,
+            sha256: hash,
+            extension: cleanExt,
+          )
+        : '';
+
+    return pool.runWithLibraryAssetLock(libraryId, () async {
+      final targetFile =
+          persistFiles ? pool.paths.resolveRelativeFile(relPath) : null;
+      if (targetFile != null &&
+          !StoragePaths.isStrictlyInside(
+            pool.paths.libraryAssetsDir(libraryId),
+            targetFile,
+          )) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.permissionDenied,
+            message: '切片资产路径越界，已拒绝写入',
+          ),
+        );
+      }
+
+      File? tempFile;
+      var wroteNewFile = false;
+
+      try {
+        if (targetFile != null && !await targetFile.exists()) {
+          await targetFile.parent.create(recursive: true);
+          tempFile = File('${targetFile.path}.${UuidV4.generate()}.tmp');
+          await tempFile.writeAsBytes(audioBytes, flush: true);
+          await tempFile.rename(targetFile.path);
+          tempFile = null;
+          wroteNewFile = true;
+        }
+
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final committed = await pool.withLibraryDb(
+          libraryId,
+          (StudyLibraryDatabase db) => db.transaction(() async {
+            if (expectation != null) {
+              await AssetLedgerTx.verifyTaskTargetOrThrow(
+                db,
+                libraryId,
+                expectation,
+                targetMediaId: normalizedClip.mediaId,
+                checkTargetMediaId: true,
+              );
+            }
+
+            await db.into(db.studyAssetBlobs).insert(
+                  StudyAssetBlobsCompanion.insert(
+                    sha256: hash,
+                    mimeType: normalizedMimeType,
+                    byteSize: audioBytes.length,
+                    localRelPath: relPath,
+                    syncedRemote: Value(request.syncedRemote),
+                    createdAt: now,
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+            final blobRow = await (db.select(db.studyAssetBlobs)
+                  ..where((t) => t.sha256.equals(hash)))
+                .getSingle();
+
+            await db
+                .into(db.studyClips)
+                .insert(StorageMappers.clipToCompanion(normalizedClip));
+            await db.into(db.studyFlashcards).insert(
+                  StorageMappers.flashcardToCompanion(normalizedCard),
+                );
+            await db.into(db.studyDictationItems).insert(
+                  StorageMappers.dictationItemToCompanion(normalizedDictation),
+                );
+
+            await _attachLearningRefs(
+              db,
+              ownerKind: AssetOwnerKind.clip,
+              ownerId: normalizedClip.id,
+              hashes: <String?>[hash, normalizedClipThumb],
+            );
+            await _attachLearningRefs(
+              db,
+              ownerKind: AssetOwnerKind.flashcard,
+              ownerId: normalizedCard.id,
+              hashes: <String?>[hash, normalizedCardThumb],
+            );
+            await _attachLearningRefs(
+              db,
+              ownerKind: AssetOwnerKind.dictation,
+              ownerId: normalizedDictation.id,
+              hashes: <String?>[hash],
+            );
+
+            return AtomicClipCommitResult(
+              assetBlob: StorageMappers.assetBlobFromRow(blobRow),
+              clip: normalizedClip,
+              flashcard: normalizedCard,
+              dictationItem: normalizedDictation,
+            );
+          }),
+        );
+
+        return Ok<AtomicClipCommitResult, EchoError>(committed);
+      } catch (e) {
+        if (tempFile != null) {
+          try {
+            await StoragePaths.deleteFileAsync(tempFile);
+          } catch (_) {
+            // Preserve the primary failure error.
+          }
+        }
+        if (wroteNewFile && targetFile != null) {
+          var shouldDelete = true;
+          try {
+            final refsRemaining = await pool.withLibraryDb(
+              libraryId,
+              (StudyLibraryDatabase db) => AssetLedgerTx.countRefs(db, hash),
+            );
+            shouldDelete = refsRemaining == 0;
+          } catch (_) {
+            // Because we hold the library asset lock and created this file
+            // exclusively for this failed call, clean it up even if DB failed.
+            shouldDelete = true;
+          }
+          if (shouldDelete) {
+            try {
+              await StoragePaths.deleteFileAsync(targetFile);
+            } catch (_) {
+              // Orphan sweep provides secondary recovery if unlink fails.
+            }
+          }
+        }
+        return Err<AtomicClipCommitResult, EchoError>(
+          mapStorageError(e, fallbackMessage: '原子保存精听切片失败'),
+        );
+      }
+    });
   }
 
   @override

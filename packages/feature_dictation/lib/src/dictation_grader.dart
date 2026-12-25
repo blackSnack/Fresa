@@ -1,3 +1,5 @@
+import 'package:engine_language/engine_language.dart';
+
 /// Single word token with surrounding pre-filled punctuation for typewriter slots.
 final class SentenceSlot {
   const SentenceSlot({
@@ -34,79 +36,59 @@ final class WordDiffSegment {
   final String? typed;
 }
 
-/// Loose grading, punctuation-slot tokenizer, progressive hints, and sentence diff.
+/// Loose grading, punctuation-slot tokenizer, progressive hints, and sentence diff
+/// backed by [StudyLanguagePack] (`en`/`es`/`ja`/`zh`/`ko`, #124 §5, #154).
 final class DictationGrader {
   const DictationGrader._();
 
-  static final RegExp _slotPattern = RegExp(
-    r"^([^\p{L}\p{N}]*)([\p{L}\p{N}'’\-]+)([^\p{L}\p{N}]*)$",
-    unicode: true,
-  );
-  static final RegExp _apostrophePattern = RegExp(r"['’‘`]");
-  static final RegExp _nonWordChars = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+  /// Normalizes case and strips punctuation (plus apostrophes for English)
+  /// through [languagePack] (defaults to [BaseLanguagePacks.en]).
+  static String normalizeLoose(
+    String token, {
+    StudyLanguagePack? languagePack,
+  }) =>
+      (languagePack ?? BaseLanguagePacks.en).normalizeForLooseGrading(token);
 
-  /// Normalizes case, strips apostrophes (`don't == dont`), and strips punctuation.
-  static String normalizeLoose(String token) {
-    final lower = token.trim().toLowerCase();
-    final noApos = lower.replaceAll(_apostrophePattern, '');
-    return noApos.replaceAll(_nonWordChars, '');
-  }
+  /// Loose comparison through [languagePack] (defaults to [BaseLanguagePacks.en]).
+  static bool isWordMatchLoose(
+    String typed,
+    String expected, {
+    StudyLanguagePack? languagePack,
+  }) =>
+      (languagePack ?? BaseLanguagePacks.en)
+          .isWordMatchLoose(typed, expected);
 
-  /// Loose comparison returning `true` for matching case/apostrophe variants.
-  static bool isWordMatchLoose(String typed, String expected) {
-    final normTyped = normalizeLoose(typed);
-    final normExpected = normalizeLoose(expected);
-    if (normExpected.isEmpty) return false;
-    return normTyped == normExpected;
-  }
-
-  /// Splits [sentence] into word slots while keeping punctuation pre-filled.
-  static List<SentenceSlot> tokenizeSentenceForSlots(String sentence) {
-    final rawTokens = sentence
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((t) => t.isNotEmpty)
-        .toList(growable: false);
-
-    final slots = <SentenceSlot>[];
-    var idx = 0;
-    for (final raw in rawTokens) {
-      final m = _slotPattern.firstMatch(raw);
-      if (m != null) {
-        final core = m.group(2)!;
-        if (normalizeLoose(core).isEmpty) continue;
-        slots.add(
-          SentenceSlot(
-            index: idx++,
-            leadingPunctuation: m.group(1) ?? '',
-            word: core,
-            trailingPunctuation: m.group(3) ?? '',
+  /// Splits [sentence] into word slots through [languagePack] while preserving
+  /// leading/trailing punctuation (defaults to [BaseLanguagePacks.en]).
+  static List<SentenceSlot> tokenizeSentenceForSlots(
+    String sentence, {
+    StudyLanguagePack? languagePack,
+  }) {
+    final pack = languagePack ?? BaseLanguagePacks.en;
+    return pack
+        .tokenizeSentence(sentence)
+        .map(
+          (token) => SentenceSlot(
+            index: token.index,
+            leadingPunctuation: token.leadingPunctuation,
+            word: token.word,
+            trailingPunctuation: token.trailingPunctuation,
           ),
-        );
-      } else {
-        final cleaned = normalizeLoose(raw);
-        if (cleaned.isNotEmpty) {
-          slots.add(
-            SentenceSlot(
-              index: idx++,
-              leadingPunctuation: '',
-              word: raw,
-              trailingPunctuation: '',
-            ),
-          );
-        }
-      }
-    }
-    return slots;
+        )
+        .toList(growable: false);
   }
 
-  /// Builds progressive hint (`level 1`: first letter + underscores; `level >= 2`: full word).
+  /// Builds progressive hint (`level 1`: first Unicode code point (rune) +
+  /// underscores; `level >= 2`: full word). Uses runes so non-BMP characters
+  /// never split across UTF-16 surrogates.
   static String buildHint(String expectedWord, {required int level}) {
     if (expectedWord.isEmpty || level <= 0) return '';
     if (level >= 2) return expectedWord;
-    final first = expectedWord.substring(0, 1);
+    final runes = expectedWord.runes.toList(growable: false);
+    if (runes.isEmpty) return '';
+    final first = String.fromCharCode(runes.first);
     final rest = List<String>.filled(
-      (expectedWord.length - 1).clamp(1, 12),
+      (runes.length - 1).clamp(1, 12),
       '_',
     ).join();
     return '$first$rest';
@@ -145,17 +127,22 @@ final class DictationGrader {
     return count;
   }
 
-  /// Aligns [typedSentence] against [expectedSentence] using normalized LCS diff.
+  /// Aligns [typedSentence] against [expectedSentence] using normalized LCS diff
+  /// backed by [languagePack] (defaults to [BaseLanguagePacks.en]).
   static List<WordDiffSegment> diffFullSentence(
     String typedSentence,
-    String expectedSentence,
-  ) {
-    final expectedSlots = tokenizeSentenceForSlots(expectedSentence);
+    String expectedSentence, {
+    StudyLanguagePack? languagePack,
+  }) {
+    final pack = languagePack ?? BaseLanguagePacks.en;
+    final expectedSlots =
+        tokenizeSentenceForSlots(expectedSentence, languagePack: pack);
     final expectedWords =
         expectedSlots.map((s) => s.word).toList(growable: false);
-    final typedTokens = tokenizeSentenceForSlots(typedSentence)
-        .map((s) => s.word)
-        .toList(growable: false);
+    final typedTokens =
+        tokenizeSentenceForSlots(typedSentence, languagePack: pack)
+            .map((s) => s.word)
+            .toList(growable: false);
 
     final n = expectedWords.length;
     final m = typedTokens.length;
@@ -166,7 +153,11 @@ final class DictationGrader {
 
     for (var i = n - 1; i >= 0; i--) {
       for (var j = m - 1; j >= 0; j--) {
-        if (isWordMatchLoose(typedTokens[j], expectedWords[i])) {
+        if (isWordMatchLoose(
+          typedTokens[j],
+          expectedWords[i],
+          languagePack: pack,
+        )) {
           dp[i][j] = 1 + dp[i + 1][j + 1];
         } else {
           dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
@@ -178,7 +169,11 @@ final class DictationGrader {
     var i = 0;
     var j = 0;
     while (i < n && j < m) {
-      if (isWordMatchLoose(typedTokens[j], expectedWords[i])) {
+      if (isWordMatchLoose(
+        typedTokens[j],
+        expectedWords[i],
+        languagePack: pack,
+      )) {
         result.add(
           WordDiffSegment(
             status: WordDiffStatus.correct,

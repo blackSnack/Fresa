@@ -366,8 +366,58 @@ abstract interface class ContainerAndGroupPort {
   });
 }
 
+/// Atomic write payload persisting a stripped clip audio blob alongside its
+/// `clips`, `flashcards` (`clip`), and `dictation_items` (`intensive`) rows
+/// and their independent `asset_blob_refs` ledger entries in one transaction.
+final class AtomicClipCommitRequest {
+  const AtomicClipCommitRequest({
+    required this.audioBytes,
+    required this.mimeType,
+    required this.extension,
+    required this.clip,
+    required this.flashcard,
+    required this.dictationItem,
+    this.syncedRemote = false,
+  });
+
+  final Uint8List audioBytes;
+  final String mimeType;
+  final String extension;
+  final ClipRecord clip;
+  final FlashcardRecord flashcard;
+  final DictationItemRecord dictationItem;
+  final bool syncedRemote;
+}
+
+/// Persisted entities returned by [LearningRecordPort.saveClipBundleAtomically].
+final class AtomicClipCommitResult {
+  const AtomicClipCommitResult({
+    required this.assetBlob,
+    required this.clip,
+    required this.flashcard,
+    required this.dictationItem,
+  });
+
+  final AssetBlobRecord assetBlob;
+  final ClipRecord clip;
+  final FlashcardRecord flashcard;
+  final DictationItemRecord dictationItem;
+}
+
 /// Port for clips, flashcards, dictation sentences, and decoupled review logs.
 abstract interface class LearningRecordPort {
+  /// Atomically writes the clip's CAS audio blob, independent `asset_blob_refs`
+  /// rows (`clip`, `flashcard`, `dictation`), and business rows (`clips`,
+  /// `flashcards`, `dictation_items`) inside a single SQLite transaction.
+  ///
+  /// If the transaction rolls back, any newly materialized physical audio file
+  /// is removed immediately so zero orphan bytes or dirty ledger rows remain.
+  Future<Result<AtomicClipCommitResult, EchoError>> saveClipBundleAtomically(
+    StudyLibraryId libraryId,
+    AtomicClipCommitRequest request, {
+    MediaTaskExpectation? expectation,
+  });
+
   Future<Result<void, EchoError>> saveClip(
     StudyLibraryId libraryId,
     ClipRecord clip, {

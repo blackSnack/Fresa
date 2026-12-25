@@ -1031,10 +1031,14 @@ List<Override> buildRootProviderOverrides({
         });
         return manager;
       }),
-    if (initialActiveLibraryId != null)
+    if (initialActiveLibraryId != null) ...<Override>[
       activeStudyLibraryIdProvider.overrideWith(
         (_) => initialActiveLibraryId,
       ),
+      dictationActiveLanguageProvider.overrideWith(
+        (_) => initialActiveLibraryId.value,
+      ),
+    ],
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)
       appStorageRootProvider.overrideWithValue(storageRoot),
@@ -1418,6 +1422,14 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(echoSubtitleSnapshotPortProvider)),
     playerActiveLibraryIdProvider
         .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
+    if (storageBundle != null)
+      clipUseCaseProvider.overrideWith(
+        (ref) => ClipUseCase(
+          audioExtractionPort: ref.watch(audioExtractionPortProvider),
+          learningRecords: ref.watch(learningRecordPortProvider),
+          eventBus: ref.watch(domainEventBusProvider),
+        ),
+      ),
     playerEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     casAssetStoreProvider

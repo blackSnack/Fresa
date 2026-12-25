@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import 'language_models.dart';
+import 'study_language_pack.dart';
 
 /// Single proficiency scale entry mapped to an internal [CefrLevel] step.
 @immutable
@@ -44,7 +45,7 @@ final class MediaTrackCandidate {
 /// difficulty filters, sense resolution) is separately gated by installed
 /// resource packs.
 @immutable
-final class BaseLanguagePack {
+final class BaseLanguagePack implements StudyLanguagePack {
   const BaseLanguagePack({
     required this.code,
     required this.displayNameZh,
@@ -53,12 +54,16 @@ final class BaseLanguagePack {
     required this.hasSemanticSupport,
     required this.audioTagAliases,
     required this.subtitleTagAliases,
+    this.dictationTokenizerMode = DictationTokenizerMode.whitespace,
     this.semanticUnavailableNoticeZh =
         '当前学习语种离线语义能力暂不可用，不影响基本听写、设置与引导',
   });
 
+  @override
   final String code;
+  @override
   final String displayNameZh;
+  @override
   final String nativeName;
   final List<LanguageLevelEntry> levels;
 
@@ -69,7 +74,30 @@ final class BaseLanguagePack {
 
   final Set<String> audioTagAliases;
   final Set<String> subtitleTagAliases;
+  final DictationTokenizerMode dictationTokenizerMode;
   final String semanticUnavailableNoticeZh;
+
+  @override
+  String normalizeForLooseGrading(String token) =>
+      DictationTokenizerEngine.normalizeForLooseGrading(
+        token,
+        mode: dictationTokenizerMode,
+      );
+
+  @override
+  bool isWordMatchLoose(String typed, String expected) =>
+      DictationTokenizerEngine.isWordMatchLoose(
+        typed,
+        expected,
+        mode: dictationTokenizerMode,
+      );
+
+  @override
+  List<DictationToken> tokenizeSentence(String sentence) =>
+      DictationTokenizerEngine.tokenizeSentence(
+        sentence,
+        mode: dictationTokenizerMode,
+      );
 
   /// Lowest proficiency entry on this language's own scale (D3).
   LanguageLevelEntry get startingLevel => levels.first;
@@ -188,6 +216,7 @@ abstract final class BaseLanguagePacks {
     hasSemanticSupport: true,
     audioTagAliases: <String>{'en', 'eng', 'english'},
     subtitleTagAliases: <String>{'en', 'eng', 'english'},
+    dictationTokenizerMode: DictationTokenizerMode.english,
   );
 
   static const BaseLanguagePack es = BaseLanguagePack(
@@ -198,6 +227,7 @@ abstract final class BaseLanguagePacks {
     hasSemanticSupport: false,
     audioTagAliases: <String>{'es', 'spa', 'espanol', 'spanish'},
     subtitleTagAliases: <String>{'es', 'spa', 'espanol', 'spanish'},
+    dictationTokenizerMode: DictationTokenizerMode.spanish,
   );
 
   static const BaseLanguagePack ja = BaseLanguagePack(
@@ -215,6 +245,7 @@ abstract final class BaseLanguagePacks {
     hasSemanticSupport: false,
     audioTagAliases: <String>{'ja', 'jpn', 'japanese'},
     subtitleTagAliases: <String>{'ja', 'jpn', 'japanese'},
+    dictationTokenizerMode: DictationTokenizerMode.japanese,
   );
 
   static const BaseLanguagePack zh = BaseLanguagePack(
@@ -260,6 +291,7 @@ abstract final class BaseLanguagePacks {
       'zh-hans',
       'zh-hant',
     },
+    dictationTokenizerMode: DictationTokenizerMode.chinese,
   );
 
   static const BaseLanguagePack ko = BaseLanguagePack(
@@ -277,6 +309,7 @@ abstract final class BaseLanguagePacks {
     hasSemanticSupport: false,
     audioTagAliases: <String>{'ko', 'kor', 'korean'},
     subtitleTagAliases: <String>{'ko', 'kor', 'korean'},
+    dictationTokenizerMode: DictationTokenizerMode.korean,
   );
 
   /// Ordered list of the five supported base study languages.

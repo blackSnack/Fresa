@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'application/clip_use_case.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 
@@ -61,6 +62,7 @@ enum _DragHandleMode {
 
 class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   late ClipSelection _selection;
+  late StudyLibraryId _originLibraryId;
   double _zoomProgress = 0.0;
   late int _viewStartMs;
   late int _viewEndMs;
@@ -208,6 +210,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   @override
   void initState() {
     super.initState();
+    _originLibraryId = ref.read(playerActiveLibraryIdProvider);
     _clipStrategy = ref.read(clipTimelineStrategyProvider);
     _selection = _selectionForCue(widget.activeCue);
     _resetViewport();
@@ -318,6 +321,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final mediaChanged = oldWidget.request.mediaId != widget.request.mediaId ||
         oldWidget.request.sourceUri != widget.request.sourceUri;
     if (mediaChanged) {
+      _originLibraryId = ref.read(playerActiveLibraryIdProvider);
       ++_thumbnailEpoch;
       _liveFrameAttempted = false;
       _thumbnailQueue.clear();
@@ -767,32 +771,48 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   Future<String?> _saveNamedClip(String rawTitle) async {
-    final repo = ref.read(clipRepositoryProvider);
-    if (repo == null) return '当前离线预览模式尚未挂载数据库，无法保存切片';
+    final useCase = ref.read(clipUseCaseProvider);
+    if (useCase == null) return '当前离线预览模式尚未挂载存储，无法保存切片';
+    final scheme = MediaSourceScheme.tryParse(widget.request.sourceScheme);
+    if (scheme == null) {
+      return '不支持的媒体来源协议：${widget.request.sourceScheme}';
+    }
+    final sourceRes = MediaSourceHandle.create(
+      uri: widget.request.sourceUri,
+      scheme: scheme,
+      httpHeaders: widget.request.httpHeaders ?? const <String, String>{},
+      bookmarkRef: widget.request.sourceUri.startsWith('local-bookmark://')
+          ? widget.request.sourceUri
+          : null,
+    );
+    if (sourceRes.isErr) {
+      return sourceRes.errorOrNull!.message;
+    }
     final title = rawTitle.trim().isEmpty ? '精听切片' : rawTitle.trim();
     final trackConfig = ref.read(playerActiveAudioTrackConfigProvider);
     final activeTrackId =
         trackConfig?.trackId ?? _mediaEngine?.currentState.activeAudioTrackId;
-    final res = await repo.createClip(
-      mediaId: widget.request.mediaId,
-      sourceUri: widget.request.sourceUri,
-      languageCode: widget.request.primaryLanguageCode ?? 'en',
-      title: title,
-      startMs: _selection.startMs,
-      endMs: _selection.endMs,
-      transcriptText: widget.activeCue?.text ?? '',
-      translationText: widget.activeCue?.translation ?? '',
-      httpHeaders: widget.request.httpHeaders,
-      audioTrackId: activeTrackId,
-      delayMs: trackConfig?.delayMs ?? 0,
-      gainDb: trackConfig?.gainDb ?? 0,
-      preventClipping: true,
+    final res = await useCase.createClip(
+      CreateClipCommand(
+        libraryId: _originLibraryId,
+        mediaId: widget.request.mediaId,
+        source: sourceRes.valueOrNull!,
+        title: title,
+        startMs: _selection.startMs,
+        endMs: _selection.endMs,
+        transcriptText: widget.activeCue?.text ?? '',
+        translationText: widget.activeCue?.translation ?? '',
+        audioTrackId: activeTrackId,
+        delayMs: trackConfig?.delayMs ?? 0,
+        gainDb: trackConfig?.gainDb ?? 0,
+        preventClipping: true,
+      ),
     );
     if (!mounted) return null;
     return res.fold(
-      onOk: (clip) {
+      onOk: (committed) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('已保存切片：${clip.title}')),
+          SnackBar(content: Text('已保存切片：${committed.clip.title}')),
         );
         _closePanel();
         return null;
