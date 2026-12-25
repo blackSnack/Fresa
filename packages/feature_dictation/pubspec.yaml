@@ -17,6 +17,10 @@ dependencies:
   drift: ^2.26.0
   engine_language:
     path: ../engine_language
+  engine_library:
+    path: ../engine_library
+  engine_srs:
+    path: ../engine_srs
   engine_subtitle:
     path: ../engine_subtitle
   flutter:

@@ -14,6 +14,7 @@ import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:engine_srs/engine_srs.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -832,6 +833,7 @@ List<Override> buildRootProviderOverrides({
   LocalGalleryPicker? localGalleryPicker,
   PronunciationSpeaker? pronunciationSpeaker,
   AudioExtractor? audioExtractor,
+  ReviewSchedulerPort? reviewScheduler,
   http.Client? vfsHttpClient,
   ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
@@ -866,6 +868,9 @@ List<Override> buildRootProviderOverrides({
 
   return <Override>[
     clipTimelineStrategyProvider.overrideWithValue(effectiveClipStrategy),
+    reviewSchedulerPortProvider.overrideWithValue(
+      reviewScheduler ?? const FsrsReviewScheduler(),
+    ),
     frameThumbnailPortProvider.overrideWith((ref) {
       if (frameThumbnailPort != null) return frameThumbnailPort;
       final adapter = MediaKitFrameThumbnailAdapter();

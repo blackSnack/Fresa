@@ -6,6 +6,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart';
 
 import 'fsrs_scheduler.dart';
+import 'review_scheduler_port.dart';
 
 /// Top-level flashcard queue filter options.
 enum FlashcardStatusFilter {
@@ -94,11 +95,13 @@ final class FlashcardSettings {
   }
 }
 
-/// Hydrated flashcard item paired with source detachment status.
+/// Hydrated flashcard item paired with source detachment status and an
+/// algorithm-agnostic [scheduleDisplay] projection.
 final class FlashcardViewItem {
   const FlashcardViewItem({
     required this.card,
     required this.isSourceDetached,
+    required this.scheduleDisplay,
     this.sourceTitle,
     this.clipStartMs,
     this.clipEndMs,
@@ -106,27 +109,39 @@ final class FlashcardViewItem {
 
   final Flashcard card;
   final bool isSourceDetached;
+  final ReviewScheduleDisplayState scheduleDisplay;
   final String? sourceTitle;
   final int? clipStartMs;
   final int? clipEndMs;
 }
 
-/// Pure-Dart repository managing FSRS flashcard scheduling, language isolation,
-/// mistake-pool feedback into Dictation, and CAS audio resolution.
+/// Pure-Dart repository managing spaced-repetition flashcard scheduling,
+/// language isolation, mistake-pool feedback into Dictation, and CAS audio
+/// resolution.
 final class FlashcardRepository {
   FlashcardRepository({
     required this.db,
     this.casStore,
     this.eventBus,
-    FsrsScheduler? scheduler,
-  }) : _scheduler = scheduler ?? const FsrsScheduler();
+    ReviewSchedulerPort? scheduler,
+  }) : _scheduler = scheduler ?? const FsrsReviewScheduler();
 
   static const String settingsKey = 'flashcards.settings';
 
   final EchoDatabase db;
   final CasAssetStore? casStore;
   final DomainEventBus? eventBus;
-  final FsrsScheduler _scheduler;
+  final ReviewSchedulerPort _scheduler;
+
+  static ReviewCardState _stateFromCard(Flashcard card) {
+    return ReviewCardState(
+      stability: card.fsrsStability,
+      difficulty: card.fsrsDifficulty,
+      reps: card.reps,
+      lapses: card.lapses,
+      dueAtMs: card.dueAt,
+    );
+  }
 
   /// Loads flashcards strictly isolated to [languageCode].
   Future<Result<List<FlashcardViewItem>, EchoError>> loadCards({
@@ -225,6 +240,7 @@ final class FlashcardRepository {
         return FlashcardViewItem(
           card: row,
           isSourceDetached: detached,
+          scheduleDisplay: _scheduler.describeState(_stateFromCard(row)),
           sourceTitle: (media != null && !media.isDeleted) ? media.title : null,
           clipStartMs: clip?.startMs,
           clipEndMs: clip?.endMs,
@@ -243,11 +259,12 @@ final class FlashcardRepository {
     }
   }
 
-  /// Records a review rating (`简单` / `忘记`), updates FSRS state, appends
-  /// `review_logs`, feeds Dictation mistake pool on `忘记`, and emits event.
+  /// Records a review rating (`简单` / `忘记`), updates scheduler state,
+  /// appends `review_logs`, feeds Dictation mistake pool on `忘记`, and emits
+  /// event.
   Future<Result<Flashcard, EchoError>> reviewCard({
     required String cardId,
-    required FsrsRating rating,
+    required ReviewRating rating,
     int? elapsedMs,
     int? nowMs,
   }) async {
@@ -265,14 +282,17 @@ final class FlashcardRepository {
       }
 
       final now = nowMs ?? DateTime.now().toUtc().millisecondsSinceEpoch;
-      final next = _scheduler.schedule(
-        stability: card.fsrsStability,
-        difficulty: card.fsrsDifficulty,
-        reps: card.reps,
-        lapses: card.lapses,
-        rating: rating,
-        nowMs: now,
+      final scheduleRes = _scheduler.schedule(
+        ReviewScheduleRequest(
+          currentState: _stateFromCard(card),
+          rating: rating,
+          nowMs: now,
+        ),
       );
+      if (scheduleRes.isErr) {
+        return Err<Flashcard, EchoError>(scheduleRes.errorOrNull!);
+      }
+      final next = scheduleRes.valueOrNull!.nextState;
 
       await db.transaction(() async {
         await (db.update(db.flashcards)..where((t) => t.id.equals(cardId)))
@@ -298,7 +318,7 @@ final class FlashcardRepository {
               ),
             );
 
-        if (rating == FsrsRating.forgot) {
+        if (rating == ReviewRating.forgot) {
           final sentence = card.contextSentence?.trim().isNotEmpty == true
               ? card.contextSentence!.trim()
               : card.frontText.trim();

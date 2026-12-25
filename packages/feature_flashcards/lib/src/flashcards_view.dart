@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
-import 'package:engine_srs/engine_srs.dart' show FlashcardViewItem, FsrsRating;
+import 'package:engine_srs/engine_srs.dart' show FlashcardViewItem, ReviewRating;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -131,7 +131,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
 
   Future<void> _submitRating(
     FlashcardViewItem item,
-    FsrsRating rating,
+    ReviewRating rating,
   ) async {
     final elapsedMs = DateTime.now().difference(_cardShownAt).inMilliseconds;
     final result = await ref.read(flashcardRepositoryProvider).reviewCard(
@@ -436,12 +436,6 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     );
   }
 
-  String _formatFsrsInterval(FlashcardViewItem item) {
-    if (item.card.reps == 0) return '新卡';
-    final days = item.card.fsrsStability.round();
-    return days <= 0 ? '<1 天' : '$days 天';
-  }
-
   Widget _buildCardStage({
     required EchoStyleTokens tokens,
     required FlashcardViewItem item,
@@ -462,8 +456,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
           const SizedBox(height: 16),
           _FlashcardActionBar(
             onFlip: _toggleFlip,
-            onEasy: () => _submitRating(item, FsrsRating.easy),
-            onForgot: () => _submitRating(item, FsrsRating.forgot),
+            onEasy: () => _submitRating(item, ReviewRating.easy),
+            onForgot: () => _submitRating(item, ReviewRating.forgot),
           ),
         ],
       ),
@@ -506,7 +500,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
               borderRadius: pillRadius,
             ),
             child: Text(
-              '待复习 · ${_formatFsrsInterval(item)}',
+              '待复习 · ${item.scheduleDisplay.badgeLabel}',
               style: TextStyle(
                 color: tokens.textSecondary,
                 fontSize: 11,
@@ -1130,9 +1124,7 @@ class _QueueListPanel extends StatelessWidget {
                               ),
                             ),
                             child: Text(
-                              entry.card.reps == 0
-                                  ? '新卡'
-                                  : '${entry.card.fsrsStability.round()}天',
+                              entry.scheduleDisplay.queueLabel,
                               style: TextStyle(
                                 color: tokens.textSecondary,
                                 fontFamily: tokens.monoFontFamily,

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -13,6 +14,34 @@ import 'dictation_scheduler.dart';
 final dictationDatabaseProvider = Provider<EchoDatabase>((ref) {
   throw UnimplementedError('dictationDatabaseProvider must be overridden');
 });
+
+/// Optional transitional override enabling pure-port study-library mode on
+/// [dictationSchedulerProvider] without touching legacy `EchoDatabase`.
+///
+/// Remains nullable only until Flashcards and Dictation migrate off
+/// `EchoDatabase` together (avoiding split-brain between stores).
+final dictationLibraryIdProvider = Provider<StudyLibraryId?>((ref) => null);
+
+/// Optional [LearningRecordPort] paired with [dictationLibraryIdProvider] so
+/// dictation review logs use `target_kind = 'dictation'` with zero fake
+/// `dictation-anchor-<lang>` flashcard rows (ADR-0007, #124 §5, #155).
+final dictationLearningRecordPortProvider =
+    Provider<LearningRecordPort?>((ref) => null);
+
+/// Optional [MediaLibraryPort] supplying active media and subtitle bindings in
+/// study-library mode.
+final dictationMediaLibraryPortProvider =
+    Provider<MediaLibraryPort?>((ref) => null);
+
+/// Optional [ContainerAndGroupPort] enumerating series episodes in
+/// study-library mode.
+final dictationContainerAndGroupPortProvider =
+    Provider<ContainerAndGroupPort?>((ref) => null);
+
+/// Optional [StudyLibraryLifecyclePort] persisting `dictation.config.<lang>` in
+/// study-library mode.
+final dictationStudyLibraryLifecyclePortProvider =
+    Provider<StudyLibraryLifecyclePort?>((ref) => null);
 
 /// Optional cross-feature domain event bus seam.
 final dictationEventBusProvider = Provider<DomainEventBus?>((ref) => null);
@@ -85,7 +114,27 @@ final dictationSubtitleSnapshotPortProvider = Provider<SubtitleSnapshotPort>(
 );
 
 /// Pure-Dart 3-source scheduler for Dictation batches & mistake persistence.
+///
+/// When both [dictationLibraryIdProvider] and
+/// [dictationLearningRecordPortProvider] are supplied, constructs the
+/// study-library pure-port scheduler (`db == null`) so review logs never emit
+/// fake `dictation-anchor-<lang>` flashcard rows.
 final dictationSchedulerProvider = Provider<DictationScheduler>((ref) {
+  final learningRecords = ref.watch(dictationLearningRecordPortProvider);
+  final libraryId = ref.watch(dictationLibraryIdProvider);
+  if (learningRecords != null && libraryId != null) {
+    return DictationScheduler.forStudyLibrary(
+      libraryId: libraryId,
+      learningRecords: learningRecords,
+      mediaLibrary: ref.watch(dictationMediaLibraryPortProvider),
+      containerAndGroup: ref.watch(dictationContainerAndGroupPortProvider),
+      libraryLifecycle: ref.watch(dictationStudyLibraryLifecyclePortProvider),
+      dictionary: ref.watch(dictationCoreDictionaryProvider),
+      eventBus: ref.watch(dictationEventBusProvider),
+      snapshotPort: ref.watch(dictationSubtitleSnapshotPortProvider),
+      cefrLevel: ref.watch(dictationCefrLevelProvider).label,
+    );
+  }
   return DictationScheduler(
     db: ref.watch(dictationDatabaseProvider),
     dictionary: ref.watch(dictationCoreDictionaryProvider),

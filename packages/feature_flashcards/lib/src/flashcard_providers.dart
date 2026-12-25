@@ -173,12 +173,13 @@ final class FlashcardSettings {
   }
 }
 
-/// FSRS flashcard repository.
+/// Review-scheduler-backed flashcard repository.
 final flashcardRepositoryProvider = Provider<srs.FlashcardRepository>((ref) {
   return srs.FlashcardRepository(
     db: ref.watch(flashcardsDatabaseProvider),
     casStore: ref.watch(flashcardsCasAssetStoreProvider),
     eventBus: ref.watch(flashcardsEventBusProvider),
+    scheduler: ref.watch(srs.reviewSchedulerPortProvider),
   );
 });
 
