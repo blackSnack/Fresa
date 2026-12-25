@@ -479,6 +479,65 @@ void main() {
         );
         expect(hashMismatch.errorOrNull?.code, EchoErrorCode.invalidInput);
         expect(await file.exists(), isFalse);
+
+        final baseReq = _buildRequest(
+          libraryId: StudyLibraryId.ja,
+          mediaId: media.id,
+          clipId: 'clip-bad-meta',
+          cardId: 'card-bad-meta',
+          dictationId: 'dict-bad-meta',
+          audioBytes: audio,
+        );
+        final blankMime = await learningRecords.saveClipBundleAtomically(
+          StudyLibraryId.ja,
+          AtomicClipCommitRequest(
+            audioBytes: audio,
+            mimeType: '   ',
+            extension: 'm4a',
+            clip: baseReq.clip,
+            flashcard: baseReq.flashcard,
+            dictationItem: baseReq.dictationItem,
+          ),
+        );
+        expect(blankMime.errorOrNull?.code, EchoErrorCode.invalidInput);
+        expect(await file.exists(), isFalse);
+
+        final wrongMediaCard = FlashcardRecord(
+          id: 'card-wrong-media',
+          languageCode: 'ja',
+          cardType: 'clip',
+          frontText: 'Wrong media',
+          mediaId: 'other-media-id',
+          clipId: baseReq.clip.id,
+          dueAt: 1,
+          updatedAt: 1,
+        );
+        final mediaMismatch = await learningRecords.saveClipBundleAtomically(
+          StudyLibraryId.ja,
+          AtomicClipCommitRequest(
+            audioBytes: audio,
+            mimeType: 'audio/mp4',
+            extension: 'm4a',
+            clip: baseReq.clip,
+            flashcard: wrongMediaCard,
+            dictationItem: baseReq.dictationItem,
+          ),
+        );
+        expect(mediaMismatch.errorOrNull?.code, EchoErrorCode.invalidInput);
+        expect(await file.exists(), isFalse);
+
+        final crossLibExpectation = await learningRecords.saveClipBundleAtomically(
+          StudyLibraryId.ja,
+          baseReq,
+          expectation: MediaTaskExpectation(
+            libraryId: StudyLibraryId.en,
+            mediaId: media.id,
+            sourceScheme: MediaSourceScheme.webdav,
+            sourceUri: media.sourceUri,
+          ),
+        );
+        expect(crossLibExpectation.errorOrNull?.code, EchoErrorCode.invalidInput);
+        expect(await file.exists(), isFalse);
       },
     );
   });

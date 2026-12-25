@@ -86,11 +86,21 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     AtomicClipCommitRequest request, {
     MediaTaskExpectation? expectation,
   }) async {
-    if (request.audioBytes.isEmpty) {
+    final audioBytes = Uint8List.fromList(request.audioBytes);
+    if (audioBytes.isEmpty) {
       return const Err<AtomicClipCommitResult, EchoError>(
         EchoError(
           code: EchoErrorCode.invalidInput,
           message: '切片音频数据不能为空',
+        ),
+      );
+    }
+    final normalizedMimeType = request.mimeType.trim();
+    if (normalizedMimeType.isEmpty) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片 MIME 类型不能为空',
         ),
       );
     }
@@ -134,6 +144,32 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
         ),
       );
     }
+    if (card.mediaId != clip.mediaId || dictation.mediaId != clip.mediaId) {
+      return const Err<AtomicClipCommitResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '切片、闪卡与听写条目的 mediaId 必须一致',
+        ),
+      );
+    }
+    if (expectation != null) {
+      if (expectation.libraryId != libraryId) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '任务目标学习语库与写入库不一致',
+          ),
+        );
+      }
+      if (expectation.mediaId != clip.mediaId) {
+        return const Err<AtomicClipCommitResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '任务目标媒体与写入条目不一致',
+          ),
+        );
+      }
+    }
     if (clip.languageCode.trim().toLowerCase() != libraryId.value ||
         card.languageCode.trim().toLowerCase() != libraryId.value ||
         dictation.languageCode.trim().toLowerCase() != libraryId.value) {
@@ -145,7 +181,7 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
       );
     }
 
-    final hash = sha256.convert(request.audioBytes).toString();
+    final hash = sha256.convert(audioBytes).toString();
     final callerHashes = <String?>[
       AssetLedgerTx.normalizeSha(clip.audioBlobHash),
       AssetLedgerTx.normalizeSha(card.audioBlobHash),
@@ -246,7 +282,7 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
         if (targetFile != null && !await targetFile.exists()) {
           await targetFile.parent.create(recursive: true);
           tempFile = File('${targetFile.path}.${UuidV4.generate()}.tmp');
-          await tempFile.writeAsBytes(request.audioBytes, flush: true);
+          await tempFile.writeAsBytes(audioBytes, flush: true);
           await tempFile.rename(targetFile.path);
           tempFile = null;
           wroteNewFile = true;
@@ -269,8 +305,8 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
             await db.into(db.studyAssetBlobs).insert(
                   StudyAssetBlobsCompanion.insert(
                     sha256: hash,
-                    mimeType: request.mimeType,
-                    byteSize: request.audioBytes.length,
+                    mimeType: normalizedMimeType,
+                    byteSize: audioBytes.length,
                     localRelPath: relPath,
                     syncedRemote: Value(request.syncedRemote),
                     createdAt: now,
