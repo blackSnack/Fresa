@@ -1,3 +1,7 @@
+export 'src/application/audio_track_session_controller.dart';
+export 'src/application/track_and_skip_models.dart';
+export 'src/audio_track_detail_page.dart';
+export 'src/audio_track_tab_view.dart';
 export 'src/fullscreen_player_overlay.dart';
 export 'src/intensive_player_view.dart';
 export 'src/magnetic_clipper_panel.dart';
@@ -6,4 +10,6 @@ export 'src/player_models.dart';
 export 'src/player_providers.dart';
 export 'src/sentence_study_sheet.dart';
 export 'src/shadowing_studio_panel.dart';
+export 'src/skip_intro_outro_dialog.dart';
 export 'src/subtitle_track_manager_sheet.dart';
+export 'src/track_manager_shell.dart';

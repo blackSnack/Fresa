@@ -10,11 +10,13 @@ final class PlaybackAudioTrack {
     required this.id,
     required this.title,
     this.languageCode,
+    this.isDefault = false,
   });
 
   final String id;
   final String title;
   final String? languageCode;
+  final bool isDefault;
 
   @override
   bool operator ==(Object other) =>
@@ -23,14 +25,15 @@ final class PlaybackAudioTrack {
           runtimeType == other.runtimeType &&
           id == other.id &&
           title == other.title &&
-          languageCode == other.languageCode;
+          languageCode == other.languageCode &&
+          isDefault == other.isDefault;
 
   @override
-  int get hashCode => Object.hash(id, title, languageCode);
+  int get hashCode => Object.hash(id, title, languageCode, isDefault);
 
   @override
   String toString() =>
-      'PlaybackAudioTrack(id: $id, title: $title, languageCode: $languageCode)';
+      'PlaybackAudioTrack(id: $id, title: $title, languageCode: $languageCode, isDefault: $isDefault)';
 }
 
 /// Active A-B repeat boundary range in `PlaybackTransportPort`.

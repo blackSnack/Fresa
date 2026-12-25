@@ -612,4 +612,114 @@ void main() {
       });
     }
   });
+
+  group('PlaybackAudioTrack.isDefault and request validation bounds', () {
+    test('PlaybackAudioTrack defaults isDefault to false and includes it in equality, hashCode, and toString', () {
+      const implicitDefault = PlaybackAudioTrack(
+        id: '1',
+        title: 'English',
+        languageCode: 'en',
+      );
+      const explicitFalse = PlaybackAudioTrack(
+        id: '1',
+        title: 'English',
+        languageCode: 'en',
+        isDefault: false,
+      );
+      const explicitTrue = PlaybackAudioTrack(
+        id: '1',
+        title: 'English',
+        languageCode: 'en',
+        isDefault: true,
+      );
+
+      expect(implicitDefault.isDefault, isFalse);
+      expect(implicitDefault, explicitFalse);
+      expect(implicitDefault.hashCode, explicitFalse.hashCode);
+      expect(implicitDefault, isNot(explicitTrue));
+      expect(explicitTrue.isDefault, isTrue);
+      expect(explicitTrue.toString(), contains('isDefault: true'));
+      expect(implicitDefault.toString(), contains('isDefault: false'));
+    });
+
+    test('AudioExtractionRequest.validate enforces exact delayMs and gainDb bounds', () {
+      for (final validDelay in const <int>[-10000, 0, 10000]) {
+        final res = AudioExtractionRequest(
+          source: webDavSource,
+          startMs: 0,
+          endMs: 1000,
+          delayMs: validDelay,
+        ).validate();
+        expect(res.isOk, isTrue, reason: 'delayMs=$validDelay should be valid');
+      }
+      for (final invalidDelay in const <int>[-10001, 10001]) {
+        final res = AudioExtractionRequest(
+          source: webDavSource,
+          startMs: 0,
+          endMs: 1000,
+          delayMs: invalidDelay,
+        ).validate();
+        expect(res.isErr, isTrue, reason: 'delayMs=$invalidDelay should fail');
+        expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
+      }
+
+      for (final validGain in const <int>[-20, 0, 20]) {
+        final res = AudioExtractionRequest(
+          source: webDavSource,
+          startMs: 0,
+          endMs: 1000,
+          gainDb: validGain,
+        ).validate();
+        expect(res.isOk, isTrue, reason: 'gainDb=$validGain should be valid');
+      }
+      for (final invalidGain in const <int>[-21, 21]) {
+        final res = AudioExtractionRequest(
+          source: webDavSource,
+          startMs: 0,
+          endMs: 1000,
+          gainDb: invalidGain,
+        ).validate();
+        expect(res.isErr, isTrue, reason: 'gainDb=$invalidGain should fail');
+        expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
+      }
+    });
+
+    test('PcmExtractionRequest.validate enforces exact delayMs and gainDb bounds', () {
+      for (final validDelay in const <int>[-10000, 0, 10000]) {
+        final res = PcmExtractionRequest(
+          source: webDavSource,
+          outputPath: 'memory://out.pcm',
+          delayMs: validDelay,
+        ).validate();
+        expect(res.isOk, isTrue, reason: 'delayMs=$validDelay should be valid');
+      }
+      for (final invalidDelay in const <int>[-10001, 10001]) {
+        final res = PcmExtractionRequest(
+          source: webDavSource,
+          outputPath: 'memory://out.pcm',
+          delayMs: invalidDelay,
+        ).validate();
+        expect(res.isErr, isTrue, reason: 'delayMs=$invalidDelay should fail');
+        expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
+      }
+
+      for (final validGain in const <int>[-20, 0, 20]) {
+        final res = PcmExtractionRequest(
+          source: webDavSource,
+          outputPath: 'memory://out.pcm',
+          gainDb: validGain,
+        ).validate();
+        expect(res.isOk, isTrue, reason: 'gainDb=$validGain should be valid');
+      }
+      for (final invalidGain in const <int>[-21, 21]) {
+        final res = PcmExtractionRequest(
+          source: webDavSource,
+          outputPath: 'memory://out.pcm',
+          gainDb: invalidGain,
+        ).validate();
+        expect(res.isErr, isTrue, reason: 'gainDb=$invalidGain should fail');
+        expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
+      }
+    });
+  });
 }

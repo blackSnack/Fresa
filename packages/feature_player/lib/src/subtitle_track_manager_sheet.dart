@@ -55,6 +55,9 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
     this.sourceUri = '',
     this.translationService,
     this.embeddedInDrawer = false,
+    this.showOuterHeader = true,
+    this.slotController,
+    this.onDetailTitleChanged,
   });
 
   final String mediaId;
@@ -67,6 +70,9 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   final String sourceUri;
   final SmartTranslationService? translationService;
   final bool embeddedInDrawer;
+  final bool showOuterHeader;
+  final ValueNotifier<SubtitleSlot?>? slotController;
+  final ValueChanged<String?>? onDetailTitleChanged;
 
   @override
   ConsumerState<SubtitleTrackManagerSheet> createState() =>
@@ -99,11 +105,49 @@ class _SubtitleTrackManagerSheetState
   @override
   void initState() {
     super.initState();
+    _selectedSlot = widget.slotController?.value;
+    widget.slotController?.addListener(_handleExternalSlotChange);
     unawaited(_reload());
+  }
+
+  void _handleExternalSlotChange() {
+    final next = widget.slotController?.value;
+    if (next == _selectedSlot || !mounted) return;
+    setState(() {
+      _selectedSlot = next;
+      if (next == null) {
+        _alignStatusText = null;
+        _alignStatusIsError = false;
+      }
+    });
+    widget.onDetailTitleChanged?.call(
+      next == null
+          ? null
+          : (next == SubtitleSlot.primaryTarget ? '主轨字幕' : '副轨字幕'),
+    );
+  }
+
+  void _selectSlot(SubtitleSlot? slot) {
+    setState(() {
+      _selectedSlot = slot;
+      if (slot == null) {
+        _alignStatusText = null;
+        _alignStatusIsError = false;
+      }
+    });
+    if (widget.slotController != null && widget.slotController!.value != slot) {
+      widget.slotController!.value = slot;
+    }
+    widget.onDetailTitleChanged?.call(
+      slot == null
+          ? null
+          : (slot == SubtitleSlot.primaryTarget ? '主轨字幕' : '副轨字幕'),
+    );
   }
 
   @override
   void dispose() {
+    widget.slotController?.removeListener(_handleExternalSlotChange);
     _translateCancelToken?.cancel('sheet disposed');
     _alignCancelToken?.cancel('sheet disposed');
     super.dispose();
@@ -219,9 +263,13 @@ class _SubtitleTrackManagerSheetState
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
       if (extractor != null && widget.sourceUri.isNotEmpty) {
+        final activeAudio = ref.read(playerActiveAudioTrackConfigProvider);
         final envRes = await extractor.extractSpeechEnvelope(
           sourceUri: widget.sourceUri,
           maxDurationMs: 0,
+          audioTrackId: activeAudio?.trackId,
+          delayMs: activeAudio?.delayMs ?? 0,
+          gainDb: activeAudio?.gainDb ?? 0,
           cancelToken: token,
           onProgress: (p) {
             if (!mounted || token.isCancelled) return;
@@ -550,7 +598,8 @@ class _SubtitleTrackManagerSheetState
     final pad = widget.embeddedInDrawer
         ? const EdgeInsets.fromLTRB(12, 10, 12, 18)
         : const EdgeInsets.fromLTRB(16, 12, 16, 20);
-    final header = (!widget.embeddedInDrawer || selectedSlot != null)
+    final header = widget.showOuterHeader &&
+            (!widget.embeddedInDrawer || selectedSlot != null)
         ? Padding(
             padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 10),
             child: EchoModalHeader(
@@ -561,13 +610,7 @@ class _SubtitleTrackManagerSheetState
                       : '副轨字幕'),
               leadingKey: const ValueKey<String>('sub_mgr_close_btn'),
               closeKey: const ValueKey<String>('sub_mgr_close_btn'),
-              onBack: selectedSlot != null
-                  ? () => setState(() {
-                        _selectedSlot = null;
-                        _alignStatusText = null;
-                        _alignStatusIsError = false;
-                      })
-                  : null,
+              onBack: selectedSlot != null ? () => _selectSlot(null) : null,
               onClose: (!widget.embeddedInDrawer && selectedSlot == null)
                   ? () => Navigator.of(context).pop()
                   : null,
@@ -585,19 +628,24 @@ class _SubtitleTrackManagerSheetState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               if (header != null) header,
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(
-                    pad.left,
-                    header == null ? pad.top : 4,
-                    pad.right,
-                    pad.bottom,
+              if (widget.showOuterHeader)
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      pad.left,
+                      header == null ? pad.top : 4,
+                      pad.right,
+                      pad.bottom,
+                    ),
+                    child: selectedSlot == null
+                        ? _buildSlotOverview(tokens)
+                        : _buildSlotDetail(context, tokens, selectedSlot),
                   ),
-                  child: selectedSlot == null
-                      ? _buildSlotOverview(tokens)
-                      : _buildSlotDetail(context, tokens, selectedSlot),
-                ),
-              ),
+                )
+              else
+                selectedSlot == null
+                    ? _buildSlotOverview(tokens)
+                    : _buildSlotDetail(context, tokens, selectedSlot),
             ],
           );
 
@@ -632,11 +680,10 @@ class _SubtitleTrackManagerSheetState
     final pActive = _primaryCandidates.where((c) => c.isActive).firstOrNull;
     final sActive = _secondaryCandidates.where((c) => c.isActive).firstOrNull;
 
+    // Per D30 / #152: level-1 overview MUST NOT show delay values or controls.
     final pAlignedMeta = (track?.primarySegmentCount ?? 1) > 1
         ? ' · 已分段对齐(${track!.primarySegmentCount}段)'
-        : (track?.primaryOffsetMs ?? 0) != 0
-            ? ' · 延迟 ${_formatDelay(track!.primaryOffsetMs)}'
-            : '';
+        : '';
     final pSubtitle = track?.primaryBindingId != null
         ? '${pActive?.label ?? _langLabel(track!.primaryLanguageCode ?? 'en')} · ${track!.cues.length} 句$pAlignedMeta'
         : (_primaryCandidates.isNotEmpty
@@ -645,9 +692,7 @@ class _SubtitleTrackManagerSheetState
 
     final sAlignedMeta = (track?.secondarySegmentCount ?? 1) > 1
         ? ' · 已分段对齐(${track!.secondarySegmentCount}段)'
-        : (track?.secondaryOffsetMs ?? 0) != 0
-            ? ' · 延迟 ${_formatDelay(track!.secondaryOffsetMs)}'
-            : '';
+        : '';
     final sSubtitle = track?.secondaryBindingId != null
         ? '${sActive?.label ?? _langLabel(track!.secondaryLanguageCode ?? 'zh')}$sAlignedMeta'
         : (_secondaryCandidates.isNotEmpty
@@ -662,12 +707,10 @@ class _SubtitleTrackManagerSheetState
             title: '主轨',
             subtitle: pSubtitle,
             isActive: track?.primaryBindingId != null,
-            onTap: () => setState(() {
-              _selectedSlot = SubtitleSlot.primaryTarget;
+            onTap: () {
               _selectedAiLang = track?.primaryLanguageCode ?? 'en';
-              _alignStatusText = null;
-              _alignStatusIsError = false;
-            }),
+              _selectSlot(SubtitleSlot.primaryTarget);
+            },
           ),
           Divider(height: 1, thickness: 1, color: tokens.borderSubtle),
           _SlotOverviewRow(
@@ -675,15 +718,13 @@ class _SubtitleTrackManagerSheetState
             title: '副轨',
             subtitle: sSubtitle,
             isActive: track?.secondaryBindingId != null,
-            onTap: () => setState(() {
-              _selectedSlot = SubtitleSlot.secondaryNative;
+            onTap: () {
               _selectedAiLang = track?.secondaryLanguageCode ?? 'zh';
               if (!_userSelectedAiSource && _aiProviders.isNotEmpty) {
                 _selectedAiProviderId = _aiProviders.first.instanceId;
               }
-              _alignStatusText = null;
-              _alignStatusIsError = false;
-            }),
+              _selectSlot(SubtitleSlot.secondaryNative);
+            },
           ),
         ],
       ),
