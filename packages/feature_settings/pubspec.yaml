@@ -19,10 +19,13 @@ dependencies:
     path: ../engine_audio_shadow
   engine_language:
     path: ../engine_language
+  engine_library:
+    path: ../engine_library
   flutter:
     sdk: flutter
   flutter_riverpod: ^2.6.1
   material_ui: ^1.1.0
+  riverpod: ^2.6.1
 
 dev_dependencies:
   flutter_lints: ^6.0.0

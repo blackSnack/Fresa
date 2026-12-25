@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'background_task.dart';
+import 'study_library.dart';
+
 /// Base marker for cross-feature domain events.
 abstract base class DomainEvent {
   DomainEvent({DateTime? occurredAt})
@@ -72,6 +75,25 @@ final class FlashcardReviewedEvent extends DomainEvent {
   final String cardId;
   final String languageCode;
   final int rating;
+}
+
+/// Emitted after a cross-library background task reaches a terminal state.
+///
+/// Scoped explicitly to the originating [libraryId] so foreground views for a
+/// different active study library are never refreshed or polluted (D22–D24).
+final class BackgroundTaskCompletedEvent extends DomainEvent {
+  BackgroundTaskCompletedEvent({
+    required this.taskId,
+    required this.libraryId,
+    required this.mediaId,
+    required this.status,
+    super.occurredAt,
+  });
+
+  final String taskId;
+  final StudyLibraryId libraryId;
+  final String mediaId;
+  final BackgroundTaskStatus status;
 }
 
 /// Typed broadcast bus allowing features to coordinate without direct imports.

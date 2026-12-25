@@ -3,6 +3,7 @@
 /// (ADR-0007, ADR-0008).
 library;
 
+export 'src/background_task_manager.dart';
 export 'src/library_models.dart';
 export 'src/library_port_providers.dart';
 export 'src/library_ports.dart';

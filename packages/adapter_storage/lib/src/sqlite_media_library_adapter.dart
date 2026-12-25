@@ -338,6 +338,8 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
                   db,
                   libraryId,
                   expectation,
+                  targetMediaId: item.id,
+                  checkTargetMediaId: true,
                 )
               : await (db.select(db.studyMediaItems)
                     ..where((t) => t.id.equals(item.id)))
@@ -1013,6 +1015,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
     StudyLibraryId libraryId,
     SubtitleBindingRecord binding, {
     SubtitlePayloadRecord? payload,
+    List<SubtitleFtsDocument>? ftsCues,
     MediaTaskExpectation? expectation,
   }) async {
     try {
@@ -1024,6 +1027,8 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
               db,
               libraryId,
               expectation,
+              targetMediaId: binding.mediaId,
+              checkTargetMediaId: true,
             );
           }
 
@@ -1138,6 +1143,13 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
           }
 
           final reclaimed = await AssetLedgerTx.reclaimZeroRefBlobs(db, touched);
+          if (ftsCues != null) {
+            await _replaceSubtitleFtsCuesTx(
+              db,
+              normalizedBinding.mediaId,
+              ftsCues,
+            );
+          }
           return reclaimed.relPathsToDelete;
         }),
       );
@@ -1278,35 +1290,61 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
   Future<Result<void, EchoError>> replaceSubtitleFtsCues(
     StudyLibraryId libraryId,
     String mediaId,
-    List<SubtitleFtsDocument> cues,
-  ) async {
+    List<SubtitleFtsDocument> cues, {
+    MediaTaskExpectation? expectation,
+  }) async {
     try {
       await pool.withLibraryDb(
         libraryId,
         (StudyLibraryDatabase db) => db.transaction(() async {
-          await db.customStatement(
-            'DELETE FROM subtitle_fts WHERE media_id = ?;',
-            [mediaId],
-          );
-          for (final entry in cues) {
-            await db.customInsert(
-              'INSERT INTO subtitle_fts(media_id, cue_index, language_code, cue_text, cue_trans) '
-              'VALUES (?, ?, ?, ?, ?);',
-              variables: [
-                Variable.withString(entry.mediaId),
-                Variable.withInt(entry.cueIndex),
-                Variable.withString(entry.languageCode),
-                Variable.withString(entry.cueText),
-                Variable.withString(entry.cueTrans),
-              ],
+          if (expectation != null) {
+            await AssetLedgerTx.verifyTaskTargetOrThrow(
+              db,
+              libraryId,
+              expectation,
+              targetMediaId: mediaId,
+              checkTargetMediaId: true,
             );
           }
+          await _replaceSubtitleFtsCuesTx(db, mediaId, cues);
         }),
       );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
         mapStorageError(e, fallbackMessage: '更新字幕 FTS5 索引失败'),
+      );
+    }
+  }
+
+  Future<void> _replaceSubtitleFtsCuesTx(
+    StudyLibraryDatabase db,
+    String mediaId,
+    List<SubtitleFtsDocument> cues,
+  ) async {
+    for (final entry in cues) {
+      if (entry.mediaId != mediaId) {
+        throw const EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'FTS 索引条目的 mediaId 与目标媒体不一致',
+        );
+      }
+    }
+    await db.customStatement(
+      'DELETE FROM subtitle_fts WHERE media_id = ?;',
+      [mediaId],
+    );
+    for (final entry in cues) {
+      await db.customInsert(
+        'INSERT INTO subtitle_fts(media_id, cue_index, language_code, cue_text, cue_trans) '
+        'VALUES (?, ?, ?, ?, ?);',
+        variables: [
+          Variable.withString(entry.mediaId),
+          Variable.withInt(entry.cueIndex),
+          Variable.withString(entry.languageCode),
+          Variable.withString(entry.cueText),
+          Variable.withString(entry.cueTrans),
+        ],
       );
     }
   }

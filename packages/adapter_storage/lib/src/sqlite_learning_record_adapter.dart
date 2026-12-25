@@ -105,6 +105,8 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
               db,
               libraryId,
               expectation,
+              targetMediaId: normalized.mediaId,
+              checkTargetMediaId: true,
             );
           }
           final prev = await (db.select(db.studyClips)

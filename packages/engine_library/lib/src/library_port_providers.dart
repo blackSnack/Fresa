@@ -1,6 +1,7 @@
 import 'package:core_foundation/core_foundation.dart';
 import 'package:riverpod/riverpod.dart';
 
+import 'background_task_manager.dart';
 import 'library_ports.dart';
 
 /// Fail-fast composition-root placeholder for [GlobalStoragePort].
@@ -60,6 +61,14 @@ final personalFamiliarityStorePortProvider =
 final cueGlossCachePortProvider = Provider<CueGlossCachePort>(
   (ref) => requirePortOverride(
     'cueGlossCachePort',
+    moduleName: 'engine_library',
+  ),
+);
+
+/// Fail-fast composition-root placeholder for [BackgroundTaskCenterPort].
+final backgroundTaskCenterProvider = Provider<BackgroundTaskCenterPort>(
+  (ref) => requirePortOverride(
+    'backgroundTaskCenter',
     moduleName: 'engine_library',
   ),
 );

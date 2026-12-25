@@ -1,3 +1,4 @@
+export 'src/background_task.dart';
 export 'src/blind_gloss_models.dart';
 export 'src/cancel_token.dart';
 export 'src/device_identity.dart';

@@ -535,6 +535,7 @@ final casAudioPlayBytesProvider =
 List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
   SqliteStorageBundle? storageBundle,
+  BackgroundTaskCenterPort? backgroundTaskCenter,
   StudyLibraryId? initialActiveLibraryId,
   LanguageResourcePackPort? languageResourcePackPort,
   LemmaDifficultyPort? lemmaDifficultyPort,
@@ -726,6 +727,20 @@ List<Override> buildRootProviderOverrides({
         languageResourcePackPort == null &&
         contextGlossPort != null)
       contextGlossPortProvider.overrideWithValue(contextGlossPort),
+    if (backgroundTaskCenter != null)
+      backgroundTaskCenterProvider.overrideWithValue(backgroundTaskCenter)
+    else if (storageBundle != null)
+      backgroundTaskCenterProvider.overrideWith((ref) {
+        final manager = BackgroundTaskManager(
+          mediaLibrary: ref.watch(mediaLibraryPortProvider),
+          learningRecords: ref.watch(learningRecordPortProvider),
+          eventBus: ref.watch(domainEventBusProvider),
+        );
+        ref.onDispose(() {
+          unawaited(manager.dispose());
+        });
+        return manager;
+      }),
     if (initialActiveLibraryId != null)
       activeStudyLibraryIdProvider.overrideWith(
         (_) => initialActiveLibraryId,

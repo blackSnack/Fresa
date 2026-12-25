@@ -2,8 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import 'profile_home_view.dart';
 import 'settings_view.dart';
+import 'ui/task_center_view.dart';
 
-/// Host container for Tab 5 (`我的`), switching between [ProfileHomeView] and [SettingsView].
+enum _ProfileSubPage { home, settings, taskCenter }
+
+/// Host container for Tab 5 (`我的`), switching between [ProfileHomeView],
+/// [SettingsView], and the secondary [TaskCenterView] (D22–D24).
 class ProfileTabView extends StatefulWidget {
   const ProfileTabView({
     super.key,
@@ -17,25 +21,35 @@ class ProfileTabView extends StatefulWidget {
 }
 
 class _ProfileTabViewState extends State<ProfileTabView> {
-  late bool _showSettings = widget.initialShowSettings;
+  late _ProfileSubPage _page = widget.initialShowSettings
+      ? _ProfileSubPage.settings
+      : _ProfileSubPage.home;
 
   @override
   void didUpdateWidget(covariant ProfileTabView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialShowSettings != widget.initialShowSettings) {
-      _showSettings = widget.initialShowSettings;
+      _page = widget.initialShowSettings
+          ? _ProfileSubPage.settings
+          : _ProfileSubPage.home;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_showSettings) {
-      return SettingsView(
-        onBack: () => setState(() => _showSettings = false),
-      );
-    }
-    return ProfileHomeView(
-      onOpenSettings: () => setState(() => _showSettings = true),
-    );
+    return switch (_page) {
+      _ProfileSubPage.settings => SettingsView(
+          onBack: () => setState(() => _page = _ProfileSubPage.home),
+        ),
+      _ProfileSubPage.taskCenter => TaskCenterView(
+          onBack: () => setState(() => _page = _ProfileSubPage.home),
+        ),
+      _ProfileSubPage.home => ProfileHomeView(
+          onOpenSettings: () =>
+              setState(() => _page = _ProfileSubPage.settings),
+          onOpenTaskCenter: () =>
+              setState(() => _page = _ProfileSubPage.taskCenter),
+        ),
+    };
   }
 }
