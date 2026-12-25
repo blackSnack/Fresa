@@ -65,6 +65,7 @@ final class _FakePlayer extends Fake implements Player {
 
   PlayerState _state = const PlayerState();
   Completer<void>? nextOpenGate;
+  bool throwOnNextOpen = false;
   final List<Completer<void>> openGates = <Completer<void>>[];
   final List<String> openedUris = <String>[];
 
@@ -106,11 +107,16 @@ final class _FakePlayer extends Fake implements Player {
   Future<void> open(Playable playable, {bool play = true}) async {
     final media = playable as Media;
     openedUris.add(media.uri);
+    final shouldThrow = throwOnNextOpen;
+    throwOnNextOpen = false;
     final gate = nextOpenGate;
     nextOpenGate = null;
     if (gate != null) {
       openGates.add(gate);
       await gate.future;
+    }
+    if (shouldThrow) {
+      throw StateError('simulated open failure');
     }
     _state = _state.copyWith(
       tracks: const Tracks(),
@@ -222,10 +228,17 @@ void main() {
       player.nextOpenGate = gateC;
       final openCFuture = adapter.open(mediaC);
 
-      // B completes late — must NOT clear _isOpening or overwrite C's source.
+      // B completes late — must report cancelled and NOT overwrite C's source.
       gateB.complete();
-      await openBFuture;
+      final openBRes = await openBFuture;
+      expect(openBRes.errorOrNull?.code, EchoErrorCode.cancelled);
       expect(adapter.currentState.source?.uri, mediaC.uri);
+
+      // Transport track mutations while C is opening must be rejected as cancelled.
+      final applyWhileOpening = await adapter.applyAudioTrackConfig(
+        AudioTrackConfig(trackId: '1', gainDb: 2),
+      );
+      expect(applyWhileOpening.errorOrNull?.code, EchoErrorCode.cancelled);
 
       // Another stale track emission while C is still opening must be ignored.
       player.emitTracks(const <AudioTrack>[
@@ -236,7 +249,8 @@ void main() {
 
       // C finishes opening, then emits its real track.
       gateC.complete();
-      await openCFuture;
+      final openCRes = await openCFuture;
+      expect(openCRes.isOk, isTrue);
       player.emitTracks(const <AudioTrack>[
         AudioTrack('1', 'Main Dialogue', 'eng'),
       ]);
@@ -245,6 +259,25 @@ void main() {
       expect(adapter.currentState.audioTracks.map((t) => t.title), <String>[
         'Main Dialogue',
       ]);
+
+      // Failed open blocks stale tracks until a later successful open().
+      player.throwOnNextOpen = true;
+      final failedRes = await adapter.open(mediaB);
+      expect(failedRes.isErr, isTrue);
+      player.emitTracks(const <AudioTrack>[
+        AudioTrack('1', 'Stale After Fail', 'eng'),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.currentState.audioTracks, isEmpty);
+
+      // 'auto' active track id normalizes to null.
+      await adapter.open(mediaC);
+      player.emitTracks(
+        const <AudioTrack>[AudioTrack('1', 'Main Dialogue', 'eng')],
+        active: AudioTrack.auto(),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.currentState.activeAudioTrackId, isNull);
     },
   );
 }

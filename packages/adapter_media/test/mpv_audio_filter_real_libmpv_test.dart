@@ -128,8 +128,6 @@ String? _locateLibmpv() {
   final candidates = <String>[
     '${Directory.current.path}/../../apps/echo_app/build/windows/x64/libmpv/libmpv-2.dll',
     '${Directory.current.path}/../../apps/echo_app/build/windows/x64/runner/Release/libmpv-2.dll',
-    r'D:\orca-workspace\Fresa\apps\echo_app\build\windows\x64\libmpv\libmpv-2.dll',
-    r'D:\orca-workspace\Fresa\apps\echo_app\build\windows\x64\runner\Release\libmpv-2.dll',
   ];
   for (final path in candidates) {
     if (File(path).existsSync()) return path;
@@ -171,12 +169,11 @@ void _writeSineWav(String path, {required double amplitude}) {
   File(path).writeAsBytesSync(header.buffer.asUint8List(), flush: true);
 }
 
-({double? peak, List<String> errors}) _runLibmpvWithGain({
+({double? peak, List<String> errors}) _runLibmpvSession({
   required String dllPath,
   required String inputWav,
   required String outputRaw,
-  required int gainDb,
-  required bool preventClipping,
+  required List<({String name, String value})> properties,
 }) {
   final outFile = File(outputRaw);
   if (outFile.existsSync()) outFile.deleteSync();
@@ -218,30 +215,11 @@ void _writeSineWav(String path, {required double amplitude}) {
     setOption(handle, alloc.cString('audio-format'), alloc.cString('float'));
     expect(initialize(handle), 0);
 
-    final afChain = MpvAudioFilterBuilder.buildAudioFilterChain(
-      gainDb: gainDb,
-      preventClipping: preventClipping,
-    );
-    final rcAf = setProp(handle, alloc.cString('af'), alloc.cString(afChain));
-    if (rcAf != 0) {
-      errors.add('setProperty(af, "$afChain") returned $rcAf');
-    }
-    final rcVolMax = setProp(
-      handle,
-      alloc.cString('volume-max'),
-      alloc.cString(MpvAudioFilterBuilder.playbackVolumeMax),
-    );
-    if (rcVolMax != 0) {
-      errors.add('setProperty(volume-max) returned $rcVolMax');
-    }
-    final volPercent = MpvAudioFilterBuilder.buildPlaybackVolumePercent(gainDb);
-    final rcVol = setProp(
-      handle,
-      alloc.cString('volume'),
-      alloc.cString(volPercent),
-    );
-    if (rcVol != 0) {
-      errors.add('setProperty(volume, "$volPercent") returned $rcVol');
+    for (final p in properties) {
+      final rc = setProp(handle, alloc.cString(p.name), alloc.cString(p.value));
+      if (rc != 0) {
+        errors.add('setProperty(${p.name}, "${p.value}") returned $rc');
+      }
     }
 
     command(handle, alloc.cStringArray(<String>['loadfile', inputWav]));
@@ -281,6 +259,42 @@ void _writeSineWav(String path, {required double amplitude}) {
   }
   return (peak: peak, errors: errors);
 }
+
+List<({String name, String value})> _gainProperties({
+  required int gainDb,
+  bool preventClipping = true,
+}) =>
+    <({String name, String value})>[
+      (
+        name: 'af',
+        value: MpvAudioFilterBuilder.buildAudioFilterChain(
+          gainDb: gainDb,
+          preventClipping: preventClipping,
+        ),
+      ),
+      (name: 'volume-max', value: MpvAudioFilterBuilder.playbackVolumeMax),
+      (
+        name: 'volume',
+        value: MpvAudioFilterBuilder.buildPlaybackVolumePercent(gainDb),
+      ),
+    ];
+
+({double? peak, List<String> errors}) _runLibmpvWithGain({
+  required String dllPath,
+  required String inputWav,
+  required String outputRaw,
+  required int gainDb,
+  required bool preventClipping,
+}) =>
+    _runLibmpvSession(
+      dllPath: dllPath,
+      inputWav: inputWav,
+      outputRaw: outputRaw,
+      properties: _gainProperties(
+        gainDb: gainDb,
+        preventClipping: preventClipping,
+      ),
+    );
 
 void main() {
   final dllPath = _locateLibmpv();
@@ -352,118 +366,20 @@ void main() {
 
       // Verify +2 dB followed by reset (0 dB, af='', audio-delay='0.000') on
       // the same handle emits zero errors and restores unity gain.
-      final lib = DynamicLibrary.open(dllPath);
-      final create =
-          lib.lookupFunction<_MpvCreateNative, _MpvCreateDart>('mpv_create');
-      final initialize =
-          lib.lookupFunction<_MpvInitNative, _MpvInitDart>('mpv_initialize');
-      final setOption = lib.lookupFunction<_MpvSetStrNative, _MpvSetStrDart>(
-        'mpv_set_option_string',
+      final resetRes = _runLibmpvSession(
+        dllPath: dllPath,
+        inputWav: inWav,
+        outputRaw: '${tempDir.path}/reused_reset.raw',
+        properties: <({String name, String value})>[
+          (name: 'audio-delay', value: '0.250'),
+          ..._gainProperties(gainDb: 2),
+          (name: 'audio-delay', value: '0.000'),
+          ..._gainProperties(gainDb: 0),
+        ],
       );
-      final setProp = lib.lookupFunction<_MpvSetStrNative, _MpvSetStrDart>(
-        'mpv_set_property_string',
-      );
-      final reqLog = lib.lookupFunction<_MpvReqLogNative, _MpvReqLogDart>(
-        'mpv_request_log_messages',
-      );
-      final command = lib.lookupFunction<_MpvCommandNative, _MpvCommandDart>(
-        'mpv_command',
-      );
-      final waitEvent =
-          lib.lookupFunction<_MpvWaitEventNative, _MpvWaitEventDart>(
-        'mpv_wait_event',
-      );
-      final destroy = lib.lookupFunction<_MpvDestroyNative, _MpvDestroyDart>(
-        'mpv_terminate_destroy',
-      );
-
-      final outRaw = '${tempDir.path}/reused_reset.raw';
-      final alloc = _NativeAlloc();
-      final errors = <String>[];
-      final handle = create();
-      try {
-        reqLog(handle, alloc.cString('warn'));
-        setOption(handle, alloc.cString('vo'), alloc.cString('null'));
-        setOption(handle, alloc.cString('ao'), alloc.cString('pcm'));
-        setOption(handle, alloc.cString('ao-pcm-file'), alloc.cString(outRaw));
-        setOption(
-          handle,
-          alloc.cString('ao-pcm-waveheader'),
-          alloc.cString('no'),
-        );
-        setOption(handle, alloc.cString('ao-pcm-append'), alloc.cString('no'));
-        setOption(handle, alloc.cString('audio-channels'), alloc.cString('mono'));
-        setOption(handle, alloc.cString('audio-format'), alloc.cString('float'));
-        expect(initialize(handle), 0);
-
-        // First media sets +2 dB and non-zero delay.
-        expect(setProp(handle, alloc.cString('audio-delay'), alloc.cString('0.250')), 0);
-        expect(
-          setProp(
-            handle,
-            alloc.cString('af'),
-            alloc.cString(MpvAudioFilterBuilder.buildAudioFilterChain(gainDb: 2)),
-          ),
-          0,
-        );
-        expect(
-          setProp(
-            handle,
-            alloc.cString('volume-max'),
-            alloc.cString(MpvAudioFilterBuilder.playbackVolumeMax),
-          ),
-          0,
-        );
-        expect(
-          setProp(
-            handle,
-            alloc.cString('volume'),
-            alloc.cString(MpvAudioFilterBuilder.buildPlaybackVolumePercent(2)),
-          ),
-          0,
-        );
-
-        // Second media resets before load.
-        expect(setProp(handle, alloc.cString('af'), alloc.cString('')), 0);
-        expect(setProp(handle, alloc.cString('audio-delay'), alloc.cString('0.000')), 0);
-        expect(
-          setProp(
-            handle,
-            alloc.cString('volume'),
-            alloc.cString(MpvAudioFilterBuilder.buildPlaybackVolumePercent(0)),
-          ),
-          0,
-        );
-
-        command(handle, alloc.cStringArray(<String>['loadfile', inWav]));
-        final deadline = DateTime.now().add(const Duration(seconds: 3));
-        while (DateTime.now().isBefore(deadline)) {
-          final ev = waitEvent(handle, 0.05).ref;
-          if (ev.eventId == 2 && ev.data.address != 0) {
-            final lm = ev.data.cast<_MpvLogMessage>().ref;
-            final level = _readCString(lm.level);
-            if (level == 'error' || level == 'fatal') {
-              errors.add(
-                '$level:${_readCString(lm.prefix)}:${_readCString(lm.text).trim()}',
-              );
-            }
-          } else if (ev.eventId == 7) {
-            break;
-          }
-        }
-      } finally {
-        destroy(handle);
-        alloc.dispose();
-      }
-      expect(errors, isEmpty);
-      final bytes = File(outRaw).readAsBytesSync();
-      final bd = ByteData.sublistView(bytes);
-      var maxAbs = 0.0;
-      for (var i = 0; i < bytes.length ~/ 4; i++) {
-        final v = bd.getFloat32(i * 4, Endian.little).abs();
-        if (v > maxAbs) maxAbs = v;
-      }
-      expect(maxAbs, closeTo(0.5, 0.01));
+      expect(resetRes.errors, isEmpty);
+      expect(resetRes.peak, isNotNull);
+      expect(resetRes.peak!, closeTo(0.5, 0.01));
     },
     skip: dllPath == null ? 'libmpv-2.dll not found on this host' : false,
   );

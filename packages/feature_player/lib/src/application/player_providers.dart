@@ -880,6 +880,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     if (_disposed) return;
     final failure = res.errorOrNull;
     if (failure != null) {
+      if (failure.code == EchoErrorCode.cancelled) return;
       _initialOpenCompleted = true;
       _initialOpenSucceeded = false;
       state = state.copyWith(
@@ -926,7 +927,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   final PlaybackSkipStateMachine _skipStateMachine = PlaybackSkipStateMachine();
   late final AudioTrackSessionController _audioTrackController;
   StreamSubscription<AudioTrackSessionState>? _audioTrackSub;
-  String _lastAudioTrackSignature = '';
+  List<AudioTrackDescriptor>? _lastAudioTracks;
   bool _emittedActiveAudioConfig = false;
   bool _initialOpenCompleted = false;
   bool _initialOpenSucceeded = false;
@@ -954,17 +955,22 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     return next.sourceUri == state.launchRequest.playableUri;
   }
 
+  static bool _sameTrackDescriptors(
+    List<AudioTrackDescriptor>? a,
+    List<AudioTrackDescriptor> b,
+  ) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   void _syncAudioTracksIfMatching(MediaPlaybackState next) {
     if (_disposed || !_matchesCurrentSource(next)) return;
     final nextTrackDescriptors = _buildTrackDescriptors(next.audioTracks);
-    final nextTrackSig = nextTrackDescriptors
-        .map(
-          (t) =>
-              '${t.id}:${t.title}:${t.languageCode ?? ''}:${t.isDefault ? 1 : 0}',
-        )
-        .join('|');
-    if (nextTrackSig != _lastAudioTrackSignature) {
-      _lastAudioTrackSignature = nextTrackSig;
+    if (!_sameTrackDescriptors(_lastAudioTracks, nextTrackDescriptors)) {
+      _lastAudioTracks = nextTrackDescriptors;
       _audioTrackController.updateTracks(
         nextTrackDescriptors,
         preferredActiveTrackId: next.activeAudioTrackId,

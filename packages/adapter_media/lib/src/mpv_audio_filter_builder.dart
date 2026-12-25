@@ -85,16 +85,15 @@ final class MpvAudioFilterBuilder {
   /// Always returns `''` because stock prebuilt `media_kit` `libmpv` builds
   /// omit FFmpeg's `volume`, `alimiter`, and `aresample` filters; sending
   /// `lavfi=[volume=...]` triggers `AVFilterGraph` errors and disables the
-  /// audio stream. Live gain uses [buildPlaybackVolumePercent]. Soft-knee
-  /// peak limiting (`kLimiterCeiling = 0.95`) runs in native clip/PCM
-  /// extraction (`media_extractor_core.cpp`).
+  /// audio stream. Live gain uses [buildPlaybackVolumePercent] (note: stock
+  /// prebuilt `libmpv` lacks a dynamic live limiter, so hot peaks clamp at
+  /// `<= 1.0` in mpv's mixer; soft-knee `0.95` peak limiting runs in native
+  /// clip/PCM extraction inside `media_extractor_core.cpp`).
   static String buildAudioFilterChain({
     required int gainDb,
     bool preventClipping = true,
-  }) {
-    AudioTrackConfig.clampGainDb(gainDb);
-    return '';
-  }
+  }) =>
+      '';
 
   /// Infers a [MediaSourceScheme] from a raw URI when adapting legacy string
   /// callers (`IMediaEngine.open` / `AudioExtractor.extractClip`).

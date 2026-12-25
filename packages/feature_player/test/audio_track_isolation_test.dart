@@ -463,11 +463,11 @@ void main() {
       await entered.future;
       final disposeFuture = session.dispose();
       gate.complete();
-      await loadFuture;
+      final loadRes = await loadFuture;
       await disposeFuture;
 
       expect(persistence.writes, isEmpty);
-      expect(session.state.isLoading, isTrue);
+      expect(loadRes.errorOrNull?.code, EchoErrorCode.cancelled);
     },
   );
 }
