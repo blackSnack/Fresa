@@ -164,7 +164,9 @@ class _SeriesCoverScraperDialogState
       final fmt = sniffCoverImageFormat(bytes);
 
       // Swap cover ownership through the per-library asset_blob_refs ledger
-      // when split storage is mounted so the old cover ref is released.
+      // when split storage is mounted so the old cover ref is released and
+      // legacy EchoDatabase / CasAssetStore is never touched.
+      final String nextCoverHash;
       final ledgerReplacer = ref.read(seriesCoverLedgerReplacerProvider);
       if (ledgerReplacer != null) {
         final ledgerRes = await ledgerReplacer(
@@ -181,45 +183,54 @@ class _SeriesCoverScraperDialogState
           });
           return;
         }
-      }
+        final sha = ledgerRes.valueOrNull;
+        if (sha == null || sha.isEmpty) {
+          if (!mounted) return;
+          setState(() {
+            _saving = false;
+            _statusMessage = '剧集不存在或已被移除';
+          });
+          return;
+        }
+        nextCoverHash = sha;
+      } else {
+        final casStore = ref.read(echoCasAssetStoreProvider);
+        final stored = await casStore.putBytes(
+          bytes: bytes,
+          mimeType: fmt.mimeType,
+          extension: fmt.extension,
+        );
+        final blob = stored.valueOrNull;
+        if (blob == null) {
+          if (!mounted) return;
+          setState(() {
+            _saving = false;
+            _statusMessage = '保存封面缓存失败';
+          });
+          return;
+        }
 
-      // Transitional read mirror for feature_library until F1-11 migrates it
-      // off EchoDatabase / CasAssetStore.
-      final casStore = ref.read(echoCasAssetStoreProvider);
-      final stored = await casStore.putBytes(
-        bytes: bytes,
-        mimeType: fmt.mimeType,
-        extension: fmt.extension,
-      );
-      final blob = stored.valueOrNull;
-      if (blob == null) {
-        if (!mounted) return;
-        setState(() {
-          _saving = false;
-          _statusMessage = '保存封面缓存失败';
-        });
-        return;
-      }
-
-      final writeRes = await ref
-          .read(mediaMetadataWritePortProvider)
-          .updateContainerCover(
-            containerId: widget.containerId,
-            coverBlobHash: blob.sha256,
-          );
-      if (writeRes.isErr) {
-        if (!mounted) return;
-        setState(() {
-          _saving = false;
-          _statusMessage = writeRes.errorOrNull!.message;
-        });
-        return;
+        final writeRes = await ref
+            .read(mediaMetadataWritePortProvider)
+            .updateContainerCover(
+              containerId: widget.containerId,
+              coverBlobHash: blob.sha256,
+            );
+        if (writeRes.isErr) {
+          if (!mounted) return;
+          setState(() {
+            _saving = false;
+            _statusMessage = writeRes.errorOrNull!.message;
+          });
+          return;
+        }
+        nextCoverHash = blob.sha256;
       }
       final prev = widget.previousCoverHash;
       if (prev != null && prev.isNotEmpty) {
         ref.invalidate(libraryCoverBytesProvider(prev));
       }
-      ref.invalidate(libraryCoverBytesProvider(blob.sha256));
+      ref.invalidate(libraryCoverBytesProvider(nextCoverHash));
       ref.read(libraryRefreshTickProvider.notifier).state++;
       if (mounted) Navigator.of(context).pop(true);
     } catch (_) {

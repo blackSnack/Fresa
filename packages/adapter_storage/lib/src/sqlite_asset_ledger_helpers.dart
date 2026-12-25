@@ -207,6 +207,13 @@ abstract final class AssetLedgerTx {
       await (db.delete(db.studySubtitlePayloads)
             ..where((t) => t.sha256.equals(sha)))
           .go();
+      await (db.delete(db.studyLibrarySettings)
+            ..where(
+              (t) =>
+                  t.key.like('subtitle.smart_trans.%') &
+                  t.valueJson.equals(sha),
+            ))
+          .go();
       if (blobRow != null) {
         await (db.delete(db.studyAssetBlobs)
               ..where((t) => t.sha256.equals(sha)))

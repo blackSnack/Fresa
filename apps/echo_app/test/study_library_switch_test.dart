@@ -212,6 +212,39 @@ void main() {
     return (root: root, mediaId: mediaId, engine: engine);
   }
 
+  Future<void> settleIsolateWork(
+    WidgetTester tester, {
+    StudyLibraryLifecyclePort? lifecycle,
+    List<StudyLibraryId> drainLibraries = const <StudyLibraryId>[],
+    List<StudyLibraryId> expectClosed = const <StudyLibraryId>[],
+  }) async {
+    // Real DriftIsolate queries triggered inside FakeAsync require alternating
+    // real-event-loop yields and FakeAsync microtask pumps so every isolate
+    // round-trip and its finally-block `_maybeReclaim` / `close()` completes.
+    var quietTicks = 0;
+    for (var i = 0; i < 40; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
+      );
+      await tester.pump();
+      if (lifecycle == null) {
+        quietTicks++;
+        if (quietTicks >= 6) return;
+        continue;
+      }
+      final hasLeases = drainLibraries.any(
+        (id) => lifecycle.activeLeaseCount(id) > 0,
+      );
+      final stillOpen = expectClosed.any(lifecycle.isLibraryOpen);
+      if (!hasLeases && !stillOpen) {
+        quietTicks++;
+        if (quietTicks >= 4) return;
+      } else {
+        quietTicks = 0;
+      }
+    }
+  }
+
   Future<void> mountWithMiniPlayer(
     WidgetTester tester,
     EchoCompositionRoot root,
@@ -236,6 +269,11 @@ void main() {
       cues: const <PlayerCueItem>[],
     );
     await tester.pump();
+    await settleIsolateWork(
+      tester,
+      lifecycle: root.bundle.lifecycle,
+      drainLibraries: const <StudyLibraryId>[StudyLibraryId.en],
+    );
     expect(
       find.byKey(const ValueKey<String>('echo_mini_player_bar')),
       findsOneWidget,
@@ -260,6 +298,11 @@ void main() {
         ctx.root.container.read(activeTabProvider.notifier).state =
             EchoNavTab.importCenter;
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: ctx.root.bundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[StudyLibraryId.en],
+        );
 
         final events = <LanguageChangedEvent>[];
         final sub = ctx.root.container
@@ -284,6 +327,17 @@ void main() {
               .switchTo(StudyLibraryId.es),
         );
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: ctx.root.bundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[
+            StudyLibraryId.en,
+            StudyLibraryId.es,
+          ],
+          expectClosed: (res?.isOk ?? false)
+              ? const <StudyLibraryId>[StudyLibraryId.en]
+              : const <StudyLibraryId>[],
+        );
 
         expect(res!.isOk, isTrue, reason: '${res.errorOrNull}');
         expect(progressEvents.isNotEmpty, isTrue);
@@ -377,6 +431,17 @@ void main() {
               .switchTo(StudyLibraryId.es),
         );
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: ctx.root.bundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[
+            StudyLibraryId.en,
+            StudyLibraryId.es,
+          ],
+          expectClosed: (res?.isOk ?? false)
+              ? const <StudyLibraryId>[StudyLibraryId.en]
+              : const <StudyLibraryId>[],
+        );
 
         expect(res!.isErr, isTrue);
         expect(
@@ -432,6 +497,17 @@ void main() {
               .switchTo(StudyLibraryId.es),
         );
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: ctx.root.bundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[
+            StudyLibraryId.en,
+            StudyLibraryId.es,
+          ],
+          expectClosed: (res?.isOk ?? false)
+              ? const <StudyLibraryId>[StudyLibraryId.en]
+              : const <StudyLibraryId>[],
+        );
 
         expect(res!.isErr, isTrue);
         expect(File(p.join(tempDir.path, 'study_es.sqlite')).existsSync(), isFalse);

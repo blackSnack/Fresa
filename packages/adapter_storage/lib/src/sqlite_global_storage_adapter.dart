@@ -352,35 +352,63 @@ final class SqliteGlobalStorageAdapter implements GlobalStoragePort {
     }
   }
 
+  /// Resolves (or atomically initializes) the 32-byte device encryption key
+  /// stored under `vfs.device_key_v1` in `global.sqlite`.
+  Future<Uint8List> resolveOrCreateDeviceKey() async {
+    final db = await pool.acquireGlobalDb();
+    return _resolveKey(db);
+  }
+
   Future<Uint8List> _resolveKey(GlobalDatabase db) async {
     if (_deviceKeyLoader != null) {
       return _deviceKeyLoader();
     }
-    final existing = await (db.select(db.globalAppSettings)
-          ..where((t) => t.key.equals(deviceKeySettingKey)))
-        .getSingleOrNull();
-    if (existing != null && existing.valueJson.isNotEmpty) {
-      try {
-        final decoded = base64Decode(existing.valueJson);
-        if (decoded.length == 32) {
-          return Uint8List.fromList(decoded);
+    return db.transaction(() async {
+      final existing = await (db.select(db.globalAppSettings)
+            ..where((t) => t.key.equals(deviceKeySettingKey)))
+          .getSingleOrNull();
+      if (existing != null && existing.valueJson.isNotEmpty) {
+        try {
+          final decoded = base64Decode(existing.valueJson);
+          if (decoded.length == 32) {
+            return Uint8List.fromList(decoded);
+          }
+        } catch (_) {
+          // Regenerate on malformed stored key below.
         }
-      } catch (_) {
-        // Regenerate on malformed stored key.
       }
-    }
-    final generated = Uint8List(32);
-    for (var i = 0; i < 32; i++) {
-      generated[i] = _random.nextInt(256);
-    }
-    await db.into(db.globalAppSettings).insertOnConflictUpdate(
-          GlobalAppSettingsCompanion.insert(
-            key: deviceKeySettingKey,
-            valueJson: base64Encode(generated),
-            updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-          ),
-        );
-    return generated;
+      final generated = Uint8List(32);
+      for (var i = 0; i < 32; i++) {
+        generated[i] = _random.nextInt(256);
+      }
+      final encoded = base64Encode(generated);
+      if (existing != null) {
+        await db.into(db.globalAppSettings).insertOnConflictUpdate(
+              GlobalAppSettingsCompanion.insert(
+                key: deviceKeySettingKey,
+                valueJson: encoded,
+                updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+              ),
+            );
+        return generated;
+      }
+      await db.into(db.globalAppSettings).insert(
+            GlobalAppSettingsCompanion.insert(
+              key: deviceKeySettingKey,
+              valueJson: encoded,
+              updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+      final persisted = await (db.select(db.globalAppSettings)
+            ..where((t) => t.key.equals(deviceKeySettingKey)))
+          .getSingle();
+      final decoded = base64Decode(persisted.valueJson);
+      if (decoded.length != 32) {
+        throw StateError('Persisted device key has unexpected length');
+      }
+      return Uint8List.fromList(decoded);
+    });
   }
 
   static Uint8List _aadFor(String secretRef) =>

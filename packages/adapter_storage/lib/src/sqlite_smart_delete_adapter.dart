@@ -365,6 +365,38 @@ final class SqliteSmartDeleteAdapter implements SmartDeletePort {
       releasedRefCount += rel.releasedCount;
       touchedHashes.addAll(rel.touchedHashes);
     }
+    final escapedMediaId = mediaId
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final candidateRefRows = await db.customSelect(
+      "SELECT blob_sha256, owner_id FROM asset_blob_refs "
+      "WHERE owner_kind = ? AND owner_id LIKE ? ESCAPE '\\';",
+      variables: <Variable<Object>>[
+        Variable.withString(AssetOwnerKind.subtitleCandidate.dbValue),
+        Variable.withString('$escapedMediaId|%'),
+      ],
+    ).get();
+    for (final row in candidateRefRows) {
+      final sha = row.read<String>('blob_sha256');
+      final ownerId = row.read<String>('owner_id');
+      await AssetLedgerTx.releaseSpecificRef(
+        db,
+        blobSha256: sha,
+        ownerKind: AssetOwnerKind.subtitleCandidate,
+        ownerId: ownerId,
+      );
+      releasedRefCount++;
+      touchedHashes.add(sha);
+    }
+    await (db.delete(db.studyLibrarySettings)
+          ..where(
+            (t) => t.key.isIn(<String>[
+              'subtitle.candidates.$mediaId.${SubtitleSlot.primaryTarget.dbValue}',
+              'subtitle.candidates.$mediaId.${SubtitleSlot.secondaryNative.dbValue}',
+            ]),
+          ))
+        .go();
     await (db.delete(db.studySubtitleBindings)
           ..where((t) => t.mediaId.equals(mediaId)))
         .go();
