@@ -89,8 +89,8 @@ void verifyCompositionRootPorts(ProviderContainer container) {
 /// Verifies every port overridden for the split-DB production composition root
 /// (global + per-library bindings that replace legacy `EchoDatabase` sites).
 ///
-/// Missing any override triggers [echoDatabaseProvider]'s `StateError` when
-/// `transitionalDatabase == null` instead of silently falling back.
+/// Missing any override throws `UnboundPortError` or [StateError] instead of
+/// silently falling back to `EchoDatabase.inMemory()` or null no-op defaults.
 void verifySplitDbCompositionRootPorts(ProviderContainer container) {
   final splitDbPorts = <ProviderBase<Object?>>[
     appSettingStoreProvider,
@@ -98,6 +98,8 @@ void verifySplitDbCompositionRootPorts(ProviderContainer container) {
     providerQuotaPortProvider,
     settingsProviderCatalogPortProvider,
     remoteConnectionStoreProvider,
+    contentProviderRegistryProvider,
+    echoCasAssetStoreProvider,
     libraryCasAssetStoreProvider,
     importCasAssetStoreProvider,
     casAssetStoreProvider,
@@ -121,6 +123,16 @@ void verifySplitDbCompositionRootPorts(ProviderContainer container) {
   ];
   for (final port in splitDbPorts) {
     container.read(port);
+  }
+  if (container.read(seriesCoverLedgerReplacerProvider) == null) {
+    throw StateError(
+      'seriesCoverLedgerReplacerProvider must be wired in split-DB composition root',
+    );
+  }
+  if (container.read(libraryMetadataBackfillerProvider) == null) {
+    throw StateError(
+      'libraryMetadataBackfillerProvider must be wired in split-DB composition root',
+    );
   }
 }
 
@@ -1017,6 +1029,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   SecurityBookmarkService? securityBookmarkService,
   ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
+  Future<List<InternetAddress>> Function(String host)? outboundDnsLookup,
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
@@ -1074,8 +1087,9 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
     );
 
     // Production split-DB composition root NEVER constructs an in-memory
-    // legacy EchoDatabase. All 20 former EchoDatabase-backed port bindings are
-    // overridden below onto `global.sqlite` and active `study_<lang>.sqlite`.
+    // legacy EchoDatabase. Global & per-library split-DB overrides come from
+    // `buildRootProviderOverrides(storageBundle: bundle, database: null)` as
+    // the single source of truth.
     container = ProviderContainer(
       overrides: <Override>[
         ...buildRootProviderOverrides(
@@ -1091,6 +1105,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           securityBookmarkService: effectiveBookmarks,
           contentProviderRegistry: contentProviderRegistry,
           smbTransport: smbTransport,
+          outboundDnsLookup: outboundDnsLookup,
           hostOs: hostOs,
           hostFormFactor: hostFormFactor,
           initialDebugDeviceOverride: initialDebugDeviceOverride,
@@ -1113,69 +1128,6 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
               'Legacy EchoDatabase is disabled in split-DB composition root',
             ),
           ),
-        // Global-scoped split-DB port overrides (`global.sqlite`).
-        appSettingStoreProvider.overrideWithValue(bundle.globalSettingsStore),
-        serviceProviderStoreProvider
-            .overrideWithValue(bundle.serviceProviderStore),
-        providerQuotaPortProvider.overrideWithValue(bundle.providerQuota),
-        settingsProviderCatalogPortProvider
-            .overrideWithValue(bundle.settingsProviderCatalog),
-        remoteConnectionStoreProvider
-            .overrideWithValue(bundle.remoteConnections),
-        if (contentProviderRegistry == null)
-          contentProviderRegistryProvider.overrideWith((ref) {
-            final registry = ServiceProviderRegistry();
-            registerAllBuiltInContentProviders(
-              registry,
-              secretStore: bundle.globalSecretStore,
-              httpClient: ref.watch(vfsHttpClientProvider),
-            );
-            return registry;
-          }),
-        // Per-library split-DB port overrides (active `study_<lang>.sqlite`).
-        libraryCasAssetStoreProvider.overrideWith(
-          (ref) =>
-              bundle.casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        importCasAssetStoreProvider.overrideWith(
-          (ref) =>
-              bundle.casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        casAssetStoreProvider.overrideWith(
-          (ref) =>
-              bundle.casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        flashcardsCasAssetStoreProvider.overrideWith(
-          (ref) =>
-              bundle.casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        dictationCasAssetStoreProvider.overrideWith(
-          (ref) =>
-              bundle.casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        echoSubtitleRepositoryProvider.overrideWith(
-          (ref) => bundle
-              .subtitleRepositoryFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        mediaMetadataWritePortProvider.overrideWith(
-          (ref) => bundle
-              .mediaMetadataWriteFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        subtitlePayloadStoreProvider.overrideWith(
-          (ref) => bundle
-              .subtitlePayloadStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        libraryRepositoryProvider.overrideWith(
-          (ref) => bundle.libraryDataFor(
-            ref.watch(activeStudyLibraryIdProvider),
-            cefrLevel: ref.watch(activeCefrLevelProvider).label,
-          ),
-        ),
-        smartDeleteServiceProvider.overrideWith(
-          (ref) => bundle
-              .smartDeleteDataFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        demoSeederProvider.overrideWithValue(const NoOpDemoSeeder()),
         libraryMetadataBackfillerProvider.overrideWith((ref) {
           final activeId = ref.watch(activeStudyLibraryIdProvider);
           final probe = ref.watch(importMediaMetadataProbeProvider);
@@ -1193,38 +1145,6 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
                 contentRegistry: ref.read(contentProviderRegistryProvider),
               );
         }),
-        importRepositoryProvider.overrideWith(
-          (ref) => bundle.importDataFor(
-            ref.watch(activeStudyLibraryIdProvider),
-            bookmarkService: effectiveBookmarks,
-            metadataProbe: ref.watch(importMediaMetadataProbeProvider),
-            languagePackRegistry: ref.watch(languagePackRegistryProvider),
-          ),
-        ),
-        podcastLibraryStoreProvider.overrideWith(
-          (ref) => bundle
-              .podcastLibraryStoreFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
-        languageProfileServiceProvider.overrideWith(
-          (ref) => bundle.languageProfileService(
-            languagePackRegistry: ref.watch(languagePackRegistryProvider),
-          ),
-        ),
-        flashcardRepositoryProvider.overrideWith(
-          (ref) => bundle.flashcardRepositoryFor(
-            ref.watch(activeStudyLibraryIdProvider),
-            scheduler: ref.watch(reviewSchedulerPortProvider),
-          ),
-        ),
-        settingsPortProvider.overrideWith(
-          (ref) => bundle.settingsPort(
-            languagePackRegistry: ref.watch(languagePackRegistryProvider),
-          ),
-        ),
-        settingsStorageMaintenancePortProvider.overrideWith(
-          (ref) => bundle
-              .storageMaintenanceFor(ref.watch(activeStudyLibraryIdProvider)),
-        ),
         settingsActiveLanguageProvider
             .overrideWith((_) => activeLibraryId.value),
         flashcardActiveLanguageProvider

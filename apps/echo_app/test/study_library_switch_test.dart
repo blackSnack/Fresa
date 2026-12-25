@@ -558,6 +558,10 @@ void main() {
             ..openEntered = Completer<void>()
             ..allowOpenProceed = Completer<void>()
             ..openFinished = Completer<void>();
+          // Warm global.sqlite on the real event-loop zone (matching
+          // bootstrapEchoCompositionRoot) so closeAll() never deadlocks on a
+          // DriftIsolate connection first spawned inside FakeAsync.
+          await seedBundle.globalStorage.getActiveLibraryId();
           await seedBundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.en);
           await seedBundle.lifecycle.pinForegroundLibrary(StudyLibraryId.en);
         });
@@ -566,6 +570,7 @@ void main() {
         final container = ProviderContainer(
           overrides: <Override>[
             ...buildRootProviderOverrides(
+              storageBundle: seedBundle,
               initialActiveLibraryId: StudyLibraryId.en,
               mediaEngine: engine,
               hostOs: HostOperatingSystem.windows,
@@ -607,6 +612,11 @@ void main() {
           cues: const <PlayerCueItem>[],
         );
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: seedBundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[StudyLibraryId.en],
+        );
 
         final cancelToken = CancelToken();
         final switchRes = await tester.runAsync(() async {
@@ -627,6 +637,15 @@ void main() {
           return res;
         });
         await tester.pump();
+        await settleIsolateWork(
+          tester,
+          lifecycle: seedBundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[
+            StudyLibraryId.en,
+            StudyLibraryId.es,
+          ],
+          expectClosed: const <StudyLibraryId>[StudyLibraryId.es],
+        );
 
         expect(switchRes!.errorOrNull?.code, EchoErrorCode.cancelled);
         expect(container.read(studyLibrarySwitcherProvider).isSwitching, isFalse);
@@ -652,6 +671,7 @@ void main() {
         final spyContainer = ProviderContainer(
           overrides: <Override>[
             ...buildRootProviderOverrides(
+              storageBundle: ctx.root.bundle,
               initialActiveLibraryId: StudyLibraryId.en,
               mediaEngine: ctx.engine,
               hostOs: HostOperatingSystem.windows,
@@ -709,6 +729,11 @@ void main() {
         expect(phases, isEmpty);
         await tester.pumpWidget(wrapEchoAppWithIsolatedDictation(spyContainer));
         final report = await maintenanceFuture;
+        await settleIsolateWork(
+          tester,
+          lifecycle: ctx.root.bundle.lifecycle,
+          drainLibraries: const <StudyLibraryId>[StudyLibraryId.en],
+        );
         expect(report.isClean, isTrue);
         expect(phasesOrder.first, 'frame_1_done');
         expect(

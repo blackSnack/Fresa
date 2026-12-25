@@ -304,8 +304,15 @@ final echoLoggerProvider = Provider<EchoLogger>((ref) {
   return logger;
 });
 
-/// Shared Content-Addressed Asset Store (`PersistentAssets/`) used across all modules.
-final echoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
+/// Shared Content-Addressed Asset Store port (`PersistentAssets/`) used across
+/// all modules. Fails fast unless overridden by the composition root (ADR-0007).
+final echoCasAssetStoreProvider = Provider<CasAssetStorePort>(
+  (ref) => requirePortOverride('echoCasAssetStore', moduleName: 'echo_app'),
+);
+
+/// Transitional concrete [CasAssetStore] used strictly by legacy
+/// `database != null` test wiring inside [buildRootProviderOverrides].
+final _legacyEchoCasAssetStoreProvider = Provider<CasAssetStore>((ref) {
   return CasAssetStore(
     db: ref.watch(echoDatabaseProvider),
     rootDir: ref.watch(appStorageRootProvider),
@@ -485,14 +492,13 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
   return analyzer;
 });
 
-/// Root database seam; tests override this with [EchoDatabase.inMemory].
-final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
-  final db = EchoDatabase.inMemory();
-  ref.onDispose(() {
-    db.close();
-  });
-  return db;
-});
+/// Root legacy database seam.
+///
+/// Fails fast unless explicitly overridden by transitional `database:` wiring;
+/// never falls back to `EchoDatabase.inMemory()` (ADR-0007, ADR-0008).
+final echoDatabaseProvider = Provider<EchoDatabase>(
+  (ref) => requirePortOverride('echoDatabase', moduleName: 'echo_app'),
+);
 
 /// Shared cross-feature domain event bus.
 final domainEventBusProvider = Provider<DomainEventBus>((ref) {
@@ -985,7 +991,12 @@ List<Override> buildRootProviderOverrides({
     settingsIsDesktopPlatformProvider.overrideWith(
       (ref) => ref.watch(hostOperatingSystemProvider) != HostOperatingSystem.ios,
     ),
-    if (database != null) echoDatabaseProvider.overrideWithValue(database),
+    if (database != null) ...<Override>[
+      echoDatabaseProvider.overrideWithValue(database),
+      echoCasAssetStoreProvider.overrideWith(
+        (ref) => ref.watch(_legacyEchoCasAssetStoreProvider),
+      ),
+    ],
     if (storageBundle != null) ...<Override>[
       globalStoragePortProvider.overrideWithValue(storageBundle.globalStorage),
       studyLibraryLifecyclePortProvider
@@ -1248,6 +1259,17 @@ List<Override> buildRootProviderOverrides({
       contentProviderRegistryProvider.overrideWithValue(
         contentProviderRegistry,
       )
+    else if (storageBundle != null && database == null)
+      contentProviderRegistryProvider.overrideWith((ref) {
+        final registry = ServiceProviderRegistry();
+        registerAllBuiltInContentProviders(
+          registry,
+          secretStore: storageBundle.globalSecretStore,
+          httpClient: ref.watch(vfsHttpClientProvider),
+          dnsLookup: outboundDnsLookup,
+        );
+        return registry;
+      })
     else if (outboundDnsLookup != null)
       contentProviderRegistryProvider.overrideWith((ref) {
         final db = ref.watch(echoDatabaseProvider);
@@ -1260,7 +1282,7 @@ List<Override> buildRootProviderOverrides({
         );
         return registry;
       }),
-    if (storageBundle != null)
+    if (storageBundle != null && database == null)
       seriesCoverLedgerReplacerProvider.overrideWith(
         (ref) => ({
           required String containerId,
@@ -1421,7 +1443,7 @@ List<Override> buildRootProviderOverrides({
     smartDeleteServiceProvider.overrideWith(
       (ref) => SmartDeleteService(
         db: ref.watch(echoDatabaseProvider),
-        casStore: ref.watch(echoCasAssetStoreProvider),
+        casStore: ref.watch(_legacyEchoCasAssetStoreProvider),
         eventBus: ref.watch(domainEventBusProvider),
       ),
     ),
@@ -1450,32 +1472,33 @@ List<Override> buildRootProviderOverrides({
           .displayLabelForCefr(cefr.label);
     }),
     seedBundledDemoProvider.overrideWithValue(seedBundledDemo),
-    libraryMetadataBackfillerProvider.overrideWith((ref) {
-      final db = ref.watch(echoDatabaseProvider);
-      final casStore = ref.watch(echoCasAssetStoreProvider);
-      final probe = hasExplicitMetadataProbe
-          ? fallbackMetadataProbe
-          : (mediaEngine == null
-              ? FrameThumbnailMetadataProbe(
-                  thumbnailPort: ref.watch(frameThumbnailPortProvider),
-                )
-              : fallbackMetadataProbe);
-      return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
-            db: db,
-            probe: probe,
-            casStore: casStore,
-            entry: entry,
-            bookmarkService: effectiveBookmarks,
-            scraper: ref.read(coverScraperServiceProvider),
-            scraperSettings: ref.read(coverScraperSettingsProvider),
-            contentRegistry: ref.read(contentProviderRegistryProvider),
-            assetLedgerPort: storageBundle?.assetLedger,
-            containerPort: storageBundle?.containerAndGroup,
-            libraryId: storageBundle != null
-                ? ref.read(activeStudyLibraryIdProvider)
-                : null,
-          );
-    }),
+    if (database != null)
+      libraryMetadataBackfillerProvider.overrideWith((ref) {
+        final db = ref.watch(echoDatabaseProvider);
+        final casStore = ref.watch(_legacyEchoCasAssetStoreProvider);
+        final probe = hasExplicitMetadataProbe
+            ? fallbackMetadataProbe
+            : (mediaEngine == null
+                ? FrameThumbnailMetadataProbe(
+                    thumbnailPort: ref.watch(frameThumbnailPortProvider),
+                  )
+                : fallbackMetadataProbe);
+        return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
+              db: db,
+              probe: probe,
+              casStore: casStore,
+              entry: entry,
+              bookmarkService: effectiveBookmarks,
+              scraper: ref.read(coverScraperServiceProvider),
+              scraperSettings: ref.read(coverScraperSettingsProvider),
+              contentRegistry: ref.read(contentProviderRegistryProvider),
+              assetLedgerPort: storageBundle?.assetLedger,
+              containerPort: storageBundle?.containerAndGroup,
+              libraryId: storageBundle != null
+                  ? ref.read(activeStudyLibraryIdProvider)
+                  : null,
+            );
+      }),
     // Tab 4: Import
     importEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
@@ -1485,7 +1508,7 @@ List<Override> buildRootProviderOverrides({
       (ref) => ImportRepository(
         db: ref.watch(echoDatabaseProvider),
         bookmarkService: effectiveBookmarks,
-        casStore: ref.watch(echoCasAssetStoreProvider),
+        casStore: ref.watch(_legacyEchoCasAssetStoreProvider),
         metadataProbe: ref.watch(importMediaMetadataProbeProvider),
         eventBus: ref.watch(domainEventBusProvider),
         languagePackRegistry: ref.watch(languagePackRegistryProvider),
@@ -1590,7 +1613,7 @@ List<Override> buildRootProviderOverrides({
     flashcardRepositoryProvider.overrideWith(
       (ref) => DriftFlashcardRepository(
         db: ref.watch(echoDatabaseProvider),
-        casStore: ref.watch(echoCasAssetStoreProvider),
+        casStore: ref.watch(_legacyEchoCasAssetStoreProvider),
         eventBus: ref.watch(domainEventBusProvider),
         scheduler: ref.watch(reviewSchedulerPortProvider),
       ),
@@ -1854,5 +1877,81 @@ List<Override> buildRootProviderOverrides({
         return (hash: null, fileSize: null);
       },
     ),
+    if (storageBundle != null && database == null) ...<Override>[
+      if (initialActiveLibraryId != null) ...<Override>[
+        settingsActiveLanguageProvider
+            .overrideWith((_) => initialActiveLibraryId.value),
+        flashcardActiveLanguageProvider
+            .overrideWith((_) => initialActiveLibraryId.value),
+      ],
+      appSettingStoreProvider
+          .overrideWithValue(storageBundle.globalSettingsStore),
+      serviceProviderStoreProvider
+          .overrideWithValue(storageBundle.serviceProviderStore),
+      providerQuotaPortProvider.overrideWithValue(storageBundle.providerQuota),
+      settingsProviderCatalogPortProvider
+          .overrideWithValue(storageBundle.settingsProviderCatalog),
+      remoteConnectionStoreProvider
+          .overrideWithValue(storageBundle.remoteConnections),
+      echoCasAssetStoreProvider.overrideWith(
+        (ref) => storageBundle
+            .casAssetStoreFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      echoSubtitleRepositoryProvider.overrideWith(
+        (ref) => storageBundle
+            .subtitleRepositoryFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      mediaMetadataWritePortProvider.overrideWith(
+        (ref) => storageBundle
+            .mediaMetadataWriteFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      subtitlePayloadStoreProvider.overrideWith(
+        (ref) => storageBundle
+            .subtitlePayloadStoreFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      libraryRepositoryProvider.overrideWith(
+        (ref) => storageBundle.libraryDataFor(
+          ref.watch(activeStudyLibraryIdProvider),
+          cefrLevel: ref.watch(activeCefrLevelProvider).label,
+        ),
+      ),
+      smartDeleteServiceProvider.overrideWith(
+        (ref) => storageBundle
+            .smartDeleteDataFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      demoSeederProvider.overrideWithValue(const NoOpDemoSeeder()),
+      importRepositoryProvider.overrideWith(
+        (ref) => storageBundle.importDataFor(
+          ref.watch(activeStudyLibraryIdProvider),
+          bookmarkService: effectiveBookmarks,
+          metadataProbe: ref.watch(importMediaMetadataProbeProvider),
+          languagePackRegistry: ref.watch(languagePackRegistryProvider),
+        ),
+      ),
+      podcastLibraryStoreProvider.overrideWith(
+        (ref) => storageBundle
+            .podcastLibraryStoreFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+      languageProfileServiceProvider.overrideWith(
+        (ref) => storageBundle.languageProfileService(
+          languagePackRegistry: ref.watch(languagePackRegistryProvider),
+        ),
+      ),
+      flashcardRepositoryProvider.overrideWith(
+        (ref) => storageBundle.flashcardRepositoryFor(
+          ref.watch(activeStudyLibraryIdProvider),
+          scheduler: ref.watch(reviewSchedulerPortProvider),
+        ),
+      ),
+      settingsPortProvider.overrideWith(
+        (ref) => storageBundle.settingsPort(
+          languagePackRegistry: ref.watch(languagePackRegistryProvider),
+        ),
+      ),
+      settingsStorageMaintenancePortProvider.overrideWith(
+        (ref) => storageBundle
+            .storageMaintenanceFor(ref.watch(activeStudyLibraryIdProvider)),
+      ),
+    ],
   ];
 }

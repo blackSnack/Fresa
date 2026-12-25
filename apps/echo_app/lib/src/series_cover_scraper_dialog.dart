@@ -11,9 +11,9 @@ import 'package:material_ui/material_ui.dart';
 import 'cover_asset_replacer.dart';
 import 'providers.dart';
 
-/// Opens the poster scraper dialog for [containerId], saving the selected
-/// poster into `CasAssetStorePort` and updating `media_containers.cover_blob_hash`
-/// through `MediaMetadataWritePort`.
+/// Opens the poster scraper dialog for [containerId], swapping the selected
+/// poster atomically through `seriesCoverLedgerReplacerProvider` and
+/// `asset_blob_refs` so old cover refs are released on replacement.
 Future<void> showSeriesCoverScraperDialog({
   required BuildContext context,
   required WidgetRef ref,
@@ -144,6 +144,14 @@ class _SeriesCoverScraperDialogState
     });
   }
 
+  void _failSave(String message) {
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _statusMessage = message;
+    });
+  }
+
   Future<void> _selectCandidate(ScrapedCoverCandidate candidate) async {
     if (_saving) return;
     setState(() {
@@ -163,68 +171,27 @@ class _SeriesCoverScraperDialogState
 
       final fmt = sniffCoverImageFormat(bytes);
 
-      // Swap cover ownership through the per-library asset_blob_refs ledger
-      // when split storage is mounted so the old cover ref is released and
-      // legacy EchoDatabase / CasAssetStore is never touched.
-      final String nextCoverHash;
+      // Swap cover ownership strictly through the per-library asset_blob_refs
+      // ledger; never fall back to legacy ownerless CasAssetStore writes.
       final ledgerReplacer = ref.read(seriesCoverLedgerReplacerProvider);
-      if (ledgerReplacer != null) {
-        final ledgerRes = await ledgerReplacer(
-          containerId: widget.containerId,
-          bytes: bytes,
-          mimeType: fmt.mimeType,
-          extension: fmt.extension,
-        );
-        if (ledgerRes.isErr) {
-          if (!mounted) return;
-          setState(() {
-            _saving = false;
-            _statusMessage = ledgerRes.errorOrNull!.message;
-          });
-          return;
-        }
-        final sha = ledgerRes.valueOrNull;
-        if (sha == null || sha.isEmpty) {
-          if (!mounted) return;
-          setState(() {
-            _saving = false;
-            _statusMessage = '剧集不存在或已被移除';
-          });
-          return;
-        }
-        nextCoverHash = sha;
-      } else {
-        final casStore = ref.read(echoCasAssetStoreProvider);
-        final stored = await casStore.putBytes(
-          bytes: bytes,
-          mimeType: fmt.mimeType,
-          extension: fmt.extension,
-        );
-        final blob = stored.valueOrNull;
-        if (blob == null) {
-          if (!mounted) return;
-          setState(() {
-            _saving = false;
-            _statusMessage = '保存封面缓存失败';
-          });
-          return;
-        }
-
-        final writeRes = await ref
-            .read(mediaMetadataWritePortProvider)
-            .updateContainerCover(
-              containerId: widget.containerId,
-              coverBlobHash: blob.sha256,
-            );
-        if (writeRes.isErr) {
-          if (!mounted) return;
-          setState(() {
-            _saving = false;
-            _statusMessage = writeRes.errorOrNull!.message;
-          });
-          return;
-        }
-        nextCoverHash = blob.sha256;
+      if (ledgerReplacer == null) {
+        _failSave('当前存储暂不支持保存剧集封面');
+        return;
+      }
+      final ledgerRes = await ledgerReplacer(
+        containerId: widget.containerId,
+        bytes: bytes,
+        mimeType: fmt.mimeType,
+        extension: fmt.extension,
+      );
+      if (ledgerRes.isErr) {
+        _failSave(ledgerRes.errorOrNull!.message);
+        return;
+      }
+      final nextCoverHash = ledgerRes.valueOrNull;
+      if (nextCoverHash == null || nextCoverHash.isEmpty) {
+        _failSave('剧集不存在或已被移除');
+        return;
       }
       final prev = widget.previousCoverHash;
       if (prev != null && prev.isNotEmpty) {

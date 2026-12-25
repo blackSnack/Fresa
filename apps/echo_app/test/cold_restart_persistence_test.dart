@@ -12,6 +12,7 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_srs/engine_srs.dart' as srs;
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_flashcards/feature_flashcards.dart' as fc;
 import 'package:feature_import/feature_import.dart';
 import 'package:feature_library/feature_library.dart';
@@ -1232,11 +1233,55 @@ void main() {
               await c1.read(settingsPortProvider).loadOrCreateInstallId();
           expect(installRes.isErr, isTrue);
 
-          // verifySplitDbCompositionRootPorts fails fast if a migrated override is missing.
-          final broken = ProviderContainer(
+          // Bare providers must fail fast with UnboundPortError (zero in-memory fallback).
+          final bare = ProviderContainer();
+          addTearDown(bare.dispose);
+          expect(
+            () => bare.read(echoDatabaseProvider),
+            throwsA(isA<UnboundPortError>()),
+          );
+          expect(
+            () => bare.read(echoCasAssetStoreProvider),
+            throwsA(isA<UnboundPortError>()),
+          );
+
+          // buildRootProviderOverrides with storageBundle and no database wires
+          // all split-DB ports except composition-root backfiller/active-lang.
+          expect(
+            () => verifySplitDbCompositionRootPorts(root1.container),
+            returnsNormally,
+          );
+          final splitOnly = ProviderContainer(
+            overrides: buildRootProviderOverrides(
+              storageBundle: root1.bundle,
+              initialActiveLibraryId: StudyLibraryId.ja,
+            ),
+          );
+          addTearDown(splitOnly.dispose);
+          expect(splitOnly.read(settingsActiveLanguageProvider), 'ja');
+          expect(splitOnly.read(fc.flashcardActiveLanguageProvider), 'ja');
+          expect(
+            () => verifySplitDbCompositionRootPorts(splitOnly),
+            throwsA(isA<StateError>()),
+          );
+          final missingCoverLedger = ProviderContainer(
             overrides: <Override>[
               ...buildRootProviderOverrides(
                 storageBundle: root1.bundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+              ),
+              libraryMetadataBackfillerProvider.overrideWithValue(null),
+              seriesCoverLedgerReplacerProvider.overrideWithValue(null),
+            ],
+          );
+          addTearDown(missingCoverLedger.dispose);
+          expect(
+            () => verifySplitDbCompositionRootPorts(missingCoverLedger),
+            throwsA(isA<StateError>()),
+          );
+          final broken = ProviderContainer(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
                 initialActiveLibraryId: StudyLibraryId.en,
               ),
               echoDatabaseProvider.overrideWith(
@@ -1268,6 +1313,60 @@ void main() {
           expect(creds.password, 'pw-concurrent');
         } finally {
           await root2.dispose();
+        }
+
+        // Verify outboundDnsLookup passed to bootstrapEchoCompositionRoot is
+        // forwarded cleanly without touching EchoDatabase.
+        final lookedUpHosts = <String>[];
+        final dnsRoot = await bootstrapEchoCompositionRoot(
+          storageRoot: storageRoot,
+          mediaEngine: FakeMediaEngine(),
+          playbackTransport: InMemoryPlaybackTransportPort(),
+          hostOs: HostOperatingSystem.windows,
+          hostFormFactor: DeviceFormFactor.desktop,
+          animateDictationBreathing: false,
+          outboundDnsLookup: (host) async {
+            lookedUpHosts.add(host);
+            return <InternetAddress>[InternetAddress.loopbackIPv4];
+          },
+        );
+        try {
+          final registry =
+              dnsRoot.container.read(contentProviderRegistryProvider);
+          final secretRef = (await dnsRoot.bundle.globalSecretStore
+                  .putSecret(plaintext: 'test-dns-key'))
+              .valueOrNull!;
+          final echoSub = registry.build(
+            ServiceProviderInstance(
+              instanceId: 'dns_test_echo_sub',
+              domain: ServiceDomains.subtitleSearch,
+              typeId: ProviderTypeIds.echoHttpSubtitle,
+              displayName: 'DNS Test Echo Sub',
+              enabled: true,
+              priority: 1,
+              credentialRef: secretRef,
+              config: const <String, Object?>{
+                'baseUrl': 'https://dns-registry.example.test',
+              },
+              updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+            ),
+          ) as SubtitleSearchProvider;
+          final searchRes = await echoSub.search(
+            const SubtitleSearchQuery(
+              rawQuery: 'sample',
+              language: 'en',
+            ),
+          );
+          expect(searchRes.isErr, isTrue);
+          expect(lookedUpHosts, contains('dns-registry.example.test'));
+
+          final valRes = await dnsRoot.container
+              .read(streamUrlValidatorProvider)
+              .validate('https://dns-parity.example.test/sample.mp4');
+          expect(valRes.isErr, isTrue);
+          expect(lookedUpHosts, contains('dns-parity.example.test'));
+        } finally {
+          await dnsRoot.dispose();
         }
       },
     );
