@@ -8,7 +8,7 @@ import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
-import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/foundation.dart' show ValueChanged, immutable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
@@ -130,6 +130,38 @@ final class SubtitleAppearancePrefs {
         blindShowGloss,
       );
 }
+
+/// Availability of the active learning language's semantic resource pack for
+/// the "盲听显示极简释义" control (ADR-0009 §5, #170).
+///
+/// Defaults to fail-closed (`packMissing`) so unconfigured hosts never fall
+/// back silently to legacy dictionary auto-glosses.
+final playerBlindGlossPackAvailabilityProvider =
+    Provider<LanguageResourcePackAvailability>(
+  (ref) => const LanguageResourcePackAvailability.unavailable(
+    studyLanguage: StudyLibraryId.en,
+    reason: ResourceUnavailableReason.packMissing,
+  ),
+);
+
+/// Concise user-facing reason shown when "盲听显示极简释义" is disabled.
+String blindGlossUnavailableReasonText(ResourceUnavailableReason reason) =>
+    switch (reason) {
+      ResourceUnavailableReason.unsupportedLanguage =>
+        '当前学习语言暂不支持盲听极简释义（无语义资源包），手动查词不受影响',
+      ResourceUnavailableReason.packMissing =>
+        '未安装离线语义资源包，盲听极简释义暂不可用，手动查词不受影响',
+      ResourceUnavailableReason.packUninstalled =>
+        '离线语义资源包已卸载，重新安装后可开启，手动查词不受影响',
+      ResourceUnavailableReason.integrityCheckFailed =>
+        '离线语义资源包校验失败，已停用，请重新下载或卸载，手动查词不受影响',
+      ResourceUnavailableReason.tierUnavailable =>
+        '离线语义层级暂不可用，盲听极简释义已停用，手动查词不受影响',
+    };
+
+/// Optional callback keeping Settings blind-gloss preference mirror in sync.
+final playerOnBlindGlossEnabledChangedProvider =
+    Provider<ValueChanged<bool>?>((ref) => null);
 
 /// Shared fullscreen subtitle appearance state.
 final subtitleAppearancePrefsProvider = StateProvider<SubtitleAppearancePrefs>(

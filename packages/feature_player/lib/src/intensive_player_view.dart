@@ -1873,6 +1873,8 @@ class _InteractiveCueText extends ConsumerWidget {
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final userLevel = ref.watch(activeCefrLevelProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
+    final blindGlossAvailable =
+        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
     final analyzedTokens = analyzer.analyzeCue(
       text,
       userLevel: userLevel,
@@ -2061,7 +2063,10 @@ class _InteractiveCueText extends ConsumerWidget {
           ),
         );
 
-        if (isBlind && revealInBlind && tok.normalized.isNotEmpty) {
+        if (isBlind &&
+            revealInBlind &&
+            blindGlossAvailable &&
+            tok.normalized.isNotEmpty) {
           final gloss = _compactBlindGloss(analyzer.lookup(tok.normalized));
           if (gloss.isNotEmpty) {
             return Column(

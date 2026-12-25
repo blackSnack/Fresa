@@ -6,5 +6,6 @@
 /// inside `adapter_storage` and `core_database`.
 library;
 
+export 'src/semantic_resource_pack_manager.dart';
 export 'src/sqlite_storage_bundle.dart';
 export 'src/storage_paths.dart';

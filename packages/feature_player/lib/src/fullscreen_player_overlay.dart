@@ -946,6 +946,8 @@ class _FullscreenPlayerOverlayState
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final activeLevel = ref.watch(activeCefrLevelProvider);
     final vocabPrefs = ref.watch(vocabRecognitionPrefsProvider);
+    final blindGlossAvailable =
+        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
     final isRecording = uiState.shadowingState.isRecording;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
@@ -1020,10 +1022,12 @@ class _FullscreenPlayerOverlayState
                     vocabPrefs: vocabPrefs,
                     meaningZh: (isBlind &&
                             tok.isUnfamiliar &&
+                            blindGlossAvailable &&
                             prefs.blindShowGloss)
                         ? analyzer.lookup(tok.surface)?.meaningZh
                         : null,
                     isBlind: isBlind,
+                    blindGlossAvailable: blindGlossAvailable,
                     prefs: prefs,
                     fontSize: primaryTextSize,
                     shadows: textShadows,
@@ -1085,6 +1089,7 @@ class _FullscreenPlayerOverlayState
     required VocabRecognitionPrefs vocabPrefs,
     String? meaningZh,
     required bool isBlind,
+    required bool blindGlossAvailable,
     required SubtitleAppearancePrefs prefs,
     required double fontSize,
     required List<Shadow> shadows,
@@ -1199,6 +1204,7 @@ class _FullscreenPlayerOverlayState
 
     if (isBlind &&
         isUnfamiliar &&
+        blindGlossAvailable &&
         prefs.blindShowGloss &&
         meaningZh != null &&
         meaningZh.isNotEmpty) {
@@ -2027,6 +2033,15 @@ class _FullscreenPlayerOverlayState
     final repo = ref.watch(subtitleRepositoryProvider);
     final picker = ref.watch(localSubtitlePickerProvider);
     final autoPause = ref.watch(playerAutoPauseOnWordTapProvider);
+    final packAvailability =
+        ref.watch(playerBlindGlossPackAvailabilityProvider);
+    final blindGlossAvailable = packAvailability.isAvailable;
+    final blindGlossReason = blindGlossAvailable
+        ? null
+        : blindGlossUnavailableReasonText(
+            packAvailability.unavailableReason ??
+                ResourceUnavailableReason.packMissing,
+          );
 
     void updatePrefs(SubtitleAppearancePrefs next) {
       ref.read(subtitleAppearancePrefsProvider.notifier).state = next;
@@ -2206,12 +2221,35 @@ class _FullscreenPlayerOverlayState
                         },
                       ),
                       SwitchListTile(
+                        key: const ValueKey<String>(
+                          'player_blind_show_gloss_switch',
+                        ),
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: const Text('盲听显示极简释义'),
-                        value: prefs.blindShowGloss,
-                        onChanged: (v) =>
-                            updatePrefs(prefs.copyWith(blindShowGloss: v)),
+                        subtitle: blindGlossReason == null
+                            ? null
+                            : Text(
+                                blindGlossReason,
+                                key: const ValueKey<String>(
+                                  'player_blind_show_gloss_reason',
+                                ),
+                                style: TextStyle(
+                                  color: tokens.textSecondary,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                        value: blindGlossAvailable && prefs.blindShowGloss,
+                        onChanged: blindGlossAvailable
+                            ? (v) {
+                                updatePrefs(prefs.copyWith(blindShowGloss: v));
+                                ref
+                                    .read(
+                                      playerOnBlindGlossEnabledChangedProvider,
+                                    )
+                                    ?.call(v);
+                              }
+                            : null,
                       ),
                       SwitchListTile(
                         dense: true,

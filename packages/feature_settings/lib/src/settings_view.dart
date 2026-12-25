@@ -888,6 +888,16 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     StorageStats? storageStats,
   ) {
     final vocabEnabled = vocabPrefs.highlightUnfamiliar;
+    final blindGlossAvailability =
+        ref.watch(settingsBlindGlossPackAvailabilityProvider);
+    final blindGlossAvailable = blindGlossAvailability.isAvailable;
+    final blindGlossEnabled = ref.watch(settingsBlindGlossEnabledProvider);
+    final blindGlossReason = blindGlossAvailable
+        ? null
+        : settingsBlindGlossUnavailableReasonText(
+            blindGlossAvailability.unavailableReason ??
+                ResourceUnavailableReason.packMissing,
+          );
     final roundLabel = dictationConfig.batchSize == 0
         ? '无限'
         : '${dictationConfig.batchSize}';
@@ -1023,6 +1033,35 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   ),
                 ),
               ],
+              _SettingsDivider(tokens: tokens),
+              SwitchListTile(
+                key: const ValueKey<String>('settings_blind_show_gloss_switch'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('盲听显示极简释义'),
+                subtitle: blindGlossReason == null
+                    ? null
+                    : Text(
+                        blindGlossReason,
+                        key: const ValueKey<String>(
+                          'settings_blind_show_gloss_reason',
+                        ),
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                value: blindGlossAvailable && blindGlossEnabled,
+                onChanged: blindGlossAvailable
+                    ? (value) {
+                        ref
+                            .read(settingsBlindGlossEnabledProvider.notifier)
+                            .state = value;
+                        ref
+                            .read(settingsOnBlindGlossEnabledChangedProvider)
+                            ?.call(value);
+                      }
+                    : null,
+              ),
             ],
           ),
         ),

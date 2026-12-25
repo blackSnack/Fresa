@@ -456,4 +456,77 @@ void main() {
       expect(tester.takeException(), isNull, reason: '${s.device} @ ${s.size}');
     }
   });
+
+  testWidgets(
+      'fullscreen subtitle drawer disables blind-gloss switch with explicit reason when pack is unavailable',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const req = PlayerLaunchRequest(
+      mediaId: 'fs-gloss-unavailable',
+      title: 'Gloss Unavailable Test',
+      sourceScheme: 'asset',
+      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 5000,
+          text: 'We are resilient.',
+          translation: '我们很坚韧。',
+        ),
+      ],
+    );
+
+    for (final reason in <ResourceUnavailableReason>[
+      ResourceUnavailableReason.packMissing,
+      ResourceUnavailableReason.packUninstalled,
+      ResourceUnavailableReason.integrityCheckFailed,
+      ResourceUnavailableReason.unsupportedLanguage,
+    ]) {
+      final lang = reason == ResourceUnavailableReason.unsupportedLanguage
+          ? StudyLibraryId.es
+          : StudyLibraryId.en;
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: ValueKey<String>('scope_${reason.dbValue}'),
+          child: buildOverlay(
+            request: req,
+            onExit: () {},
+            overrides: <Override>[
+              playerBlindGlossPackAvailabilityProvider.overrideWithValue(
+                LanguageResourcePackAvailability.unavailable(
+                  studyLanguage: lang,
+                  reason: reason,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('fullscreen_subtitle_settings_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      final switchFinder =
+          find.byKey(const ValueKey<String>('player_blind_show_gloss_switch'));
+      await tester.ensureVisible(switchFinder);
+      final tile = tester.widget<SwitchListTile>(switchFinder);
+      expect(tile.onChanged, isNull, reason: reason.dbValue);
+      expect(tile.value, isFalse, reason: reason.dbValue);
+
+      final reasonFinder =
+          find.byKey(const ValueKey<String>('player_blind_show_gloss_reason'));
+      expect(reasonFinder, findsOneWidget, reason: reason.dbValue);
+      expect(
+        tester.widget<Text>(reasonFinder).data,
+        contains('手动查词不受影响'),
+        reason: reason.dbValue,
+      );
+    }
+  });
 }

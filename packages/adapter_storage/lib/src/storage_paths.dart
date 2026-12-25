@@ -17,11 +17,20 @@ final class StoragePaths {
   File studyDbFile(StudyLibraryId libraryId) =>
       File(p.join(rootDir.path, 'study_${libraryId.value}.sqlite'));
 
+  Directory get persistentAssetsRootDir =>
+      Directory(p.join(rootDir.path, 'PersistentAssets'));
+
   Directory libraryAssetsDir(StudyLibraryId libraryId) =>
-      Directory(p.join(rootDir.path, 'PersistentAssets', libraryId.value));
+      Directory(p.join(persistentAssetsRootDir.path, libraryId.value));
 
   Directory get sharedDownloadsDir =>
       Directory(p.join(rootDir.path, 'SharedDownloads'));
+
+  /// Independent rebuildable root directory for on-demand per-language semantic
+  /// resource packs, physically separated from `study_<lang>.sqlite` and CAS
+  /// asset pools (ADR-0009 §5).
+  Directory get semanticResourcePacksDir =>
+      Directory(p.join(rootDir.path, 'SemanticResourcePacks'));
 
   /// Relative CAS path scoped strictly to [libraryId] (ADR-0005).
   static String buildLibraryAssetRelPath({

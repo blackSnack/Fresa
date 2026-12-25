@@ -24,10 +24,26 @@ void main() {
     await db.close();
   });
 
+  LanguageResourcePackAvailability makeAvailablePack() =>
+      LanguageResourcePackAvailability.available(
+        manifest: LanguageResourcePackManifest.create(
+          studyLanguage: StudyLibraryId.en,
+          packId: 'en-test-pack',
+          version: '1.0.0',
+          glossLanguage: LanguageTag('zh-CN'),
+          noticeSha256: 'a' * 64,
+          fileSha256s: <String, String>{
+            LanguageResourcePackManifest.filterDataFileName: 'b' * 64,
+          },
+          expandedBytes: 128,
+        ).valueOrNull!,
+      );
+
   Widget buildHarness({
     required PlayerLaunchRequest request,
     CefrLevel initialLevel = CefrLevel.b1,
     VocabRecognitionPrefs initialPrefs = const VocabRecognitionPrefs.defaults(),
+    LanguageResourcePackAvailability? packAvailability,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
@@ -37,6 +53,9 @@ void main() {
         pronunciationSpeakerProvider.overrideWithValue(fakeSpeaker),
         activeCefrLevelProvider.overrideWith((_) => initialLevel),
         vocabRecognitionPrefsProvider.overrideWith((_) => initialPrefs),
+        if (packAvailability != null)
+          playerBlindGlossPackAvailabilityProvider
+              .overrideWithValue(packAvailability),
       ],
       child: EchoDeviceClassScope(
         deviceClass: const DeviceClass(
@@ -86,7 +105,12 @@ void main() {
       Finder stageText(String s) =>
           find.descendant(of: stage, matching: find.text(s));
 
-      await tester.pumpWidget(buildHarness(request: request));
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          packAvailability: makeAvailablePack(),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // At B1: Hello, (A1) & creature (B1) stay textPrimary; adorable (C1) & cartographers! (C2) highlight
@@ -165,7 +189,12 @@ void main() {
         ],
       );
 
-      await tester.pumpWidget(buildHarness(request: request));
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          packAvailability: makeAvailablePack(),
+        ),
+      );
       await tester.pumpAndSettle();
 
       await fakeEngine.play();
@@ -232,6 +261,56 @@ void main() {
         find.byKey(const ValueKey<String>('sentence_study_close_btn')),
       );
       await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'suppresses auto blind glosses by default when pack is unavailable without blocking manual word lookup',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const request = PlayerLaunchRequest(
+        mediaId: 'lang-unavailable',
+        title: 'Unavailable Pack Test',
+        sourceScheme: 'asset',
+        sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+        primaryLanguageCode: 'en',
+        cues: <PlayerCueItem>[
+          PlayerCueItem(
+            index: 0,
+            startMs: 500,
+            endMs: 5000,
+            text: 'Hello, adorable creature cartographers!',
+            translation: '你好，可爱的生物制图师！',
+          ),
+        ],
+      );
+
+      // No packAvailability override -> defaults to fail-closed packMissing.
+      await tester.pumpWidget(buildHarness(request: request));
+      await tester.pumpAndSettle();
+
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pump();
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey<String>('blind_gloss_adorable')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('blind_gloss_cartographers')),
+        findsNothing,
+      );
+
+      // Manual tap-to-lookup remains completely unaffected.
+      await tester.tap(find.text('cartographers!'));
+      await tester.pumpAndSettle();
+      expect(fakeSpeaker.spoken, hasLength(1));
+      expect(fakeSpeaker.spoken.single.text, 'cartographer');
     });
   });
 }

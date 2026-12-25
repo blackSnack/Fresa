@@ -494,4 +494,133 @@ void main() {
       );
     });
   });
+
+  group('LanguageResourcePackManifest & LanguageFilterPackData contracts', () {
+    const validShaA =
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const validShaB =
+        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    test('round-trips LanguageResourcePackManifest through JSON with schemaVersion 1',
+        () {
+      final manifestRes = LanguageResourcePackManifest.create(
+        studyLanguage: StudyLibraryId.en,
+        packId: 'en-tier1-base',
+        version: '1.0.0',
+        glossLanguage: LanguageTag('zh-CN'),
+        noticeSha256: validShaA,
+        fileSha256s: const <String, String>{
+          'filter_data.json': validShaB,
+          'data/tier1.bin': validShaA,
+        },
+        expandedBytes: 2048,
+      );
+      expect(manifestRes.isOk, isTrue);
+      final manifest = manifestRes.valueOrNull!;
+
+      final json = manifest.toJson();
+      expect(json['schemaVersion'], 1);
+      final restored = LanguageResourcePackManifest.fromJson(json);
+      expect(restored.isOk, isTrue);
+      expect(restored.valueOrNull, equals(manifest));
+
+      final badSchema = Map<String, dynamic>.from(json)..['schemaVersion'] = 99;
+      expect(LanguageResourcePackManifest.fromJson(badSchema).isErr, isTrue);
+
+      final missingSchema = Map<String, dynamic>.from(json)
+        ..remove('schemaVersion');
+      expect(LanguageResourcePackManifest.fromJson(missingSchema).isErr, isTrue);
+
+      final missingFields = Map<String, dynamic>.from(json)
+        ..remove('noticeSha256');
+      expect(LanguageResourcePackManifest.fromJson(missingFields).isErr, isTrue);
+    });
+
+    test('rejects unsafe, traversal, backslash, reserved, and colliding manifest paths',
+        () {
+      final badPaths = <String>[
+        '',
+        '   ',
+        '/etc/passwd',
+        '../outside.bin',
+        'sub/../../outside.bin',
+        './filter_data.json',
+        'sub//file.bin',
+        r'sub\file.bin',
+        'C:/Windows/file.bin',
+        'bad\x00name.bin',
+        'manifest.json',
+        'Manifest.JSON',
+        'NOTICE',
+        'notice',
+        'trailing/',
+        'sub/.',
+        'sub/..',
+        'CON',
+        'sub/nul.txt',
+        'com1.bin',
+        'lpt9',
+        'foo.',
+        'sub/bar ',
+        'bad*name.bin',
+        'bad?name.bin',
+        'bad<name>.bin',
+        'bad|name.bin',
+        'bad"name.bin',
+      ];
+      for (final badPath in badPaths) {
+        final res = LanguageResourcePackManifest.create(
+          studyLanguage: StudyLibraryId.en,
+          packId: 'en-test',
+          version: '1.0.0',
+          glossLanguage: LanguageTag('zh-CN'),
+          noticeSha256: validShaA,
+          fileSha256s: <String, String>{badPath: validShaB},
+          expandedBytes: 100,
+        );
+        expect(res.isErr, isTrue, reason: 'Should reject path "$badPath"');
+        expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
+      }
+
+      // Case-insensitive collision between two entries in fileSha256s.
+      final dup = LanguageResourcePackManifest.create(
+        studyLanguage: StudyLibraryId.en,
+        packId: 'en-test',
+        version: '1.0.0',
+        glossLanguage: LanguageTag('zh-CN'),
+        noticeSha256: validShaA,
+        fileSha256s: const <String, String>{
+          'data/File.bin': validShaA,
+          'data/file.bin': validShaB,
+        },
+        expandedBytes: 100,
+      );
+      expect(dup.isErr, isTrue);
+    });
+
+    test('round-trips LanguageFilterPackData through JSON and rejects bad payloads',
+        () {
+      final filterData = LanguageFilterPackData.create(
+        studyLanguage: StudyLibraryId.en,
+        filterWords: const <String>['Hmm', 'uh'],
+        abbreviationExclusions: const <String>['e.g.', 'Mr.'],
+        uppercaseTechnicalAcronyms: const <String>['HMM', 'CPU'],
+        functionPosTags: const <String>['DET', 'ADP'],
+      );
+      final json = filterData.toJson();
+      final restored = LanguageFilterPackData.fromJson(json);
+      expect(restored.isOk, isTrue);
+      expect(restored.valueOrNull, equals(filterData));
+
+      final mismatch = LanguageFilterPackData.fromJson(
+        json,
+        expectedStudyLanguage: StudyLibraryId.es,
+      );
+      expect(mismatch.isErr, isTrue);
+
+      final badList = Map<String, dynamic>.from(json)
+        ..['filterWords'] = <dynamic>['ok', 123];
+      expect(LanguageFilterPackData.fromJson(badList).isErr, isTrue);
+    });
+  });
 }

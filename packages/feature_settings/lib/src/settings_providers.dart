@@ -98,6 +98,42 @@ final settingsCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1
 final settingsVocabPrefsProvider = StateProvider<VocabRecognitionPrefs>(
   (ref) => const VocabRecognitionPrefs.defaults(),
 );
+
+/// Availability of the active learning language's semantic resource pack for
+/// the "盲听显示极简释义" control (ADR-0009 §5, #170).
+///
+/// Defaults to fail-closed (`packMissing`) when unconfigured.
+final settingsBlindGlossPackAvailabilityProvider =
+    Provider<LanguageResourcePackAvailability>(
+  (ref) => const LanguageResourcePackAvailability.unavailable(
+    studyLanguage: StudyLibraryId.en,
+    reason: ResourceUnavailableReason.packMissing,
+  ),
+);
+
+/// User preference mirror for "盲听显示极简释义" in Settings.
+final settingsBlindGlossEnabledProvider = StateProvider<bool>((ref) => true);
+
+/// Optional callback keeping player subtitle appearance prefs in sync.
+final settingsOnBlindGlossEnabledChangedProvider =
+    Provider<ValueChanged<bool>?>((ref) => null);
+
+/// Concise user-facing reason shown when "盲听显示极简释义" is disabled.
+String settingsBlindGlossUnavailableReasonText(
+  ResourceUnavailableReason reason,
+) =>
+    switch (reason) {
+      ResourceUnavailableReason.unsupportedLanguage =>
+        '当前学习语言暂不支持盲听极简释义（无语义资源包），手动查词不受影响',
+      ResourceUnavailableReason.packMissing =>
+        '未安装离线语义资源包，盲听极简释义暂不可用，手动查词不受影响',
+      ResourceUnavailableReason.packUninstalled =>
+        '离线语义资源包已卸载，重新安装后可开启，手动查词不受影响',
+      ResourceUnavailableReason.integrityCheckFailed =>
+        '离线语义资源包校验失败，已停用，请重新下载或卸载，手动查词不受影响',
+      ResourceUnavailableReason.tierUnavailable =>
+        '离线语义层级暂不可用，盲听极简释义已停用，手动查词不受影响',
+    };
 final settingsSubtitleGatewayUrlProvider = StateProvider<String>((ref) => '');
 
 /// Revision counter bumped whenever service provider instances change so

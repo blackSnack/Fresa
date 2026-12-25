@@ -60,6 +60,7 @@ dependencies:
   sherpa_onnx: ^2.0.4
 
 dev_dependencies:
+  crypto: ^3.0.3
   drift: ^2.26.0
   flutter_lints: ^6.0.0
   flutter_test:
