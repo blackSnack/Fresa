@@ -315,8 +315,8 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
       if (match == null) {
         return Err<void, EchoError>(
           EchoError(
-            code: EchoErrorCode.invalidInput,
-            message: 'Audio output device not found: ${deviceId ?? deviceName}',
+            code: EchoErrorCode.notFound,
+            message: 'Audio output device not found: ${deviceName ?? deviceId}',
           ),
         );
       }

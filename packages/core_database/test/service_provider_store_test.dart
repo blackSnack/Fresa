@@ -67,8 +67,7 @@ void main() {
         ),
         isTrue,
       );
-      // Keyless sources stay disabled until explicit first-use consent, and defunct Wyzie is excluded.
-      expect(subProviders.any((p) => p.typeId == ProviderTypeIds.wyzieSubs), isFalse);
+      // Keyless sources stay disabled until explicit first-use consent.
       final osv3 = subProviders.firstWhere(
         (p) => p.typeId == ProviderTypeIds.openSubtitlesPublic,
       );
@@ -98,6 +97,14 @@ void main() {
       );
       expect(
         await db.getSetting(ServiceProviderStore.legacyCoverTmdbKey),
+        isNull,
+      );
+      expect(
+        await db.getSetting(ServiceProviderStore.legacyCoverProviderKey),
+        isNull,
+      );
+      expect(
+        await db.getSetting(ServiceProviderStore.legacyGatewayUrlKey),
         isNull,
       );
     });

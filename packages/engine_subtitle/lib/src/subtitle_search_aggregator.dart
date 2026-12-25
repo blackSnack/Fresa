@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:core_foundation/core_foundation.dart';
 
-import 'imdb_id_resolver.dart';
-import 'subtitle_gateway_client.dart';
 import 'subtitle_provider_contracts.dart';
+import 'subtitle_provider_models.dart';
 
 /// Progressive event emitted during concurrent multi-provider subtitle search.
 sealed class ProviderSearchEvent {
@@ -58,16 +57,16 @@ final class _CircuitState {
 /// per-provider isolation, bounded concurrency, circuit breaking, and retry.
 final class SubtitleSearchAggregator {
   SubtitleSearchAggregator({
-    ImdbIdResolver? imdbResolver,
+    ImdbIdLookup? imdbResolver,
     this.maxConcurrency = 4,
     this.perProviderTimeout = const Duration(seconds: 10),
     this.circuitBreakThreshold = 3,
     this.circuitCooldown = const Duration(seconds: 60),
     int Function()? nowMs,
-  })  : _imdbResolver = imdbResolver ?? ImdbIdResolver(),
+  })  : _imdbResolver = imdbResolver,
         _nowMs = nowMs ?? (() => DateTime.now().toUtc().millisecondsSinceEpoch);
 
-  final ImdbIdResolver _imdbResolver;
+  final ImdbIdLookup? _imdbResolver;
   final int maxConcurrency;
   final Duration perProviderTimeout;
   final int circuitBreakThreshold;
@@ -104,8 +103,9 @@ final class SubtitleSearchAggregator {
 
         // Resolve shared IMDb ID once if any enabled provider needs it.
         var enrichedQuery = query;
-        final needsImdb =
-            providers.any((p) => p.requiresImdbId) && (query.imdbId ?? '').isEmpty;
+        final needsImdb = _imdbResolver != null &&
+            providers.any((p) => p.requiresImdbId) &&
+            (query.imdbId ?? '').isEmpty;
         if (needsImdb && !(cancelToken?.isCancelled ?? false)) {
           final imdbId = await _imdbResolver.resolve(
             title: query.effectiveQuery,
@@ -166,7 +166,9 @@ final class SubtitleSearchAggregator {
   }) async {
     _circuits.remove(provider.instance.instanceId);
     var effective = query;
-    if (provider.requiresImdbId && (query.imdbId ?? '').isEmpty) {
+    if (_imdbResolver != null &&
+        provider.requiresImdbId &&
+        (query.imdbId ?? '').isEmpty) {
       final imdb = await _imdbResolver.resolve(
         title: query.effectiveQuery,
         fallbackTitles: query.fallbackQueries,
@@ -268,5 +270,22 @@ final class SubtitleSearchAggregator {
       }
     }
     return List<OnlineSubtitleCandidate>.unmodifiable(out);
+  }
+
+  /// Collects unique non-empty provider warnings in emission order.
+  static List<String> deduplicateWarnings(
+    Iterable<SubtitleProviderSearchResult> results,
+  ) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final batch in results) {
+      for (final raw in batch.warnings) {
+        final trimmed = raw.trim();
+        if (trimmed.isNotEmpty && seen.add(trimmed)) {
+          out.add(trimmed);
+        }
+      }
+    }
+    return List<String>.unmodifiable(out);
   }
 }

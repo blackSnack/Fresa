@@ -55,10 +55,11 @@ final class _FakeCasPlaybackBackend implements CasAudioPlaybackBackend {
   Future<void> setVolume(double volume) async {}
 
   @override
-  Future<void> setPreferredOutputDevice(
+  Future<Result<void, EchoError>> setPreferredOutputDevice(
     String? deviceId, {
     String? deviceName,
-  }) async {}
+  }) async =>
+      const Ok<void, EchoError>(null);
 
   @override
   Future<void> openAndPlay(String filePath) async {

@@ -1,3 +1,4 @@
+export 'src/audio_focus_coordinator.dart';
 export 'src/audio_route_models.dart';
 export 'src/pcm_wav_encoder.dart';
 export 'src/pcm_waveform_analyzer.dart';

@@ -13,7 +13,6 @@ dependencies:
   core_foundation:
     path: ../core_foundation
   drift: ^2.26.0
-  http: ^1.2.0
   riverpod: ^2.6.1
 
 dev_dependencies:

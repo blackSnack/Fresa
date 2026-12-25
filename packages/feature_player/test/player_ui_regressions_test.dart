@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
@@ -57,6 +58,7 @@ void main() {
     return ProviderScope(
       overrides: <Override>[
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
+        audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
         clipTimelineStrategyProvider.overrideWithValue(
           const MagneticClipTimelineStrategy(),
         ),
@@ -246,6 +248,9 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           playerMediaEngineProvider.overrideWithValue(fakeEngine),
+          audioSessionBridgeProvider.overrideWithValue(
+            FakeAudioSessionBridge(),
+          ),
           playerDatabaseProvider.overrideWithValue(db),
         ],
       );
@@ -344,6 +349,9 @@ void main() {
         return ProviderScope(
           overrides: [
             playerMediaEngineProvider.overrideWithValue(fakeEngine),
+            audioSessionBridgeProvider.overrideWithValue(
+              FakeAudioSessionBridge(),
+            ),
             clipTimelineStrategyProvider.overrideWithValue(
               const MagneticClipTimelineStrategy(),
             ),

@@ -19,6 +19,7 @@ final class _ProviderTabState {
   final SubtitleSearchProvider provider;
   _ProviderTabStatus status = _ProviderTabStatus.idle;
   List<OnlineSubtitleCandidate> items = const <OnlineSubtitleCandidate>[];
+  List<String> warnings = const <String>[];
   EchoError? error;
 
   String get instanceId => provider.instance.instanceId;
@@ -36,7 +37,6 @@ class OnlineSubtitleSearchDialog extends ConsumerStatefulWidget {
     this.initialSlot = SubtitleSlot.primaryTarget,
     this.sourceScheme = 'local',
     this.sourceUri = '',
-    this.gatewayClient,
     this.providerStore,
     this.providerRegistry,
     this.aggregator,
@@ -50,9 +50,6 @@ class OnlineSubtitleSearchDialog extends ConsumerStatefulWidget {
   final SubtitleSlot initialSlot;
   final String sourceScheme;
   final String sourceUri;
-
-  /// Optional legacy single-gateway override for backwards-compatible tests.
-  final SubtitleGatewayClient? gatewayClient;
 
   /// Optional overrides for multi-provider mode.
   final ServiceProviderStore? providerStore;
@@ -89,17 +86,11 @@ class _OnlineSubtitleSearchDialogState
   bool _inlineNoticeIsError = false;
 
   final List<_ProviderTabState> _tabStates = <_ProviderTabState>[];
-  List<OnlineSubtitleCandidate> _legacyResults = const <OnlineSubtitleCandidate>[];
   String? _resolvedImdbId;
   String _lastResolvedTitle = '';
   CancelToken? _searchCancelToken;
   CancelToken? _downloadCancelToken;
   StreamSubscription<ProviderSearchEvent>? _searchSub;
-
-  bool get _useMultiProvider =>
-      widget.gatewayClient == null &&
-      (widget.providerStore ?? ref.read(playerServiceProviderStoreProvider)) !=
-          null;
 
   @override
   void initState() {
@@ -147,7 +138,7 @@ class _OnlineSubtitleSearchDialogState
 
   Future<void> _bootstrap() async {
     final store = _resolveStore();
-    if (widget.gatewayClient != null || store == null) {
+    if (store == null) {
       if (mounted) {
         setState(() => _initializing = false);
       }
@@ -245,15 +236,14 @@ class _OnlineSubtitleSearchDialogState
     }
 
     _searchCancelToken?.cancel();
-    await _searchSub?.cancel();
+    final prevSub = _searchSub;
+    _searchSub = null;
+    if (prevSub != null) {
+      unawaited(prevSub.cancel());
+    }
     if (!mounted) return;
     final token = CancelToken();
     _searchCancelToken = token;
-
-    if (!_useMultiProvider) {
-      await _searchLegacyGateway(queryText, token);
-      return;
-    }
 
     if (_tabStates.isEmpty) {
       setState(() {
@@ -272,6 +262,7 @@ class _OnlineSubtitleSearchDialogState
       for (final st in _tabStates) {
         st.status = _ProviderTabStatus.loading;
         st.items = const <OnlineSubtitleCandidate>[];
+        st.warnings = const <String>[];
         st.error = null;
       }
       if (_selectedTabId != _allTabKey &&
@@ -300,12 +291,14 @@ class _OnlineSubtitleSearchDialogState
               if (st != null) {
                 st.status = _ProviderTabStatus.loaded;
                 st.items = result.items;
+                st.warnings = List<String>.unmodifiable(result.warnings);
                 st.error = null;
               }
             case ProviderSearchFailed(:final instanceId, :final error):
               final st = _findTab(instanceId);
               if (st != null) {
                 st.status = _ProviderTabStatus.error;
+                st.warnings = const <String>[];
                 st.error = error;
               }
             case ProviderSearchAllDone(:final resolvedImdbId):
@@ -326,6 +319,7 @@ class _OnlineSubtitleSearchDialogState
     final token = CancelToken();
     setState(() {
       tab.status = _ProviderTabStatus.loading;
+      tab.warnings = const <String>[];
       tab.error = null;
     });
     final event = await _resolveAggregator().retryProvider(
@@ -338,58 +332,14 @@ class _OnlineSubtitleSearchDialogState
       if (event is ProviderSearchSucceeded) {
         tab.status = _ProviderTabStatus.loaded;
         tab.items = event.result.items;
+        tab.warnings = List<String>.unmodifiable(event.result.warnings);
         tab.error = null;
       } else if (event is ProviderSearchFailed) {
         tab.status = _ProviderTabStatus.error;
+        tab.warnings = const <String>[];
         tab.error = event.error;
       }
     });
-  }
-
-  SubtitleGatewayClient? _resolveLegacyGateway() =>
-      widget.gatewayClient ?? ref.read(subtitleGatewayClientProvider);
-
-  Future<void> _searchLegacyGateway(String query, CancelToken token) async {
-    final gw = _resolveLegacyGateway();
-    if (gw == null) {
-      if (mounted) {
-        setState(() {
-          _searching = false;
-          _hasSearched = true;
-          _inlineNotice = '尚未配置字幕供应商';
-          _inlineNoticeIsError = true;
-        });
-      }
-      return;
-    }
-    setState(() {
-      _searching = true;
-      _inlineNotice = null;
-      _inlineNoticeIsError = false;
-    });
-
-    final parsed = MediaTitleParser.parse(query);
-    final res = await gw.searchSubtitles(
-      query: query,
-      language: _selectedLanguage,
-      season: parsed.season,
-      episode: parsed.episode,
-      cancelToken: token,
-    );
-    if (!mounted || token.isCancelled) return;
-    res.fold(
-      onOk: (data) => setState(() {
-        _searching = false;
-        _hasSearched = true;
-        _legacyResults = data.items;
-      }),
-      onErr: (err) => setState(() {
-        _searching = false;
-        _hasSearched = true;
-        _inlineNotice = err.message;
-        _inlineNoticeIsError = true;
-      }),
-    );
   }
 
   _ProviderTabState? _findTab(String instanceId) {
@@ -400,13 +350,27 @@ class _OnlineSubtitleSearchDialogState
   }
 
   List<OnlineSubtitleCandidate> _allAggregatedItems() {
-    if (!_useMultiProvider) return _legacyResults;
     final seen = <String>{};
     final out = <OnlineSubtitleCandidate>[];
     for (final st in _tabStates) {
       for (final item in st.items) {
         final key = '${item.instanceId}|${item.provider}|${item.downloadToken}';
         if (seen.add(key)) out.add(item);
+      }
+    }
+    return out;
+  }
+
+  List<String> _warningsForTab(_ProviderTabState? activeTab) {
+    final source = activeTab == null ? _tabStates : <_ProviderTabState>[activeTab];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final tab in source) {
+      for (final raw in tab.warnings) {
+        final trimmed = raw.trim();
+        if (trimmed.isNotEmpty && seen.add(trimmed)) {
+          out.add(trimmed);
+        }
       }
     }
     return out;
@@ -439,40 +403,19 @@ class _OnlineSubtitleSearchDialogState
 
     Result<OnlineSubtitleDownloadResponse, EchoError> dlRes;
     try {
-      if (!_useMultiProvider) {
-        final gw = _resolveLegacyGateway();
-        if (gw == null) {
-          setState(() {
-            _bindingCandidateId = null;
-            _bindingStage = '';
-            _inlineNotice = '尚未配置字幕供应商';
-            _inlineNoticeIsError = true;
-          });
-          return;
-        }
-        dlRes = await gw
-            .downloadSubtitle(
-              provider: item.provider,
-              downloadToken: item.downloadToken,
-              fileName: item.title,
-              cancelToken: token,
-            )
-            .timeout(const Duration(seconds: 15));
-      } else {
-        final tab = _findTab(item.instanceId);
-        if (tab == null) {
-          setState(() {
-            _bindingCandidateId = null;
-            _bindingStage = '';
-            _inlineNotice = '找不到对应字幕供应商';
-            _inlineNoticeIsError = true;
-          });
-          return;
-        }
-        dlRes = await tab.provider
-            .download(item, cancelToken: token)
-            .timeout(const Duration(seconds: 15));
+      final tab = _findTab(item.instanceId);
+      if (tab == null) {
+        setState(() {
+          _bindingCandidateId = null;
+          _bindingStage = '';
+          _inlineNotice = '找不到对应字幕供应商';
+          _inlineNoticeIsError = true;
+        });
+        return;
       }
+      dlRes = await tab.provider
+          .download(item, cancelToken: token)
+          .timeout(const Duration(seconds: 15));
     } on TimeoutException {
       if (!mounted || token.isCancelled) return;
       setState(() {
@@ -496,17 +439,15 @@ class _OnlineSubtitleSearchDialogState
     }
 
     // Track free-tier download quota decrement (or authoritative server remaining).
-    if (_useMultiProvider) {
-      final store = ref.read(playerServiceProviderStoreProvider);
-      final tab = _findTab(item.instanceId);
-      final dlMeta = dlRes.valueOrNull!;
-      if (store != null && tab != null) {
-        await ProviderQuotaTracker(db: store.db).recordDownload(
-          tab.provider.instance,
-          serverRemaining: dlMeta.quotaRemaining,
-          serverResetAtMs: dlMeta.quotaResetAtMs,
-        );
-      }
+    final store = _resolveStore();
+    final tab = _findTab(item.instanceId);
+    final dlMeta = dlRes.valueOrNull!;
+    if (store != null && tab != null) {
+      await ProviderQuotaTracker(db: store.db).recordDownload(
+        tab.provider.instance,
+        serverRemaining: dlMeta.quotaRemaining,
+        serverResetAtMs: dlMeta.quotaResetAtMs,
+      );
     }
 
     if (!mounted || token.isCancelled) return;
@@ -658,8 +599,7 @@ class _OnlineSubtitleSearchDialogState
   void _selectLanguage(String? langCode) {
     if (_selectedLanguage == langCode) return;
     setState(() => _selectedLanguage = langCode);
-    if (_queryController.text.trim().isNotEmpty &&
-        (_useMultiProvider ? _tabStates.isNotEmpty : widget.gatewayClient != null)) {
+    if (_queryController.text.trim().isNotEmpty && _tabStates.isNotEmpty) {
       unawaited(_search());
     }
   }
@@ -895,13 +835,7 @@ class _OnlineSubtitleSearchDialogState
                     style: TextStyle(color: tokens.textSecondary, fontSize: 13),
                   ),
                 )
-              : _useMultiProvider
-                  ? _buildResponsiveTabbedResults(tokens)
-                  : _buildResultList(
-                      tokens,
-                      _legacyResults,
-                      showProviderBadge: true,
-                    ),
+              : _buildResponsiveTabbedResults(tokens),
         ),
       ],
     );
@@ -916,8 +850,9 @@ class _OnlineSubtitleSearchDialogState
             : _findTab(_selectedTabId);
         final items =
             activeTab == null ? _allAggregatedItems() : activeTab.items;
+        final warnings = _warningsForTab(activeTab);
 
-        final contentPane = activeTab != null &&
+        final resultsPane = activeTab != null &&
                 activeTab.status == _ProviderTabStatus.error
             ? _buildProviderErrorPane(tokens, activeTab)
             : activeTab != null &&
@@ -926,8 +861,20 @@ class _OnlineSubtitleSearchDialogState
                 : _buildResultList(
                     tokens,
                     items,
+                    warnings: warnings,
                     showProviderBadge: activeTab == null,
                   );
+
+        final contentPane = warnings.isEmpty || items.isEmpty
+            ? resultsPane
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _buildWarningsBanner(tokens, warnings),
+                  const SizedBox(height: 8),
+                  Expanded(child: resultsPane),
+                ],
+              );
 
         if (isWide) {
           return Row(
@@ -1057,20 +1004,81 @@ class _OnlineSubtitleSearchDialogState
     );
   }
 
+  Widget _buildWarningsBanner(EchoStyleTokens tokens, List<String> warnings) {
+    return Container(
+      key: const ValueKey<String>('online_sub_warnings_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: tokens.bgElevated,
+        borderRadius: BorderRadius.circular(tokens.controlRadius),
+        border: Border.fromBorderSide(
+          BorderSide(
+            color: tokens.accentPrimary.withValues(alpha: 0.45),
+            width: tokens.borderWidth,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (var i = 0; i < warnings.length; i++) ...<Widget>[
+            if (i > 0) const SizedBox(height: 4),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.info_outline,
+                  size: 14,
+                  color: tokens.accentPrimary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    warnings[i],
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildResultList(
     EchoStyleTokens tokens,
     List<OnlineSubtitleCandidate> items, {
+    List<String> warnings = const <String>[],
     required bool showProviderBadge,
   }) {
     if (_searching && items.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      if (warnings.isEmpty) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildWarningsBanner(tokens, warnings),
+          const Expanded(child: Center(child: CircularProgressIndicator())),
+        ],
+      );
     }
     if (items.isEmpty) {
       final hasLangFilter = _selectedLanguage != null;
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            if (warnings.isNotEmpty) ...<Widget>[
+              _buildWarningsBanner(tokens, warnings),
+              const SizedBox(height: 12),
+            ],
             Text(
               hasLangFilter
                   ? '当前源暂无${_languageLabel(_selectedLanguage!)}字幕，可切换「全部」或配置更多字幕源'

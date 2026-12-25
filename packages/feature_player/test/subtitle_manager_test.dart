@@ -4,14 +4,13 @@ import 'dart:typed_data';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> _openTrackManagerFromSubtitleStage(WidgetTester tester) async {
@@ -46,13 +45,14 @@ void main() {
     required PlayerLaunchRequest request,
     EchoDatabase? overrideDb,
     LocalSubtitlePicker? picker,
-    SubtitleGatewayClient? gatewayClient,
+    ServiceProviderRegistry? providerRegistry,
     MediaAudioEnvelopeExtractor? envelopeExtractor,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: [
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
+        audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
         if (overrideDb != null)
           playerDatabaseProvider.overrideWithValue(overrideDb),
         if (picker != null)
@@ -60,10 +60,11 @@ void main() {
         if (envelopeExtractor != null)
           playerAudioEnvelopeExtractorProvider
               .overrideWithValue(envelopeExtractor),
-        if (gatewayClient != null) ...[
-          subtitleGatewayClientProvider.overrideWithValue(gatewayClient),
-          playerServiceProviderStoreProvider.overrideWithValue(null),
-        ],
+        if (providerRegistry != null)
+          playerServiceProviderRegistryProvider
+              .overrideWithValue(providerRegistry),
+        playerSubtitleSearchAggregatorProvider
+            .overrideWithValue(SubtitleSearchAggregator()),
       ],
       child: EchoDeviceClassScope(
         deviceClass: const DeviceClass(
@@ -519,88 +520,126 @@ Welcome aboard our explorer.
             ),
           );
 
+      final store = ServiceProviderStore(db: db);
+      await store.ensureSeededAndMigrated();
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'mem_sub_24',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: 'fake.subtitle.memory',
+          displayName: '内存字幕源',
+          enabled: true,
+          priority: 1,
+        ),
+      );
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'mem_tx_ignored',
+          domain: ServiceDomains.subtitleTranslation,
+          typeId: 'fake.translation.memory',
+          displayName: '默认源 A',
+          enabled: true,
+          priority: 1,
+        ),
+      );
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'mem_tx_selected',
+          domain: ServiceDomains.subtitleTranslation,
+          typeId: 'fake.translation.memory',
+          displayName: '选中源 B',
+          enabled: true,
+          priority: 2,
+        ),
+      );
+
       var translateRequests = 0;
+      var ignoredProviderCalls = 0;
+      var selectedProviderCalls = 0;
       String? lastSearchQuery;
-      final client = MockClient((req) async {
-        if (req.url.path == '/v1/subtitles/search') {
-          final body = jsonDecode(req.body) as Map<String, dynamic>;
-          lastSearchQuery = body['query'] as String?;
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(<String, dynamic>{
-                'items': <Map<String, dynamic>>[
-                  <String, dynamic>{
-                    'id': 'os-20',
-                    'provider': 'opensubtitles',
-                    'title': 'Inception.S01E01.srt',
-                    'language': 'en',
-                    'format': 'srt',
-                    'downloadCount': 4200,
-                    'releaseName': 'Inception.1080p',
-                    'downloadToken': 'tok-os-20',
-                  },
+
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: const ServiceProviderDescriptor(
+          typeId: 'fake.subtitle.memory',
+          domain: ServiceDomains.subtitleSearch,
+          defaultDisplayName: '内存字幕源',
+          subtitle: '',
+          builtIn: false,
+        ),
+        factory: (inst) => InMemorySubtitleSearchProvider(
+          instance: inst,
+          searchHandler: (query, _) async {
+            lastSearchQuery = query.rawQuery;
+            return Ok<SubtitleProviderSearchResult, EchoError>(
+              SubtitleProviderSearchResult(
+                instanceId: inst.instanceId,
+                typeId: inst.typeId,
+                providerName: inst.displayName,
+                items: <OnlineSubtitleCandidate>[
+                  OnlineSubtitleCandidate(
+                    id: 'os-20',
+                    provider: 'memory',
+                    instanceId: inst.instanceId,
+                    providerLabel: inst.displayName,
+                    title: 'Inception.S01E01.srt',
+                    language: 'en',
+                    format: 'srt',
+                    downloadCount: 4200,
+                    releaseName: 'Inception.1080p',
+                    downloadToken: 'tok-os-20',
+                  ),
                 ],
-                'cached': false,
-                'warnings': <String>[],
-              }),
-            ),
-            200,
-            headers: const <String, String>{
-              'content-type': 'application/json; charset=utf-8',
-            },
-          );
-        }
-        if (req.url.path == '/v1/subtitles/download') {
-          const onlineSrt =
-              '1\n00:00:00,500 --> 00:00:04,500\nDreams feel real while asleep.\n';
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(<String, dynamic>{
-                'fileName': 'Inception.S01E01.srt',
-                'format': 'srt',
-                'encoding': 'base64',
-                'contentBase64': base64Encode(utf8.encode(onlineSrt)),
-                'cached': false,
-              }),
-            ),
-            200,
-            headers: const <String, String>{
-              'content-type': 'application/json; charset=utf-8',
-            },
-          );
-        }
-        if (req.url.path == '/v1/translate') {
-          translateRequests++;
-          final body = jsonDecode(req.body) as Map<String, dynamic>;
-          final items =
-              (body['items'] as List<dynamic>).cast<Map<String, dynamic>>();
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(<String, dynamic>{
-                'translations': items
+              ),
+            );
+          },
+          downloadHandler: (_, __) async {
+            const onlineSrt =
+                '1\n00:00:00,500 --> 00:00:04,500\nDreams feel real while asleep.\n';
+            return Ok<OnlineSubtitleDownloadResponse, EchoError>(
+              OnlineSubtitleDownloadResponse(
+                fileName: 'Inception.S01E01.srt',
+                format: 'srt',
+                bytes: Uint8List.fromList(utf8.encode(onlineSrt)),
+                cached: false,
+              ),
+            );
+          },
+        ),
+      );
+      registry.register(
+        descriptor: const ServiceProviderDescriptor(
+          typeId: 'fake.translation.memory',
+          domain: ServiceDomains.subtitleTranslation,
+          defaultDisplayName: '内存翻译源',
+          subtitle: '',
+          builtIn: false,
+        ),
+        factory: (inst) => InMemorySubtitleTranslationProvider(
+          instance: inst,
+          translateHandler: (_, __, items, ___) async {
+            if (inst.instanceId == 'mem_tx_ignored') {
+              ignoredProviderCalls++;
+            } else if (inst.instanceId == 'mem_tx_selected') {
+              selectedProviderCalls++;
+            }
+            translateRequests++;
+            return Ok<GatewayTranslationResponse, EchoError>(
+              GatewayTranslationResponse(
+                translations: items
                     .map(
-                      (i) => <String, dynamic>{
-                        'index': i['index'],
-                        'text': '熟睡时梦境很真实。',
-                      },
+                      (i) => GatewayTranslationCue(
+                        index: i.index,
+                        text: '熟睡时梦境很真实。',
+                      ),
                     )
                     .toList(growable: false),
-                'cachedCount': 0,
-                'translatedCount': items.length,
-              }),
-            ),
-            200,
-            headers: const <String, String>{
-              'content-type': 'application/json; charset=utf-8',
-            },
-          );
-        }
-        return http.Response('Not Found', 404);
-      });
-
-      final gateway = HttpSubtitleGatewayClient(
-        baseUrl: 'https://api.echospeak.app',
-        httpClient: client,
+                cachedCount: 0,
+                translatedCount: items.length,
+              ),
+            );
+          },
+        ),
       );
 
       const request = PlayerLaunchRequest(
@@ -615,7 +654,7 @@ Welcome aboard our explorer.
         buildHarness(
           request: request,
           overrideDb: db,
-          gatewayClient: gateway,
+          providerRegistry: registry,
         ),
       );
       await tester.pumpAndSettle();
@@ -668,18 +707,28 @@ Welcome aboard our explorer.
       );
       await tester.pumpAndSettle();
 
-      // 2. Open Track Manager & run Smart Translation
+      // 2. Open Track Manager, explicitly select provider B, & run Smart Translation
       await _openTrackManagerFromSubtitleStage(tester);
       await tester.tap(
         find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
       );
       await tester.pumpAndSettle();
+      final sourceSelect =
+          find.byKey(const ValueKey<String>('sub_ai_provider_select'));
+      await tester.ensureVisible(sourceSelect);
+      await tester.tap(sourceSelect);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选中源 B').last);
+      await tester.pumpAndSettle();
+
       final translateBtn =
           find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
       await tester.ensureVisible(translateBtn);
       await tester.tap(translateBtn);
       await tester.pumpAndSettle();
 
+      expect(ignoredProviderCalls, 0);
+      expect(selectedProviderCalls, 1);
       expect(translateRequests, 1);
       expect(find.text('智能翻译已完成'), findsOneWidget);
 

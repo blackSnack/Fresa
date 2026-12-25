@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -374,6 +375,114 @@ void main() {
       await tester.tap(cta);
       await tester.pumpAndSettle();
       expect(aiTriggered, isTrue);
+    });
+
+    testWidgets('surfaces provider warnings on zero-result search instead of silent empty state (#149)', (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => InMemorySubtitleSearchProvider(
+          instance: inst,
+          searchHandler: (_, __) async =>
+              Ok<SubtitleProviderSearchResult, EchoError>(
+            SubtitleProviderSearchResult(
+              instanceId: inst.instanceId,
+              typeId: inst.typeId,
+              providerName: inst.displayName,
+              items: const <OnlineSubtitleCandidate>[],
+              warnings: const <String>['未匹配到影视 IMDb ID'],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          initialQuery: 'Random Podcast Ep 9',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('online_sub_warnings_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('未匹配到影视 IMDb ID'), findsOneWidget);
+    });
+
+    testWidgets('surfaces provider warnings while another concurrent provider is still loading (#149)', (tester) async {
+      await store.grantKeylessSubtitleConsent(
+        enableInstanceIds: const <String>['builtin_sub_osv3'],
+      );
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'custom_slow_sub',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: ProviderTypeIds.echoHttpSubtitle,
+          displayName: 'Slow Sub',
+          enabled: true,
+          priority: 20,
+          config: <String, Object?>{'baseUrl': 'https://slow.example.com'},
+        ),
+      );
+      final slowCompleter = Completer<Result<SubtitleProviderSearchResult, EchoError>>();
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.openSubtitlesPublic,
+        factory: (inst) => InMemorySubtitleSearchProvider(
+          instance: inst,
+          searchHandler: (_, __) async =>
+              Ok<SubtitleProviderSearchResult, EchoError>(
+            SubtitleProviderSearchResult(
+              instanceId: inst.instanceId,
+              typeId: inst.typeId,
+              providerName: inst.displayName,
+              items: const <OnlineSubtitleCandidate>[],
+              warnings: const <String>['未匹配到影视 IMDb ID'],
+            ),
+          ),
+        ),
+      );
+      registry.register(
+        descriptor: SubtitleProviderDescriptors.echoHttpSubtitle,
+        factory: (inst) => InMemorySubtitleSearchProvider(
+          instance: inst,
+          searchHandler: (_, __) => slowCompleter.future,
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrapDialog(
+          size: const Size(900, 700),
+          registry: registry,
+          initialQuery: 'Unmatched Live Stream',
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(
+        find.byKey(const ValueKey<String>('online_sub_warnings_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('未匹配到影视 IMDb ID'), findsOneWidget);
+
+      slowCompleter.complete(
+        const Ok<SubtitleProviderSearchResult, EchoError>(
+          SubtitleProviderSearchResult(
+            instanceId: 'custom_slow_sub',
+            typeId: ProviderTypeIds.echoHttpSubtitle,
+            providerName: 'Slow Sub',
+            items: <OnlineSubtitleCandidate>[],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
     });
   });
 }

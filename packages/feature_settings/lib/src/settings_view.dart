@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'cover_scraper_settings_section.dart';
 import 'dictation_sfx_settings_page.dart';
 import 'settings_providers.dart';
 import 'settings_repository.dart';
@@ -82,8 +83,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       pack.code: pack.startingLevel.cefrLevel,
   };
   bool _hydrated = false;
-  bool _tmdbHasSecret = false;
+  String _preferredCoverLabel = '';
   StreamSubscription<Int16List>? _micTestPcmSub;
+  StreamSubscription<EchoError>? _micTestErrorSub;
+  StreamSubscription<({String reason, EchoError? error})>? _micTestAbortSub;
   Timer? _micTestAutoStopTimer;
   final List<int> _micTestSamples = <int>[];
   bool _isTestingMic = false;
@@ -93,6 +96,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _micTestIsError = false;
   String? _speakerTestStatus;
   bool _speakerTestIsError = false;
+  String? _audioRoutingError;
 
   @override
   void initState() {
@@ -106,10 +110,18 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     unawaited(_micTestPcmSub?.cancel());
     _micTestPcmSub = null;
+    unawaited(_micTestErrorSub?.cancel());
+    _micTestErrorSub = null;
+    unawaited(_micTestAbortSub?.cancel());
+    _micTestAbortSub = null;
     if (_isTestingMic) {
       unawaited(
-        ref.read(settingsShadowAudioRecorderProvider)?.stopRecording(cueIndex: -1),
+        ref.read(settingsShadowAudioRecorderProvider)?.abortRecording(),
       );
+      final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+      if (coordinator != null) {
+        unawaited(coordinator.releaseShadowRecording());
+      }
     }
     super.dispose();
   }
@@ -125,19 +137,17 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final savedNativeLang = await port.loadNativeLanguageCode();
     final savedSubtitleAutoAlign = await port.loadSubtitleAutoAlign();
     final savedDictationSfx = await port.loadDictationSfx();
-    final savedGatewayUrl = await port.loadSubtitleGatewayBaseUrl();
     final savedExitBehavior = await port.loadExitBehavior();
     final savedShadowAutoCompare = await port.loadShadowAutoCompare();
     final savedClipMaxDurationSec = await port.loadClipMaxDurationSec();
     final savedShadowingConfig = await port.loadShadowingConfig();
     final savedStudyPlayback = await port.loadStudyPlaybackSettings();
     final savedCoverScraper = await port.loadCoverScraperSettings();
-    final tmdbHasSecret = await port.hasTmdbCredential();
     final mirrors =
         await ref.read(settingsLanguageLevelMirrorsProvider.future);
+    await _refreshPreferredCoverLabel();
     if (!mounted) return;
     setState(() {
-      _tmdbHasSecret = tmdbHasSecret;
       for (final pack in BaseLanguagePacks.all) {
         final mirrorLabel = mirrors[pack.code];
         if (mirrorLabel != null && mirrorLabel.trim().isNotEmpty) {
@@ -177,8 +187,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       ref.read(settingsStyleIdProvider.notifier).state = savedStyleId;
       ref.read(settingsOnStyleIdChangedProvider)?.call(savedStyleId);
     }
-    ref.read(settingsSubtitleGatewayUrlProvider.notifier).state = savedGatewayUrl;
-    ref.read(settingsOnSubtitleGatewayUrlChangedProvider)?.call(savedGatewayUrl);
     profileResult.fold(
       onOk: (profile) {
         final pack = BaseLanguagePacks.requireByCode(activeLanguage);
@@ -412,12 +420,20 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     await _micTestPcmSub?.cancel();
     _micTestPcmSub = null;
+    await _micTestErrorSub?.cancel();
+    _micTestErrorSub = null;
+    await _micTestAbortSub?.cancel();
+    _micTestAbortSub = null;
     if (_isTestingMic) {
       _isTestingMic = false;
       _micTestLevel = 0.0;
       await ref
           .read(settingsShadowAudioRecorderProvider)
-          ?.stopRecording(cueIndex: -1);
+          ?.abortRecording();
+      final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+      if (coordinator != null) {
+        await coordinator.releaseShadowRecording();
+      }
     }
   }
 
@@ -437,12 +453,29 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       return;
     }
 
+    final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
     final bridge = ref.read(settingsAudioSessionBridgeProvider);
-    final permRes = await bridge.ensureMicrophonePermission();
+    final permOrRouteErr = coordinator != null
+        ? (await coordinator.requestShadowRecording(
+            antiHfpEnabled: true,
+            preferredInputId: inputDeviceId,
+          ))
+            .errorOrNull
+        : await () async {
+            final permRes = await bridge.ensureMicrophonePermission();
+            if (permRes.isErr) return permRes.errorOrNull;
+            if (permRes.valueOrNull != true) {
+              return const EchoError(
+                code: EchoErrorCode.permissionDenied,
+                message: '未获得麦克风权限，请检查系统隐私设置',
+              );
+            }
+            return null;
+          }();
     if (!mounted) return;
-    if (permRes.isErr || permRes.valueOrNull != true) {
+    if (permOrRouteErr != null) {
       setState(() {
-        _micTestStatus = permRes.errorOrNull?.message ?? '未获得麦克风权限，请检查系统隐私设置';
+        _micTestStatus = permOrRouteErr.message;
         _micTestIsError = true;
       });
       return;
@@ -450,6 +483,8 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
 
     _micTestSamples.clear();
     await _micTestPcmSub?.cancel();
+    await _micTestErrorSub?.cancel();
+    await _micTestAbortSub?.cancel();
     _micTestPcmSub = recorder.pcmChunkStream.listen((chunk) {
       if (!mounted || !_isTestingMic) return;
       _micTestSamples.addAll(chunk);
@@ -457,12 +492,76 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       final gated = rms < 0.025 ? 0.0 : ((rms - 0.025) / 0.25).clamp(0.0, 1.0);
       setState(() => _micTestLevel = gated);
     });
+    _micTestErrorSub = recorder.errorStream.listen((err) {
+      if (!mounted) return;
+      _micTestAutoStopTimer?.cancel();
+      _micTestAutoStopTimer = null;
+      unawaited(_micTestPcmSub?.cancel());
+      _micTestPcmSub = null;
+      unawaited(_micTestAbortSub?.cancel());
+      _micTestAbortSub = null;
+      if (coordinator != null) {
+        unawaited(coordinator.releaseShadowRecording());
+      }
+      setState(() {
+        _isTestingMic = false;
+        _micTestLevel = 0.0;
+        _micTestStatus = err.message;
+        _micTestIsError = true;
+      });
+    });
+    if (coordinator != null) {
+      _micTestAbortSub = coordinator.recordingAbortStream.listen((event) {
+        if (!mounted || !_isTestingMic) return;
+        _micTestAutoStopTimer?.cancel();
+        _micTestAutoStopTimer = null;
+        unawaited(_micTestPcmSub?.cancel());
+        _micTestPcmSub = null;
+        unawaited(_micTestErrorSub?.cancel());
+        _micTestErrorSub = null;
+        unawaited(_micTestAbortSub?.cancel());
+        _micTestAbortSub = null;
+        unawaited(recorder.abortRecording());
+        setState(() {
+          _isTestingMic = false;
+          _micTestLevel = 0.0;
+          _micTestStatus = event.error?.message ?? '麦克风测试已中止';
+          _micTestIsError = true;
+        });
+      });
+    }
 
     final startRes = await recorder.startRecording(inputDeviceId: inputDeviceId);
     if (!mounted) return;
+    if (coordinator != null &&
+        !coordinator.activeChannels.contains(AudioFocusChannel.shadowRecording)) {
+      await _micTestPcmSub?.cancel();
+      _micTestPcmSub = null;
+      await _micTestErrorSub?.cancel();
+      _micTestErrorSub = null;
+      await _micTestAbortSub?.cancel();
+      _micTestAbortSub = null;
+      if (startRes.isOk) {
+        await recorder.abortRecording();
+      }
+      setState(() {
+        _isTestingMic = false;
+        _micTestLevel = 0.0;
+        _micTestStatus = '麦克风测试已中止';
+        _micTestIsError = true;
+      });
+      return;
+    }
     if (startRes.isErr) {
       await _micTestPcmSub?.cancel();
       _micTestPcmSub = null;
+      await _micTestErrorSub?.cancel();
+      _micTestErrorSub = null;
+      await _micTestAbortSub?.cancel();
+      _micTestAbortSub = null;
+      if (coordinator != null) {
+        await coordinator.releaseShadowRecording();
+      }
       setState(() {
         _isTestingMic = false;
         _micTestLevel = 0.0;
@@ -495,8 +594,16 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     _micTestAutoStopTimer = null;
     await _micTestPcmSub?.cancel();
     _micTestPcmSub = null;
+    await _micTestErrorSub?.cancel();
+    _micTestErrorSub = null;
+    await _micTestAbortSub?.cancel();
+    _micTestAbortSub = null;
 
     final stopRes = await recorder.stopRecording(cueIndex: -1);
+    final coordinator = ref.read(settingsAudioFocusCoordinatorProvider);
+    if (coordinator != null) {
+      await coordinator.releaseShadowRecording();
+    }
     if (!mounted) return;
     setState(() {
       _isTestingMic = false;
@@ -552,9 +659,21 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _speakerTestIsError = false;
     });
     try {
-      await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
-            outputDeviceId: outputDeviceId,
-          );
+      final selRes =
+          await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
+                outputDeviceId: outputDeviceId,
+                outputDeviceName: outputDeviceName,
+              );
+      if (selRes.isErr) {
+        if (!mounted) return;
+        setState(() {
+          _isTestingSpeaker = false;
+          _speakerTestStatus =
+              '切换输出设备失败（${selRes.errorOrNull!.message}），请改选系统默认输出';
+          _speakerTestIsError = true;
+        });
+        return;
+      }
       final chime = PcmWavEncoder.encodeTestChimeWav();
       await playTest(chime);
       if (!mounted) return;
@@ -566,11 +685,11 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         _speakerTestStatus = '已向「$devLabel」发送提示音，听到叮咚声即表示正常';
         _speakerTestIsError = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _isTestingSpeaker = false;
-        _speakerTestStatus = '播放试音失败，请检查输出设备是否连接';
+        _speakerTestStatus = '播放试音失败：$e';
         _speakerTestIsError = true;
       });
     }
@@ -617,21 +736,57 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  Future<void> _updateAudioDevicePrefs(AudioDevicePrefs next) async {
-    final currentConfig = ref.read(settingsShadowingConfigProvider);
-    final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
-    ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
-    ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
-    await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
-    await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
-          inputDeviceId: next.preferredInputDeviceId,
-          outputDeviceId: next.preferredOutputDeviceId,
-        );
-    ref.read(settingsOnAudioDevicesChangedProvider)?.call(
-          next.preferredInputDeviceId,
-          next.preferredOutputDeviceId,
-        );
-    if (mounted) ref.read(settingsRefreshTickProvider.notifier).state++;
+  String? _findDeviceName(List<AudioDeviceInfo> devices, String? id) {
+    if (id == null) return null;
+    for (final d in devices) {
+      if (d.id == id) return d.name;
+    }
+    return null;
+  }
+
+  Future<void> _updateAudioDevicePrefs(
+    AudioDevicePrefs next, {
+    String? inputName,
+    String? outputName,
+  }) async {
+    final selRes =
+        await ref.read(settingsAudioSessionBridgeProvider).selectWindowsDevices(
+              inputDeviceId: next.preferredInputDeviceId,
+              inputDeviceName: inputName,
+              outputDeviceId: next.preferredOutputDeviceId,
+              outputDeviceName: outputName,
+            );
+    String? routingError = selRes.errorOrNull?.message;
+    final applier = ref.read(settingsApplyAudioDeviceSelectionProvider);
+    if (applier != null) {
+      final applyRes = await applier(
+        inputId: next.preferredInputDeviceId,
+        inputName: inputName,
+        outputId: next.preferredOutputDeviceId,
+        outputName: outputName,
+      );
+      if (applyRes.isErr) {
+        routingError = routingError == null
+            ? applyRes.errorOrNull!.message
+            : '$routingError；${applyRes.errorOrNull!.message}';
+      }
+    } else if (routingError == null) {
+      ref.read(settingsOnAudioDevicesChangedProvider)?.call(
+            next.preferredInputDeviceId,
+            next.preferredOutputDeviceId,
+          );
+    }
+    if (routingError == null) {
+      final currentConfig = ref.read(settingsShadowingConfigProvider);
+      final nextConfig = _shadowingConfigWithDevicePrefs(currentConfig, next);
+      ref.read(settingsShadowingConfigProvider.notifier).state = nextConfig;
+      ref.read(settingsOnShadowingConfigChangedProvider)?.call(nextConfig);
+      await ref.read(settingsPortProvider).saveAudioDevicePrefs(next);
+    }
+    if (mounted) {
+      setState(() => _audioRoutingError = routingError);
+      ref.read(settingsRefreshTickProvider.notifier).state++;
+    }
   }
 
   String _formatStorageBytes(int bytes) {
@@ -740,13 +895,25 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     );
   }
 
-  String _coverScraperSourceLabel(CoverScraperSource source) {
-    return switch (source) {
-      CoverScraperSource.auto => '自动推荐',
-      CoverScraperSource.tvmaze => 'TVmaze',
-      CoverScraperSource.itunes => 'iTunes',
-      CoverScraperSource.tmdb => 'TMDB',
-    };
+  Future<void> _refreshPreferredCoverLabel() async {
+    final catalogPort = ref.read(settingsProviderCatalogPortProvider);
+    final Result<List<ServiceProviderInstance>, EchoError> res;
+    if (catalogPort != null) {
+      await catalogPort.ensureSeededAndMigrated();
+      res = await catalogPort.listByDomain(ServiceDomains.coverScraper);
+    } else {
+      final providerStore = ref.read(settingsServiceProviderStoreProvider);
+      final seedRes = await providerStore.ensureSeededAndMigrated();
+      if (seedRes.isErr) return;
+      res = await providerStore.listByDomain(ServiceDomains.coverScraper);
+    }
+    if (res.isErr || !mounted) return;
+    final enabled = res.valueOrNull!
+        .where((item) => item.enabled)
+        .toList(growable: false);
+    setState(() {
+      _preferredCoverLabel = enabled.isNotEmpty ? enabled.first.displayName : '';
+    });
   }
 
   String _titleForSubView() {
@@ -792,6 +959,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final themeMode = ref.watch(settingsThemeModeProvider);
     final currentStyleId = ref.watch(settingsStyleIdProvider);
     final vocabPrefs = ref.watch(settingsVocabPrefsProvider);
+    ref.listen<int>(settingsServiceProvidersRevisionProvider, (_, __) {
+      unawaited(_refreshPreferredCoverLabel());
+    });
     final dictationConfig =
         ref.watch(settingsDictationConfigProvider).valueOrNull ??
             const DictationDeckSettings();
@@ -807,8 +977,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final shadowingConfig = ref.watch(settingsShadowingConfigProvider);
     final coverScraper = ref.watch(settingsCoverScraperProvider);
     final isDesktopPlatform = ref.watch(settingsIsDesktopPlatformProvider);
-    final audioDevices = ref.watch(settingsAudioDevicesProvider).valueOrNull ??
-        const <AudioDeviceInfo>[];
+    final audioDevicesAsync = ref.watch(settingsAudioDevicesProvider);
+    final audioDevices =
+        audioDevicesAsync.valueOrNull ?? const <AudioDeviceInfo>[];
+    final audioDevicesLoadError = audioDevicesAsync.hasError
+        ? (audioDevicesAsync.error is EchoError
+            ? (audioDevicesAsync.error! as EchoError).message
+            : audioDevicesAsync.error.toString())
+        : null;
     final audioPrefs =
         ref.watch(settingsAudioDevicePrefsProvider).valueOrNull ??
             const AudioDevicePrefs();
@@ -910,6 +1086,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   showHfpWarning,
                   audioPrefs,
                   isDesktopPlatform,
+                  audioDevicesLoadError: audioDevicesLoadError,
                 ),
               _SettingsSubView.scraper => _buildScraperSubpage(
                   tokens,
@@ -1175,7 +1352,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 label: '刮削器',
                 trailing: Text(
                   coverScraper.enabled
-                      ? '${_coverScraperSourceLabel(coverScraper.provider)} ›'
+                      ? '${_preferredCoverLabel.isNotEmpty ? _preferredCoverLabel : '未启用源'} ›'
                       : '已关闭 ›',
                   style: TextStyle(color: tokens.textSecondary, fontSize: 12),
                 ),
@@ -1869,11 +2046,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     EchoStyleTokens tokens,
     CoverScraperSettings coverScraper,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _buildCoverScraperCard(tokens, coverScraper),
-      ],
+    return CoverScraperSettingsSection(
+      config: coverScraper,
+      onConfigChanged: _updateCoverScraper,
     );
   }
 
@@ -1881,155 +2056,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     ref.read(settingsCoverScraperProvider.notifier).state = next;
     ref.read(settingsOnCoverScraperChangedProvider)?.call(next);
     await ref.read(settingsPortProvider).saveCoverScraperSettings(next);
-  }
-
-  Future<void> _editTmdbApiKey(CoverScraperSettings current) async {
-    final store = ref.read(settingsServiceProviderStoreProvider);
-    await store.ensureSeededAndMigrated();
-    final existingRow = (await store.getById('builtin_cover_tmdb')).valueOrNull;
-    final hasStoredKey =
-        (existingRow?.hasCredential ?? false) || current.tmdbApiKey.isNotEmpty;
-    if (!mounted) return;
-
-    final controller = TextEditingController();
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        final tokens = EchoStyleTokens.of(dialogContext);
-        return AlertDialog(
-          backgroundColor: tokens.bgSurface,
-          title: const Text('配置 TMDB API Key'),
-          content: TextField(
-            key: const ValueKey<String>('settings_tmdb_key_input'),
-            controller: controller,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: 'TMDB API Key 或 Read Access Token',
-              hintText: hasStoredKey
-                  ? '已加密保存，留空保持不变'
-                  : '留空时自动使用免 Key 的 TVmaze / iTunes',
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
-            ),
-            if (hasStoredKey)
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(''),
-                child: const Text('清除'),
-              ),
-            FilledButton(
-              key: const ValueKey<String>('settings_tmdb_key_save_btn'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('保存'),
-            ),
-          ],
-        );
-      },
-    );
-    controller.dispose();
-    if (saved == null || !mounted) return;
-
-    // Persist TMDB key strictly in encrypted SecretStore (never plaintext app_settings).
-    if (existingRow != null) {
-      await store.saveInstance(
-        existingRow.copyWith(enabled: saved.isNotEmpty),
-        secretPlaintext: saved,
-      );
-    }
-    if (mounted) {
-      setState(() => _tmdbHasSecret = saved.isNotEmpty);
-    }
-    await _updateCoverScraper(current.copyWith(tmdbApiKey: ''));
-  }
-
-  Widget _buildCoverScraperCard(
-    EchoStyleTokens tokens,
-    CoverScraperSettings config,
-  ) {
-    final sourceLabel = _coverScraperSourceLabel(config.provider);
-    final hasTmdbKey = _tmdbHasSecret || config.tmdbApiKey.isNotEmpty;
-    return _V6Card(
-      key: const ValueKey<String>('settings_cover_scraper_card'),
-      tokens: tokens,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _SettingsSwitchTile(
-            key: const ValueKey<String>('settings_cover_scraper_enabled_switch'),
-            tokens: tokens,
-            title: '启用封面刮削',
-            helper: '在剧集详情页自动匹配或更换封面',
-            value: config.enabled,
-            onChanged: (value) =>
-                _updateCoverScraper(config.copyWith(enabled: value)),
-          ),
-          if (config.enabled) ...<Widget>[
-            _SettingsDivider(tokens: tokens),
-            _SettingsSwitchTile(
-              key: const ValueKey<String>('settings_cover_autoscrape_switch'),
-              tokens: tokens,
-              title: '导入剧集时自动匹配封面',
-              helper: '后台静默获取海报，不阻塞导入',
-              value: config.autoScrapeOnImport,
-              onChanged: (value) => _updateCoverScraper(
-                config.copyWith(autoScrapeOnImport: value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: <Widget>[
-                for (final entry in const <(CoverScraperSource, String)>[
-                  (CoverScraperSource.auto, '自动推荐'),
-                  (CoverScraperSource.tvmaze, 'TVmaze'),
-                  (CoverScraperSource.itunes, 'iTunes'),
-                  (CoverScraperSource.tmdb, 'TMDB'),
-                ])
-                  ChoiceChip(
-                    key: ValueKey<String>(
-                      'settings_cover_source_${entry.$1.name}',
-                    ),
-                    label: Text(entry.$2),
-                    selected: config.provider == entry.$1,
-                    onSelected: (_) => _updateCoverScraper(
-                      config.copyWith(provider: entry.$1),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    hasTmdbKey
-                        ? 'TMDB API Key：已配置 · 当前源 $sourceLabel'
-                        : 'TMDB API Key：未配置 · 当前源 $sourceLabel',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _SmallActionButton(
-                  key: const ValueKey<String>('settings_tmdb_key_btn'),
-                  tokens: tokens,
-                  label: hasTmdbKey ? '修改 Key' : '配置 Key',
-                  onTap: () => _editTmdbApiKey(config),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
   }
 
   Widget _buildAudioSettingsSubpage(
@@ -2046,8 +2072,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     AudioDeviceInfo? selectedInput,
     bool showHfpWarning,
     AudioDevicePrefs audioPrefs,
-    bool isDesktopPlatform,
-  ) {
+    bool isDesktopPlatform, {
+    String? audioDevicesLoadError,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -2273,6 +2300,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
           showHfpWarning,
           audioPrefs,
           isDesktopPlatform,
+          audioDevicesLoadError: audioDevicesLoadError,
         ),
       ],
     );
@@ -2289,8 +2317,9 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     AudioDeviceInfo? selectedInput,
     bool showHfpWarning,
     AudioDevicePrefs audioPrefs,
-    bool isDesktopPlatform,
-  ) {
+    bool isDesktopPlatform, {
+    String? audioDevicesLoadError,
+  }) {
     AudioDeviceInfo? selectedOutput;
     for (final device in outputDevices) {
       if (device.id == effectiveOutputId) {
@@ -2331,11 +2360,17 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   settingKey: 'settings_audio_input_dropdown',
                   emptyLabel: '自动防 HFP 降质（推荐内置麦克风）',
                   devices: inputDevices,
-                  onChanged: (value) => _updateAudioDevicePrefs(
-                    value == null
-                        ? audioPrefs.copyWith(clearInput: true)
-                        : audioPrefs.copyWith(preferredInputDeviceId: value),
-                  ),
+                  onChanged: (value) {
+                    unawaited(
+                      _updateAudioDevicePrefs(
+                        value == null
+                            ? audioPrefs.copyWith(clearInput: true)
+                            : audioPrefs.copyWith(preferredInputDeviceId: value),
+                        inputName: _findDeviceName(inputDevices, value),
+                        outputName: selectedOutput?.name,
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: 8),
@@ -2390,11 +2425,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   settingKey: 'settings_audio_output_dropdown',
                   emptyLabel: '跟随系统默认高音质输出',
                   devices: outputDevices,
-                  onChanged: (value) => _updateAudioDevicePrefs(
-                    value == null
-                        ? audioPrefs.copyWith(clearOutput: true)
-                        : audioPrefs.copyWith(preferredOutputDeviceId: value),
-                  ),
+                  onChanged: (value) {
+                    unawaited(
+                      _updateAudioDevicePrefs(
+                        value == null
+                            ? audioPrefs.copyWith(clearOutput: true)
+                            : audioPrefs.copyWith(
+                                preferredOutputDeviceId: value,
+                              ),
+                        inputName: selectedInput?.name,
+                        outputName: _findDeviceName(outputDevices, value),
+                      ),
+                    );
+                  },
                 ),
               ),
               const SizedBox(height: 8),
@@ -2425,6 +2468,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                         ? tokens.danger
                         : tokens.textSecondary,
                     fontSize: 11.5,
+                  ),
+                ),
+              ],
+              if (audioDevicesLoadError != null ||
+                  _audioRoutingError != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(
+                  _audioRoutingError ?? '音频设备枚举失败：$audioDevicesLoadError',
+                  key: const ValueKey<String>('settings_audio_routing_error'),
+                  style: TextStyle(
+                    color: tokens.danger,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ],
