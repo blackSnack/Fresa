@@ -141,19 +141,27 @@ void main() {
           gainDb: 12,
           preventClipping: true,
         ),
-        contains('alimiter'),
+        '',
       );
       expect(
         MpvAudioFilterBuilder.buildAudioFilterChain(
           gainDb: 12,
           preventClipping: false,
         ),
-        'lavfi=[volume=12dB]',
+        '',
       );
       expect(
         MpvAudioFilterBuilder.buildAudioFilterChain(gainDb: -6),
-        'lavfi=[volume=-6dB]',
+        '',
       );
+      expect(MpvAudioFilterBuilder.playbackVolumeMax, '250');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(0), '100');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(2), '107.9775');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(12), '158.4893');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(20), '215.4435');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(99), '215.4435');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(-6), '79.4328');
+      expect(MpvAudioFilterBuilder.buildPlaybackVolumePercent(-99), '46.4159');
     });
   });
 
