@@ -2,23 +2,31 @@
 
 - **Issue**: [#158](https://github.com/blackSnack/Fresa/issues/158) (`F1-18: Windows 三层留痕验收证据包与 CI iOS 未签名构建`)
 - **Parent Spec**: [#138](https://github.com/blackSnack/Fresa/issues/138) (`docs/specs/stage-2.95-f1-architecture-and-cross-platform.md`, decisions [#126 §1–§3](https://github.com/blackSnack/Fresa/issues/126))
-- **Upstream Fixes Re-verified in Round 2**:
-  - PR [#202](https://github.com/blackSnack/Fresa/pull/202) (`#171` F2-04) -> merged `01ddfbc3299e15eb1120823c8a0ebb197beda35c`
-  - PR [#203](https://github.com/blackSnack/Fresa/pull/203) (`#145` P0 split-DB persistence fix) -> merged `d1a84afa00bf55426a9b6a80fec624d148bb6ac4`
-  - PR [#204](https://github.com/blackSnack/Fresa/pull/204) (`#143` P1 `showEchoModal` incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`) -> merged `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671`
+- **Upstream Fixes Re-verified**:
+  - PR [#202](https://github.com/blackSnack/Fresa/pull/202) (`#171` F2-04) -> merged `01ddfbc3299e15eb1120823c8a0ebb197beda35c` (Round 2)
+  - PR [#203](https://github.com/blackSnack/Fresa/pull/203) (`#145` P0 split-DB persistence fix) -> merged `d1a84afa00bf55426a9b6a80fec624d148bb6ac4` (Round 2)
+  - PR [#204](https://github.com/blackSnack/Fresa/pull/204) (`#143` P1 `showEchoModal` incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`) -> merged `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (Round 2)
+  - PR [#206](https://github.com/blackSnack/Fresa/pull/206) (`#152` P2 #11 libmpv gain filter & P2 #12 cross-media track leak) -> merged `90191b25fd6ccba031d92ebb7a625be3c1043d77` (Round 3)
+  - PR [#207](https://github.com/blackSnack/Fresa/pull/207) (`#205` P2 #3 narrow `字幕流` pill overlap & P2 #4 unsubtitled 3-action guide) -> merged `ec8614065db6d56960f033c605b2c2e62e3a88671` (Round 3)
 - **Production Code Modified by This PR**: **NONE** (docs and screenshot evidence only; temporary `main_qa_isolated.dart` entrypoint used solely during isolated Windows runs and deleted before commit)
-- **Round 2 Tested Commit SHA (Current)**: `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (`origin/master`, master CI run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521) — 4/4 `success`)
-- **Open Follow-Up Fix Issues (Zero File Overlap)**:
-  - Reopened [#152](https://github.com/blackSnack/Fresa/issues/152) — **P2 #11** (`packages/adapter_media/lib/src/mpv_audio_filter_builder.dart:73`) & **P2 #12** (`packages/feature_player/lib/src/application/player_providers.dart:810,835,1117`).
-  - Newly created [#205](https://github.com/blackSnack/Fresa/issues/205) — **P2 #3** (`intensive_player_view.dart:938-945`) & **P2 #4** (`intensive_player_view.dart:2046-2058` + `subtitle_track_manager_sheet.dart:986`).
-- **PR #201 Status**: **Draft / HOLD** (CI on `8c84499` passed 4/4 `SUCCESS`; `#158` stays `OPEN` until `#152` & `#205` merge and are re-verified; do **not** start `#159`).
-- **Overall Verdict on `c17f7d0e`**: **HOLD / OPEN — P0 #1 & P1 #2 FIXED, OPEN P2 DEFECTS REMAIN (`#158` stays `OPEN`)**
-  - **Layer 1 (Automated Hard Gates & Loopback E2E)**: **PASS** (`869/869` tests: `824` melos + `40` `arch_guard_test` + `5` `echo_backend`; `26/26` zero-waiver AST rules `0 violations`, `360` Dart files, `23` pubspecs; `verify_fixtures.ps1` `0 failures`)
-  - **Layer 2 (Windows Release Cold-Restart Persistence + Functional Live QA + Debug 4+1 Matrix)**:
-    - **P0 #1 (`#145` / PR #203)**: **FIXED / PASS** — isolated Release cold restart verified `DIFF_COUNT=0` across all 3 SQLite databases (`global.sqlite`, `study_en.sqlite`, `study_zh.sqlite`) and all 5 CAS files (`33,679 B` `.m4a` + 4 `.jpg`)
-    - **P1 #2 (`#143` / PR #204)**: **FIXED / PASS** — zero unintended raw `showDialog` calls left; live `iPhone 竖 390×844` verified bottom rounded Sheets across 6 representative sites including `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`, `skip_intro_outro_dialog.dart:136` stayed centered per `#120`, cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait` passed, `0` `RenderFlex overflow` logs
-    - **Remaining Defects**: **2** still-reproducing P2 defects (**P2 #3**, **P2 #4**) + **2 NEW P2 defects** caught live on `c17f7d0e` (**P2 #11** `AVFilterGraph: ,alimiter=...` toast on `gain_db=+2`, **P2 #12** quick switch audio track list leak onto `dialogue_no_subtitles`), plus P3 observations (**#5–#6, #8–#10, #13–#15**; **#7** did not reproduce on `clip_test_opus`) and explicit minor **`NOT_RUN_GUI`** items (§2.4)
-  - **Layer 3 (External Env & iOS Status)**: Real LAN SMB/WebDAV storage server hardware & external API Keys **`ENV_BLOCKED`**; CI `flutter build ios --release --no-codesign` **`BUILD_ONLY PASS`** (`run 51840928521`, job `160276335375`, artifact `echo-speak-dev-ios-unsigned`, `id: 17870971510`, `32,815,042 B`); all 6 physical iOS/iPadOS hardware gates **`NOT_RUN（待用户 iOS 真机统一验收）`** (handed off to `#159` — **do NOT start `#159`**)
+- **Round 3 Tested Commit SHA (Current)**: `ec8614065db6d56960f033c605b2c2e62e3a88671` (`origin/master`, master CI run [`51859827568`](https://github.com/blackSnack/Fresa/actions/runs/51859827568) — 4/4 `success`)
+- **Historical Round 2 Tested Commit SHA**: `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (master CI run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521) — 4/4 `success`)
+- **Historical Round 1 Tested Commit SHA**: `715a8d3c` (master CI run `51816163331`)
+- **Follow-Up Fix Issues Status**:
+  - [#145](https://github.com/blackSnack/Fresa/issues/145) (P0 #1): **CLOSED** (verified Round 2 `c17f7d0e`)
+  - [#143](https://github.com/blackSnack/Fresa/issues/143) (P1 #2): **CLOSED** (verified Round 2 `c17f7d0e`)
+  - [#152](https://github.com/blackSnack/Fresa/issues/152) (P2 #11 & P2 #12): **FIXED / PASS** (re-verified Round 3 `ec861406`; ready to close / closed with Round 3 evidence)
+  - [#205](https://github.com/blackSnack/Fresa/issues/205) (P2 #3 & P2 #4): **FIXED / PASS** (re-verified Round 3 `ec861406`; ready to close / closed with Round 3 evidence)
+- **PR #201 Status**: **Draft / HOLD** pending user final merge review of `#158` (all confirmed P0/P1/P2 regressions resolved and verified on Windows; external `ENV_BLOCKED`, minor P3s, minor local `NOT_RUN_GUI`, and `#159` 6 physical iOS gates remain honestly disclosed; do **not** start `#159`).
+- **Overall Verdict on `ec861406`**: **WINDOWS LOCAL GATES PASS (ALL P0/P1/P2 REGRESSIONS FIXED); EXTERNAL `ENV_BLOCKED` & PHYSICAL iOS `#159` `NOT_RUN` — `#158` KEPT `OPEN` / PR #201 DRAFT HOLD FOR USER FINAL REVIEW**
+  - **Layer 1 (Automated Hard Gates & Loopback E2E)**: **PASS** (`881` CI passed + `3` CI-skipped tests **all passed locally on real Windows host** = **`884/884` passing**: `836` melos CI + `3` local Windows host + `40` `arch_guard_test` + `5` `echo_backend`; `26/26` zero-waiver AST rules `0 violations`, `361` Dart files, `23` pubspecs; `verify_fixtures.ps1` `0 failures`)
+  - **Layer 2 (Windows Release + Debug Live Verification)**:
+    - **P0 #1 (`#145` / PR #203)**: **FIXED / PASS** (Round 2 `c17f7d0e`: `DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files on Release cold restart)
+    - **P1 #2 (`#143` / PR #204)**: **FIXED / PASS** (Round 2 `c17f7d0e`: 6/6 bottom rounded Sheets on `iPhone 390×844`, `skip_intro_outro_dialog.dart:136` centered per `#120`, cold-start `--dart-define`, `0` overflow logs)
+    - **P2 #11 & P2 #12 (`#152` / PR #206)**: **FIXED / PASS** (Round 3 `ec861406`: Release GUI `+2 dB` / `重置 0 dB` / `-2 dB` / active playback `00:01.867` / switch to `Ep1` -> **zero** `AVFilterGraph`/`,alimiter` toast; SQLite `media_audio_track_settings` after rapid switch `clip_test_dual_audio` -> `dialogue_no_subtitles` contains **only** `Track 1` with zero leaked rows; real Windows `libmpv-2.dll` test **`2/2` PASS**)
+    - **P2 #3 & P2 #4 (`#205` / PR #207)**: **FIXED / PASS** (Round 3 `ec861406`: Debug `760×720`, `iPad 竖 768×1024`, `iPad 横 1024×768`, `iPad Slide Over 375×1024` all show `字幕流` pill cleanly docked outside video/fullscreen controls and tapping opens `同步字幕流` modal; `dialogue_no_subtitles.mp4` shows inline 3-action guide and all 3 buttons invoke real existing callbacks — `本地外挂字幕` opens `轨道管理`, `在线检索字幕` opens `OpenSubtitles` privacy consent modal, `AI 生成字幕` shows honest `未安装 / 本阶段不提供` SnackBar; `主轨` label reads `本地外挂字幕` in both Release and Debug; `0` `RenderFlex overflow` logs)
+    - **Remaining Non-Blocking Items**: P3 observations (**#5–#6, #8–#10, #13–#16**; **#7** did not reproduce on `clip_test_opus`) and explicit minor local **`NOT_RUN_GUI`** items (§2.4)
+  - **Layer 3 (External Env & iOS Status)**: Real LAN SMB/WebDAV storage server hardware & external API Keys **`ENV_BLOCKED`**; CI `flutter build ios --release --no-codesign` **`BUILD_ONLY PASS`** (`run 51859827568`, job `160337074980`, artifact `echo-speak-dev-ios-unsigned`, `id: 17877683767`, `32,825,504 B`); all 6 physical iOS/iPadOS hardware gates **`NOT_RUN（待用户 iOS 真机统一验收）`** (handed off to `#159` — **do NOT start `#159`**)
 - **Substitutability Drills Reference**: [stage-295-substitutability-drills.md](stage-295-substitutability-drills.md) (Drill 1 `drill/issue156-ffmpeg-timeline` @ `f74d37f3`; Drill 2 Spike `spike/issue156-mf-playback` @ `aa90af5a`, sealed and **never merged**)
 
 ---
@@ -34,6 +42,11 @@
   - Exported diagnostic log (`r1_16f`, unarchived local scratch capture) also landed inside `isolated_data\exported_logs\`, proving full path isolation.
   - Post-QA metadata comparison of real `%APPDATA%\app.echospeak\echo_app` confirmed **zero files added, removed, or modified** (all SQLite timestamps unchanged: `echo_speak.sqlite` `2026-12-24T17:59:01.5243977Z`, `en_core_dict.sqlite` `2026-12-21T16:51:11.5671037Z`, `global.sqlite` / `study_en.sqlite` `2026-12-25T17:51:56Z`–`17:52:44Z`, identical to pre-run baseline).
   - `main_qa_isolated.dart` was deleted, `subst R: /d` was unmapped, and 4 Flutter-regenerated registrant files were restored via `git checkout --`.
+- **Round 3 Windows Release Binary (`ec861406`)**:
+  - Built via `flutter build windows --release -t lib/main_qa_isolated.dart --dart-define=ECHO_QA_DATA_DIR=<retest_v3\isolated_data>` (`74.0s`)
+  - Size: `297,984 B`
+  - SHA-256: `63f07c7288227eb8d4a0de727a0d750dc4efb247984d1bdf9bc4bcc5baec2546`
+  - Bundled `libmpv-2.dll`: `29,764,622 B` (used directly to run `adapter_media/test/mpv_audio_filter_real_libmpv_test.dart` locally)
 - **Round 2 Windows Release Binary (`c17f7d0e`)**:
   - Built via `flutter build windows --release --no-pub --target=lib/main_qa_isolated.dart --dart-define=ECHO_QA_DATA_DIR=<isolated_data>`
   - Size: `297,984 B`
@@ -41,25 +54,30 @@
 - **Round 1 Windows Release Binary (`715a8d3c`)**:
   - Size: `297,984 B`
   - SHA-256: `6fc8860ca6ba090b717fd4885278a2d1c008d20e07f807a49a343f51b037aa18`
+- **Round 3 Real `%APPDATA%\app.echospeak\echo_app` Isolation Check**:
+  - Post-QA metadata listing (zero content reads) matched pre-run baseline verbatim across every file, size, and `LastWriteTimeUtc` (`echo_speak.sqlite` `2026-12-24T17:59:01.5243977Z`, `en_core_dict.sqlite` `2026-12-21T16:51:11.5671037Z`, `global.sqlite`/`study_en.sqlite` `2026-12-25T17:51:56Z`–`17:52:44Z`). Temporary `main_qa_isolated.dart` deleted, `subst R: /d` unmapped, 4 Flutter-regenerated registrant files restored via `git checkout --`, zero stray `echo_app` processes.
 - **Round 2 Isolated Fixtures (`retest_v2/fixtures/`)**: `CaseA/` (`dialogue_short.mp4` + `.en.srt` + `.zh.srt`), `CaseB/` (`dialogue_no_subtitles.mp4`), `CaseC/`, `CaseD/` (`Ep1`, `Ep2`, `Ep10`, `Extras/Trailer`), `CaseE/` (`podcast_dialogue.m4a` + `.en.srt` + `.zh.srt`), `codecs/` (`clip_test_opus.mkv`, `clip_test_flac.mkv`, `clip_test_dual_audio.mkv` + `.en.srt`), `webdav_root/` (`webdav_lesson.mp4` + `.en.srt`), `zh_sample/` (`zh_isolation_demo.mp4` + `.zh.srt`), local loopback WebDAV/RSS/Stream server on `http://127.0.0.1:18080/` (`qa_user` / `qa_pass_123`).
 
 ---
 
-## Summary Comparison Matrix (Round 1 `715a8d3c` vs Round 2 `c17f7d0e`)
+## Summary Comparison Matrix (Round 1 `715a8d3c` vs Round 2 `c17f7d0e` vs Round 3 `ec861406`)
 
-| Layer / Ticket | Item | Round 1 (`715a8d3c`) | Round 2 (`c17f7d0e`) | Evidence / Note |
-| :--- | :--- | :---: | :---: | :--- |
-| **L1** | Zero-waiver AST guard (`tool/check_architecture.dart`) | **PASS** (`348` files) | **PASS** (`360` files) | `0 violations (26 enabled rules, 0 pending ratchet rules, 360 Dart files, 23 pubspecs scanned)` |
-| **L1** | AST guard fixtures (`tool/arch_guard_test.dart`) | **PASS** (`40/40`) | **PASS** (`40/40`) | CI `51840928521` job `160271264743` |
-| **L1** | Full unit & widget suite (`melos run test:unit`) | **PASS** (`769/769`) | **PASS** (`824/824`) | 23/23 packages `SUCCESS` (+55 tests from PR #202/#203/#204) |
-| **L1** | Backend gateway (`apps/echo_backend` Vitest) | **PASS** (`5/5`) | **PASS** (`5/5`) | CI `51840928521` job `160271265171` (`869/869` grand total) |
-| **L1** | Loopback E2E + Case A–E fixtures | **PASS** | **PASS** | `live_webdav_e2e_test.dart`, `live_rss_and_stream_e2e_test.dart`, `verify_fixtures.ps1` `0 failure(s)` |
-| **L2 / `#145`** | **P0 #1** Release cold-restart persistence | **FAIL** | **FIXED / PASS** | `DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files (`r2_01`–`r2_06`) |
-| **L2 / `#143`** | **P1 #2** `iPhone 390×844` bottom Sheet & 4+1 matrix | **FAIL** | **FIXED / PASS** | 6 bottom Sheets incl. `series_cover_scraper_dialog` (`d10`, `d11`, `d13`, `d15`, `d18`, `d19c`); `skip_intro_outro_dialog` centered (`d17`); `--dart-define` cold start (`d30`); `0` overflow logs |
-| **L2** | Remaining Release GUI domains | **PARTIAL** | **PASS w/ defects** | CaseD folder/natural-sort/dup-block, Opus MF clip, Smart Delete detached playback, dual-audio switch/level-2, `应用到整个剧集`, WebDAV loopback + delete `来源不可用`, SSRF blocks, Dictation Zen + blind diff, Flashcards `忘记 → mistake`, `en ↔ zh` isolation, cache cleanup, hot skin switch all verified live; **P2 #3/#4/#11/#12** open |
-| **L3** | Real LAN SMB/WebDAV storage server & external API Keys | **`ENV_BLOCKED`** | **`ENV_BLOCKED`** | No physical separate LAN SMB/WebDAV host or `TMDB`/`OPENSUBTITLES`/`OPENAI` keys |
-| **L3** | CI `flutter build ios --release --no-codesign` | **`BUILD_ONLY PASS`** (`51816163331`) | **`BUILD_ONLY PASS`** (`51840928521`) | Artifact `echo-speak-dev-ios-unsigned` (`id: 17870971510`, `32,815,042 B`; unsigned build check only) |
-| **L3 / `#159`** | Physical iOS / iPadOS 6 hardware gates | **`NOT_RUN`** | **`NOT_RUN`** | Deferred human scope (`#159` not started) |
+| Layer / Ticket | Item | Round 1 (`715a8d3c`) | Round 2 (`c17f7d0e`) | Round 3 (`ec861406`) | Evidence / Note |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **L1** | Zero-waiver AST guard (`tool/check_architecture.dart`) | **PASS** (`348` files) | **PASS** (`360` files) | **PASS** (`361` files) | `0 violations (26 enabled rules, 0 pending ratchet rules, 361 Dart files, 23 pubspecs scanned)` |
+| **L1** | AST guard fixtures (`tool/arch_guard_test.dart`) | **PASS** (`40/40`) | **PASS** (`40/40`) | **PASS** (`40/40`) | CI `51859827568` job `160331958601` |
+| **L1** | Full unit & widget suite (`melos run test:unit`) | **PASS** (`769/769`) | **PASS** (`824/824`) | **PASS** (`836` CI + `3` local host) | CI skipped `2` real `libmpv` + `1` `winmm` tests; **all 3 passed locally on Windows** (`839/839`) |
+| **L1** | Backend gateway (`apps/echo_backend` Vitest) | **PASS** (`5/5`) | **PASS** (`5/5`) | **PASS** (`5/5`) | CI `51859827568` job `160331958969` (`881` CI + `3` host = **`884/884`**) |
+| **L1** | Loopback E2E + Case A–E fixtures | **PASS** | **PASS** | **PASS** | `adapter_sources` `39/39`; `verify_fixtures.ps1` `0 failure(s)` (R2) |
+| **L2 / `#145`** | **P0 #1** Release cold-restart persistence | **FAIL** | **FIXED / PASS** | **PASS** (carried + spot-check) | R2 `DIFF_COUNT=0` across 3 DBs + 5 CAS; R3 Debug opened Release DB and resumed `clip_test_dual_audio` at `00:02.200` |
+| **L2 / `#143`** | **P1 #2** `iPhone 390×844` bottom Sheet & 4+1 matrix | **FAIL** | **FIXED / PASS** | **PASS** (carried) | R2 6/6 bottom Sheets incl. `series_cover_scraper_dialog`, `skip_intro_outro_dialog` centered (`#120`), `--dart-define` cold start |
+| **L2 / `#152`** | **P2 #11** libmpv gain filter (`+2`/`0`/`-2` dB, switch) | — | **FAIL** (`AVFilterGraph`) | **FIXED / PASS** | R3 `r3_rel_12`–`r3_rel_16` zero error toast + real `libmpv-2.dll` `2/2` PASS |
+| **L2 / `#152`** | **P2 #12** Quick-switch audio track leak | — | **FAIL** (leaked 2 rows) | **FIXED / PASS** | R3 SQLite `dialogue_no_subtitles` has **only** `Track 1`; zero `English 440Hz`/`Japanese 880Hz` rows |
+| **L2 / `#205`** | **P2 #3** Narrow/tablet `字幕流` pill overlap | **FAIL** | **FAIL** | **FIXED / PASS** | R3 Debug `760×720`, `768×1024`, `1024×768`, `375×1024` zero overlap + modal opens (`r3_dbg_03`–`16`) |
+| **L2 / `#205`** | **P2 #4** Unsubtitled 3-action guide & `主轨` label | **FAIL** | **FAIL** | **FIXED / PASS** | R3 Debug all 3 real callbacks (`r3_dbg_17`, `20`–`22`) + Release/Debug `主轨` `本地外挂字幕` (`r3_rel_09b`, `r3_dbg_21b`) |
+| **L3** | Real LAN SMB/WebDAV storage server & external API Keys | **`ENV_BLOCKED`** | **`ENV_BLOCKED`** | **`ENV_BLOCKED`** | No separate LAN SMB/WebDAV host or `TMDB`/`OPENSUBTITLES`/`OPENAI` keys |
+| **L3** | CI `flutter build ios --release --no-codesign` | **`BUILD_ONLY PASS`** (`51816163331`) | **`BUILD_ONLY PASS`** (`51840928521`) | **`BUILD_ONLY PASS`** (`51859827568`) | Artifact `echo-speak-dev-ios-unsigned` (`id: 17877683767`, `32,825,504 B`; unsigned build check only) |
+| **L3 / `#159`** | Physical iOS / iPadOS 6 hardware gates | **`NOT_RUN`** | **`NOT_RUN`** | **`NOT_RUN`** | Deferred human scope (`#159` not started) |
 
 ---
 
@@ -108,7 +126,18 @@ Local check on clean rebased `c17f7d0e` also confirmed `dart run tool/check_arch
 - `packages/feature_player/lib/src/ui/skip_intro_outro_dialog.dart:136` (explicitly centered by `#120` ruling)
 - Test-only widget identifiers in `packages/feature_player/test/online_subtitle_search_dialog_test.dart`
 
-### 1.3 Master CI Artifacts (`c17f7d0e`, Run `51840928521`)
+### 1.3 Master CI Artifacts (`ec861406`, Run [`51859827568`](https://github.com/blackSnack/Fresa/actions/runs/51859827568))
+
+- `verify` (`160331958601`): `success` — AST guard `0 violations` (`26` enabled rules, `0` pending ratchet rules, `361` Dart files, `23` pubspecs); `tool/arch_guard_test.dart` **`40/40`**; `melos exec flutter test` **`836 passed, 3 skipped`** (`adapter_media` `8 passed, 2 skipped` [+1 passed, +2 real `libmpv`]; `feature_player` `143 passed` [+11 from PR #207]; `echo_app` `111 passed, 1 skipped`; all other 20 packages unchanged from Round 2).
+- **Local Windows Host Clearance of All 3 CI-Skipped Tests** (on `ec861406`):
+  - `packages/adapter_media/test/mpv_audio_filter_real_libmpv_test.dart` (with `PATH` prepended with built `Release\libmpv-2.dll`, `29,764,622 B`): **`+2: All tests passed!`** (`real libmpv accepts MpvAudioFilterBuilder gain settings with zero AVFilterGraph errors and accurate dB output`; `real libmpv resets gain cleanly across sequential loads on one handle and bounds hot peaks`).
+  - `apps/echo_app/test/dictation_sfx_player_test.dart` (real Windows `winmm` `waveOut` pool): **`+8: All tests passed!`** (incl. `DictationSfxPlayer real Windows winmm waveOut pool handles rapid silent writes and voice stealing`).
+- `verify-backend` (`160331958969`): `success` (`vitest run`: `5/5` passed).
+- `build-windows` (`160337075031`): `success`, artifact `echo-speak-dev-windows-x64` (`id: 17878058579`, `50,400,003 B`, created `2026-12-25T23:07:30Z`).
+- `build-ios` (`160337074980`): `BUILD_ONLY PASS`, artifact `echo-speak-dev-ios-unsigned` (`id: 17877683767`, `32,825,504 B`, created `2026-12-25T23:08:41Z`).
+- *(Note on prior master run `51855743210` for `90191b25`: initial `verify` attempt failed on unrelated flaky SQLite Seek test `blind_gloss_pre_analysis_storage_test.dart`; re-run completed `success` at `2026-12-25T22:52:11Z`. Latest `ec861406` run `51859827568` passed 4/4 on first attempt.)*
+
+**Historical Round 2 Master CI Artifacts (`c17f7d0e`, Run `51840928521`)**:
 
 - `verify` (`160271264743`): `success`
 - `verify-backend` (`160271265171`): `success`
@@ -202,29 +231,68 @@ Debug stdout/stderr logs (`debug_stdout.log`, `debug_stderr.log`, `dd_stdout.log
 
 ---
 
+## 2.5 Round 3 Isolated Windows Re-Verification (`ec861406`) — `#152` & `#205`
+
+### 2.5.1 Release `#152` Verification (P2 #11 Gain Filter & P2 #12 Cross-Media Track Leak — **FIXED / PASS**)
+
+Using a **fresh** isolated database (`retest_v3\isolated_data`, keeping `retest_v2` untouched as historical baseline) and the fresh `ec861406` Release `echo_app.exe` (`297,984 B`, SHA-256 `63f07c7288227eb8d4a0de727a0d750dc4efb247984d1bdf9bc4bcc5baec2546`):
+
+1. **Imported 3 clean fixtures** (`r3_rel_04_library.png`): `clip_test_dual_audio.mkv` (+ `.en.srt`), `dialogue_no_subtitles.mp4` (no subtitle), and `CaseD\Ep1.mp4` (+ `.en.srt`).
+2. **P2 #12 — Rapid Switch Audio Track Isolation (`PASS`)**:
+   - **Round 2 BEFORE Baseline (`retest_v2\isolated_data\study_en.sqlite`)**: `dialogue_no_subtitles` (`a85edd75-…`) contained 2 leaked rows: `('1', 0, 0, 'eng', 'English 440Hz')` and `('2', 0, 0, 'jpn', 'Japanese 880Hz')`.
+   - **Round 3 AFTER (`retest_v3\isolated_data\study_en.sqlite`)**: opened `clip_test_dual_audio` (`r3_rel_06_player_dual.png`, registering `English 440Hz` & `Japanese 880Hz` under `6e1e3367-…`), then rapidly exited (`120 ms` / `180 ms`) and opened `dialogue_no_subtitles` (`r3_rel_07_after_rapid_switch.png`).
+   - **SQLite Result**: `dialogue_no_subtitles` (`dfb23cf4-…`) contained **ONLY** `('1', 0, 0, null, 'Track 1')` — **zero** `English 440Hz` or `Japanese 880Hz` leaked rows.
+3. **P2 #11 — Audio Gain Matrix & Cross-Media Switch (`PASS`)**:
+   - Selected `Japanese 880Hz` (track `"2"`, `r3_rel_10_audio_tab.png`) and exercised `+2 dB` (`r3_rel_12_gain_plus2.png`, SQLite `gain_db = 2`), `重置` -> `0 dB` (`r3_rel_13_gain_reset0.png`, button disabled), `-2 dB` (`r3_rel_14_gain_minus2.png`), back to `+2 dB`, closed sheet and played live to `00:01.867` frame `28` (`r3_rel_15_play_plus2.png`), then switched to `Ep1` (`r3_rel_16_switch_ep1.png`).
+   - **Result**: **Zero** `AVFilterGraph`, `,alimiter`, `lavfi`, `FlutterError`, or `Exception` toasts/logs across both UI captures and `rel_run1.out.log` / `rel_run1.err.log` (only expected `Cannot load nvcuda.dll`). Post-exit SQLite retained `selected_audio_track_id = '2'`, `gain_db = 2` solely under `clip_test_dual_audio`; `Ep1` had only `Track 1` (`gain_db = 0`).
+   - **Stage 1 Transparency Note**: Per `packages/adapter_media/lib/src/mpv_audio_filter_builder.dart`, stock prebuilt Windows `media_kit` `libmpv` omits FFmpeg `volume`/`alimiter`/`aresample`, so `buildAudioFilterChain` returns `''` and live playback applies per-track gain via native `libmpv` `volume` (`volume-max = 250`, covering `+20 dB`). Soft-knee `0.95` peak limiting runs during native clip/PCM extraction (`media_extractor_core.cpp`); the UI slider sub-label `启用防削波保护` remains unchanged.
+   - *(Also confirmed `轨道管理 → 主轨` renders canonical `本地外挂字幕` in Release: `r3_rel_09b_sub_primary_label.png`.)*
+
+### 2.5.2 Debug `#205` Verification (P2 #3 Four-Viewport Layout & P2 #4 Unsubtitled 3-Action Guide — **FIXED / PASS**)
+
+Copied cleanly closed `retest_v3\isolated_data` -> `retest_v3\isolated_data_dbg` and launched fresh `ec861406` Debug `echo_app.exe` with stdout/stderr redirected to `dbg_run1.out.log` / `dbg_run1.err.log` (bonus cold-restart confirmation: `clip_test_dual_audio` resumed at `00:02.200` frame `33`):
+
+| Check | Result | Evidence |
+| :--- | :---: | :--- |
+| Desktop Narrow **`760×720`** (playing + controls bar + modal) | **PASS** — `字幕流` pill docked in `Row` beside `_SubtitleStageCard`, zero overlap with video/fullscreen button; tapping opens `同步字幕流` modal with 3 cues | `r3_dbg_03`, `r3_dbg_04`, `r3_dbg_04b` |
+| **`iPad 竖 768×1024`** (playing + controls bar + modal) | **PASS** — bottom 5-Tab intact, zero overlap with video/fullscreen button; tapping `字幕流` opens `同步字幕流` modal | `r3_dbg_10`, `r3_dbg_11` |
+| **`iPad 横 1024×768`** (playing + controls bar) | **PASS** — left fixed sidebar intact, `字幕流` pill docked cleanly beside card, zero overlap with video/fullscreen button | `r3_dbg_13` |
+| **`iPad Slide Over 375×1024`** (playing + controls bar + modal) | **PASS** — bottom 5-Tab intact, single-column stacked inspector, zero overlap with video/fullscreen button; tapping `字幕流` opens `同步字幕流` modal | `r3_dbg_15`, `r3_dbg_16` |
+| `dialogue_no_subtitles.mp4` inline **3-action guide** | **PASS** — renders `本地外挂字幕`, `在线检索字幕`, `AI 生成字幕` inline | `r3_dbg_17_nosub_guide.png` |
+| Click **`本地外挂字幕`** | **PASS** — opens `轨道管理` (`_openDefaultTrackManager`) | `r3_dbg_21_nosub_local_cb.png` |
+| `轨道管理 → 主轨` label | **PASS** — displays canonical **`本地外挂字幕`** (`SRT / ASS / VTT`) | `r3_dbg_21b_track_mgr_primary.png` |
+| Click **`在线检索字幕`** | **PASS** — opens real privacy-first `在线检索字幕` modal (`OpenSubtitles`, `暂不开启` / `同意并启用`) | `r3_dbg_22_nosub_online_cb.png` |
+| Click **`AI 生成字幕`** | **PASS** — honest unavailable SnackBar **`AI 生成字幕：未安装 / 本阶段不提供`** (zero `Whisper` text, zero fake progress bar) | `r3_dbg_20_nosub_ai_cb.png` |
+| Debug log audit (`dbg_run1.out.log` / `dbg_run1.err.log`) | **PASS** — **`0`** `RenderFlex overflow` / `FlutterError` / `Exception` / `AVFilterGraph` hits | Only `Impeller` info & `Cannot load nvcuda.dll` |
+
+*(Minor non-blocking polish observation logged as **P3 #16**: the 3 inline buttons in `_EmptySubtitleGuide` render at `~15px` visual pill height on `1280×800` due to `minimumSize: Size.zero` + `tapTargetSize: MaterialTapTargetSize.shrinkWrap`, making borders hug text tightly; clickable and readable.)*
+
+---
+
 ## 3. Defects & Regression Records (Zero Production Edits in #158)
 
-### Resolved & Re-Verified on `c17f7d0e`
-- **P0 #1 (`#145` / PR #203) — Split-DB Persistence Across Restart**: **FIXED / PASS** (see §2.1, `DIFF_COUNT=0`, `r2_01`–`r2_06`).
-- **P1 #2 (`#143` / PR #204) — Raw `showDialog` Breaking iPhone Bottom Sheet**: **FIXED / PASS** (see §1.2 & §2.3, `d10`/`d11`/`d13`/`d15`/`d17`/`d18`/`d19c`/`d27`/`d30`).
+### Resolved & Re-Verified on `c17f7d0e` / `ec861406`
+- **P0 #1 (`#145` / PR #203) — Split-DB Persistence Across Restart**: **FIXED / PASS** (Round 2 `c17f7d0e`, §2.1, `DIFF_COUNT=0`, `r2_01`–`r2_06`). **CLOSED.**
+- **P1 #2 (`#143` / PR #204) — Raw `showDialog` Breaking iPhone Bottom Sheet**: **FIXED / PASS** (Round 2 `c17f7d0e`, §1.2 & §2.3, `d10`/`d11`/`d13`/`d15`/`d17`/`d18`/`d19c`/`d27`/`d30`). **CLOSED.**
+- **P2 #11 (`#152` / PR #206) — libmpv Gain Filter `AVFilterGraph: ,alimiter=...` Error**: **FIXED / PASS** (Round 3 `ec861406`, §2.5.1, `r3_rel_12`–`r3_rel_16` + real Windows `libmpv-2.dll` `2/2` PASS).
+- **P2 #12 (`#152` / PR #206) — Cross-Media Audio Track List Leak on Rapid Switch**: **FIXED / PASS** (Round 3 `ec861406`, §2.5.1, `r3_rel_07` + SQLite `Track 1`-only proof).
+- **P2 #3 (`#205` / PR #207) — Narrow/Tablet Floating `字幕流` Pill Overlap**: **FIXED / PASS** (Round 3 `ec861406`, §2.5.2, `r3_dbg_03`–`r3_dbg_16` across all 4 viewports + modal).
+- **P2 #4 (`#205` / PR #207) — Unsubtitled 3-Action Guide & `主轨` Label Regression**: **FIXED / PASS** (Round 3 `ec861406`, §2.5.2, `r3_dbg_17`, `r3_dbg_20`–`r3_dbg_22`, `r3_rel_09b`).
 
-### Still Reproducing & Newly Discovered Defects — Disposition Against Original Specs
+### Non-Blocking P3 Observations & Out-of-Scope Notes
 
 | ID | Issue / Owner | Spec Classification | Disposition |
 | :--- | :---: | :--- | :--- |
-| **P2 #3** | [#205](https://github.com/blackSnack/Fresa/issues/205) | **Confirmed Layout Regression** (`4041e750`, `intensive_player_view.dart:938-945`) — overlaps fullscreen button on `760×720` (`r1_06f`, `rel_26`) and video edge on `iPad 竖/横/Slide Over` (`d21`/`d25`/`d29`) | New focused fix issue `#205` (zero overlap with `#152`) |
-| **P2 #4** | [#205](https://github.com/blackSnack/Fresa/issues/205) | **Confirmed Spec Regression** (stripped in `aba996fc` / locked in `9ee3413a` without ruling; violates `AGENTS.md` §3, `D12–D14`, `stage-2.95-f1` #17, `scenario_fixtures.md:64`; `subtitle_track_manager_sheet.dart:986` reads `导入本地字幕`) | Included in `#205` (zero overlap with `#152`) |
-| **P2 #11** | [#152](https://github.com/blackSnack/Fresa/issues/152) (reopened) | **Confirmed Regression** (`mpv_audio_filter_builder.dart:73` unescaped comma triggers `AVFilterGraph: ,alimiter=...` on `gain_db=+2`, `r1_11d`) | Reopened `#152` owner (do NOT touch here) |
-| **P2 #12** | [#152](https://github.com/blackSnack/Fresa/issues/152) (reopened) | **Confirmed Regression** (`player_providers.dart:810,835,1117` quick switch leaked `English 440Hz`/`Japanese 880Hz` rows into `dialogue_no_subtitles`) | Reopened `#152` owner (do NOT touch here) |
-| **P3 #5** | Deferred / non-blocking | **Confirmed Minor Gap** (`subtitle_track_manager_sheet.dart:1060-1061` hardcodes 4 chips, omits `西班牙语` vs 5 packs in `#121`/`D12`) | Track without expanding `#205` |
-| **P3 #6** | Deferred / non-blocking | **Minor Icon Polish** (`AI 生成字幕` unavailable toast uses green checkmark icon) | Non-blocking observation; no scope expansion |
+| **P3 #5** | Deferred / non-blocking | **Confirmed Minor Gap** (`subtitle_track_manager_sheet.dart:1060-1061` hardcodes 4 chips, omits `西班牙语` vs 5 packs in `#121`/`D12`) | Track separately; non-blocking |
+| **P3 #6** | Deferred / non-blocking | **Minor Icon Polish** (`AI 生成字幕` unavailable toast uses green checkmark icon) | Non-blocking observation |
 | **P3 #7** | Did not reproduce | **Unconfirmed on `c17f7d0e`** (`clip_test_opus` Smart Delete counts matched `r1_06g`; not re-run on Round 1 `A Better Way`) | Monitor only |
-| **P3 #8** | Out of scope (Stage 3) | **Known Static Placeholder** (`我的` / Relay modal `Alex` / `iPhone 16 Pro` / `iPad Pro` / `842 916`, live sync is Stage 3 `#4`) | Not a regression; no scope expansion |
+| **P3 #8** | Out of scope (Stage 3) | **Known Static Placeholder** (`我的` / Relay modal `Alex` / `iPhone 16 Pro` / `iPad Pro` / `842 916`, live sync is Stage 3 `#4`) | Not a regression |
 | **P3 #9** | By design | **Matches Written Rulings** (`echo-speak-v7-design.md:57` & `stage-295-ui-rulings.md:29` enable keyless `TVmaze`/`iTunes`; `stage-295-decoupling-and-behavior-boundaries.md` freezes `FlashcardSettingsSheet` 4 sidebar toggles) | **Not a defect** |
-| **P3 #10** | Out of scope (F2-07/F3) | **Legacy Dictionary Asset** (`en_core_dict.sqlite` tags `don't` as `B2 n.`) | Handled by F2-07/F3; no F1 action |
-| **P3 #13** | Deferred / non-blocking | **Confirmed Minor State Staleness** (`dictation_view.dart:158,870` `_poolEmpty` stale `true` after slicing in another tab until tab reload; cold boot `s04a` clean) | Non-blocking P3; do NOT expand `#205` |
-| **P3 #14** | Deferred / non-blocking | **Minor UI Polish** (`自动匹配结果` banner lingers across `en → zh` switch; import-time summary prints `未检测到语种元数据` while player detects `eng`/`jpn`) | Non-blocking observation; no scope expansion |
-| **P3 #15** | Deferred / non-blocking | **Minor Label Observation** (detached `clip` badge reads `待复习·新卡` after `忘记` because `reps=0` even though `lapses=1`) | Non-blocking observation; no scope expansion |
+| **P3 #10** | Out of scope (F2-07/F3) | **Legacy Dictionary Asset** (`en_core_dict.sqlite` tags `don't` as `B2 n.`) | Handled by F2-07/F3 |
+| **P3 #13** | Deferred / non-blocking | **Confirmed Minor State Staleness** (`dictation_view.dart:158,870` `_poolEmpty` stale `true` after slicing in another tab until tab reload; cold boot `s04a` clean) | Non-blocking P3 |
+| **P3 #14** | Deferred / non-blocking | **Minor UI Polish** (`自动匹配结果` banner lingers across `en → zh` switch; import-time summary prints `未检测到语种元数据` while player detects `eng`/`jpn`) | Non-blocking observation |
+| **P3 #15** | Deferred / non-blocking | **Minor Label Observation** (detached `clip` badge reads `待复习·新卡` after `忘记` because `reps=0` even though `lapses=1`) | Non-blocking observation |
+| **P3 #16** | Deferred / non-blocking | **Minor Visual Polish** (`_EmptySubtitleGuide` inline buttons render at `~15px` visual pill height on `1280×800` due to `minimumSize: Size.zero` + `MaterialTapTargetSize.shrinkWrap`; clickable & readable) | Non-blocking observation |
 
 Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (`sentence_study_sheet.dart` play button & fake add-to-flashcard toast).
 
@@ -235,7 +303,8 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 - **Real LAN SMB/WebDAV storage server hardware** (physical remote host; note UI copy strictly uses `SMB` per `AGENTS.md` §3): **`ENV_BLOCKED`** (no separate LAN SMB/WebDAV server available; loopback WebDAV verified live in Round 2 + `live_webdav_e2e_test.dart`).
 - **Real External API Keys (TMDB / OpenSubtitles / Translation LLM)**: **`ENV_BLOCKED`** (keys unset; mock/contract tests green).
 - **Live Voice Shadowing Acoustic Check**: **`ENV_BLOCKED`** (button recording state verified live `r1_10h`; real human speech evaluation required).
-- **CI `flutter build ios --release --no-codesign` (`c17f7d0e`)**: **`BUILD_ONLY PASS`** — run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521), job `160276335375`, artifact `echo-speak-dev-ios-unsigned` (`id: 17870971510`, `32,815,042 B`, created `2026-12-25T20:29:48Z`). Unsigned build check only; does not prove signing, installability, or runtime behavior.
+- **CI `flutter build ios --release --no-codesign` (`ec861406`, Current)**: **`BUILD_ONLY PASS`** — run [`51859827568`](https://github.com/blackSnack/Fresa/actions/runs/51859827568), job `160337074980`, artifact `echo-speak-dev-ios-unsigned` (`id: 17877683767`, `32,825,504 B`, created `2026-12-25T23:08:41Z`). Unsigned build check only; does not prove signing, installability, or runtime behavior.
+- *(Historical Round 2 `c17f7d0e` `build-ios`: run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521), job `160276335375`, artifact `id: 17870971510`, `32,815,042 B`, created `2026-12-25T20:29:48Z`.)*
 - **Physical iOS / iPadOS 6 Hardware Gates ([#159](https://github.com/blackSnack/Fresa/issues/159) / F1-19)** — all 6 strictly **`NOT_RUN（待用户 iOS 真机统一验收）`** (**do NOT start `#159`**):
   1. **`NOT_RUN`** — Physical iPhone (`UIUserInterfaceIdiom.phone`) bottom 5-tab + bottom Sheet + portrait fullscreen, and physical iPad (`UIUserInterfaceIdiom.pad`) portrait bottom 5-tab / landscape left sidebar / Split View & Slide Over preserving device skeleton.
   2. **`NOT_RUN`** — Security-Scoped Bookmark persistence across restarts and paired `stopAccessingSecurityScopedResource` cleanup across playback close, existence check, frame grab, clip extraction, and OSDB hash.
@@ -246,7 +315,20 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 
 ---
 
-## 5. Selected Key Round 2 Screenshots (`c17f7d0e`)
+## 5. Selected Key Round 3 (`ec861406`) & Round 2 (`c17f7d0e`) Screenshots
+
+![Round 3 Gain +2 dB Adjusted (#152 P2 #11)](assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_12_gain_plus2.png)
+![Round 3 Active Playback at +2 dB Zero Error Toast (#152 P2 #11)](assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_15_play_plus2.png)
+![Round 3 Switched to Ep1 Zero Error Toast (#152 P2 #11)](assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_16_switch_ep1.png)
+![Round 3 Rapid Switch to dialogue_no_subtitles Zero Leak (#152 P2 #12)](assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_07_after_rapid_switch.png)
+![Round 3 Desktop Narrow 760x720 Playing Zero Overlap (#205 P2 #3)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_04b_desk_760_playing.png)
+![Round 3 iPad Portrait 768x1024 Playing Zero Overlap (#205 P2 #3)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_10_ipad_portrait_player.png)
+![Round 3 iPad Landscape 1024x768 Playing Zero Overlap (#205 P2 #3)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_13_ipad_land_player.png)
+![Round 3 iPad Slide Over 375x1024 Playing Zero Overlap (#205 P2 #3)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_15_slide_over_player.png)
+![Round 3 AI Subtitle Honest Unavailable SnackBar (#205 P2 #4)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_20_nosub_ai_cb.png)
+![Round 3 Local Subtitle Callback Opens Track Manager (#205 P2 #4)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_21_nosub_local_cb.png)
+![Round 3 Primary Track Canonical Label 本地外挂字幕 (#205 P2 #4)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_21b_track_mgr_primary.png)
+![Round 3 Online Subtitle Callback Opens Privacy Consent Modal (#205 P2 #4)](assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_22_nosub_online_cb.png)
 
 ![Round 2 Cold Restart Landing Persisted](assets/stage-295-windows-acceptance/round2_c17f7d0/r2_01_cold_restart_landing.png)
 ![Round 2 WebDAV Source Unavailable Persisted](assets/stage-295-windows-acceptance/round2_c17f7d0/r2_04_webdav_unavailable_persisted.png)
@@ -256,12 +338,40 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 ![Round 2 iPhone Series Cover Scraper Bottom Sheet](assets/stage-295-windows-acceptance/round2_c17f7d0/d15_iphone_sheet_series_cover_scraper.png)
 ![Round 2 iPhone Skip Intro/Outro Centered (#120)](assets/stage-295-windows-acceptance/round2_c17f7d0/d17_iphone_skip_intro_centered.png)
 ![Round 2 Cold-Start dart-define iphone_portrait](assets/stage-295-windows-acceptance/round2_c17f7d0/d30_coldstart_dartdefine_iphone.png)
-![Round 2 AVFilterGraph alimiter Defect (NEW P2 #11)](assets/stage-295-windows-acceptance/round2_c17f7d0/r1_11d_ep1_player_menu.png)
-![Round 2 Narrow 760 Overlap (P2 #3)](assets/stage-295-windows-acceptance/round2_c17f7d0/r1_06f_p2_3_narrow_760_c17f7d0.png)
+![Round 2 AVFilterGraph alimiter Defect (Historical P2 #11)](assets/stage-295-windows-acceptance/round2_c17f7d0/r1_11d_ep1_player_menu.png)
+![Round 2 Narrow 760 Overlap (Historical P2 #3)](assets/stage-295-windows-acceptance/round2_c17f7d0/r1_06f_p2_3_narrow_760_c17f7d0.png)
 
 ---
 
 ## 6. Archived Screenshots Manifest
+
+### 6.0 Round 3 (`ec861406`) — 23 Files, SHA-256
+
+| File | Bytes | SHA-256 |
+| :--- | ---: | :--- |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_03_desk_760x720.png` | `64964` | `49e33f651378342ed58fd83ad7b8017fe14341b15e19aa133fff3c835dea4b67` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_04_desk_760_modal.png` | `33648` | `7dd28f005d7330768a0dc27892774aaa4b9804777602ee988d2b0760a375630c` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_04b_desk_760_playing.png` | `67641` | `0ee7f0024ace8d38a3a53fa5fef56720ba94d9f3c763e5e3c319d152b1952ae1` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_10_ipad_portrait_player.png` | `57506` | `055ce5ae4d5656a8fa61e8e33506d508941cb6fafa2210fb5fa966f459bd8e98` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_11_ipad_portrait_modal.png` | `52818` | `5f1dad2e9baf0e776ce9e0d0fdca9b833fd7fccca5ceb01ea571dd190d5fe77a` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_13_ipad_land_player.png` | `81069` | `40311b679b66927df820668f4d3c3fa774f58e0e965aa21a03a790e618b91181` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_15_slide_over_player.png` | `52248` | `393411695a7fb7529f41558b985c4bf98a303e61a39c21c40edb8b04f3d32a40` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_16_slide_over_modal.png` | `44976` | `4ad6a60938c95f73cf71d0be113e7ba987f2cfab3644155c0276d0528d74cb59` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_17_nosub_guide.png` | `88954` | `143ec9078a6efd57a6aea7276dae8f54d75dfecec3652652bd0588480540a674` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_20_nosub_ai_cb.png` | `88196` | `dbd01c9b4b8fa46509a087099b4b82e69c0899c3a817217cb4edbb52830eb9c0` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_21_nosub_local_cb.png` | `64497` | `9b658b095afc9d59464dc39f38d67c7686b5f49b4542e639bfc3875d41fa1f35` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_21b_track_mgr_primary.png` | `64254` | `3049a5c337c5046cbc576295bf689ce834a03f5f6c8c122d353322e1b9ad8bde` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_dbg_22_nosub_online_cb.png` | `38453` | `bf5cc0551bce1291a255bfe849af5dc200d572459ff5f752081be81bb75b5bba` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_04_library.png` | `84019` | `39c02bb9b7e01e19be3cd8e0ddde7eb1fdf88840e9729ac6a9dc9a851cb1b200` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_06_player_dual.png` | `151811` | `cfd9b15fd39640a421ad8ee16e1bdc5d1090ac425f55161175d0f245b0b20d69` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_07_after_rapid_switch.png` | `88954` | `e1758de50c1f33adf4b02032a0b0a3f25f3bf45a75db7915ccb8ccba6692df02` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_09b_sub_primary_label.png` | `81988` | `ef34d01898793399c4ce8ea7a4d11078737e33ffb7ae1a422e99256855eb0431` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_10_audio_tab.png` | `97644` | `49033fe53947e0d911960f0752e194e49e0131c5e622be0864f82109bf3a9483` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_12_gain_plus2.png` | `90517` | `236936a8ca584fedeedff68a1df955ad6685b96cd1c63d728a33e325dec4fd66` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_13_gain_reset0.png` | `90121` | `376c6c1d956f3a3e235e35f48bf2caa9accf77fdad09262e44e0e497a99d0a3c` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_14_gain_minus2.png` | `90524` | `d3caba39e5e2501e5d465eefe8c115a55ccf54d1f8e91f8fff7862af5d98609f` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_15_play_plus2.png` | `164380` | `f424511fab6d115b97afcec0a414ee18afd6839bc8275b014e8c9e4c0b4eb265` |
+| `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_16_switch_ep1.png` | `88337` | `1d431a061224564efaaca675f31892209c9432c7f15afce6e83fa9017a29d26b` |
 
 ### 6.1 Round 2 (`c17f7d0e`) — 83 Files, SHA-256
 
@@ -420,9 +530,11 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 
 ## 7. Ticket Decisions & Acceptance Criteria Checklist
 
-- [x] `#145` (PR #203): **FIXED / PASS** on `c17f7d0e` (`DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files across Release cold restart) — **ready to close**.
-- [x] `#143` (PR #204): **FIXED / PASS** on `c17f7d0e` (0 unintended `showDialog` sites; 6 live bottom Sheets incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`; `skip_intro_outro_dialog.dart:136` centered per `#120`; cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait`; 0 overflow logs) — **ready to close**.
-- [x] Evidence package archived with Round 1 (`715a8d3c`, 58 PNGs) + Round 2 (`c17f7d0e`, 83 PNGs) = **141 PNGs**, SHA-256 manifest, `ENV_BLOCKED` grading, CI `build-ios` `BUILD_ONLY PASS` (`17870971510`), and `#159` 6 physical iOS gates marked `NOT_RUN`.
-- [ ] **Open P2 defects tracked cleanly**: reopened [#152](https://github.com/blackSnack/Fresa/issues/152) (**P2 #11**, **P2 #12**) and new non-overlapping [#205](https://github.com/blackSnack/Fresa/issues/205) (**P2 #3**, **P2 #4**).
+- [x] `#145` (PR #203): **FIXED / PASS** on `c17f7d0e` (`DIFF_COUNT=0` across 3 SQLite DBs + 5 CAS files across Release cold restart) — **CLOSED**.
+- [x] `#143` (PR #204): **FIXED / PASS** on `c17f7d0e` (0 unintended `showDialog` sites; 6 live bottom Sheets incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`; `skip_intro_outro_dialog.dart:136` centered per `#120`; cold-start `--dart-define=ECHO_DEBUG_FORM_FACTOR=iphone_portrait`; 0 overflow logs) — **CLOSED**.
+- [x] `#152` (PR #206): **FIXED / PASS** on `ec861406` (P2 #11 `+2`/`0`/`-2` dB + active playback `00:01.867` + switch to `Ep1` with zero `AVFilterGraph`/`,alimiter` toast; P2 #12 rapid switch `dialogue_no_subtitles` has only `Track 1` in SQLite; real Windows `libmpv-2.dll` `2/2` PASS; Stage 1 stock prebuilt limiter note disclosed) — **verified & ready to close**.
+- [x] `#205` (PR #207): **FIXED / PASS** on `ec861406` (P2 #3 `760×720`, `768×1024`, `1024×768`, `375×1024` clear of video/fullscreen overlap + `同步字幕流` modal opens; P2 #4 inline 3-action guide all 3 real callbacks verified + `主轨` label `本地外挂字幕` in Release & Debug; `0` overflow logs) — **verified & ready to close**.
+- [x] Evidence package archived with Round 1 (`715a8d3c`, 58 PNGs) + Round 2 (`c17f7d0e`, 83 PNGs) + Round 3 (`ec861406`, 23 PNGs) = **164 PNGs**, SHA-256 manifest, `ENV_BLOCKED` grading, CI `build-ios` `BUILD_ONLY PASS` (`17877683767`), and `#159` 6 physical iOS gates marked `NOT_RUN`.
+- [x] All 3 CI-skipped tests (`2` real `libmpv-2.dll` + `1` real `winmm` waveOut) cleared locally on Windows hardware (`881` CI + `3` local = **`884/884` passing**).
 
-**Merge / Close Decision**: **`#145` and `#143` are `CLOSED`.** **Keep PR #201 Draft HOLD and `#158` `OPEN`** (do **not** merge/close `#158` or start `#159`) until `#152` and `#205` merge and are re-verified on `master`.
+**Merge / Close Decision**: **`#145`, `#143`, `#152`, and `#205` are all verified `FIXED / PASS` (`#152` and `#205` closed with Round 3 evidence comments). Keep PR #201 Draft HOLD and `#158` `OPEN` pending Ethan/user final review of `#158` (all Windows local gates green; external `ENV_BLOCKED`, minor P3s, minor local `NOT_RUN_GUI`, and `#159` 6 physical iOS gates remain honestly disclosed; do **not** start `#159`).**
