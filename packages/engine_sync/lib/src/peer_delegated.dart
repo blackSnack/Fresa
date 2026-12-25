@@ -46,6 +46,7 @@ final class PeerDelegated<T> {
   /// Sends an encrypted `resolve` RPC to the online authorized PC peer.
   Future<Result<Map<String, Object?>, EchoError>> delegateResolve(
     Uri sourceUrl, {
+    StudyLibraryId? originLibraryId,
     CancelToken? cancelToken,
     int ttlMs = 30000,
   }) async {
@@ -64,6 +65,7 @@ final class PeerDelegated<T> {
         payload: <String, Object?>{'url': sourceUrl.toString()},
         issuedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
         ttlMs: ttlMs,
+        originLibraryId: originLibraryId,
       ),
       cancelToken: cancelToken,
     );
@@ -89,6 +91,7 @@ final class PeerDelegated<T> {
     String? videoStreamId,
     String? audioStreamId,
     List<String> subtitleTrackIds = const <String>[],
+    StudyLibraryId? originLibraryId,
     CancelToken? cancelToken,
     int ttlMs = 120000,
   }) {
@@ -152,6 +155,7 @@ final class PeerDelegated<T> {
               },
               issuedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
               ttlMs: ttlMs,
+              originLibraryId: originLibraryId,
             ),
             cancelToken: token,
           );

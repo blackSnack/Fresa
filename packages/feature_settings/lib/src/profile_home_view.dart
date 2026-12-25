@@ -14,9 +14,11 @@ class ProfileHomeView extends ConsumerStatefulWidget {
   const ProfileHomeView({
     super.key,
     required this.onOpenSettings,
+    this.onOpenTaskCenter,
   });
 
   final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenTaskCenter;
 
   @override
   ConsumerState<ProfileHomeView> createState() => _ProfileHomeViewState();
@@ -174,16 +176,36 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
               _ProfileCard(
                 tokens: tokens,
                 padding: EdgeInsets.zero,
-                child: _ProfileRow(
-                  key: const ValueKey<String>('profile_open_settings_btn'),
-                  tokens: tokens,
-                  label: '设置',
-                  onTap: widget.onOpenSettings,
-                  trailing: EchoV6Icon(
-                    EchoV6IconKind.chev,
-                    size: 14,
-                    color: tokens.textTertiary,
-                  ),
+                child: Column(
+                  children: <Widget>[
+                    _ProfileRow(
+                      key: const ValueKey<String>('profile_open_settings_btn'),
+                      tokens: tokens,
+                      label: '设置',
+                      onTap: widget.onOpenSettings,
+                      trailing: EchoV6Icon(
+                        EchoV6IconKind.chev,
+                        size: 14,
+                        color: tokens.textTertiary,
+                      ),
+                    ),
+                    if (widget.onOpenTaskCenter != null) ...<Widget>[
+                      _ProfileDivider(tokens: tokens),
+                      _ProfileRow(
+                        key: const ValueKey<String>(
+                          'profile_open_task_center_btn',
+                        ),
+                        tokens: tokens,
+                        label: '任务中心',
+                        onTap: widget.onOpenTaskCenter,
+                        trailing: EchoV6Icon(
+                          EchoV6IconKind.chev,
+                          size: 14,
+                          color: tokens.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(height: 12),

@@ -65,6 +65,7 @@ final class PeerRpcRequest {
     required this.payload,
     required this.issuedAtMs,
     this.ttlMs = 60000,
+    this.originLibraryId,
   });
 
   final String requestId;
@@ -78,6 +79,9 @@ final class PeerRpcRequest {
   final int issuedAtMs;
   final int ttlMs;
 
+  /// Reserved originating study library identifier for remote delegation (D25/D29).
+  final StudyLibraryId? originLibraryId;
+
   int get expiresAtMs => issuedAtMs + ttlMs;
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -89,10 +93,15 @@ final class PeerRpcRequest {
         'payload': payload,
         'issuedAtMs': issuedAtMs,
         'ttlMs': ttlMs,
+        if (originLibraryId != null) 'originLibraryId': originLibraryId!.value,
       };
 
   factory PeerRpcRequest.fromJson(Map<String, Object?> json) {
     final rawPayload = json['payload'];
+    final rawOrigin = json['originLibraryId'];
+    final originLibraryId = rawOrigin is String && rawOrigin.isNotEmpty
+        ? StudyLibraryId.parse(rawOrigin).valueOrNull
+        : null;
     return PeerRpcRequest(
       requestId: json['requestId'] as String? ?? '',
       requesterDeviceId: json['requesterDeviceId'] as String? ?? '',
@@ -104,6 +113,7 @@ final class PeerRpcRequest {
           : const <String, Object?>{},
       issuedAtMs: (json['issuedAtMs'] as num?)?.toInt() ?? 0,
       ttlMs: (json['ttlMs'] as num?)?.toInt() ?? 60000,
+      originLibraryId: originLibraryId,
     );
   }
 }

@@ -245,6 +245,7 @@ abstract interface class MediaLibraryPort {
     StudyLibraryId libraryId,
     SubtitleBindingRecord binding, {
     SubtitlePayloadRecord? payload,
+    List<SubtitleFtsDocument>? ftsCues,
     MediaTaskExpectation? expectation,
   });
 
@@ -277,8 +278,9 @@ abstract interface class MediaLibraryPort {
   Future<Result<void, EchoError>> replaceSubtitleFtsCues(
     StudyLibraryId libraryId,
     String mediaId,
-    List<SubtitleFtsDocument> cues,
-  );
+    List<SubtitleFtsDocument> cues, {
+    MediaTaskExpectation? expectation,
+  });
 
   Future<Result<List<SubtitleFtsHit>, EchoError>> searchSubtitleFts(
     StudyLibraryId libraryId,

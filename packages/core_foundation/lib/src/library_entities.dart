@@ -1253,6 +1253,9 @@ final class MediaTaskExpectation {
     required this.sourceScheme,
     required this.sourceUri,
     this.expectedContentFingerprint,
+    this.enforceContentFingerprint = false,
+    this.expectedSourceConnId,
+    this.enforceSourceConnId = false,
   });
 
   final StudyLibraryId libraryId;
@@ -1260,6 +1263,14 @@ final class MediaTaskExpectation {
   final MediaSourceScheme sourceScheme;
   final String sourceUri;
   final String? expectedContentFingerprint;
+
+  /// When true, verifies exact equality of `content_fingerprint` (including
+  /// detecting `null -> non-null` and `non-null -> null` changes).
+  final bool enforceContentFingerprint;
+  final String? expectedSourceConnId;
+
+  /// When true, verifies exact equality of `source_conn_id`.
+  final bool enforceSourceConnId;
 }
 
 /// Counts of learning records attached to a media item or container before Smart Delete.

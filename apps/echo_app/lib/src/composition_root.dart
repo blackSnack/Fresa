@@ -59,6 +59,7 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   lemmaDifficultyPortProvider,
   contextSenseResolverPortProvider,
   contextGlossPortProvider,
+  backgroundTaskCenterProvider,
 ]);
 
 /// Reads every required composition-root port placeholder immediately at startup.

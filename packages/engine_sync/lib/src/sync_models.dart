@@ -32,6 +32,7 @@ final class SyncOperation {
     required this.createdAt,
     this.localSeq,
     this.pushedCursor = 0,
+    this.libraryId,
   });
 
   factory SyncOperation.create({
@@ -40,6 +41,7 @@ final class SyncOperation {
     required String entityId,
     required SyncOperationKind kind,
     required Map<String, Object?> payload,
+    StudyLibraryId? libraryId,
     int? createdAt,
   }) {
     return SyncOperation(
@@ -50,10 +52,15 @@ final class SyncOperation {
       kind: kind,
       payloadJson: jsonEncode(payload),
       createdAt: createdAt ?? DateTime.now().toUtc().millisecondsSinceEpoch,
+      libraryId: libraryId,
     );
   }
 
   factory SyncOperation.fromJson(Map<String, Object?> json) {
+    final rawLibraryId = json['libraryId'];
+    final libraryId = rawLibraryId is String && rawLibraryId.isNotEmpty
+        ? StudyLibraryId.parse(rawLibraryId).valueOrNull
+        : null;
     return SyncOperation(
       opId: _requiredString(json, 'opId'),
       deviceId: _requiredString(json, 'deviceId'),
@@ -64,6 +71,7 @@ final class SyncOperation {
       createdAt: _requiredInt(json, 'createdAt'),
       localSeq: (json['localSeq'] as num?)?.toInt(),
       pushedCursor: (json['pushedCursor'] as num?)?.toInt() ?? 0,
+      libraryId: libraryId,
     );
   }
 
@@ -77,6 +85,9 @@ final class SyncOperation {
   final int pushedCursor;
   final int createdAt;
 
+  /// Reserved originating study library identifier for future sync (D25/D29).
+  final StudyLibraryId? libraryId;
+
   Map<String, Object?> toJson() => <String, Object?>{
         if (localSeq != null) 'localSeq': localSeq,
         'opId': opId,
@@ -87,6 +98,7 @@ final class SyncOperation {
         'payloadJson': payloadJson,
         'pushedCursor': pushedCursor,
         'createdAt': createdAt,
+        if (libraryId != null) 'libraryId': libraryId!.value,
       };
 }
 

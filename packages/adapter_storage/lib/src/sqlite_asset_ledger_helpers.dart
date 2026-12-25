@@ -231,12 +231,20 @@ abstract final class AssetLedgerTx {
   static Future<StudyMediaItemRow> verifyTaskTargetOrThrow(
     StudyLibraryDatabase db,
     StudyLibraryId libraryId,
-    MediaTaskExpectation expectation,
-  ) async {
+    MediaTaskExpectation expectation, {
+    String? targetMediaId,
+    bool checkTargetMediaId = false,
+  }) async {
     if (expectation.libraryId != libraryId) {
       throw const EchoError(
         code: EchoErrorCode.invalidInput,
         message: '任务目标学习语库与写入库不一致',
+      );
+    }
+    if (checkTargetMediaId && targetMediaId != expectation.mediaId) {
+      throw const EchoError(
+        code: EchoErrorCode.invalidInput,
+        message: '任务目标媒体与写入条目不一致',
       );
     }
     final row = await (db.select(db.studyMediaItems)
@@ -256,10 +264,18 @@ abstract final class AssetLedgerTx {
       );
     }
     final expectedFp = expectation.expectedContentFingerprint;
-    if (expectedFp != null && row.contentFingerprint != expectedFp) {
+    final checkFp = expectation.enforceContentFingerprint || expectedFp != null;
+    if (checkFp && row.contentFingerprint != expectedFp) {
       throw const EchoError(
         code: EchoErrorCode.staleTarget,
         message: '结果已过期：目标媒体内容指纹已变化',
+      );
+    }
+    if (expectation.enforceSourceConnId &&
+        row.sourceConnId != expectation.expectedSourceConnId) {
+      throw const EchoError(
+        code: EchoErrorCode.staleTarget,
+        message: '结果已过期：目标媒体来源连接已变化',
       );
     }
     return row;
