@@ -2,6 +2,12 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_srs/engine_srs.dart'
+    show
+        FixedIntervalReviewScheduler,
+        FsrsReviewScheduler,
+        ReviewSchedulerPort,
+        reviewSchedulerPortProvider;
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +33,8 @@ void main() {
   Widget wrapView({
     JumpToSourceCallback? onJumpToSource,
     PlayAudioBytesCallback? onPlayAudioBytes,
+    ReviewSchedulerPort? reviewScheduler,
+    bool isCardMode = true,
     DeviceClass deviceClass = const DeviceClass(
       os: HostOperatingSystem.windows,
       formFactor: DeviceFormFactor.desktop,
@@ -38,7 +46,11 @@ void main() {
         flashcardsDatabaseProvider.overrideWithValue(db),
         flashcardsEventBusProvider.overrideWithValue(eventBus),
         flashcardsCasAssetStoreProvider.overrideWithValue(casStore),
+        reviewSchedulerPortProvider.overrideWithValue(
+          reviewScheduler ?? const FsrsReviewScheduler(),
+        ),
         flashcardCategoryProvider.overrideWith((_) => FlashcardCategory.word),
+        flashcardIsCardModeProvider.overrideWith((_) => isCardMode),
       ],
       child: EchoDeviceClassScope(
         deviceClass: deviceClass,
@@ -384,6 +396,72 @@ void main() {
 
       expect(find.text('今日复习队列'), findsNothing);
       expect(find.text('全部闪卡队列'), findsNothing);
+    });
+
+    testWidgets(
+        'swapping reviewSchedulerPortProvider updates displayed interval and persisted dueAt without UI changes',
+        (tester) async {
+      await seedSampleCards();
+      final beforeReview = DateTime.now().toUtc().millisecondsSinceEpoch;
+
+      await tester.pumpWidget(
+        wrapView(
+          reviewScheduler: const FixedIntervalReviewScheduler(),
+          isCardMode: false,
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.phone,
+            orientation: ScreenOrientation.portrait,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open the single word card from list view.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('fc_queue_item_card-word')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('待复习 · 新卡'), findsOneWidget);
+
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_action_easy')));
+      await tester.pumpAndSettle();
+
+      final rowAfterEasy = await (db.select(db.flashcards)
+            ..where((t) => t.id.equals('card-word')))
+          .getSingle();
+      final deltaDays =
+          (rowAfterEasy.dueAt - beforeReview) / Duration.millisecondsPerDay;
+      // FixedIntervalReviewScheduler first step is 1 day (distinct from FSRS 4 days).
+      expect(deltaDays, greaterThanOrEqualTo(0.95));
+      expect(deltaDays, lessThan(1.5));
+
+      // Switch filter to 全部 and verify the algorithm-agnostic display badge.
+      await tester.tap(find.byKey(const ValueKey<String>('fc_filter_menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('待复习 · 固定 1 天'), findsOneWidget);
+
+      // Rate Forgot and verify relearning badge + mistake pool entry.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('flashcard_action_forgot')));
+      await tester.pumpAndSettle();
+      expect(find.text('待复习 · 重学'), findsOneWidget);
+      expect(
+        await (db.select(db.dictationItems)
+              ..where((t) => t.sourceKind.equals('mistake')))
+            .get(),
+        hasLength(1),
+      );
+    });
+
+    test('frozen FlashcardSettings unwired sidebar switches keep defaults', () {
+      const defaults = FlashcardSettings();
+      expect(defaults.autoPlayAudio, isTrue);
+      expect(defaults.sidebarDelete, isTrue);
+      expect(defaults.sidebarArchive, isTrue);
+      expect(defaults.sidebarDefinition, isTrue);
+      expect(defaults.sidebarNetwork, isFalse);
     });
   });
 }
