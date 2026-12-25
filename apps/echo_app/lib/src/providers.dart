@@ -24,6 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
+import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'cas_audio_player.dart';
 import 'cover_scraper_service.dart';
 import 'device_identity_source.dart';
@@ -270,6 +271,84 @@ final activeStudyLibraryIdProvider = StateProvider<StudyLibraryId>(
   (ref) => requirePortOverride('activeStudyLibraryId', moduleName: 'echo_app'),
 );
 
+/// Bumped after semantic resource pack install/uninstall/reload so active
+/// pack availability re-verifies disk state immediately.
+final semanticResourcePackRefreshTickProvider =
+    StateProvider<int>((ref) => 0);
+
+/// Reactive semantic resource pack availability for [activeStudyLibraryIdProvider].
+///
+/// Logs unexpected storage errors and fails closed to `integrityCheckFailed`
+/// so auto blind-gloss never falls back silently to legacy dictionaries.
+final activeLanguageResourcePackAvailabilityProvider =
+    FutureProvider<LanguageResourcePackAvailability>((ref) async {
+  final activeId = ref.watch(activeStudyLibraryIdProvider);
+  ref.watch(semanticResourcePackRefreshTickProvider);
+  final packPort = ref.watch(languageResourcePackPortProvider);
+  final res = await packPort.inspectPack(activeId);
+  return res.fold(
+    onOk: (availability) => availability,
+    onErr: (err) {
+      unawaited(
+        ref.read(echoLoggerProvider).error(
+              'Semantic resource pack inspect failed for "${activeId.value}": '
+              '${err.message}',
+              err.cause,
+            ),
+      );
+      return LanguageResourcePackAvailability.unavailable(
+        studyLanguage: activeId,
+        reason: ResourceUnavailableReason.integrityCheckFailed,
+      );
+    },
+  );
+});
+
+final EnglishLemmatizer _pureEnglishLemmatizer = EnglishLemmatizer();
+
+String _pureBlindGlossLemmatizer(String surface, {String? pos}) =>
+    _pureEnglishLemmatizer.lemmatize(surface);
+
+LanguageResourcePackAvailability _resolveEffectiveBlindGlossAvailability({
+  required StudyLibraryId activeId,
+  required AsyncValue<LanguageResourcePackAvailability> packState,
+  required LemmaDifficultyPort difficultyPort,
+  required ContextSenseResolverPort senseResolver,
+}) {
+  if (packState.hasError) {
+    return LanguageResourcePackAvailability.unavailable(
+      studyLanguage: activeId,
+      reason: ResourceUnavailableReason.integrityCheckFailed,
+    );
+  }
+  if (packState.isLoading) {
+    return LanguageResourcePackAvailability.unavailable(
+      studyLanguage: activeId,
+      reason: ResourceUnavailableReason.packMissing,
+    );
+  }
+  final availability = packState.valueOrNull;
+  if (availability == null || availability.studyLanguage != activeId) {
+    return LanguageResourcePackAvailability.unavailable(
+      studyLanguage: activeId,
+      reason: ResourceUnavailableReason.packMissing,
+    );
+  }
+  if (!availability.isAvailable) {
+    return availability;
+  }
+  // Never re-enable legacy auto blind-gloss while Layer 0 or sense resolution
+  // is still unbound (keeps UI availability consistent with ContextGlossPort).
+  if (difficultyPort is UnavailableLemmaDifficultyPort ||
+      senseResolver is UnavailableContextSenseResolverPort) {
+    return LanguageResourcePackAvailability.unavailable(
+      studyLanguage: activeId,
+      reason: ResourceUnavailableReason.tierUnavailable,
+    );
+  }
+  return availability;
+}
+
 /// Root database seam; tests override this with [EchoDatabase.inMemory].
 final echoDatabaseProvider = Provider<EchoDatabase>((ref) {
   final db = EchoDatabase.inMemory();
@@ -455,6 +534,10 @@ List<Override> buildRootProviderOverrides({
   EchoDatabase? database,
   SqliteStorageBundle? storageBundle,
   StudyLibraryId? initialActiveLibraryId,
+  LanguageResourcePackPort? languageResourcePackPort,
+  LemmaDifficultyPort? lemmaDifficultyPort,
+  ContextSenseResolverPort? contextSenseResolverPort,
+  ContextGlossPort? contextGlossPort,
   DomainEventBus? eventBus,
   Directory? storageRoot,
   CoreEnDictionary? coreEnDictionary,
@@ -534,6 +617,72 @@ List<Override> buildRootProviderOverrides({
           .overrideWithValue(storageBundle.personalFamiliarity),
       cueGlossCachePortProvider.overrideWithValue(storageBundle.cueGlossCache),
     ],
+    if (storageBundle != null || languageResourcePackPort != null) ...<Override>[
+      languageResourcePackPortProvider.overrideWithValue(
+        languageResourcePackPort ??
+            SemanticResourcePackManager(
+              packsRootDir: storageBundle!.paths.semanticResourcePacksDir,
+              isolatedDirs: <Directory>[
+                storageBundle.paths.persistentAssetsRootDir,
+                storageBundle.paths.sharedDownloadsDir,
+              ],
+              // Never pre-create unused study_<lang>.sqlite files when
+              // uninstalling an unsupported or never-opened language.
+              onClearCueGlossCache: (StudyLibraryId lang) async {
+                if (!storageBundle.lifecycle.isLibraryOpen(lang) &&
+                    !await storageBundle.paths.studyDbFile(lang).exists()) {
+                  return const Ok<int, EchoError>(0);
+                }
+                return storageBundle.cueGlossCache.deleteAllForLibrary(lang);
+              },
+            ),
+      ),
+      lemmaDifficultyPortProvider.overrideWithValue(
+        lemmaDifficultyPort ?? const UnavailableLemmaDifficultyPort(),
+      ),
+      contextSenseResolverPortProvider.overrideWithValue(
+        contextSenseResolverPort ?? const UnavailableContextSenseResolverPort(),
+      ),
+      contextGlossPortProvider.overrideWith(
+        (ref) =>
+            contextGlossPort ??
+            BlindGlossPipeline(
+              packPort: ref.watch(languageResourcePackPortProvider),
+              difficultyPort: ref.watch(lemmaDifficultyPortProvider),
+              senseResolver: ref.watch(contextSenseResolverPortProvider),
+              lemmatizer: _pureBlindGlossLemmatizer,
+            ),
+      ),
+      playerBlindGlossPackAvailabilityProvider.overrideWith(
+        (ref) => _resolveEffectiveBlindGlossAvailability(
+          activeId: ref.watch(activeStudyLibraryIdProvider),
+          packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
+          difficultyPort: ref.watch(lemmaDifficultyPortProvider),
+          senseResolver: ref.watch(contextSenseResolverPortProvider),
+        ),
+      ),
+      settingsBlindGlossPackAvailabilityProvider.overrideWith(
+        (ref) => _resolveEffectiveBlindGlossAvailability(
+          activeId: ref.watch(activeStudyLibraryIdProvider),
+          packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
+          difficultyPort: ref.watch(lemmaDifficultyPortProvider),
+          senseResolver: ref.watch(contextSenseResolverPortProvider),
+        ),
+      ),
+    ],
+    if (storageBundle == null &&
+        languageResourcePackPort == null &&
+        lemmaDifficultyPort != null)
+      lemmaDifficultyPortProvider.overrideWithValue(lemmaDifficultyPort),
+    if (storageBundle == null &&
+        languageResourcePackPort == null &&
+        contextSenseResolverPort != null)
+      contextSenseResolverPortProvider
+          .overrideWithValue(contextSenseResolverPort),
+    if (storageBundle == null &&
+        languageResourcePackPort == null &&
+        contextGlossPort != null)
+      contextGlossPortProvider.overrideWithValue(contextGlossPort),
     if (initialActiveLibraryId != null)
       activeStudyLibraryIdProvider.overrideWith(
         (_) => initialActiveLibraryId,
@@ -809,6 +958,18 @@ List<Override> buildRootProviderOverrides({
     settingsOnVocabPrefsChangedProvider.overrideWith(
       (ref) => (prefs) =>
           ref.read(vocabRecognitionPrefsProvider.notifier).state = prefs,
+    ),
+    settingsOnBlindGlossEnabledChangedProvider.overrideWith(
+      (ref) => (enabled) {
+        final current = ref.read(subtitleAppearancePrefsProvider);
+        ref.read(subtitleAppearancePrefsProvider.notifier).state =
+            current.copyWith(blindShowGloss: enabled);
+      },
+    ),
+    playerOnBlindGlossEnabledChangedProvider.overrideWith(
+      (ref) => (enabled) {
+        ref.read(settingsBlindGlossEnabledProvider.notifier).state = enabled;
+      },
     ),
     settingsOnReplayOnboardingProvider.overrideWith(
       (ref) =>

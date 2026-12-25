@@ -200,6 +200,55 @@ void main() {
       // Every required port resolves cleanly without throwing.
       expect(() => verifyCompositionRootPorts(root.container), returnsNormally);
 
+      // F2-03: non-English active library (es) exposes explicit unsupportedLanguage
+      // across ContextGlossPort, player, and settings without pre-creating study_ja.sqlite.
+      final avail = await root.container
+          .read(activeLanguageResourcePackAvailabilityProvider.future);
+      expect(avail.isAvailable, isFalse);
+      expect(avail.unavailableReason, ResourceUnavailableReason.unsupportedLanguage);
+      expect(
+        root.container.read(playerBlindGlossPackAvailabilityProvider),
+        equals(avail),
+      );
+      expect(
+        root.container.read(settingsBlindGlossPackAvailabilityProvider),
+        equals(avail),
+      );
+      final req = CueGlossRequest.create(
+        subtitleRevision: SubtitleRevision.create(
+          studyLanguage: StudyLibraryId.es,
+          mediaId: 'm-es',
+          primaryTrackBindingId: 'b-es',
+          effectiveSubtitleDigest: 'd-es',
+          glossLanguage: LanguageTag('zh-CN'),
+          activeResourcePackVersion: null,
+        ).valueOrNull!,
+        cueId: 'cue-0',
+        cueText: 'hola',
+        userLevel: ObjectiveCefrLevel.a1,
+        tokens: <CueTokenInput>[
+          CueTokenInput.create(
+            tokenIndex: 0,
+            occurrenceIndex: 0,
+            surface: 'hola',
+            utf16Span: Utf16Span.create(start: 0, end: 4).valueOrNull!,
+          ).valueOrNull!,
+        ],
+      ).valueOrNull!;
+      final analyzeRes =
+          await root.container.read(contextGlossPortProvider).analyzeCue(req);
+      expect(analyzeRes.isErr, isTrue);
+      expect(analyzeRes.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
+      expect(
+        analyzeRes.errorOrNull?.cause,
+        ResourceUnavailableReason.unsupportedLanguage,
+      );
+
+      final jaUninstallRes = await root.container
+          .read(languageResourcePackPortProvider)
+          .uninstallPack(StudyLibraryId.ja);
+      expect(jaUninstallRes.isOk, isTrue);
+
       // Only global.sqlite and study_es.sqlite exist; unused languages and legacy DB are never created.
       expect(File(p.join(tempDir.path, 'global.sqlite')).existsSync(), isTrue);
       expect(File(p.join(tempDir.path, 'study_es.sqlite')).existsSync(), isTrue);

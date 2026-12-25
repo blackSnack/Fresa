@@ -55,6 +55,10 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   smartDeletePortProvider,
   personalFamiliarityStorePortProvider,
   cueGlossCachePortProvider,
+  languageResourcePackPortProvider,
+  lemmaDifficultyPortProvider,
+  contextSenseResolverPortProvider,
+  contextGlossPortProvider,
 ]);
 
 /// Reads every required composition-root port placeholder immediately at startup.

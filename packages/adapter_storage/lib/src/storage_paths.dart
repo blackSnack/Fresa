@@ -17,8 +17,11 @@ final class StoragePaths {
   File studyDbFile(StudyLibraryId libraryId) =>
       File(p.join(rootDir.path, 'study_${libraryId.value}.sqlite'));
 
+  Directory get persistentAssetsRootDir =>
+      Directory(p.join(rootDir.path, 'PersistentAssets'));
+
   Directory libraryAssetsDir(StudyLibraryId libraryId) =>
-      Directory(p.join(rootDir.path, 'PersistentAssets', libraryId.value));
+      Directory(p.join(persistentAssetsRootDir.path, libraryId.value));
 
   Directory get sharedDownloadsDir =>
       Directory(p.join(rootDir.path, 'SharedDownloads'));
