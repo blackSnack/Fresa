@@ -13,9 +13,16 @@
   - External Host Tools (NOT bundled in repo): `ffmpeg` / `ffprobe` `9.1-full_build-www.gyan.dev` via WinGet
   - Data / Process Isolation: Dedicated temp directories under conversation scratch (`drill1_data_tol0`, `drill1_data_tol250`, `spike2_mf_data_v3`, `spike2_mf_data_v8`); zero running production `echo_app` instances and zero reads/writes to user `%APPDATA%`
 - **Synthetic Test Fixtures** (generated locally via `ffmpeg`, never committed):
-  - `timecode_test.mp4`: `640×360`, H.264 Constrained Baseline (`keyint=250`, keyframes at `0.000s` & `16.667s`) + AAC-LC `64 kbps`, `15 fps`, `20.000s`, `1,613,694 B`, burned-in `T=HH:MM:SS.mmm` timecode + `testsrc2` color bars + 440 Hz sine audio
-  - `timecode_test_gop15.mp4`: identical content encoded with `-g 15 -keyint_min 15` (1-second GOP) for Spike v5–v8 seek verification
-  - `timecode_test_en.srt`: 4 cues (`00:00:01,000–00:00:04,500`, `00:00:05,500–00:00:09,000`, `00:00:10,000–00:00:14,000`, `00:00:15,000–00:00:19,000`)
+  - `timecode_test.mp4`: `640×360`, H.264 Constrained Baseline (`keyint=250`, keyframes at `0.000s` & `16.667s`) + AAC-LC `64 kbps`, `15 fps`, `20.000s`, `1,613,694 B`, SHA-256 `002bcf054dac7ddc438a34a4211960a33abfa4f97fc1316b85248ab29ab24025`, burned-in `T=HH:MM:SS.mmm` timecode + `testsrc2` color bars + 440 Hz sine audio
+  - `timecode_test_gop15.mp4`: identical content encoded with `-g 15 -keyint_min 15` (1-second GOP), `1,809,085 B`, SHA-256 `f784dd15bd263114edf3c4b55933637ccb0e1017acb4e049ecaadce2a436ebaa`
+  - `timecode_test_en.srt`: 4 cues (`00:00:01,000–00:00:04,500`, `00:00:05,500–00:00:09,000`, `00:00:10,000–00:00:14,000`, `00:00:15,000–00:00:19,000`), `320 B`, SHA-256 `7144445ae3b6c6dd252edaef8ef8265c2eecd633b69aca5335033a63d97899bd`
+- **Telemetry JSON Digests** (local scratch artifacts from the real Windows runs):
+  - `drill1_tol0_telemetry_v2.json`: `3,210 B`, SHA-256 `514255a4a02dfb1c6d204d07eb88c5a639116b64a618abf62c7817fee7427242`
+  - `drill1_tol250_telemetry_v2.json`: `3,214 B`, SHA-256 `1dfbd47b91b5c64325cde4e9573bdec12216c02efeaf0ef72126d84f7d2dde0b`
+  - `spike2_mf_telemetry_v8.json`: `16,757 B`, SHA-256 `872c21dbfa773057d5a388fbab83f1113dc8c164be0a60533db464965f5e2683`
+  - `spike2_mf_telemetry_long_gop.json`: `14,805 B`, SHA-256 `37d05169f694308df7cc463f04e338028e6db004b799b713af8f2ed143013d2a`
+  - `spike2_mf_telemetry_demo_mp4.json`: `14,787 B`, SHA-256 `2b8a164aafdf3186d0725005fb973016e15aa80307b9b84d38368c5ddfb5701d`
+- **Compliance & Non-Bundling Note**: `ffmpeg` / `ffprobe` (`9.1-full_build-www.gyan.dev`, GPL-enabled build) is strictly an external host tool invoked by subprocess on the sealed Drill 1 branch only. No `ffmpeg` binary or GPL library is bundled, linked, or added to repository dependencies. Likewise, the Spike branch links only OS-provided Windows SDK libraries (`mfplat.lib`, `mfuuid.lib`, `d3d11.lib`, `dxgi.lib`, `ole32.lib`, `oleaut32.lib`).
 
 ---
 
@@ -59,6 +66,13 @@ Proof of zero business/port diff:
 - `dart run tool/check_architecture.dart`: **`AST architecture guard passed: 0 violations (15 enabled rules, 11 pending ratchet rules, 307 Dart files, 23 pubspecs scanned).`**
   - Initial run caught 2 `[no-hardcoded-color]` violations in the Drill 1 status banner; replaced with `darkTokens.accentPrimary` and `darkTokens.mediaOverlayForeground`, then rebuilt cleanly.
 - `flutter build windows --release --target=lib/main_drill_ffmpeg.dart`: **`√ Built build\windows\x64\runner\Release\echo_app.exe` (83.5s incremental)**.
+- **Repro Commands**:
+  ```powershell
+  # Build & run Drill 1 (sealed branch drill/issue156-ffmpeg-timeline @ f74d37f3)
+  flutter build windows --release --target=lib/main_drill_ffmpeg.dart
+  .\build\windows\x64\runner\Release\echo_app.exe --data-dir=<isolated-dir> --media=<timecode_test.mp4> --srt=<timecode_test_en.srt> --tolerance-ms=0 --log=<out.json>
+  # Repeat with --tolerance-ms=250 to compare wide configurable snap against free drag
+  ```
 
 ### 1.3 Live Windows Execution & Telemetry
 
@@ -102,7 +116,7 @@ After identical Win32 drag with `tol=250` (**configurable snap > default 150ms**
 
 ### 2.1 Why Native Windows Media Foundation (`IMFMediaEngine`)
 
-`flutter doctor -v` reported a TLS handshake failure reaching `https://pub.dev/` in this environment, so pulling `video_player_win` was unavailable. Using the already-installed VS2019 + Windows 10 SDK `10.0.19041.0` toolchain, the Spike implemented a zero-external-dependency native Win32 runner plugin combining:
+`flutter doctor -v` reported a TLS handshake failure reaching `https://pub.dev/` in this environment, so pulling `video_player_win` was unavailable. - Using the already-installed VS2019 + Windows 10 SDK `10.0.19041.0` toolchain, the Spike implemented a native Win32 runner plugin with **zero third-party Dart package dependencies** (using Windows system Media Foundation / Direct3D 11 APIs directly) combining:
 - `IMFMediaEngine` + `ID3D11Device` (`WARP` fallback) + `IMFDXGIDeviceManager` in frame-server mode (`DXGI_FORMAT_B8G8R8A8_UNORM`)
 - BGRA→RGBA8888 row copy into Flutter's `PixelBufferTexture` (`TextureRegistrar`) with per-frame heap ownership (`release_callback`)
 - `MfPlaybackTransportAdapter` over `MethodChannel('app.echospeak/mf_media_engine')` + opaque `MfVideoRenderSurface` (`Texture(textureId: ...)`)
@@ -140,6 +154,12 @@ Proof of zero business/port diff:
 - `dart analyze packages/adapter_media/lib/src/mf_playback_transport_adapter.dart packages/adapter_media/lib/src/mf_render_surface.dart apps/echo_app/lib/main_spike_mf.dart`: **No issues found**.
 - `dart run tool/check_architecture.dart`: **`AST architecture guard passed: 0 violations (15 enabled rules, 11 pending ratchet rules, 308 Dart files, 23 pubspecs scanned).`**
 - `flutter build windows --release --target=lib/main_spike_mf.dart`: **`√ Built build\windows\x64\runner\Release\echo_app.exe` (17.8s incremental)**.
+- **Repro Commands**:
+  ```powershell
+  # Build & run Spike (sealed branch spike/issue156-mf-playback @ aa90af5a — NEVER merge)
+  flutter build windows --release --target=lib/main_spike_mf.dart
+  .\build\windows\x64\runner\Release\echo_app.exe --data-dir=<isolated-dir> --media=<timecode_test_gop15.mp4> --srt=<timecode_test_en.srt> --mode=play_pause_seek --seek-ms=12500 --log=<out.json>
+  ```
 - **Real issues caught & resolved only by visual Windows inspection (never mocks)**:
   1. `v1` screenshot inspection caught stale frame `00:00:02.133` after `seek(12500ms)` despite subtitle updating to cue #3 and banner showing `pos=12500ms`.
   2. `v4–v7` native diagnostic telemetry (`readyState`, `isSeeking`, `nativePosMs`, `recentEvents`) proved that on Windows `IMFMediaEngine` frame-server mode, calling `SetCurrentTime()` while paused emitted `[9(PAUSE), 16(SEEKING), 18(TIMEUPDATE)]` and stalled with `IsSeeking()==TRUE` indefinitely (even on `-g 15` 1-second GOP MP4s!).
@@ -159,6 +179,10 @@ Proof of zero business/port diff:
 | `paused_1` | `81` | `false` | `4,050 ms` | `4` | `false` | `0` | `T= 00:00:04.000` |
 | `paused_2` (+900ms hold) | `81` | `false` | `4,050 ms` | `4` | `false` | `0` | *(held steady)* |
 | `seeked` (target `12500ms`) | **`95`** | **`false`** | **`12,510 ms`** | `4` | **`false`** | **`1`** | **`T= 00:00:12.467`** |
+
+- Additional post-fix retests using the same compiled `v8` binary (zero rebuild):
+  - **Long-GOP MP4** (`timecode_test.mp4`, `keyint=250`, keyframes at `0.000s` & `16.667s`, target `12500ms`): `frames=63`, `playing=false`, `nativePosMs=12510ms`, `duration=20000ms`, `isSeeking=false`, `seekEventCount=1`, `errorMessage=null`; visually confirmed `T= 00:00:12.467` with progress bar at `00:12 / 00:20`.
+  - **Bundled Demo MP4** (`demo_sprite_fright.mp4`, `30.000s`, target `15000ms`): `frames=62`, `playing=false`, `nativePosMs=15010ms`, `duration=30000ms`, `isSeeking=false`, `seekEventCount=1`, `errorMessage=null`; subtitle synced to cue #4 (`00:15`).
 
 Native event sequence ending at `seeked`:
 `[9(PAUSE), 16(SEEKING), 18(TIMEUPDATE), 22(VOLUMECHANGE/MUTE), 18, 8(PLAY), 18, 17(SEEKED), 18, 13(PLAYING), 18, 9(PAUSE), 22(VOLUMECHANGE/UNMUTE)]`.
@@ -192,12 +216,15 @@ Post-seek (`v8`, target `12500ms`, **`T=00:00:12.467`**, `frames=95`, `playing=f
 No blocking port signature defect prevented either substitution drill from succeeding with zero `feature_*` / `engine_*` changes. The following non-blocking observations were discovered during real execution and are recorded for future polish (not modified in #156 to keep scope minimal and avoid shared-file conflicts):
 
 1. **`MagneticClipperPanel` hardcodes `MagneticSnapMath.minSpanMs` & `zoomProgressStep`**: `packages/feature_player/lib/src/magnetic_clipper_panel.dart:1048` reads `MagneticSnapMath.minSpanMs` directly instead of `_clipStrategy.minSpanMs` (lines 1104/1134/1227/1228 also reference `MagneticSnapMath.zoomProgressStep`). Both `MagneticClipTimelineStrategy` and `IndexedClipTimelineStrategy` use `minSpanMs: 300`, so Drill 1 passed unchanged, but a custom strategy specifying a different `minSpanMs` would encounter a clamp discrepancy.
-2. **Snap hint copy & indicator heuristic decoupled from strategy tolerance**: `MagneticClipperPanel` unconditionally renders `"靠近字幕边界自动磁吸"` even when `defaultToleranceMs == 0` (no-snap), and infers `"已吸附句首"` / `"已吸附句尾"` via `(edgeMs - cueBoundary).abs() <= 2` (`magnetic_clipper_panel.dart:984-994`) rather than receiving a structured snap result from `ClipTimelineStrategy`.
+2. **Snap hint copy & indicator heuristic decoupled from strategy tolerance**: `MagneticClipperPanel` unconditionally renders `"靠近字幕边界自动磁吸"` even when `defaultToleranceMs == 0` (no-snap), and infers `"已吸附句首"` / `"已吸附句尾"` via `(edgeMs - cueBoundary).abs() <= 2` (`magnetic_clipper_panel.dart:984-994`) rather than receiving a structured snap result from `ClipTimelineStrategy`. Note also that `_finishDrag()` clears the transient snap badge on pointer release, which is why the post-release `drill1_tol250_timeline_after_drag.png` screenshot shows the default `"靠近字幕边界自动磁吸"` hint even though the selection snapped exactly to `00:04.500`.
 3. **12-tile thumbnail strip right-edge gap with `prioritySampleMs`**: Both `MagneticClipTimelineStrategy` and `IndexedClipTimelineStrategy` insert `prioritySampleMs` at slot 0 before stopping at `sampleCount == 12`, dropping the rightmost uniform midpoint (`19203ms` on a 20s video) and leaving `18.3s–20.0s` empty on the initial strip (visible in Drill 1 screenshots).
-4. **Live-frame shortcut on first thumbnail tile**: `MagneticClipperPanel._fetchThumbnail` (`magnetic_clipper_panel.dart:374-390`) attempts `engine.captureCurrentFrame` before falling through to `FrameThumbnailPort` when the active cue start lies within 1000ms of playback position (in Drill 1 v2 all 12 calls hit `ffmpeg.exe`).
-5. **`bootstrapEchoCompositionRoot` parameter forwarding**: `buildRootProviderOverrides` accepts `playbackTransport`, `frameThumbnailPort`, and `clipTimelineStrategy`, while `bootstrapEchoCompositionRoot` does not forward them directly. Both drills therefore invoked `buildRootProviderOverrides` from dedicated entrypoints (`main_drill_ffmpeg.dart`, `main_spike_mf.dart`).
-6. **Spike unimplemented port capabilities (honestly returning `EchoError`)**: `MfPlaybackTransportAdapter` implements open/play/pause/seek/setRate/AB-loop metadata/opaque Texture rendering only. `selectAudioTrack`, `applyAudioTrackConfig`, `setPreferredOutputDevice`, `captureCurrentFrame`, and `MfVideoRenderSurface.toggleFullscreen` return explicit `EchoErrorCode.resourceUnavailable` errors without fake success. Audio output audibility was not recorded via microphone (verified only that `IMFMediaEngine` was instantiated without `MF_MEDIA_ENGINE_FORCEMUTE` and reported zero engine errors). Long-GOP (`keyint=250`) paused seek latency was not benchmarked after applying the muted clock-kick fix (v8 verified `-g 15`).
-7. **Out of scope**: iOS substitution drills are explicitly excluded by #156.
+4. **Live-frame shortcut on first thumbnail tile**: `MagneticClipperPanel._fetchThumbnail` (`magnetic_clipper_panel.dart:374-390`) attempts `engine.captureCurrentFrame` before falling through to `FrameThumbnailPort` when the active cue start lies within 1000ms of playback position. In Drill 1 v2, initial slot 0 (`5500ms`, `prioritySampleMs`) used that live-frame shortcut; the 12 recorded `ffmpeg.exe` calls consist of **11 initial uniform midpoints (`835..17533ms`) + 1 post-drag priority timestamp (`4260ms` for `tol=0`, `4500ms` for `tol=250`)**.
+5. **Drill 1 helper import & header sanitization hygiene**: On the sealed Drill 1 branch, `ffmpeg_frame_thumbnail_adapter.dart:10,153` reuses the pure-Dart `MpvAudioFilterBuilder.canonicalHeadersDigest` helper (zero `media_kit`/`libmpv` imports) and `_formatHttpHeaders` does not strip CR/LF inside header keys/values (unlike `sanitizeHeaderFields`); flagged for hardening if ever promoted to production.
+6. **`bootstrapEchoCompositionRoot` parameter forwarding**: `buildRootProviderOverrides` accepts `playbackTransport`, `frameThumbnailPort`, and `clipTimelineStrategy`, while `bootstrapEchoCompositionRoot` does not forward them directly. Both drills therefore invoked `buildRootProviderOverrides` from dedicated entrypoints (`main_drill_ffmpeg.dart`, `main_spike_mf.dart`).
+7. **Spike unimplemented port capabilities (honestly returning `EchoError`)**: `MfPlaybackTransportAdapter` implements open/play/pause/seek/setRate/AB-loop metadata/opaque Texture rendering only. `selectAudioTrack`, `applyAudioTrackConfig`, `setPreferredOutputDevice`, `captureCurrentFrame`, and `MfVideoRenderSurface.toggleFullscreen` return explicit `EchoErrorCode.resourceUnavailable` errors without fake success. Audio output audibility was not recorded via microphone (verified only that `IMFMediaEngine` was instantiated without `MF_MEDIA_ENGINE_FORCEMUTE` and reported zero engine errors). Note that this Spike proves *feasibility* of swapping `PlaybackTransportPort` + `VideoRenderSurface` on Windows for MP4 playback; it is **not** a production-ready replacement and remains sealed with no PR.
+8. **Single-pair drag sample scope in Drill 1**: Interactive Win32 handle dragging verified one matched pair (`tol=0` -> `00:04.260` vs `tol=250` -> `00:04.500`) plus the unit contract suite in `clip_timeline_strategy_test.dart`; broader multi-cue drag sweeps were not performed in the live GUI.
+9. **Branch sealing governance**: Both `drill/issue156-ffmpeg-timeline` and `spike/issue156-mf-playback` are pushed to `origin` with no PR opened; `master` is protected by GitHub Ruleset `30492511` requiring PR + 4 status checks (`verify`, `verify-backend`, `build-windows`, `build-ios`). Adding explicit branch-protection rulesets against PRs/pushes on `spike/*` requires repository admin settings outside this PR.
+10. **Out of scope**: iOS substitution drills are explicitly excluded by #156.
 
 ---
 
@@ -220,4 +247,4 @@ No blocking port signature defect prevented either substitution drill from succe
 
 - [x] `docs/qa/stage-295-substitutability-drills.md` records both drills' real SHAs (`f74d37f3` / `aa90af5a`), exact diff path lists proving zero `feature_*` / `engine_*` business changes, and real Windows screenshots with SHA-256 digests.
 - [x] Drill 1 proves swapping only `adapter_media` + composition-root entrypoint (`main_drill_ffmpeg.dart`) runs the real Windows `MagneticClipperPanel` timeline with 12/12 `ffmpeg.exe` frames and configurable/no-snap `IndexedClipTimelineStrategy` (`tol=0` -> `00:04.260` vs `tol=250` -> snapped `00:04.500`).
-- [x] Drill 2 Spike branch proves swapping only `adapter_media` + Win32 runner plugin + composition-root entrypoint (`main_spike_mf.dart`, zero `MediaKit.ensureInitialized()`) runs real MP4 open, play, pause hold, seek repaint (`T=00:00:12.467`), and opaque `VideoRenderSurface` mounting on Windows, while `master` remains clean and unmerged with that Spike.
+- [x] Drill 2 Spike branch proves MP4 open, play, pause hold, seek repaint (`T=00:00:12.467` on both `-g 15` and `keyint=250` MP4s; `demo_sprite_fright.mp4` seek to `15010ms`), and opaque `VideoRenderSurface` mounting on Windows with zero `feature_*` / `engine_*` / `providers.dart` / `composition_root.dart` changes and zero `MediaKit.ensureInitialized()` — plus 5 Win32 runner C++ host files (`apps/echo_app/windows/runner/*`) solely because `pub.dev` TLS failure prevented pulling `video_player_win`. `master` remains clean and unmerged with that Spike.
