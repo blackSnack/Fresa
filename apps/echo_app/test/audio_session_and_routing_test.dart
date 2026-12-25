@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/cas_audio_player.dart';
@@ -10,6 +11,7 @@ import 'package:echo_app/src/platform_audio_session.dart';
 import 'package:echo_app/src/platform_shadow_recorder.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -560,9 +562,12 @@ void main() {
       final transport = InMemoryPlaybackTransportPort();
       final bridge = FakeAudioSessionBridge();
       final recorder = SimulatedShadowAudioRecorder();
+      final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
           database: db,
+          storageBundle: bundle,
+          initialActiveLibraryId: StudyLibraryId.en,
           storageRoot: tempDir,
           playbackTransport: transport,
           audioSessionBridge: bridge,
@@ -579,6 +584,7 @@ void main() {
         await recorder.dispose();
         await transport.dispose();
         await bridge.dispose();
+        await bundle.closeAll();
         await db.close();
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
@@ -623,9 +629,12 @@ void main() {
       final transport = InMemoryPlaybackTransportPort();
       final bridge = FakeAudioSessionBridge();
       final recorder = SimulatedShadowAudioRecorder();
+      final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
           database: db,
+          storageBundle: bundle,
+          initialActiveLibraryId: StudyLibraryId.en,
           storageRoot: tempDir,
           playbackTransport: transport,
           audioSessionBridge: bridge,
@@ -641,6 +650,7 @@ void main() {
         await recorder.dispose();
         await transport.dispose();
         await bridge.dispose();
+        await bundle.closeAll();
         await db.close();
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });

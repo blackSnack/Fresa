@@ -1,39 +1,47 @@
-import 'package:core_database/core_database.dart';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_language/engine_language.dart'
+    show FakePronunciationSpeaker;
 import 'package:engine_srs/engine_srs.dart'
-    show
-        FixedIntervalReviewScheduler,
-        FsrsReviewScheduler,
-        ReviewSchedulerPort,
-        reviewSchedulerPortProvider;
+    show FixedIntervalReviewScheduler, FsrsReviewScheduler, ReviewSchedulerPort;
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_flashcard_ports.dart';
+
 void main() {
-  late EchoDatabase db;
-  late CasAssetStore casStore;
+  late InMemoryAppSettingStorePort settingsStore;
+  late InMemoryCasAssetStorePort casStore;
   late DomainEventBus eventBus;
+  late InMemoryFlashcardRepository repository;
+
+  void initStores({ReviewSchedulerPort? reviewScheduler}) {
+    settingsStore = InMemoryAppSettingStorePort();
+    casStore = InMemoryCasAssetStorePort();
+    eventBus = DomainEventBus();
+    repository = InMemoryFlashcardRepository(
+      scheduler: reviewScheduler ?? const FsrsReviewScheduler(),
+      eventBus: eventBus,
+    );
+  }
 
   setUp(() {
-    db = EchoDatabase.inMemory();
-    casStore = CasAssetStore(db: db);
-    eventBus = DomainEventBus();
+    initStores();
   });
 
   tearDown(() async {
     await eventBus.dispose();
-    await db.close();
   });
 
   Widget wrapView({
     JumpToSourceCallback? onJumpToSource,
     PlayAudioBytesCallback? onPlayAudioBytes,
-    ReviewSchedulerPort? reviewScheduler,
     bool isCardMode = true,
     DeviceClass deviceClass = const DeviceClass(
       os: HostOperatingSystem.windows,
@@ -43,12 +51,12 @@ void main() {
   }) {
     return ProviderScope(
       overrides: <Override>[
-        flashcardsDatabaseProvider.overrideWithValue(db),
+        flashcardsAppSettingStoreProvider.overrideWithValue(settingsStore),
         flashcardsEventBusProvider.overrideWithValue(eventBus),
         flashcardsCasAssetStoreProvider.overrideWithValue(casStore),
-        reviewSchedulerPortProvider.overrideWithValue(
-          reviewScheduler ?? const FsrsReviewScheduler(),
-        ),
+        flashcardsPronunciationProvider
+            .overrideWithValue(FakePronunciationSpeaker()),
+        flashcardRepositoryProvider.overrideWithValue(repository),
         flashcardCategoryProvider.overrideWith((_) => FlashcardCategory.word),
         flashcardIsCardModeProvider.overrideWith((_) => isCardMode),
       ],
@@ -83,65 +91,37 @@ void main() {
     ))
         .valueOrNull!;
 
-    if (!detachedClip) {
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm1',
-              mediaType: 'video',
-              title: 'Attached Movie',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/attached.mp4',
-              updatedAt: now,
-            ),
-          );
-    }
+    repository.seedCard(
+      FlashcardRecord(
+        id: 'card-clip',
+        languageCode: 'en',
+        cardType: 'clip',
+        frontText: 'Adrenaline Clip',
+        backMeaning: '保持镇定，不要惊慌',
+        contextSentence: 'Do not panic now.',
+        mediaId: detachedClip ? null : 'm1',
+        clipId: 'clip-1',
+        timestampMs: 5000,
+        audioBlobHash: blob.sha256,
+        dueAt: dueAt,
+        updatedAt: now,
+      ),
+      isSourceDetached: detachedClip,
+    );
 
-    await db.into(db.clips).insert(
-          ClipsCompanion.insert(
-            id: 'clip-1',
-            mediaId: Value(detachedClip ? null : 'm1'),
-            languageCode: 'en',
-            title: 'Adrenaline Clip',
-            startMs: 5000,
-            endMs: 9000,
-            transcriptJson: '{"text":"Do not panic now."}',
-            audioBlobHash: blob.sha256,
-            isSourceDetached: Value(detachedClip),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-
-    await db.into(db.flashcards).insert(
-          FlashcardsCompanion.insert(
-            id: 'card-clip',
-            languageCode: 'en',
-            cardType: 'clip',
-            frontText: 'Adrenaline Clip',
-            backMeaning: const Value('保持镇定，不要惊慌'),
-            contextSentence: const Value('Do not panic now.'),
-            mediaId: Value(detachedClip ? null : 'm1'),
-            clipId: const Value('clip-1'),
-            timestampMs: const Value(5000),
-            audioBlobHash: Value(blob.sha256),
-            dueAt: dueAt,
-            updatedAt: now,
-          ),
-        );
-
-    await db.into(db.flashcards).insert(
-          FlashcardsCompanion.insert(
-            id: 'card-word',
-            languageCode: 'en',
-            cardType: 'word',
-            frontText: 'eloquent',
-            backMeaning: const Value('adj. 雄辩的；有说服力的'),
-            cefrLevel: const Value('C1'),
-            mediaId: Value(detachedClip ? null : 'm1'),
-            dueAt: dueAt,
-            updatedAt: now,
-          ),
-        );
+    repository.seedCard(
+      FlashcardRecord(
+        id: 'card-word',
+        languageCode: 'en',
+        cardType: 'word',
+        frontText: 'eloquent',
+        backMeaning: 'adj. 雄辩的；有说服力的',
+        cefrLevel: 'C1',
+        mediaId: detachedClip ? null : 'm1',
+        dueAt: dueAt,
+        updatedAt: now,
+      ),
+    );
   }
 
   group('FlashcardsView remediation (#37)', () {
@@ -255,15 +235,12 @@ void main() {
       expect(find.byKey(const ValueKey<String>('flashcard_empty_state')),
           findsOneWidget);
       expect(find.text('1 / 1'), findsNothing);
-      expect(
-        await (db.select(db.flashcards)
-              ..where((table) => table.id.equals('card-word')))
-            .get(),
-        hasLength(1),
-      );
+      expect(repository.cards.containsKey('card-word'), isTrue);
     });
 
-    testWidgets('settings opens the V6 mobile bottom sheet', (tester) async {
+    testWidgets(
+        'settings opens the V6 mobile bottom sheet and persists via AppSettingStorePort',
+        (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await seedSampleCards();
@@ -293,6 +270,18 @@ void main() {
       expect(find.text('边栏 · 归档'), findsOneWidget);
       expect(find.text('边栏 · 定义'), findsOneWidget);
       expect(find.text('边栏 · 网络'), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('fc_setting_sidebar_network')),
+          matching: find.byType(Switch),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final raw = settingsStore.values[FlashcardSettings.settingsKey];
+      expect(raw, isNotNull);
+      final decoded = jsonDecode(raw!) as Map<String, dynamic>;
+      expect(decoded['sidebarNetwork'], isTrue);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('fc_settings_close_btn')),
@@ -335,12 +324,7 @@ void main() {
       await tester
           .tap(find.byKey(const ValueKey<String>('flashcard_action_forgot')));
       await tester.pumpAndSettle();
-      expect(
-        await (db.select(db.dictationItems)
-              ..where((t) => t.sourceKind.equals('mistake')))
-            .get(),
-        isNotEmpty,
-      );
+      expect(repository.mistakeItems, isNotEmpty);
 
       await tester
           .tap(find.byKey(const ValueKey<String>('flashcard_action_easy')));
@@ -401,12 +385,13 @@ void main() {
     testWidgets(
         'swapping reviewSchedulerPortProvider updates displayed interval and persisted dueAt without UI changes',
         (tester) async {
+      await eventBus.dispose();
+      initStores(reviewScheduler: const FixedIntervalReviewScheduler());
       await seedSampleCards();
       final beforeReview = DateTime.now().toUtc().millisecondsSinceEpoch;
 
       await tester.pumpWidget(
         wrapView(
-          reviewScheduler: const FixedIntervalReviewScheduler(),
           isCardMode: false,
           deviceClass: const DeviceClass(
             os: HostOperatingSystem.ios,
@@ -428,9 +413,7 @@ void main() {
           .tap(find.byKey(const ValueKey<String>('flashcard_action_easy')));
       await tester.pumpAndSettle();
 
-      final rowAfterEasy = await (db.select(db.flashcards)
-            ..where((t) => t.id.equals('card-word')))
-          .getSingle();
+      final rowAfterEasy = repository.cards['card-word']!;
       final deltaDays =
           (rowAfterEasy.dueAt - beforeReview) / Duration.millisecondsPerDay;
       // FixedIntervalReviewScheduler first step is 1 day (distinct from FSRS 4 days).
@@ -447,12 +430,7 @@ void main() {
           .tap(find.byKey(const ValueKey<String>('flashcard_action_forgot')));
       await tester.pumpAndSettle();
       expect(find.text('待复习 · 重学'), findsOneWidget);
-      expect(
-        await (db.select(db.dictationItems)
-              ..where((t) => t.sourceKind.equals('mistake')))
-            .get(),
-        hasLength(1),
-      );
+      expect(repository.mistakeItems, hasLength(1));
     });
 
     test('frozen FlashcardSettings unwired sidebar switches keep defaults', () {
@@ -462,6 +440,32 @@ void main() {
       expect(defaults.sidebarArchive, isTrue);
       expect(defaults.sidebarDefinition, isTrue);
       expect(defaults.sidebarNetwork, isFalse);
+    });
+
+    test('all flashcard port placeholders fail fast with UnboundPortError (Rule #11)', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      expect(
+        () => container.read(flashcardsAppSettingStoreProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
+      expect(
+        () => container.read(flashcardsEventBusProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
+      expect(
+        () => container.read(flashcardsCasAssetStoreProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
+      expect(
+        () => container.read(flashcardsPronunciationProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
+      expect(
+        () => container.read(flashcardRepositoryProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
     });
   });
 }

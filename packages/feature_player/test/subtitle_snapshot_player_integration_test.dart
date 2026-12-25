@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -13,6 +13,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
 
 Future<void> _openTrackManager(WidgetTester tester) async {
   final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
@@ -28,35 +30,22 @@ Future<void> _openTrackManager(WidgetTester tester) async {
 
 void main() {
   late FakeMediaEngine fakeEngine;
-  late EchoDatabase db;
+  late InMemorySubtitleRepository repo;
 
   setUp(() {
     fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 40));
-    db = EchoDatabase.inMemory();
+    repo = InMemorySubtitleRepository();
   });
 
   tearDown(() async {
     await fakeEngine.dispose();
-    await db.close();
   });
 
-  Future<void> seedMedia(String mediaId, {String title = 'Test Media'}) async {
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.mediaItems).insert(
-          MediaItemsCompanion.insert(
-            id: mediaId,
-            mediaType: 'video',
-            title: title,
-            sourceScheme: 'local',
-            sourceUri: '/tmp/$mediaId.mp4',
-            updatedAt: now,
-          ),
-        );
-  }
+  Future<void> seedMedia(String mediaId, {String title = 'Test Media'}) async {}
 
   Widget buildHarness({
     required Widget child,
-    SubtitleRepository? subtitleRepo,
+    InMemorySubtitleRepository? subtitleRepo,
     SubtitleSnapshotPort? snapshotPort,
     StudyLibraryId libraryId = StudyLibraryId.en,
     LocalSubtitlePicker? picker,
@@ -73,9 +62,11 @@ void main() {
     return ProviderScope(
       key: UniqueKey(),
       overrides: [
+        ...requiredFakePlayerPortOverrides(),
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
-        playerDatabaseProvider.overrideWithValue(db),
+        languagePackRegistryProvider
+            .overrideWithValue(LanguagePackRegistry.defaults()),
         playerActiveLibraryIdProvider.overrideWith((_) => libraryId),
         clipTimelineStrategyProvider.overrideWithValue(
           const MagneticClipTimelineStrategy(),
@@ -116,7 +107,6 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-align-explicit', title: 'Align Explicit');
-        final repo = SubtitleRepository(db: db);
 
         const enSrt =
             '1\n00:00:01,000 --> 00:00:03,000\nHello world.\n'
@@ -140,29 +130,22 @@ void main() {
           fileName: 'align.zh.srt',
         );
 
-        final secondaryBinding = (await db.select(db.subtitleBindings).get())
-            .singleWhere(
-              (b) =>
-                  b.mediaId == 'm-align-explicit' &&
-                  b.slot == 'secondary_native',
-            );
-        await (db.update(db.subtitleBindings)
-              ..where((t) => t.id.equals(secondaryBinding.id)))
-            .write(const SubtitleBindingsCompanion(offsetMs: Value(400)));
+        final secondaryBinding = repo
+            .activeBindingsFor('m-align-explicit')
+            .singleWhere((b) => b.slot == SubtitleSlot.secondaryNative);
+        secondaryBinding.offsetMs = 400;
         final timelineKey = 'subtitle.timeline_map.${secondaryBinding.id}';
-        await db.setSetting(
-          timelineKey,
-          jsonEncode(
-            const SubtitleTimelineMap(
-              scale: 1.0,
-              segments: <SubtitleTimelineSegment>[
-                SubtitleTimelineSegment(
-                  startCueIndex: 0,
-                  endCueIndex: 1,
-                  offsetMs: 250,
-                ),
-              ],
-            ).toJson(),
+        repo.setTimelineMap(
+          secondaryBinding.id,
+          const SubtitleTimelineMap(
+            scale: 1.0,
+            segments: <SubtitleTimelineSegment>[
+              SubtitleTimelineSegment(
+                startCueIndex: 0,
+                endCueIndex: 1,
+                offsetMs: 250,
+              ),
+            ],
           ),
         );
 
@@ -262,10 +245,10 @@ void main() {
           '测试音频提取失败',
         );
         expect(updatedCount, 0);
-        final afterErrBinding = (await db.select(db.subtitleBindings).get())
+        final afterErrBinding = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
         expect(afterErrBinding.offsetMs, 400);
-        expect(await db.getSetting(timelineKey), isNotNull);
+        expect(repo.settings[timelineKey], isNotNull);
 
         // Close the modal route opened from IntensivePlayerView before mounting standalone sheet.
         await tester.tap(
@@ -290,7 +273,7 @@ void main() {
             child: SubtitleTrackManagerSheet(
               key: const ValueKey<String>('sheet_unreliable'),
               mediaId: 'm-align-explicit',
-              repository: repo,
+              repository: PlayerSubtitleTrackFacade(repo),
               sourceUri: '/tmp/m-align-explicit.mp4',
               pickLocalSubtitle: () async => null,
               onTrackUpdated: (_) => updatedCount++,
@@ -316,10 +299,10 @@ void main() {
           '音频特征不足以自动对齐，请手动微调',
         );
         expect(updatedCount, 0);
-        final afterUnreliable = (await db.select(db.subtitleBindings).get())
+        final afterUnreliable = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
         expect(afterUnreliable.offsetMs, 400);
-        expect(await db.getSetting(timelineKey), isNotNull);
+        expect(repo.settings[timelineKey], isNotNull);
 
         // Explicit secondary-from-primary button runs directly & clears stale timeline_map.
         final estimateBtn = find.byKey(
@@ -331,8 +314,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(updatedCount, 1);
-        expect(await db.getSetting(timelineKey), isNull);
-        final afterEstimate = (await db.select(db.subtitleBindings).get())
+        expect(repo.settings[timelineKey], isNull);
+        final afterEstimate = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
         expect(afterEstimate.offsetMs, -1000);
       },
@@ -345,7 +328,6 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-import-und', title: 'Unknown Lang');
-        final repo = SubtitleRepository(db: db);
 
         const bilingualSrt = '''
 1
@@ -360,7 +342,7 @@ Hello world!
             subtitleRepo: repo,
             child: SubtitleTrackManagerSheet(
               mediaId: 'm-import-und',
-              repository: repo,
+              repository: PlayerSubtitleTrackFacade(repo),
               pickLocalSubtitle: () async => LocalSubtitlePick(
                 fileName: 'mystery_bilingual.srt',
                 bytes: Uint8List.fromList(utf8.encode(bilingualSrt)),
@@ -388,9 +370,7 @@ Hello world!
         dialogNavigator.pop();
         await tester.pumpAndSettle();
 
-        final afterDismiss = (await db.select(db.subtitleBindings).get())
-            .where((b) => b.mediaId == 'm-import-und')
-            .toList();
+        final afterDismiss = repo.bindingsFor('m-import-und');
         expect(afterDismiss, isEmpty);
 
         // 2. Confirm single-track import with unknown filename -> languageCode strictly 'und'.
@@ -403,7 +383,7 @@ Hello world!
             child: SubtitleTrackManagerSheet(
               key: const ValueKey<String>('sheet_und_2'),
               mediaId: 'm-import-und-2',
-              repository: repo,
+              repository: PlayerSubtitleTrackFacade(repo),
               pickLocalSubtitle: () async => LocalSubtitlePick(
                 fileName: 'unknown_caption.srt',
                 bytes: Uint8List.fromList(utf8.encode(singleSrt)),
@@ -423,8 +403,7 @@ Hello world!
         );
         await tester.pumpAndSettle();
 
-        final boundPrimary = (await db.select(db.subtitleBindings).get())
-            .singleWhere((b) => b.mediaId == 'm-import-und-2');
+        final boundPrimary = repo.activeBindingsFor('m-import-und-2').single;
         expect(boundPrimary.languageCode, 'und');
         expect(find.textContaining('未知语种'), findsWidgets);
         for (final text in tester.widgetList<Text>(find.byType(Text))) {
@@ -442,7 +421,6 @@ Hello world!
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-mismatch', title: 'Mismatch Video');
-        final repo = SubtitleRepository(db: db);
         const esSrt = '1\n00:00:00,500 --> 00:00:04,500\nAdorable amigo.\n';
         const enSrt =
             '1\n00:00:00,500 --> 00:00:04,500\nHello adorable friend.\n';
@@ -668,7 +646,6 @@ Hello world!
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-fs-sync', title: 'Fullscreen Sync');
-        final repo = SubtitleRepository(db: db);
         const enSrt =
             '1\n00:00:01,000 --> 00:00:04,000\nHello adorable world.\n';
         const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n你好可爱世界。\n';
@@ -807,7 +784,6 @@ Hello world!
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-parity', title: 'Parity Video');
-        final repo = SubtitleRepository(db: db);
         const enSrt =
             '1\n00:00:01,000 --> 00:00:04,000\nOriginal cue text.\n';
         const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n原始字幕翻译。\n';
@@ -826,10 +802,9 @@ Hello world!
           fileName: 'parity.zh.srt',
         );
 
-        final primaryBinding = (await db.select(db.subtitleBindings).get())
-            .singleWhere(
-              (b) => b.mediaId == 'm-parity' && b.slot == 'primary_target',
-            );
+        final primaryBinding = repo
+            .activeBindingsFor('m-parity')
+            .singleWhere((b) => b.slot == SubtitleSlot.primaryTarget);
         await repo.saveCuePatch(
           StudyLibraryId.en,
           bindingId: primaryBinding.id,
@@ -938,7 +913,6 @@ Hello world!
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await seedMedia('m-snap-err', title: 'Snap Error');
-        final repo = SubtitleRepository(db: db);
         const enSrt =
             '1\n00:00:01,000 --> 00:00:04,000\nKeep this cue.\n';
         await repo.bindLocalSubtitle(

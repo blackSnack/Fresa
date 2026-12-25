@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -9,7 +10,9 @@ void main() {
     expect(dictFile.existsSync(), isTrue);
     expect(dictFile.lengthSync(), lessThan(6 * 1024 * 1024));
 
-    final dict = CoreEnDictionary.openFile(dictFile.path);
+    final dict = CoreEnDictionary.withBackend(
+      SqliteCoreEnDictionaryBackend.openFile(dictFile.path),
+    );
     addTearDown(dict.dispose);
 
     expect(dict.count, greaterThan(25000));

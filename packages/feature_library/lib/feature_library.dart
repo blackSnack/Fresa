@@ -1,10 +1,7 @@
-export 'src/application/library_port.dart';
-export 'src/demo_seeder.dart';
-export 'src/library_home_view.dart';
-export 'src/library_models.dart';
-export 'src/library_providers.dart';
-export 'src/library_repository.dart';
-export 'src/media_detail_view.dart';
-export 'src/series_detail_view.dart';
-export 'src/smart_delete_dialog.dart';
-export 'src/smart_delete_service.dart';
+export 'src/application/library_providers.dart';
+export 'src/application/library_view_models.dart';
+export 'src/application/library_vm_mappers.dart';
+export 'src/ui/library_home_view.dart';
+export 'src/ui/media_detail_view.dart';
+export 'src/ui/series_detail_view.dart';
+export 'src/ui/smart_delete_dialog.dart';

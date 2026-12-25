@@ -1,4 +1,3 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
@@ -8,46 +7,49 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_dictation_ports.dart';
+
 void main() {
   final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
   Future<void> pumpDictation(
     WidgetTester tester, {
-    required EchoDatabase db,
+    required InMemoryLearningRecordPort learningRecords,
     required List<String> played,
     required String sentence,
     String languageCode = 'en',
+    LanguagePackRegistry? registry,
     List<LogicalKeyboardKey>? bubbledKeyDowns,
   }) async {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.dictationItems).insert(
-          DictationItemsCompanion.insert(
-            id: 'ime-$languageCode-${sentence.hashCode}',
-            languageCode: languageCode,
-            sourceKind: 'intensive',
-            sentenceText: sentence,
-            updatedAt: now,
-          ),
-        );
+    final libId = StudyLibraryId(languageCode);
+    await learningRecords.saveDictationItem(
+      libId,
+      DictationItemRecord(
+        id: 'ime-$languageCode-${sentence.hashCode}',
+        languageCode: languageCode,
+        sourceKind: 'intensive',
+        sentenceText: sentence,
+        updatedAt: now,
+      ),
+    );
     await tester.binding.setSurfaceSize(const Size(960, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       ProviderScope(
-        overrides: <Override>[
-          dictationDatabaseProvider.overrideWithValue(db),
-          dictationActiveLanguageProvider.overrideWith((_) => languageCode),
-          dictationSfxSettingsProvider.overrideWith(
-            (_) => const DictationSfxSettings(
-              enabled: true,
-              volume: 80,
-              keySfxId: '01',
-              errorSfxId: '01',
-            ),
+        overrides: buildFakeDictationOverrides(
+          libraryId: libId,
+          languageCode: languageCode,
+          learningRecords: learningRecords,
+          registry: registry,
+          sfxSettings: const DictationSfxSettings(
+            enabled: true,
+            volume: 80,
+            keySfxId: '01',
+            errorSfxId: '01',
           ),
-          dictationSfxPlayAssetProvider.overrideWithValue(
-            (assetPath, volume) async => played.add(assetPath),
-          ),
-        ],
+          onPlaySfx: (assetPath, volume) async => played.add(assetPath),
+        ),
         child: EchoDeviceClassScope(
           deviceClass: const DeviceClass(
             os: HostOperatingSystem.windows,
@@ -91,13 +93,12 @@ void main() {
     testWidgets(
       'word-by-word mode suppresses space check, Enter submit, and key/error SFX while composing is valid and uncollapsed, then validates after commit',
       (tester) async {
-        final db = EchoDatabase.inMemory();
-        addTearDown(db.close);
+        final learningRecords = InMemoryLearningRecordPort();
         final played = <String>[];
         final bubbledKeyDowns = <LogicalKeyboardKey>[];
         await pumpDictation(
           tester,
-          db: db,
+          learningRecords: learningRecords,
           played: played,
           sentence: '私はコーヒーを飲みます。',
           languageCode: 'ja',
@@ -159,12 +160,11 @@ void main() {
     testWidgets(
       'Enter error-cycle is suppressed during active IME composing and resumes once composing commits',
       (tester) async {
-        final db = EchoDatabase.inMemory();
-        addTearDown(db.close);
+        final learningRecords = InMemoryLearningRecordPort();
         final played = <String>[];
         await pumpDictation(
           tester,
-          db: db,
+          learningRecords: learningRecords,
           played: played,
           sentence: '你好，世界！',
           languageCode: 'zh',
@@ -228,12 +228,11 @@ void main() {
     testWidgets(
       'full-sentence mode suppresses SFX and diff grading while composing and grades normally after commit',
       (tester) async {
-        final db = EchoDatabase.inMemory();
-        addTearDown(db.close);
+        final learningRecords = InMemoryLearningRecordPort();
         final played = <String>[];
         await pumpDictation(
           tester,
-          db: db,
+          learningRecords: learningRecords,
           played: played,
           sentence: '안녕하세요, 오늘 날씨가 정말 좋네요!',
           languageCode: 'ko',
@@ -315,18 +314,91 @@ void main() {
       expect(DictationGrader.buildHint('bright', level: 2), 'bright');
     });
 
-    test('dictationLanguagePackProvider rejects unsupported language codes instead of falling back to English', () {
-      final container = ProviderContainer(
-        overrides: <Override>[
-          dictationActiveLanguageProvider.overrideWith((_) => 'fr'),
-        ],
-      );
-      addTearDown(container.dispose);
+    test(
+      'dictationLanguagePackProvider rejects unregistered codes and supports dynamic 6th pack (fr)',
+      () {
+        final unregistered = ProviderContainer(
+          overrides: <Override>[
+            languagePackRegistryProvider
+                .overrideWithValue(LanguagePackRegistry.defaults()),
+            dictationActiveLanguageProvider.overrideWith((_) => 'fr'),
+          ],
+        );
+        addTearDown(unregistered.dispose);
 
-      expect(
-        () => container.read(dictationLanguagePackProvider),
-        throwsA(isA<StateError>()),
-      );
-    });
+        expect(
+          () => unregistered.read(dictationLanguagePackProvider),
+          throwsA(isA<StateError>()),
+        );
+        expect(
+          () => unregistered.read(dictationActiveLanguageSummaryProvider),
+          throwsA(isA<StateError>()),
+        );
+
+        final registered = ProviderContainer(
+          overrides: <Override>[
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults().withPack(syntheticFrenchPack),
+            ),
+            dictationActiveLanguageProvider.overrideWith((_) => 'fr'),
+          ],
+        );
+        addTearDown(registered.dispose);
+
+        expect(registered.read(dictationLanguagePackProvider).code, 'fr');
+        expect(
+          registered.read(dictationActiveLanguageSummaryProvider).displayNameZh,
+          '法语',
+        );
+      },
+    );
+
+    testWidgets(
+      'DictationTabView renders synthetic 6th language pack displayNameZh from languagePackRegistryProvider',
+      (tester) async {
+        final learningRecords = InMemoryLearningRecordPort();
+        final played = <String>[];
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        await learningRecords.saveDictationItem(
+          StudyLibraryId('fr'),
+          DictationItemRecord(
+            id: 'fr-1',
+            languageCode: 'fr',
+            sourceKind: 'intensive',
+            sentenceText: 'Bonjour monde!',
+            updatedAt: now,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: buildFakeDictationOverrides(
+              libraryId: StudyLibraryId('fr'),
+              languageCode: 'fr',
+              learningRecords: learningRecords,
+              registry:
+                  LanguagePackRegistry.defaults().withPack(syntheticFrenchPack),
+              onPlaySfx: (assetPath, volume) async => played.add(assetPath),
+            ),
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: const Scaffold(
+                  body: DictationTabView(animateBreathing: false),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('法语 · B1 中级'), findsOneWidget);
+      },
+    );
   });
 }

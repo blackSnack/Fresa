@@ -107,12 +107,13 @@ final class SubtitleSearchAggregator {
             providers.any((p) => p.requiresImdbId) &&
             (query.imdbId ?? '').isEmpty;
         if (needsImdb && !(cancelToken?.isCancelled ?? false)) {
-          final imdbId = await _imdbResolver.resolve(
+          final imdbRes = await _imdbResolver.resolve(
             title: query.effectiveQuery,
             fallbackTitles: query.fallbackQueries,
             preferSeries: query.season != null || query.episode != null,
             cancelToken: cancelToken,
           );
+          final imdbId = imdbRes.valueOrNull;
           if (imdbId != null && imdbId.isNotEmpty) {
             enrichedQuery = query.copyWith(imdbId: imdbId);
           }
@@ -169,12 +170,13 @@ final class SubtitleSearchAggregator {
     if (_imdbResolver != null &&
         provider.requiresImdbId &&
         (query.imdbId ?? '').isEmpty) {
-      final imdb = await _imdbResolver.resolve(
+      final imdbRes = await _imdbResolver.resolve(
         title: query.effectiveQuery,
         fallbackTitles: query.fallbackQueries,
         preferSeries: query.season != null || query.episode != null,
         cancelToken: cancelToken,
       );
+      final imdb = imdbRes.valueOrNull;
       if (imdb != null) {
         effective = query.copyWith(imdbId: imdb);
       }

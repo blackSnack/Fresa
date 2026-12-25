@@ -1,23 +1,32 @@
-import 'package:sqlite3/sqlite3.dart';
-
 import 'language_models.dart';
 
-/// Compact SQLite-backed core English dictionary (`< 10MB`) with an in-memory
-/// read-through index so cue lookups stay sub-millisecond (`<< 30ms`).
+/// Pure-Dart persistence seam backing [CoreEnDictionary] without exposing
+/// `sqlite3` inside `engine_language` (ADR-0007).
+abstract interface class CoreEnDictionaryBackend {
+  List<DictEntry> loadAll();
+  void upsertAll(Iterable<DictEntry> entries);
+  void close();
+}
+
+/// Compact core English dictionary with an in-memory read-through index so cue
+/// lookups stay sub-millisecond (`<< 30ms`).
+///
+/// Use [CoreEnDictionary.inMemory] for pure in-memory lookups or supply a
+/// [CoreEnDictionaryBackend] (e.g. `SqliteCoreEnDictionaryBackend` from
+/// `adapter_storage`) for persistent disk backing.
 final class CoreEnDictionary {
-  CoreEnDictionary._(this._sqlite) {
-    _ensureSchemaAndSeed();
+  CoreEnDictionary._(this._backend) {
+    _ensureLoadedAndSeeded();
   }
 
-  /// Creates an isolated in-memory core dictionary database for tests and defaults.
-  factory CoreEnDictionary.inMemory() =>
-      CoreEnDictionary._(sqlite3.openInMemory());
+  /// Creates an isolated in-memory core dictionary for tests and pure lookups.
+  factory CoreEnDictionary.inMemory() => CoreEnDictionary._(null);
 
-  /// Opens or initializes a persistent SQLite core dictionary pack on disk.
-  factory CoreEnDictionary.openFile(String filePath) =>
-      CoreEnDictionary._(sqlite3.open(filePath));
+  /// Creates a core dictionary backed by a concrete persistence [backend].
+  factory CoreEnDictionary.withBackend(CoreEnDictionaryBackend backend) =>
+      CoreEnDictionary._(backend);
 
-  final Database _sqlite;
+  final CoreEnDictionaryBackend? _backend;
   final Map<String, DictEntry> _cache = <String, DictEntry>{};
 
   int get count => _cache.length;
@@ -27,83 +36,33 @@ final class CoreEnDictionary {
   DictEntry? findExact(String lemma) => _cache[lemma.toLowerCase()];
 
   void upsertEntries(Iterable<DictEntry> entries) {
-    final stmt = _sqlite.prepare('''
-INSERT INTO en_core_dict (
-  lemma, cefr, ipa_uk, ipa_us, pos, meaning_zh, meaning_en, example
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(lemma) DO UPDATE SET
-  cefr = excluded.cefr,
-  ipa_uk = excluded.ipa_uk,
-  ipa_us = excluded.ipa_us,
-  pos = excluded.pos,
-  meaning_zh = excluded.meaning_zh,
-  meaning_en = excluded.meaning_en,
-  example = excluded.example;
-''');
-    _sqlite.execute('BEGIN TRANSACTION;');
-    try {
-      for (final e in entries) {
-        final key = e.lemma.toLowerCase();
-        stmt.execute(<Object?>[
-          key,
-          e.cefr.label,
-          e.ipaUk,
-          e.ipaUs,
-          e.pos,
-          e.meaningZh,
-          e.meaningEn,
-          e.example,
-        ]);
-        _cache[key] = e;
-      }
-      _sqlite.execute('COMMIT;');
-    } catch (_) {
-      _sqlite.execute('ROLLBACK;');
-      rethrow;
-    } finally {
-      stmt.close();
+    final list = entries.toList(growable: false);
+    _backend?.upsertAll(list);
+    for (final e in list) {
+      _cache[e.lemma.toLowerCase()] = e;
     }
   }
 
   void dispose() {
-    _sqlite.close();
+    _backend?.close();
   }
 
-  void _ensureSchemaAndSeed() {
-    _sqlite.execute('''
-CREATE TABLE IF NOT EXISTS en_core_dict (
-  lemma TEXT PRIMARY KEY NOT NULL,
-  cefr TEXT NOT NULL,
-  ipa_uk TEXT NOT NULL,
-  ipa_us TEXT NOT NULL,
-  pos TEXT NOT NULL,
-  meaning_zh TEXT NOT NULL,
-  meaning_en TEXT NOT NULL,
-  example TEXT NOT NULL
-);
-''');
-
-    final existing = _sqlite.select('SELECT COUNT(*) AS c FROM en_core_dict;');
-    if ((existing.first['c'] as int) == 0) {
-      upsertEntries(_seedEntries);
+  void _ensureLoadedAndSeeded() {
+    final backend = _backend;
+    if (backend == null) {
+      for (final e in _seedEntries) {
+        _cache[e.lemma.toLowerCase()] = e;
+      }
       return;
     }
 
-    final rows = _sqlite.select(
-      'SELECT lemma, cefr, ipa_uk, ipa_us, pos, meaning_zh, meaning_en, example FROM en_core_dict;',
-    );
-    for (final row in rows) {
-      final entry = DictEntry(
-        lemma: row['lemma'] as String,
-        cefr: CefrLevel.parse(row['cefr'] as String),
-        ipaUk: row['ipa_uk'] as String,
-        ipaUs: row['ipa_us'] as String,
-        pos: row['pos'] as String,
-        meaningZh: row['meaning_zh'] as String,
-        meaningEn: row['meaning_en'] as String,
-        example: row['example'] as String,
-      );
-      _cache[entry.lemma] = entry;
+    final existing = backend.loadAll();
+    if (existing.isEmpty) {
+      upsertEntries(_seedEntries);
+      return;
+    }
+    for (final entry in existing) {
+      _cache[entry.lemma.toLowerCase()] = entry;
     }
   }
 

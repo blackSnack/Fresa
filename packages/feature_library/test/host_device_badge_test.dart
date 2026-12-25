@@ -1,41 +1,56 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_library_ports.dart';
+
 void main() {
   testWidgets(
       'displays 位于电脑端 badge for remote hostDeviceId items without blocking detail view or library home (#47)',
       (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    final db = EchoDatabase.inMemory();
-    final bus = DomainEventBus();
-    addTearDown(() async {
-      await bus.dispose();
-      await db.close();
-    });
-
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.mediaItems).insert(
-          MediaItemsCompanion.insert(
-            id: 'remote-pc-item',
-            mediaType: 'video',
-            title: 'PC Downloaded Lesson',
-            sourceScheme: 'local',
-            sourceUri: 'C:/Echo/lesson.mp4',
-            hostDeviceId: const Value('pc-win11-01'),
-            durationMs: const Value(60000),
-            updatedAt: now,
-          ),
-        );
+    final port = FakeLibraryDataPort(
+      entries: const <LibraryEntry>[
+        LibraryEntry(
+          id: 'remote-pc-item',
+          isContainer: false,
+          mediaType: 'video',
+          title: 'PC Downloaded Lesson',
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 60000,
+          lastPositionMs: 0,
+          updatedAt: 1000,
+          sourceStatus: MediaSourceStatus.available,
+          hostDeviceId: 'pc-win11-01',
+        ),
+      ],
+      mediaDetails: const <String, MediaDetailSnapshot>{
+        'remote-pc-item': MediaDetailSnapshot(
+          id: 'remote-pc-item',
+          mediaType: 'video',
+          title: 'PC Downloaded Lesson',
+          sourceScheme: 'local',
+          sourceUri: 'C:/Echo/lesson.mp4',
+          sourceLabel: '本地',
+          durationMs: 60000,
+          lastPositionMs: 0,
+          sourceStatus: MediaSourceStatus.available,
+          cues: <LibrarySubtitleCue>[],
+          words: <MediaVocabItem>[],
+          clips: <MediaClipSummary>[],
+          hostDeviceId: 'pc-win11-01',
+        ),
+      },
+    );
+    expect(now, greaterThan(0));
 
-    final repo = LibraryRepository(db: db);
-    final detailRes = await repo.loadMediaDetail('remote-pc-item');
+    final detailRes = await port.loadMediaDetail('remote-pc-item');
     expect(detailRes.isOk, isTrue);
     expect(detailRes.valueOrNull!.isHostedOnRemotePeer, isTrue);
     expect(detailRes.valueOrNull!.hostDeviceId, 'pc-win11-01');
@@ -43,8 +58,10 @@ void main() {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     Widget wrap(Widget child) => ProviderScope(
           overrides: <Override>[
-            libraryDatabaseProvider.overrideWithValue(db),
-            libraryEventBusProvider.overrideWithValue(bus),
+            libraryDataPortProvider.overrideWithValue(port),
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults(),
+            ),
             seedBundledDemoProvider.overrideWithValue(false),
           ],
           child: EchoDeviceClassScope(

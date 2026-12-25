@@ -31,6 +31,7 @@ abstract interface class MediaMetadataProbe {
   Future<Result<MediaMetadata, EchoError>> probe(
     String sourceUri, {
     required String mediaType,
+    CancelToken? cancelToken,
   });
 }
 
@@ -46,7 +47,13 @@ final class UnavailableMediaMetadataProbe implements MediaMetadataProbe {
   Future<Result<MediaMetadata, EchoError>> probe(
     String sourceUri, {
     required String mediaType,
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<MediaMetadata, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '元数据探测已取消'),
+      );
+    }
     return const Ok<MediaMetadata, EchoError>(MediaMetadata(durationMs: 0));
   }
 }
@@ -71,7 +78,13 @@ final class EngineMediaMetadataProbe implements MediaMetadataProbe {
   Future<Result<MediaMetadata, EchoError>> probe(
     String sourceUri, {
     required String mediaType,
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<MediaMetadata, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '元数据探测已取消'),
+      );
+    }
     late final IMediaEngine engine;
     try {
       engine = _engineFactory();

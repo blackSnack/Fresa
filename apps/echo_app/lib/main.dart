@@ -1,13 +1,14 @@
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'src/adapters/media_kit_bootstrap.dart';
 import 'src/composition_root.dart';
 import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
@@ -16,7 +17,7 @@ const String _kCoreEnDictAssetPath = 'assets/dict/en_core_dict.sqlite';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
+  ensureMediaKitInitialized();
 
   final hostOs = detectHostOperatingSystem();
   final hostFormFactor = await resolveHostDeviceFormFactor(osOverride: hostOs);
@@ -70,5 +71,5 @@ Future<CoreEnDictionary> _loadBundledEnDictionary(Directory supportDir) async {
       rethrow;
     }
   }
-  return CoreEnDictionary.openFile(dictFile.path);
+  return openCoreEnDictionaryFile(dictFile.path);
 }

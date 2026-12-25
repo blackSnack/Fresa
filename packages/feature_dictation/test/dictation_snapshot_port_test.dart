@@ -1,107 +1,65 @@
-import 'dart:convert';
-
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-final class _FakeSnapshotPort implements SubtitleSnapshotPort {
-  _FakeSnapshotPort(this.snapshots);
+import 'support/fake_dictation_ports.dart';
 
-  final Map<String, EffectiveSubtitleSnapshot> snapshots;
-  final List<(StudyLibraryId, String, String)> calls =
-      <(StudyLibraryId, String, String)>[];
+LibraryEntrySummary _mediaEntry(String id, {int updatedAt = 1000}) =>
+    LibraryEntrySummary(
+      id: id,
+      isContainer: false,
+      mediaType: 'video',
+      title: 'Media $id',
+      sourceScheme: MediaSourceScheme.local,
+      durationMs: 0,
+      lastPositionMs: 0,
+      updatedAt: updatedAt,
+      sourceAvailability: MediaSourceAvailability.available,
+    );
 
-  @override
-  Future<Result<EffectiveSubtitleSnapshot, EchoError>> loadEffectiveSnapshot(
-    StudyLibraryId libraryId,
-    String mediaId, {
-    String cefrLevel = 'B1',
-  }) async {
-    calls.add((libraryId, mediaId, cefrLevel));
-    final snap = snapshots[mediaId];
-    if (snap == null) {
-      return const Err<EffectiveSubtitleSnapshot, EchoError>(
-        EchoError(code: EchoErrorCode.notFound, message: 'missing snapshot'),
-      );
-    }
-    return Ok<EffectiveSubtitleSnapshot, EchoError>(snap);
-  }
-
-  @override
-  Future<Result<void, EchoError>> saveCuePatch(
-    StudyLibraryId libraryId, {
-    required String bindingId,
-    required int cueIndex,
-    int? startMs,
-    int? endMs,
-    String? editedText,
-    String? editedTrans,
-  }) async =>
-      const Ok<void, EchoError>(null);
-}
+SubtitleBindingRecord _binding(
+  String id,
+  String mediaId, {
+  required SubtitleSlot slot,
+  required String languageCode,
+  int updatedAt = 1000,
+}) =>
+    SubtitleBindingRecord(
+      id: id,
+      mediaId: mediaId,
+      slot: slot,
+      originType: SubtitleOriginType.localFile.dbValue,
+      languageCode: languageCode,
+      updatedAt: updatedAt,
+    );
 
 void main() {
-  late EchoDatabase db;
-  late SubtitleRepository subRepo;
-
-  setUp(() async {
-    db = EchoDatabase.inMemory();
-    subRepo = SubtitleRepository(db: db);
-  });
-
-  tearDown(() async {
-    await db.close();
-  });
-
-  Future<void> insertMedia(String id, {int updatedAt = 1000}) async {
-    await db.into(db.mediaItems).insert(
-          MediaItemsCompanion.insert(
-            id: id,
-            mediaType: 'video',
-            title: 'Media $id',
-            sourceScheme: 'local',
-            sourceUri: '/tmp/$id.mp4',
-            updatedAt: updatedAt,
-          ),
-        );
-  }
-
   group('DictationScheduler SubtitleSnapshotPort contract (#153)', () {
     test(
-        'reads exact cues from SubtitleSnapshotPort with patches & offsetMs and ignores raw subtitle.blob cache',
+        'reads exact cues from SubtitleSnapshotPort with patches & offsetMs',
         () async {
-      await insertMedia('m1', updatedAt: 2000);
-      await db.into(db.subtitleBindings).insert(
-            SubtitleBindingsCompanion.insert(
-              id: 'sb_stale',
-              mediaId: 'm1',
-              slot: SubtitleSlot.primaryTarget.dbValue,
-              originType: SubtitleOriginType.localFile.dbValue,
+      final learningRecords = InMemoryLearningRecordPort();
+      final lifecycle = InMemoryLifecyclePort();
+      final mediaLib = InMemoryMediaLibraryPort(
+        entries: <LibraryEntrySummary>[_mediaEntry('m1', updatedAt: 2000)],
+        bindingsByMedia: <String, List<SubtitleBindingRecord>>{
+          'm1': <SubtitleBindingRecord>[
+            _binding(
+              'pb_1',
+              'm1',
+              slot: SubtitleSlot.primaryTarget,
               languageCode: 'en',
-              fileBlobHash: const Value('stale_dict_hash'),
               updatedAt: 2000,
             ),
-          );
-      await db.setSetting(
-        'subtitle.blob.stale_dict_hash',
-        jsonEncode(const <String, dynamic>{
-          'cues': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'index': 0,
-              'startMs': 0,
-              'endMs': 2000,
-              'text': 'STALE RAW BLOB SENTENCE.',
-            },
           ],
-        }),
+        },
       );
 
       final snapshot = buildEffectiveSubtitleSnapshot(
-        libraryId: StudyLibraryId('en'),
+        libraryId: StudyLibraryId.en,
         mediaId: 'm1',
         cefrLevel: 'A2',
         primary: const RawSubtitleTrackData(
@@ -140,11 +98,14 @@ void main() {
         secondary: null,
       );
 
-      final fakePort = _FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
+      final fakePort = FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
         'm1': snapshot,
       });
-      final scheduler = DictationScheduler(
-        db: db,
+      final scheduler = DictationScheduler.forStudyLibrary(
+        libraryId: StudyLibraryId.en,
+        learningRecords: learningRecords,
+        mediaLibrary: mediaLib,
+        libraryLifecycle: lifecycle,
         snapshotPort: fakePort,
       );
       await scheduler.saveConfig(
@@ -174,17 +135,51 @@ void main() {
     test(
         'pauses dictation on mismatched primary (ja in en) and resumes immediately once corrected to en',
         () async {
-      await insertMedia('m_mismatch', updatedAt: 3000);
-      const jaSrt = '1\n00:00:01,000 --> 00:00:03,000\nおはようございます。\n';
-      await subRepo.bindLocalSubtitle(
-        mediaId: 'm_mismatch',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'ja',
-        bytes: Uint8List.fromList(utf8.encode(jaSrt)),
-        fileName: 'clip.ja.srt',
+      final learningRecords = InMemoryLearningRecordPort();
+      final lifecycle = InMemoryLifecyclePort();
+      final mediaLib = InMemoryMediaLibraryPort(
+        entries: <LibraryEntrySummary>[_mediaEntry('m_mismatch', updatedAt: 3000)],
+        bindingsByMedia: <String, List<SubtitleBindingRecord>>{
+          'm_mismatch': <SubtitleBindingRecord>[
+            _binding(
+              'sb_mismatch',
+              'm_mismatch',
+              slot: SubtitleSlot.primaryTarget,
+              languageCode: 'ja',
+              updatedAt: 3000,
+            ),
+          ],
+        },
       );
+      final fakePort = FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
+        'm_mismatch': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_mismatch',
+          cefrLevel: 'B1',
+          primary: const RawSubtitleTrackData(
+            bindingId: 'sb_mismatch',
+            languageCode: 'ja',
+            originType: 'local_file',
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: 'おはようございます。',
+              ),
+            ],
+          ),
+          secondary: null,
+        ),
+      });
 
-      final scheduler = DictationScheduler(db: db, snapshotPort: subRepo);
+      final scheduler = DictationScheduler.forStudyLibrary(
+        libraryId: StudyLibraryId.en,
+        learningRecords: learningRecords,
+        mediaLibrary: mediaLib,
+        libraryLifecycle: lifecycle,
+        snapshotPort: fakePort,
+      );
       await scheduler.saveConfig(
         'en',
         const DictationDeckConfig(
@@ -199,13 +194,24 @@ void main() {
       expect(paused.valueOrNull, isEmpty);
 
       // Correct language to English -> generation resumes immediately.
-      const enSrt = '1\n00:00:01,000 --> 00:00:03,000\nGood morning everyone.\n';
-      await subRepo.bindLocalSubtitle(
+      fakePort.snapshots['m_mismatch'] = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId.en,
         mediaId: 'm_mismatch',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'en',
-        bytes: Uint8List.fromList(utf8.encode(enSrt)),
-        fileName: 'clip.en.srt',
+        cefrLevel: 'B1',
+        primary: const RawSubtitleTrackData(
+          bindingId: 'sb_mismatch_en',
+          languageCode: 'en',
+          originType: 'local_file',
+          rawCues: <ParsedSubtitleCue>[
+            ParsedSubtitleCue(
+              index: 0,
+              startMs: 1000,
+              endMs: 3000,
+              text: 'Good morning everyone.',
+            ),
+          ],
+        ),
+        secondary: null,
       );
       final resumed = await scheduler.scheduleBatch('en');
       expect(resumed.isOk, isTrue);
@@ -218,38 +224,111 @@ void main() {
     test(
         'skips unconfirmed primary (und) and secondary-only (zh) tracks without leaking translations',
         () async {
-      await insertMedia('m_und', updatedAt: 1000);
-      await insertMedia('m_sec_only', updatedAt: 2000);
-      await insertMedia('m_matched', updatedAt: 3000);
-
-      const undSrt = '1\n00:00:01,000 --> 00:00:03,000\nUnknown track line.\n';
-      await subRepo.bindLocalSubtitle(
-        mediaId: 'm_und',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'und',
-        bytes: Uint8List.fromList(utf8.encode(undSrt)),
-        fileName: 'unknown.srt',
+      final learningRecords = InMemoryLearningRecordPort();
+      final lifecycle = InMemoryLifecyclePort();
+      final mediaLib = InMemoryMediaLibraryPort(
+        entries: <LibraryEntrySummary>[
+          _mediaEntry('m_und', updatedAt: 1000),
+          _mediaEntry('m_sec_only', updatedAt: 2000),
+          _mediaEntry('m_matched', updatedAt: 3000),
+        ],
+        bindingsByMedia: <String, List<SubtitleBindingRecord>>{
+          'm_und': <SubtitleBindingRecord>[
+            _binding(
+              'sb_und',
+              'm_und',
+              slot: SubtitleSlot.primaryTarget,
+              languageCode: 'und',
+              updatedAt: 1000,
+            ),
+          ],
+          'm_sec_only': <SubtitleBindingRecord>[
+            _binding(
+              'sb_zh',
+              'm_sec_only',
+              slot: SubtitleSlot.secondaryNative,
+              languageCode: 'zh',
+              updatedAt: 2000,
+            ),
+          ],
+          'm_matched': <SubtitleBindingRecord>[
+            _binding(
+              'sb_en',
+              'm_matched',
+              slot: SubtitleSlot.primaryTarget,
+              languageCode: 'en',
+              updatedAt: 3000,
+            ),
+          ],
+        },
       );
+      final fakePort = FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
+        'm_und': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_und',
+          cefrLevel: 'B1',
+          primary: const RawSubtitleTrackData(
+            bindingId: 'sb_und',
+            languageCode: 'und',
+            originType: 'local_file',
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: 'Unknown track line.',
+              ),
+            ],
+          ),
+          secondary: null,
+        ),
+        'm_sec_only': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_sec_only',
+          cefrLevel: 'B1',
+          primary: null,
+          secondary: const RawSubtitleTrackData(
+            bindingId: 'sb_zh',
+            languageCode: 'zh',
+            originType: 'local_file',
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: '仅供母语对照的中文字幕。',
+              ),
+            ],
+          ),
+        ),
+        'm_matched': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_matched',
+          cefrLevel: 'B1',
+          primary: const RawSubtitleTrackData(
+            bindingId: 'sb_en',
+            languageCode: 'en',
+            originType: 'local_file',
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: 'Target English cue.',
+              ),
+            ],
+          ),
+          secondary: null,
+        ),
+      });
 
-      const zhOnlySrt = '1\n00:00:01,000 --> 00:00:03,000\n仅供母语对照的中文字幕。\n';
-      await subRepo.bindLocalSubtitle(
-        mediaId: 'm_sec_only',
-        slot: SubtitleSlot.secondaryNative,
-        languageCode: 'zh',
-        bytes: Uint8List.fromList(utf8.encode(zhOnlySrt)),
-        fileName: 'native.zh.srt',
+      final scheduler = DictationScheduler.forStudyLibrary(
+        libraryId: StudyLibraryId.en,
+        learningRecords: learningRecords,
+        mediaLibrary: mediaLib,
+        libraryLifecycle: lifecycle,
+        snapshotPort: fakePort,
       );
-
-      const enSrt = '1\n00:00:01,000 --> 00:00:03,000\nTarget English cue.\n';
-      await subRepo.bindLocalSubtitle(
-        mediaId: 'm_matched',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'en',
-        bytes: Uint8List.fromList(utf8.encode(enSrt)),
-        fileName: 'target.en.srt',
-      );
-
-      final scheduler = DictationScheduler(db: db, snapshotPort: subRepo);
       await scheduler.saveConfig(
         'en',
         const DictationDeckConfig(
@@ -266,22 +345,26 @@ void main() {
       );
     });
 
-    test('dictationSubtitleSnapshotPortProvider override feeds dictationSchedulerProvider',
+    test(
+        'dictationSubtitleSnapshotPortProvider override feeds dictationSchedulerProvider',
         () async {
-      await insertMedia('m_prov', updatedAt: 1000);
-      await db.into(db.subtitleBindings).insert(
-            SubtitleBindingsCompanion.insert(
-              id: 'sb_prov',
-              mediaId: 'm_prov',
-              slot: SubtitleSlot.primaryTarget.dbValue,
-              originType: SubtitleOriginType.localFile.dbValue,
+      final mediaLib = InMemoryMediaLibraryPort(
+        entries: <LibraryEntrySummary>[_mediaEntry('m_prov', updatedAt: 1000)],
+        bindingsByMedia: <String, List<SubtitleBindingRecord>>{
+          'm_prov': <SubtitleBindingRecord>[
+            _binding(
+              'sb_prov',
+              'm_prov',
+              slot: SubtitleSlot.primaryTarget,
               languageCode: 'en',
               updatedAt: 1000,
             ),
-          );
-      final fakePort = _FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
+          ],
+        },
+      );
+      final fakePort = FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
         'm_prov': buildEffectiveSubtitleSnapshot(
-          libraryId: StudyLibraryId('en'),
+          libraryId: StudyLibraryId.en,
           mediaId: 'm_prov',
           cefrLevel: 'B1',
           primary: const RawSubtitleTrackData(
@@ -302,16 +385,15 @@ void main() {
       });
 
       final container = ProviderContainer(
-        overrides: <Override>[
-          dictationDatabaseProvider.overrideWithValue(db),
-          dictationSubtitleSnapshotPortProvider.overrideWithValue(fakePort),
-        ],
+        overrides: buildFakeDictationOverrides(
+          mediaLibrary: mediaLib,
+          snapshotPort: fakePort,
+        ),
       );
       addTearDown(container.dispose);
 
-      final batch = await container
-          .read(dictationSchedulerProvider)
-          .scheduleBatch('en');
+      final batch =
+          await container.read(dictationSchedulerProvider).scheduleBatch('en');
       expect(batch.isOk, isTrue);
       expect(
         batch.valueOrNull!.map((e) => e.sentenceText),
@@ -320,46 +402,93 @@ void main() {
     });
 
     test(
-        'returns Err instead of throwing for invalid languageCode and respects real pre-offset patches & exclusions',
+        'returns Err instead of throwing for invalid languageCode and respects pre-offset patches & exclusions',
         () async {
-      await insertMedia('m_patch', updatedAt: 4000);
-      await insertMedia('m_excluded', updatedAt: 5000);
-      const srt1 = '1\n00:00:01,000 --> 00:00:03,000\nOriginal cue line.\n';
-      const srt2 = '1\n00:00:01,000 --> 00:00:03,000\nExcluded cue line.\n';
-      final bind1 = (await subRepo.bindLocalSubtitle(
-        mediaId: 'm_patch',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'en',
-        bytes: Uint8List.fromList(utf8.encode(srt1)),
-        fileName: 'patch.en.srt',
-      ))
-          .valueOrNull!;
-      await subRepo.bindLocalSubtitle(
-        mediaId: 'm_excluded',
-        slot: SubtitleSlot.primaryTarget,
-        languageCode: 'en',
-        bytes: Uint8List.fromList(utf8.encode(srt2)),
-        fileName: 'excluded.en.srt',
+      final learningRecords = InMemoryLearningRecordPort();
+      final lifecycle = InMemoryLifecyclePort();
+      final mediaLib = InMemoryMediaLibraryPort(
+        entries: <LibraryEntrySummary>[
+          _mediaEntry('m_patch', updatedAt: 4000),
+          _mediaEntry('m_excluded', updatedAt: 5000),
+        ],
+        bindingsByMedia: <String, List<SubtitleBindingRecord>>{
+          'm_patch': <SubtitleBindingRecord>[
+            _binding(
+              'sb_patch',
+              'm_patch',
+              slot: SubtitleSlot.primaryTarget,
+              languageCode: 'en',
+              updatedAt: 4000,
+            ),
+          ],
+          'm_excluded': <SubtitleBindingRecord>[
+            _binding(
+              'sb_excluded',
+              'm_excluded',
+              slot: SubtitleSlot.primaryTarget,
+              languageCode: 'en',
+              updatedAt: 5000,
+            ),
+          ],
+        },
       );
-      expect(
-        (await subRepo.saveCuePatch(
-          StudyLibraryId('en'),
-          bindingId: bind1.primaryBindingId!,
-          cueIndex: 0,
-          startMs: 1200,
-          endMs: 3200,
-          editedText: 'Patched real cue line.',
-        ))
-            .isOk,
-        isTrue,
-      );
-      await subRepo.updateTrackOffset(
-        mediaId: 'm_patch',
-        slot: SubtitleSlot.primaryTarget,
-        offsetMs: 600,
-      );
+      final fakePort = FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
+        'm_patch': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_patch',
+          cefrLevel: 'B1',
+          primary: const RawSubtitleTrackData(
+            bindingId: 'sb_patch',
+            languageCode: 'en',
+            originType: 'local_file',
+            offsetMs: 600,
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: 'Original cue line.',
+              ),
+            ],
+            patches: <SubtitleCuePatchRecord>[
+              SubtitleCuePatchRecord(
+                cueIndex: 0,
+                startMs: 1200,
+                endMs: 3200,
+                editedText: 'Patched real cue line.',
+              ),
+            ],
+          ),
+          secondary: null,
+        ),
+        'm_excluded': buildEffectiveSubtitleSnapshot(
+          libraryId: StudyLibraryId.en,
+          mediaId: 'm_excluded',
+          cefrLevel: 'B1',
+          primary: const RawSubtitleTrackData(
+            bindingId: 'sb_excluded',
+            languageCode: 'en',
+            originType: 'local_file',
+            rawCues: <ParsedSubtitleCue>[
+              ParsedSubtitleCue(
+                index: 0,
+                startMs: 1000,
+                endMs: 3000,
+                text: 'Excluded cue line.',
+              ),
+            ],
+          ),
+          secondary: null,
+        ),
+      });
 
-      final scheduler = DictationScheduler(db: db, snapshotPort: subRepo);
+      final scheduler = DictationScheduler.forStudyLibrary(
+        libraryId: StudyLibraryId.en,
+        learningRecords: learningRecords,
+        mediaLibrary: mediaLib,
+        libraryLifecycle: lifecycle,
+        snapshotPort: fakePort,
+      );
       final invalidRes = await scheduler.scheduleBatch('und');
       expect(invalidRes.isErr, isTrue);
       expect(invalidRes.errorOrNull?.code, EchoErrorCode.invalidInput);
@@ -373,17 +502,11 @@ void main() {
           excludedMediaIds: <String>['m_excluded'],
         ),
       );
-      final snap = (await subRepo.loadEffectiveSnapshot(
-        StudyLibraryId('en'),
-        'm_patch',
-      ))
-          .valueOrNull!;
       final batch = (await scheduler.scheduleBatch('en')).valueOrNull!;
       expect(
         batch.map((e) => e.sentenceText),
-        <String>[snap.cues.single.text],
+        <String>['Patched real cue line.'],
       );
-      expect(batch.single.sentenceText, 'Patched real cue line.');
     });
   });
 }

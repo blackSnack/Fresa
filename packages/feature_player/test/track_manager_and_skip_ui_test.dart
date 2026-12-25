@@ -3,8 +3,8 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/src/application/audio_track_session_controller.dart';
 import 'package:feature_player/src/application/track_and_skip_models.dart';
-import 'package:feature_player/src/skip_intro_outro_dialog.dart';
-import 'package:feature_player/src/track_manager_shell.dart';
+import 'package:feature_player/src/ui/skip_intro_outro_dialog.dart';
+import 'package:feature_player/src/ui/track_manager_shell.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

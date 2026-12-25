@@ -8,12 +8,8 @@ import 'audio_route_models.dart';
 import 'pcm_waveform_analyzer.dart';
 import 'shadow_recorder_contract.dart';
 
-/// Active comparison playback target in the Shadowing Studio.
-enum ShadowComparisonTarget {
-  none,
-  originalCue,
-  selfRecording,
-}
+export 'package:core_foundation/core_foundation.dart'
+    show ShadowComparisonTarget, ShadowingConfig;
 
 /// Action directive emitted by [ShadowingEngine.evaluatePositionTick] for the player.
 enum ShadowPlaybackDirectiveKind {
@@ -50,53 +46,6 @@ final class ShadowingCueSpan {
   final int startMs;
   final int endMs;
   final List<double> originalEnvelope;
-}
-
-/// Configurable Echo Shadowing Studio parameters.
-final class ShadowingConfig {
-  const ShadowingConfig({
-    this.repeatCount = 1,
-    this.echoAutoPause = false,
-    this.echoPauseDurationMs = 2500,
-    this.skipSilence = false,
-    this.minSilenceGapMs = 1500,
-    this.antiHfpEnabled = true,
-    this.preferredInputDeviceId,
-    this.preferredOutputDeviceId,
-  });
-
-  final int repeatCount;
-  final bool echoAutoPause;
-  final int echoPauseDurationMs;
-  final bool skipSilence;
-  final int minSilenceGapMs;
-  final bool antiHfpEnabled;
-  final String? preferredInputDeviceId;
-  final String? preferredOutputDeviceId;
-
-  ShadowingConfig copyWith({
-    int? repeatCount,
-    bool? echoAutoPause,
-    int? echoPauseDurationMs,
-    bool? skipSilence,
-    int? minSilenceGapMs,
-    bool? antiHfpEnabled,
-    String? preferredInputDeviceId,
-    String? preferredOutputDeviceId,
-  }) {
-    return ShadowingConfig(
-      repeatCount: repeatCount ?? this.repeatCount,
-      echoAutoPause: echoAutoPause ?? this.echoAutoPause,
-      echoPauseDurationMs: echoPauseDurationMs ?? this.echoPauseDurationMs,
-      skipSilence: skipSilence ?? this.skipSilence,
-      minSilenceGapMs: minSilenceGapMs ?? this.minSilenceGapMs,
-      antiHfpEnabled: antiHfpEnabled ?? this.antiHfpEnabled,
-      preferredInputDeviceId:
-          preferredInputDeviceId ?? this.preferredInputDeviceId,
-      preferredOutputDeviceId:
-          preferredOutputDeviceId ?? this.preferredOutputDeviceId,
-    );
-  }
 }
 
 /// Immutable state snapshot emitted by [ShadowingEngine].

@@ -797,7 +797,8 @@ void main() {
         ],
       );
       final imdb = await resolver.resolve(title: 'Redirected Show');
-      expect(imdb, isNull);
+      expect(imdb.isOk, isTrue);
+      expect(imdb.valueOrNull, isNull);
       expect(hitLoopback, isFalse);
     });
 

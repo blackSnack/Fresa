@@ -4,8 +4,6 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 
-import 'vfs_models.dart';
-
 typedef VfsRangeReader = Future<Result<VfsByteSlice, EchoError>> Function(
   int offset,
   int length,

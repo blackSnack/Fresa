@@ -8,9 +8,10 @@ import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:echo_app/src/study_library_switcher.dart';
-import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
+import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -129,6 +130,32 @@ void main() {
     }
   });
 
+  Widget wrapEchoAppWithIsolatedDictation(ProviderContainer c) {
+    final dictationBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+    addTearDown(dictationBundle.closeAll);
+    return UncontrolledProviderScope(
+      container: c,
+      child: ProviderScope(
+        overrides: <Override>[
+          dictationSchedulerProvider.overrideWith(
+            (ref) => DictationScheduler.forStudyLibrary(
+              libraryId: ref.watch(dictationLibraryIdProvider),
+              learningRecords: dictationBundle.learningRecords,
+              mediaLibrary: dictationBundle.mediaLibrary,
+              containerAndGroup: dictationBundle.containerAndGroup,
+              libraryLifecycle: dictationBundle.lifecycle,
+              dictionary: ref.watch(dictationCoreDictionaryProvider),
+              eventBus: ref.watch(dictationEventBusProvider),
+              snapshotPort: ref.watch(dictationSubtitleSnapshotPortProvider),
+              cefrLevel: ref.watch(dictationCefrLevelProvider).label,
+            ),
+          ),
+        ],
+        child: const EchoApp(),
+      ),
+    );
+  }
+
   Future<({EchoCompositionRoot root, String mediaId, FakeMediaEngine engine})>
       seedAndBootstrap({
     required WidgetTester tester,
@@ -175,6 +202,7 @@ void main() {
       root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
         mediaEngine: engine,
+        playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
         hostFormFactor: DeviceFormFactor.desktop,
         animateDictationBreathing: false,
@@ -196,12 +224,7 @@ void main() {
       initialPosition: Duration(milliseconds: positionMs),
     );
     await engine.play();
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: root.container,
-        child: const EchoApp(),
-      ),
-    );
+    await tester.pumpWidget(wrapEchoAppWithIsolatedDictation(root.container));
     await tester.pump();
     root.container.read(echoMiniPlayerRequestProvider.notifier).state =
         PlayerLaunchRequest(
@@ -496,12 +519,7 @@ void main() {
           initialPosition: const Duration(milliseconds: 21000),
         );
         await engine.play();
-        await tester.pumpWidget(
-          UncontrolledProviderScope(
-            container: container,
-            child: const EchoApp(),
-          ),
-        );
+        await tester.pumpWidget(wrapEchoAppWithIsolatedDictation(container));
         await tester.pump();
         container.read(echoMiniPlayerRequestProvider.notifier).state =
             PlayerLaunchRequest(
@@ -613,12 +631,7 @@ void main() {
         });
 
         expect(phases, isEmpty);
-        await tester.pumpWidget(
-          UncontrolledProviderScope(
-            container: spyContainer,
-            child: const EchoApp(),
-          ),
-        );
+        await tester.pumpWidget(wrapEchoAppWithIsolatedDictation(spyContainer));
         final report = await maintenanceFuture;
         expect(report.isClean, isTrue);
         expect(phasesOrder.first, 'frame_1_done');

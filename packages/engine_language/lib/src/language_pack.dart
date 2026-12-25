@@ -1,6 +1,6 @@
+import 'package:core_foundation/core_foundation.dart';
 import 'package:meta/meta.dart';
 
-import 'language_models.dart';
 import 'study_language_pack.dart';
 
 /// Single proficiency scale entry mapped to an internal [CefrLevel] step.
@@ -337,6 +337,25 @@ abstract final class BaseLanguagePacks {
 
   /// Looks up a base pack by [code], falling back to [en] only when unknown.
   static BaseLanguagePack requireByCode(String? code) => byCode(code) ?? en;
+
+  /// Converts a [BaseLanguagePack] into a UI-safe [LanguagePackSummary].
+  static LanguagePackSummary toSummary(BaseLanguagePack pack) =>
+      LanguagePackSummary(
+        code: pack.code,
+        displayNameZh: pack.displayNameZh,
+        nativeName: pack.nativeName,
+        levels: pack.levels
+            .map(
+              (l) => LanguageLevelSummary(
+                cefrLevel: l.cefrLevel,
+                displayLabel: l.displayLabel,
+                descriptorZh: l.descriptorZh,
+              ),
+            )
+            .toList(growable: false),
+        hasSemanticSupport: pack.hasSemanticSupport,
+        semanticUnavailableNoticeZh: pack.semanticUnavailableNoticeZh,
+      );
 
   /// Chinese display name for [code], falling back to `英语`.
   static String displayNameFor(String? code) =>

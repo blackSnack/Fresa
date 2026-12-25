@@ -1,27 +1,31 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_import_ports.dart';
+
 void main() {
-  late EchoDatabase db;
+  late FakeRemoteConnectionStore connStore;
+  late FakeImportDataPort importPort;
   late DomainEventBus bus;
 
   setUp(() {
-    db = EchoDatabase.inMemory();
     bus = DomainEventBus();
+    connStore = FakeRemoteConnectionStore();
+    importPort = FakeImportDataPort(eventBus: bus, connections: connStore);
   });
 
   tearDown(() async {
     await bus.dispose();
-    await db.close();
   });
 
   Widget buildHarness({
@@ -35,9 +39,13 @@ void main() {
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
-      overrides: [
-        importDatabaseProvider.overrideWithValue(db),
+      overrides: <Override>[
         importEventBusProvider.overrideWithValue(bus),
+        importDataPortProvider.overrideWithValue(importPort),
+        remoteConnectionStoreProvider.overrideWithValue(connStore),
+        languagePackRegistryProvider.overrideWithValue(
+          LanguagePackRegistry.defaults(),
+        ),
         smbTransportProvider.overrideWithValue(transport),
         vfsAdapterFactoryProvider.overrideWithValue(
           (config, creds) => _FakeSmbVfsAdapter(
@@ -64,9 +72,6 @@ void main() {
       'L1 SMB CRUD + anonymous toggle + connection test + static all-language delete warning, L2 single import & folder-as-series',
       timeout: const Timeout(Duration(seconds: 30)),
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 800));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
         final transport = _FakeSmbTransport(
           expectedCredentials: const VfsCredentials(
             username: 'echo_smb',
@@ -146,8 +151,11 @@ void main() {
             .tap(find.byKey(const ValueKey<String>('webdav_form_save_btn')));
         await tester.pumpAndSettle();
 
-        final savedConn = await db.select(db.remoteConnections).getSingle();
-        expect(savedConn.protocol, 'smb');
+        final savedConn =
+            (await connStore.listConnections(protocol: VfsProtocol.smb))
+                .valueOrNull!
+                .single;
+        expect(savedConn.protocol, VfsProtocol.smb);
         expect(savedConn.endpointUrl, 'smb://192.168.1.50/media');
 
         await tester.tap(
@@ -156,7 +164,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('连接成功'), findsOneWidget);
 
-        // Verify delete dialog displays static all-language impact warning.
         await tester.tap(
           find.byKey(ValueKey<String>('remote_conn_delete_${savedConn.id}')),
         );
@@ -177,10 +184,9 @@ void main() {
         await tester
             .tap(find.byKey(const ValueKey<String>('remote_entry_Ep10.mp4')));
         await tester.pumpAndSettle();
-        final singles = await db.select(db.mediaItems).get();
-        expect(singles, hasLength(1));
-        expect(singles.single.sourceScheme, 'smb');
-        expect(singles.single.sourceConnId, savedConn.id);
+        expect(importPort.mediaItems, hasLength(1));
+        expect(importPort.mediaItems.single.sourceScheme, 'smb');
+        expect(importPort.mediaItems.single.sourceConnId, savedConn.id);
 
         await tester.tap(
           find.byKey(const ValueKey<String>('remote_browser_import_folder_btn')),
@@ -195,10 +201,8 @@ void main() {
             .tap(find.byKey(const ValueKey<String>('series_confirm_btn')));
         await tester.pumpAndSettle();
 
-        final containers = await db.select(db.mediaContainers).get();
-        expect(containers, hasLength(1));
-        expect(containers.single.title, 'Drama');
-        expect(await db.searchSubtitleFts('SMB'), hasLength(1));
+        expect(importPort.containers, hasLength(1));
+        expect(importPort.containers.single.title, 'Drama');
       },
     );
 
@@ -206,9 +210,6 @@ void main() {
       'AddEpisodesSheet appends deduplicated SMB episodes & persists bookmark refresh',
       timeout: const Timeout(Duration(seconds: 30)),
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 800));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
         const transport = _FakeSmbTransport(
           directories: <String, List<VfsEntry>>{
             '/': <VfsEntry>[
@@ -222,8 +223,7 @@ void main() {
           },
         );
 
-        final connRepo = RemoteConnectionRepository(db: db);
-        final connRes = await connRepo.saveConnection(
+        final connRes = await connStore.saveConnection(
           protocol: VfsProtocol.smb,
           name: 'Guest SMB',
           endpointUrl: 'smb://192.168.1.99/shows',
@@ -231,8 +231,7 @@ void main() {
         );
         expect(connRes.isOk, isTrue);
 
-        final importRepo = ImportRepository(db: db, eventBus: bus);
-        final localCreate = await importRepo.createVirtualSeries(
+        final localCreate = await importPort.createVirtualSeries(
           title: 'Hybrid Show',
           episodes: const <SeriesEpisodeDraft>[
             SeriesEpisodeDraft(
@@ -264,25 +263,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final allEps = await (db.select(db.mediaItems)
-              ..where((t) => t.containerId.equals(containerId))
-              ..orderBy([(t) => OrderingTerm.asc(t.episodeOrder)]))
-            .get();
+        final allEps = importPort.mediaItems
+            .where((m) => m.containerId == containerId)
+            .toList()
+          ..sort((a, b) => a.episodeOrder.compareTo(b.episodeOrder));
         expect(
           allEps.map((e) => e.sourceScheme).toList(),
           <String>['local', 'smb'],
         );
 
         final localEp = allEps.first;
-        final refreshRes = await importRepo.updateResolvedBookmark(
+        final refreshRes = await importPort.updateResolvedBookmark(
           mediaId: localEp.id,
           refreshedBookmark: 'local-bookmark://REFRESHED_TOKEN',
         );
         expect(refreshRes.isOk, isTrue);
-        final reloaded = await (db.select(db.mediaItems)
-              ..where((t) => t.id.equals(localEp.id)))
-            .getSingle();
-        expect(reloaded.sourceUri, 'local-bookmark://REFRESHED_TOKEN');
+        expect(localEp.sourceUri, 'local-bookmark://REFRESHED_TOKEN');
       },
     );
   });

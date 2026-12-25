@@ -1,21 +1,20 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:echo_app/src/adapters/media_kit_cas_backend.dart';
 import 'package:echo_app/src/cas_audio_player.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/platform_audio_extractor.dart';
 import 'package:echo_app/src/platform_audio_session.dart';
 import 'package:echo_app/src/platform_pronunciation_speaker.dart';
 import 'package:echo_app/src/providers.dart';
-import 'package:engine_audio_shadow/engine_audio_shadow.dart';
-import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
-import 'package:feature_import/feature_import.dart';
-import 'package:feature_library/feature_library.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -165,7 +164,10 @@ void main() {
       expect(realExtracted.m4aBytes.length, greaterThan(4096));
       expect(realExtracted.m4aBytes.length, lessThan(120 * 1024));
 
-      final casPlayer = CasAudioBytesPlayer(storageRoot: tempDir);
+      final casPlayer = CasAudioBytesPlayer(
+        storageRoot: tempDir,
+        backendFactory: MediaKitCasPlaybackBackend.create,
+      );
       await casPlayer.playBytes(realExtracted.m4aBytes, 1.0);
       await Future<void>.delayed(const Duration(milliseconds: 120));
       await casPlayer.playBytes(realExtracted.m4aBytes, 0.8);
@@ -181,7 +183,7 @@ void main() {
       // 2. Real Scenario Cases A-E on Real Downloaded Media & Multi-Format Subtitles
       // -----------------------------------------------------------------------
       final importRepo = ImportRepository(db: db, eventBus: eventBus);
-      final subRepo = SubtitleRepository(db: db);
+      final subRepo = DriftSubtitleRepository(db: db);
       final casStore = CasAssetStore(db: db, rootDir: tempDir);
 
       // Case A: Bilingual sidecar import
@@ -327,7 +329,7 @@ void main() {
       expect(caseERes.isOk, isTrue);
       final caseEMediaId = caseERes.valueOrNull!;
 
-      final clipRepo = ClipRepository(
+      final clipRepo = DriftClipRepository(
         db: db,
         casStore: casStore,
         extractor: extractor,
@@ -359,7 +361,10 @@ void main() {
       // Original file on disk MUST remain untouched
       expect(caseEMp4.existsSync(), isTrue);
 
-       final uiCasPlayer = CasAudioBytesPlayer(storageRoot: tempDir);
+       final uiCasPlayer = CasAudioBytesPlayer(
+         storageRoot: tempDir,
+         backendFactory: MediaKitCasPlaybackBackend.create,
+       );
        final uiCasPlayback = <({int byteLength, double speed})>[];
        addTearDown(uiCasPlayer.dispose);
 

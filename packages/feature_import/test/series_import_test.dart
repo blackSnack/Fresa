@@ -1,28 +1,28 @@
 import 'dart:io';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/fake_import_ports.dart';
+
 void main() {
-  late EchoDatabase db;
   late DomainEventBus bus;
   late Directory tempDir;
 
   setUp(() async {
-    db = EchoDatabase.inMemory();
     bus = DomainEventBus();
     tempDir = await Directory.systemTemp.createTemp('echo_series_test_');
   });
 
   tearDown(() async {
     await bus.dispose();
-    await db.close();
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }
@@ -50,20 +50,17 @@ void main() {
     });
   });
 
-  group('Virtual series import, duplicate guard & Add Episodes deduplication', () {
+  group('Virtual series import, duplicate guard & Add Episodes deduplication',
+      () {
     testWidgets(
         'scans folder non-recursively, blocks duplicate series name in real time, and appends deduplicated episodes',
         (tester) async {
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaContainers).insert(
-            MediaContainersCompanion.insert(
-              id: 'existing-series',
-              kind: 'series',
-              title: 'Existing Show',
-              createdAt: now,
-              updatedAt: now,
-            ),
-          );
+      final port = FakeImportDataPort(eventBus: bus)
+        ..seedContainer(
+          id: 'existing-series',
+          kind: 'series',
+          title: 'Existing Show',
+        );
 
       final ep2 = File(p.join(tempDir.path, 'Ep2.mp4'))
         ..writeAsBytesSync(<int>[1]);
@@ -77,9 +74,7 @@ void main() {
       File(p.join(nested.path, 'Ep99.mp4')).writeAsBytesSync(<int>[9]);
 
       final scanned = LocalMediaScanner.scanDirectoryNonRecursive(tempDir.path);
-      final drafts = scanned
-          .map(SeriesEpisodeDraft.fromScanned)
-          .toList()
+      final drafts = scanned.map(scannedMediaToDraftVm).toList()
         ..sort((a, b) => NaturalSort.compare(a.title, b.title));
 
       expect(drafts.map((d) => d.title).toList(), <String>['Ep2', 'Ep10']);
@@ -88,9 +83,11 @@ void main() {
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [
-            importDatabaseProvider.overrideWithValue(db),
-            importEventBusProvider.overrideWithValue(bus),
+          overrides: <Override>[
+            importDataPortProvider.overrideWithValue(port),
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults(),
+            ),
           ],
           child: MaterialApp(
             theme: buildEchoTheme(tokens, Brightness.light),
@@ -108,7 +105,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Real-time duplicate series name validation disables confirm button
       expect(
         find.byKey(const ValueKey<String>('series_duplicate_error')),
         findsOneWidget,
@@ -119,7 +115,6 @@ void main() {
       );
       expect(confirmBtn.onPressed, isNull);
 
-      // Delete button and explicit drag handle must sit cleanly side by side without overlapping.
       final removeRect = tester.getRect(
         find.byKey(const ValueKey<String>('series_ep_remove_0')),
       );
@@ -129,7 +124,6 @@ void main() {
       expect(removeRect.overlaps(dragRect), isFalse);
       expect(removeRect.right, lessThanOrEqualTo(dragRect.left));
 
-      // Rename to unique series title -> enables confirm and creates container + episodes
       await tester.enterText(
         find.byKey(const ValueKey<String>('series_title_input')),
         'Fresh Series',
@@ -144,18 +138,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(createdId, isNotNull);
 
-      final items = (await db.select(db.mediaItems).get())
+      final items = port.mediaItems.toList()
         ..sort((a, b) => a.episodeOrder.compareTo(b.episodeOrder));
       expect(items.map((e) => e.title).toList(), <String>['Ep2', 'Ep10']);
-      expect(await db.getSetting(ImportRepository.lastBrowseDirSettingKey),
-          tempDir.path);
-      expect(await db.searchSubtitleFts('episode'), hasLength(1));
+      expect(port.lastBrowseDir, tempDir.path);
 
-      // Append episodes: duplicate Ep2 path skipped cleanly, new Ep12 added
       final ep12 = File(p.join(tempDir.path, 'Ep12.mp4'))
         ..writeAsBytesSync(<int>[3]);
-      final repo = ImportRepository(db: db, eventBus: bus);
-      final appendRes = await repo.appendEpisodesToSeries(
+      final appendRes = await port.appendEpisodesToSeries(
         containerId: createdId!,
         candidates: <SeriesEpisodeDraft>[
           SeriesEpisodeDraft(
@@ -175,11 +165,12 @@ void main() {
       expect(appendRes.valueOrNull!.addedCount, 1);
       expect(appendRes.valueOrNull!.skippedDuplicateCount, 1);
 
-      final afterAppend = (await db.select(db.mediaItems).get())
+      final afterAppend = port.mediaItems.toList()
         ..sort((a, b) => a.episodeOrder.compareTo(b.episodeOrder));
-      expect(afterAppend.map((e) => e.title).toList(),
-          <String>['Ep2', 'Ep10', 'Ep12']);
-      // Suppress unused warning on ep10 variable
+      expect(
+        afterAppend.map((e) => e.title).toList(),
+        <String>['Ep2', 'Ep10', 'Ep12'],
+      );
       expect(ep10.existsSync(), isTrue);
     });
   });

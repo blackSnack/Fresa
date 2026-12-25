@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -45,6 +46,61 @@ final class SqliteStorageBundle {
     bool persistFiles = true,
   }) {
     final pool = StorageDatabasePool(rootDir: rootDir);
+    return SqliteStorageBundle._(
+      pool: pool,
+      globalStorage: SqliteGlobalStorageAdapter(
+        pool: pool,
+        cipher: cipher,
+        deviceKeyLoader: deviceKeyLoader,
+      ),
+      lifecycle: SqliteStudyLibraryLifecycleAdapter(pool: pool),
+      mediaLibrary: SqliteMediaLibraryAdapter(
+        pool: pool,
+        sourceExistsCheck: sourceExistsCheck,
+        eventBus: eventBus,
+        persistFiles: persistFiles,
+      ),
+      containerAndGroup: SqliteContainerGroupAdapter(
+        pool: pool,
+        sourceExistsCheck: sourceExistsCheck,
+        eventBus: eventBus,
+        persistFiles: persistFiles,
+      ),
+      learningRecords: SqliteLearningRecordAdapter(
+        pool: pool,
+        persistFiles: persistFiles,
+      ),
+      assetLedger: SqliteAssetLedgerAdapter(
+        pool: pool,
+        persistFiles: persistFiles,
+      ),
+      smartDelete: SqliteSmartDeleteAdapter(
+        pool: pool,
+        eventBus: eventBus,
+        persistFiles: persistFiles,
+      ),
+      personalFamiliarity: SqlitePersonalFamiliarityAdapter(pool: pool),
+      cueGlossCache: SqliteCueGlossCacheAdapter(pool: pool),
+      subtitleSnapshot: SqliteSubtitleSnapshotAdapter(pool: pool),
+    );
+  }
+
+  /// Creates an isolated in-memory storage bundle without background isolates
+  /// so widget tests running under `FakeAsync` execute synchronously against
+  /// real SQLite schemas.
+  factory SqliteStorageBundle.inMemory({
+    required Directory rootDir,
+    CredentialCipher? cipher,
+    Future<Uint8List> Function()? deviceKeyLoader,
+    SourceAvailabilityCheck? sourceExistsCheck,
+    DomainEventBus? eventBus,
+    bool persistFiles = false,
+  }) {
+    final pool = StorageDatabasePool.inMemory(
+      rootDir: rootDir,
+      globalDbFactory: (_) async => GlobalDatabase.inMemory(),
+      studyDbFactory: (_, __) async => StudyLibraryDatabase.inMemory(),
+    );
     return SqliteStorageBundle._(
       pool: pool,
       globalStorage: SqliteGlobalStorageAdapter(

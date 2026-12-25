@@ -19,7 +19,15 @@ final class OsdbFileHasher {
   static const int chunkBytes = 65536; // 64 KiB
 
   /// Computes the 16-char lowercase hex OSDB hash for a local [file].
-  static Future<Result<String, EchoError>> hashFile(File file) async {
+  static Future<Result<String, EchoError>> hashFile(
+    File file, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<String, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '指纹计算已取消'),
+      );
+    }
     try {
       if (!await file.exists()) {
         return const Err<String, EchoError>(

@@ -8,14 +8,10 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
-  core_database:
-    path: ../core_database
   core_foundation:
     path: ../core_foundation
-  drift: ^2.26.0
   meta: ^1.15.0
   riverpod: ^2.6.1
-  sqlite3: ^3.0.0
 
 dev_dependencies:
   lints: ^6.0.0

@@ -1,4 +1,3 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_srs/engine_srs.dart';
 import 'package:riverpod/riverpod.dart';
@@ -105,85 +104,6 @@ void _registerSchedulerContractSuite(
       );
       expect(result.displayState, scheduler.describeState(result.nextState));
       expect(result.displayState.isNew, isFalse);
-    });
-
-    test(
-        'FlashcardRepository preserves mistake-pool feedback and non-scoring postponeCard',
-        () async {
-      final db = EchoDatabase.inMemory();
-      final bus = DomainEventBus();
-      final scheduler = createScheduler();
-      final repo = FlashcardRepository(
-        db: db,
-        eventBus: bus,
-        scheduler: scheduler,
-      );
-      addTearDown(() async {
-        await bus.dispose();
-        await db.close();
-      });
-
-      await db.into(db.flashcards).insert(
-            FlashcardsCompanion.insert(
-              id: 'c1',
-              languageCode: 'en',
-              cardType: 'word',
-              frontText: 'resilient',
-              contextSentence: const Value('Stay resilient under pressure.'),
-              dueAt: baseNow,
-              updatedAt: baseNow,
-            ),
-          );
-
-      // postponeCard must never score or append review_logs.
-      final postponedDue = baseNow + const Duration(days: 3650).inMilliseconds;
-      final postponeRes = await repo.postponeCard(
-        cardId: 'c1',
-        dueAtMs: postponedDue,
-        nowMs: baseNow,
-      );
-      expect(postponeRes.isOk, isTrue);
-      expect(postponeRes.valueOrNull!.dueAt, postponedDue);
-      expect(postponeRes.valueOrNull!.reps, 0);
-      expect(postponeRes.valueOrNull!.lapses, 0);
-      expect(postponeRes.valueOrNull!.fsrsStability, 0.0);
-      expect(postponeRes.valueOrNull!.fsrsDifficulty, 0.0);
-      expect(await db.select(db.reviewLogs).get(), isEmpty);
-
-      // Forgot feeds mistake pool and increments lapses.
-      final forgotRes = await repo.reviewCard(
-        cardId: 'c1',
-        rating: ReviewRating.forgot,
-        elapsedMs: 1200,
-        nowMs: baseNow,
-      );
-      expect(forgotRes.isOk, isTrue);
-      expect(forgotRes.valueOrNull!.lapses, 1);
-
-      final mistakes = await (db.select(db.dictationItems)
-            ..where((t) => t.sourceKind.equals('mistake')))
-          .get();
-      expect(mistakes, hasLength(1));
-      expect(mistakes.single.sentenceText, 'Stay resilient under pressure.');
-
-      // Easy clears today queue and populates scheduler-agnostic display state.
-      final easyRes = await repo.reviewCard(
-        cardId: 'c1',
-        rating: ReviewRating.easy,
-        elapsedMs: 800,
-        nowMs: baseNow,
-      );
-      expect(easyRes.isOk, isTrue);
-
-      final loaded = (await repo.loadCards(
-        languageCode: 'en',
-        statusFilter: FlashcardStatusFilter.all,
-        nowMs: baseNow,
-      ))
-          .valueOrNull!;
-      expect(loaded, hasLength(1));
-      expect(loaded.single.scheduleDisplay.isNew, isFalse);
-      expect(loaded.single.scheduleDisplay.dueAtMs, easyRes.valueOrNull!.dueAt);
     });
   });
 }

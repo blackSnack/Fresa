@@ -8,13 +8,10 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
-  core_database:
-    path: ../core_database
   core_foundation:
     path: ../core_foundation
   core_style:
     path: ../core_style
-  drift: ^2.26.0
   engine_audio_shadow:
     path: ../engine_audio_shadow
   engine_language:

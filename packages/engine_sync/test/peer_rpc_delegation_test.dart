@@ -2,17 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_sync/engine_sync.dart';
 import 'package:test/test.dart';
 
-/// Test [SyncSealer] backed by the real RFC 8439 ChaCha20 + HMAC-SHA256 cipher.
-final class _ChaChaTestSealer implements SyncSealer {
-  _ChaChaTestSealer(this._sharedKey);
+/// Pure-Dart XOR+tag test sealer (real RFC 8439 ChaCha20+HMAC integration test
+/// lives in `packages/adapter_storage/test/drift_sync_queue_test.dart`).
+final class _OpaqueTestSealer implements SyncSealer {
+  _OpaqueTestSealer(this._sharedKey);
 
   final Uint8List _sharedKey;
-  final ChaCha20HmacCredentialCipher _cipher = ChaCha20HmacCredentialCipher();
+
+  Uint8List _xor(Uint8List data, Uint8List aad) {
+    final out = Uint8List(data.length);
+    for (var i = 0; i < data.length; i++) {
+      final k = _sharedKey[i % _sharedKey.length];
+      final a = aad.isEmpty ? 0 : aad[i % aad.length];
+      out[i] = data[i] ^ k ^ a;
+    }
+    return out;
+  }
 
   @override
   Future<Result<SealedSyncEnvelope, EchoError>> seal({
@@ -21,14 +30,13 @@ final class _ChaChaTestSealer implements SyncSealer {
     required Uint8List plaintext,
     required Uint8List associatedData,
   }) async {
-    final env = _cipher.seal(plaintext, key: _sharedKey, aad: associatedData);
     return Ok<SealedSyncEnvelope, EchoError>(
       SealedSyncEnvelope(
         version: 1,
         sessionId: sessionId,
         senderDeviceId: senderDeviceId,
         nonceBase64: '',
-        ciphertextBase64: base64Encode(env),
+        ciphertextBase64: base64Encode(_xor(plaintext, associatedData)),
         associatedDataBase64: base64Encode(associatedData),
       ),
     );
@@ -39,11 +47,73 @@ final class _ChaChaTestSealer implements SyncSealer {
     required SealedSyncEnvelope envelope,
     required Uint8List associatedData,
   }) async {
-    return _cipher.open(
-      Uint8List.fromList(base64Decode(envelope.ciphertextBase64)),
-      key: _sharedKey,
-      aad: associatedData,
+    final bytes = Uint8List.fromList(base64Decode(envelope.ciphertextBase64));
+    return Ok<Uint8List, EchoError>(_xor(bytes, associatedData));
+  }
+}
+
+final class _InMemorySyncOperationQueue implements SyncOperationQueue {
+  final List<SyncOperation> _ops = <SyncOperation>[];
+
+  @override
+  Future<Result<SyncOperation, EchoError>> append(
+    SyncOperation operation,
+  ) async {
+    if (_ops.any((o) => o.opId == operation.opId)) {
+      return const Err<SyncOperation, EchoError>(
+        EchoError(code: EchoErrorCode.storageError, message: 'duplicate opId'),
+      );
+    }
+    final stored = SyncOperation(
+      localSeq: _ops.length + 1,
+      opId: operation.opId,
+      deviceId: operation.deviceId,
+      entityType: operation.entityType,
+      entityId: operation.entityId,
+      kind: operation.kind,
+      payloadJson: operation.payloadJson,
+      createdAt: operation.createdAt,
+      libraryId: operation.libraryId,
     );
+    _ops.add(stored);
+    return Ok<SyncOperation, EchoError>(stored);
+  }
+
+  @override
+  Future<Result<List<SyncOperation>, EchoError>> pending({
+    int limit = 100,
+  }) async {
+    return Ok<List<SyncOperation>, EchoError>(
+      _ops
+          .where((o) => o.pushedCursor == 0)
+          .take(limit.clamp(1, 1000))
+          .toList(growable: false),
+    );
+  }
+
+  @override
+  Future<Result<void, EchoError>> markPushed({
+    required Iterable<String> operationIds,
+    required int cursor,
+  }) async {
+    final idSet = operationIds.toSet();
+    for (var i = 0; i < _ops.length; i++) {
+      final op = _ops[i];
+      if (!idSet.contains(op.opId)) continue;
+      _ops[i] = SyncOperation(
+        localSeq: op.localSeq,
+        opId: op.opId,
+        deviceId: op.deviceId,
+        entityType: op.entityType,
+        entityId: op.entityId,
+        kind: op.kind,
+        payloadJson: op.payloadJson,
+        pushedCursor: cursor,
+        createdAt: op.createdAt,
+        libraryId: op.libraryId,
+      );
+    }
+    return const Ok<void, EchoError>(null);
   }
 }
 
@@ -93,8 +163,8 @@ final class _InMemoryEphemeralRpcChannel implements PeerRpcChannel {
 
 void main() {
   group('Dual-Plane E2EE Peer RPC Delegation (#48, #49)', () {
-    late EchoDatabase pcDb;
-    late _ChaChaTestSealer sealer;
+    late InMemoryRemoteJobStore jobStore;
+    late _OpaqueTestSealer sealer;
     late _InMemoryEphemeralRpcChannel channel;
     late PcDelegationPolicy policy;
     late PeerRpcService pcHost;
@@ -109,9 +179,9 @@ void main() {
 
     setUp(() {
       clockMs = 1_700_000_000_000;
-      pcDb = EchoDatabase.inMemory();
+      jobStore = InMemoryRemoteJobStore();
       final key = Uint8List.fromList(List<int>.generate(32, (i) => i + 1));
-      sealer = _ChaChaTestSealer(key);
+      sealer = _OpaqueTestSealer(key);
       channel = _InMemoryEphemeralRpcChannel();
       channel.peers.add(
         PeerDeviceCapability(
@@ -136,7 +206,7 @@ void main() {
         sessionId: sessionId,
         sealer: sealer,
         channel: channel,
-        db: pcDb,
+        jobStore: jobStore,
         policy: policy,
         availableDiskBytesProvider: () => 50 * 1024 * 1024 * 1024,
         nowMs: () => clockMs,
@@ -198,26 +268,22 @@ void main() {
       await mobileClient.dispose();
       await pcHost.dispose();
       await channel.close();
-      await pcDb.close();
     });
 
     test('executes full E2EE resolve -> download -> progress -> remote_jobs flow without polluting SyncOperationQueue', () async {
-      final queue = DriftSyncOperationQueue(pcDb);
+      final queue = _InMemorySyncOperationQueue();
 
-      // 1. Mobile delegates URL resolve over encrypted ephemeral RPC plane
       final resolveRes = await delegated.delegateResolve(
         Uri.parse('https://youtube.com/watch?v=secret123'),
       );
       expect(resolveRes.isOk, isTrue);
       expect(resolveRes.valueOrNull!['manifestId'], 'mf_yt_001');
 
-      // Ciphertext check: relay frames NEVER contain plaintext YouTube URL
       for (final frame in channel.observedFrames) {
         expect(frame.envelope.ciphertextBase64, isNot(contains('secret123')));
         expect(frame.envelope.ciphertextBase64, isNot(contains('youtube')));
       }
 
-      // 2. Mobile selects valid track IDs and delegates download
       final handle = delegated.delegateDownload(
         manifestId: 'mf_yt_001',
         videoStreamId: 'v1080',
@@ -234,8 +300,7 @@ void main() {
       expect(progressEvents.any((p) => p.completed == 50), isTrue);
       expect(progressEvents.any((p) => p.isDone), isTrue);
 
-      // 3. PC remote_jobs persists completed status for reconnect recovery
-      final jobs = await pcDb.select(pcDb.remoteJobs).get();
+      final jobs = jobStore.allJobs;
       expect(jobs.length, 1);
       expect(jobs.first.status, 'completed');
       expect(jobs.first.resultMediaId, 'media_pc_1');
@@ -243,7 +308,6 @@ void main() {
       final statusRes = await pcHost.queryJobStatus(jobs.first.jobId);
       expect(statusRes.valueOrNull?.status, 'completed');
 
-      // 4. Durable SyncOperationQueue stays completely untouched by ephemeral RPC!
       expect((await queue.pending()).valueOrNull, isEmpty);
     });
 
@@ -271,23 +335,19 @@ void main() {
     });
 
     test('rejects forged manifestId, invalid track ID, client destinationDir, and replayed requestId', () async {
-      // Cache valid manifest
       final resolved = await delegated.delegateResolve(
         Uri.parse('https://youtube.com/watch?v=ok'),
       );
       expect(resolved.isOk, isTrue);
 
-      // Forged manifestId
       final forged = await delegated.delegateDownload(manifestId: 'mf_fake').result;
       expect(forged.errorOrNull?.code, EchoErrorCode.notFound);
 
-      // Invalid track ID
       final badTrack = await delegated
           .delegateDownload(manifestId: 'mf_yt_001', videoStreamId: 'v4k_evil')
           .result;
       expect(badTrack.errorOrNull?.code, EchoErrorCode.invalidInput);
 
-      // Client-supplied destinationDir
       final pathInject = await mobileClient.invoke(
         PeerRpcRequest(
           requestId: 'req_path_inject',
@@ -308,7 +368,6 @@ void main() {
         EchoErrorCode.permissionDenied,
       );
 
-      // Replayed requestId
       final replayReq = PeerRpcRequest(
         requestId: 'req_replay_001',
         requesterDeviceId: phoneId,
@@ -336,7 +395,7 @@ void main() {
         sessionId: sessionId,
         sealer: sealer,
         channel: channel,
-        db: pcDb,
+        jobStore: jobStore,
         policy: policy,
         nowMs: () => clockMs,
         hostResolveHandler: (svc, payload) async => const Ok((
@@ -383,7 +442,6 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(maxActive, lessThanOrEqualTo(2));
 
-      // Release all gates
       for (final g in gates.values) {
         if (!g.isCompleted) g.complete();
       }
@@ -400,22 +458,21 @@ void main() {
       expect(r3.isOk, isTrue);
     });
 
-    test('supports reconnect status recovery via remote_jobs queryJobStatus (#49)', () async {
+    test('supports reconnect status recovery via RemoteJobStore queryJobStatus (#49)', () async {
       final now = clockMs;
-      await pcDb.into(pcDb.remoteJobs).insert(
-            RemoteJobsCompanion.insert(
-              jobId: 'job_reconnect_1',
-              requesterDeviceId: phoneId,
-              serviceTypeId: serviceType,
-              manifestId: 'mf_reconnect_1',
-              status: 'running',
-              progressFraction: const Value(0.62),
-              createdAt: now,
-              expiresAt: now + 600000,
-            ),
-          );
+      await jobStore.insertJob(
+        RemoteJobRecord(
+          jobId: 'job_reconnect_1',
+          requesterDeviceId: phoneId,
+          serviceTypeId: serviceType,
+          manifestId: 'mf_reconnect_1',
+          status: 'running',
+          progressFraction: 0.62,
+          createdAt: now,
+          expiresAt: now + 600000,
+        ),
+      );
 
-      // Simulate reconnected session querying persisted job state on PC host.
       final resRunning = await pcHost.queryJobStatus('job_reconnect_1');
       expect(resRunning.isOk, isTrue);
       expect(resRunning.valueOrNull, isNotNull);

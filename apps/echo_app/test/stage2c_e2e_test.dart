@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
@@ -165,11 +166,15 @@ void main() {
           ),
         );
 
+        final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+        addTearDown(bundle.closeAll);
+
         await tester.pumpWidget(
           ProviderScope(
             overrides: <Override>[
               ...buildRootProviderOverrides(
                 database: db,
+                storageBundle: bundle,
                 storageRoot: tempDir,
                 initialActiveLibraryId: StudyLibraryId.en,
                 assetStringLoader: (path) async => File(path).readAsStringSync(),

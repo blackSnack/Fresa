@@ -4,7 +4,7 @@ import 'subtitle_provider_models.dart';
 
 /// Pure port for resolving an IMDb ID (`tt...`) from media title metadata.
 abstract interface class ImdbIdLookup {
-  Future<String?> resolve({
+  Future<Result<String?, EchoError>> resolve({
     required String title,
     List<String> fallbackTitles = const <String>[],
     bool preferSeries = false,

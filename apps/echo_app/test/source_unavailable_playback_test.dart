@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
+import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
@@ -14,13 +16,16 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   late Directory tempDir;
   late EchoDatabase db;
+  late SqliteStorageBundle storageBundle;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('echo_source_unavail_');
     db = EchoDatabase.inMemory();
+    storageBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
   });
 
   tearDown(() async {
+    await storageBundle.closeAll();
     await db.close();
     if (tempDir.existsSync()) {
       await tempDir.delete(recursive: true);
@@ -70,6 +75,8 @@ void main() {
         ProviderScope(
           overrides: buildRootProviderOverrides(
             database: db,
+            storageBundle: storageBundle,
+            initialActiveLibraryId: StudyLibraryId.en,
             storageRoot: tempDir,
             assetStringLoader: (path) async => File(path).readAsStringSync(),
             mediaEngine: engine,
@@ -133,6 +140,8 @@ void main() {
         ProviderScope(
           overrides: buildRootProviderOverrides(
             database: db,
+            storageBundle: storageBundle,
+            initialActiveLibraryId: StudyLibraryId.en,
             storageRoot: tempDir,
             assetStringLoader: (path) async => File(path).readAsStringSync(),
             mediaEngine: engine,

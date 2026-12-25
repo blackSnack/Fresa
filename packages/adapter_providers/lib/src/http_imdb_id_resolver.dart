@@ -88,7 +88,7 @@ final class HttpImdbIdResolver implements ImdbIdLookup {
   static final RegExp _imdbPattern = RegExp(r'^tt\d{6,10}$');
 
   @override
-  Future<String?> resolve({
+  Future<Result<String?, EchoError>> resolve({
     required String title,
     List<String> fallbackTitles = const <String>[],
     bool preferSeries = false,
@@ -98,19 +98,21 @@ final class HttpImdbIdResolver implements ImdbIdLookup {
       title.trim(),
       ...fallbackTitles.map((e) => e.trim()),
     ].where((q) => q.length >= 2).toList(growable: false);
-    if (queries.isEmpty) return null;
+    if (queries.isEmpty) return const Ok<String?, EchoError>(null);
 
     final cacheKey =
         '${preferSeries ? 'tv' : 'any'}:${queries.first.toLowerCase()}';
     final now = _nowMs();
     final cached = _cache[cacheKey];
     if (cached != null && cached.expiresAtMs > now) {
-      return cached.imdbId;
+      return Ok<String?, EchoError>(cached.imdbId);
     }
 
     String? resolved;
     for (final query in queries) {
-      if (cancelToken?.isCancelled ?? false) return null;
+      if (cancelToken?.isCancelled ?? false) {
+        return const Ok<String?, EchoError>(null);
+      }
       if (_imdbPattern.hasMatch(query)) {
         resolved = query;
         break;
@@ -128,7 +130,7 @@ final class HttpImdbIdResolver implements ImdbIdLookup {
       imdbId: resolved,
       expiresAtMs: now + _ttlMs,
     );
-    return resolved;
+    return Ok<String?, EchoError>(resolved);
   }
 
   Future<String?> _queryTvMaze(

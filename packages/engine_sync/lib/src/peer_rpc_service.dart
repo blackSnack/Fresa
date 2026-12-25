@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 
 import 'pc_delegation_policy.dart';
 import 'peer_transport.dart';
+import 'remote_job_store.dart';
 import 'sync_contracts.dart';
 
 typedef HostResolveHandler = Future<
@@ -35,14 +35,14 @@ typedef HostDownloadHandler = Future<Result<Map<String, Object?>, EchoError>>
 });
 
 /// E2EE ephemeral RPC client & PC execution host backed by [SyncSealer],
-/// [PeerRpcChannel], [PcDelegationPolicy], and Drift `remote_jobs`.
+/// [PeerRpcChannel], [PcDelegationPolicy], and an optional [RemoteJobStore].
 final class PeerRpcService {
   PeerRpcService({
     required this.localDeviceId,
     required this.sessionId,
     required this.sealer,
     required this.channel,
-    this.db,
+    this.jobStore,
     this.policy,
     this.hostResolveHandler,
     this.hostDownloadHandler,
@@ -54,7 +54,7 @@ final class PeerRpcService {
   final String sessionId;
   final SyncSealer sealer;
   final PeerRpcChannel channel;
-  final EchoDatabase? db;
+  final RemoteJobStore? jobStore;
   final PcDelegationPolicy? policy;
   final HostResolveHandler? hostResolveHandler;
   final HostDownloadHandler? hostDownloadHandler;
@@ -163,25 +163,12 @@ final class PeerRpcService {
   }
 
   /// Queries persisted `remote_jobs` status on the PC (supports reconnect recovery).
-  Future<Result<RemoteJob?, EchoError>> queryJobStatus(String jobId) async {
-    final database = db;
-    if (database == null) {
-      return const Ok<RemoteJob?, EchoError>(null);
+  Future<Result<RemoteJobRecord?, EchoError>> queryJobStatus(String jobId) async {
+    final store = jobStore;
+    if (store == null) {
+      return const Ok<RemoteJobRecord?, EchoError>(null);
     }
-    try {
-      final row = await (database.select(database.remoteJobs)
-            ..where((t) => t.jobId.equals(jobId)))
-          .getSingleOrNull();
-      return Ok<RemoteJob?, EchoError>(row);
-    } catch (e) {
-      return Err<RemoteJob?, EchoError>(
-        EchoError(
-          code: EchoErrorCode.storageError,
-          message: '查询远程任务状态失败',
-          cause: e,
-        ),
-      );
-    }
+    return store.getJob(jobId);
   }
 
   Future<void> _handleIncoming(EphemeralSealedFrame frame) async {
@@ -581,20 +568,21 @@ final class PeerRpcService {
     required String serviceTypeId,
     required String manifestId,
   }) async {
-    final database = db;
-    if (database == null) return;
+    final store = jobStore;
+    if (store == null) return;
     final now = _nowMs();
-    await database.into(database.remoteJobs).insert(
-          RemoteJobsCompanion.insert(
-            jobId: jobId,
-            requesterDeviceId: requesterDeviceId,
-            serviceTypeId: serviceTypeId,
-            manifestId: manifestId,
-            status: 'queued',
-            createdAt: now,
-            expiresAt: now + const Duration(days: 7).inMilliseconds,
-          ),
-        );
+    await store.insertJob(
+      RemoteJobRecord(
+        jobId: jobId,
+        requesterDeviceId: requesterDeviceId,
+        serviceTypeId: serviceTypeId,
+        manifestId: manifestId,
+        status: 'queued',
+        progressFraction: 0.0,
+        createdAt: now,
+        expiresAt: now + const Duration(days: 7).inMilliseconds,
+      ),
+    );
   }
 
   Future<void> _updateJobRow(
@@ -604,20 +592,14 @@ final class PeerRpcService {
     String? resultMediaId,
     String? errorCode,
   }) async {
-    final database = db;
-    if (database == null) return;
-    await (database.update(database.remoteJobs)
-          ..where((t) => t.jobId.equals(jobId)))
-        .write(
-      RemoteJobsCompanion(
-        status: status != null ? Value(status) : const Value.absent(),
-        progressFraction: progressFraction != null
-            ? Value(progressFraction)
-            : const Value.absent(),
-        resultMediaId:
-            resultMediaId != null ? Value(resultMediaId) : const Value.absent(),
-        errorCode: errorCode != null ? Value(errorCode) : const Value.absent(),
-      ),
+    final store = jobStore;
+    if (store == null) return;
+    await store.updateJob(
+      jobId,
+      status: status,
+      progressFraction: progressFraction,
+      resultMediaId: resultMediaId,
+      errorCode: errorCode,
     );
   }
 }

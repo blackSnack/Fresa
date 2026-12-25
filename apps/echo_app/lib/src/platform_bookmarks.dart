@@ -72,7 +72,7 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   @override
-  Future<String> createBookmark(String rawPath) {
+  Future<Result<String, EchoError>> createBookmark(String rawPath) {
     if (!_isIos) return _localFallback.createBookmark(rawPath);
     return _iosDelegate.createBookmark(rawPath);
   }
@@ -100,7 +100,7 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   @override
-  Future<String> resolvePath(String storedReference) {
+  Future<Result<String, EchoError>> resolvePath(String storedReference) {
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.resolvePath(storedReference);
@@ -109,7 +109,7 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   @override
-  Future<bool> exists(String storedReference) {
+  Future<Result<bool, EchoError>> exists(String storedReference) {
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.exists(storedReference);

@@ -1,132 +1,36 @@
-import 'dart:typed_data';
-
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_import/feature_import.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Pure in-memory [ImportDataPort] proving Import Center & Series Wizard tests
-/// require ZERO Drift or database dependencies (#146 AC3).
-final class _InMemoryImportPort implements ImportDataPort {
-  final Set<String> _seriesTitles = <String>{};
-  final Set<String> _podcastTitles = <String>{};
-  final List<ExistingSeriesSummary> existingSeries = <ExistingSeriesSummary>[];
-  SingleBatchImportResult? nextBatchResult;
-  String? lastTargetLanguageCode;
-
-  void seedContainer({required String kind, required String title}) {
-    if (kind == 'podcast') {
-      _podcastTitles.add(title.trim());
-    } else {
-      _seriesTitles.add(title.trim());
-    }
-  }
-
-  @override
-  Future<Result<String, EchoError>> importSingleMedia({
-    required String filePath,
-    required String mediaType,
-    String? sidecarSubtitlePath,
-    List<String> companionSubtitlePaths = const <String>[],
-    int durationMs = 0,
-  }) async =>
-      const Ok<String, EchoError>('m1');
-
-  @override
-  Future<Result<String, EchoError>> importRemoteMedia({
-    required String sourceScheme,
-    required String sourceUri,
-    required String title,
-    required String mediaType,
-    String? sourceConnId,
-    int durationMs = 0,
-    Uint8List? sidecarSubtitleBytes,
-    String? sidecarSubtitleFileName,
-  }) async =>
-      const Ok<String, EchoError>('rm1');
-
-  @override
-  Future<Result<SingleBatchImportResult, EchoError>> importPickedFiles(
-    PickedLocalFiles picked, {
-    String? fallbackMediaType,
-    String? targetLanguageCode,
-  }) async {
-    lastTargetLanguageCode = targetLanguageCode;
-    return Ok<SingleBatchImportResult, EchoError>(
-      nextBatchResult ??
-          const SingleBatchImportResult(
-            importedMediaIds: <String>['m1'],
-            duplicatePaths: <String>[],
-          ),
-    );
-  }
-
-  @override
-  Future<bool> isContainerNameTaken(
-    String title, {
-    String kind = 'series',
-  }) async {
-    final trimmed = title.trim();
-    return kind == 'podcast'
-        ? _podcastTitles.contains(trimmed)
-        : _seriesTitles.contains(trimmed);
-  }
-
-  @override
-  Future<List<ExistingSeriesSummary>> listExistingSeries() async =>
-      List.unmodifiable(existingSeries);
-
-  @override
-  Future<Result<String, EchoError>> createVirtualSeries({
-    required String title,
-    required List<SeriesEpisodeDraft> episodes,
-    String? lastBrowseDir,
-    bool deferMetadataProbe = false,
-  }) async {
-    final trimmed = title.trim();
-    if (_seriesTitles.contains(trimmed)) {
-      return const Err<String, EchoError>(
-        EchoError(
-          code: EchoErrorCode.duplicateSeriesName,
-          message: '已存在同名剧集，请修改名称',
-        ),
-      );
-    }
-    _seriesTitles.add(trimmed);
-    return const Ok<String, EchoError>('ser_new');
-  }
-
-  @override
-  Future<Result<AppendEpisodesResult, EchoError>> appendEpisodesToSeries({
-    required String containerId,
-    required List<SeriesEpisodeDraft> candidates,
-    String? lastBrowseDir,
-    bool deferMetadataProbe = false,
-  }) async =>
-      const Ok<AppendEpisodesResult, EchoError>(
-        AppendEpisodesResult(addedCount: 1, skippedDuplicateCount: 0),
-      );
-}
+import 'support/fake_import_ports.dart';
 
 void main() {
   Widget wrap({
-    required _InMemoryImportPort port,
+    required FakeImportDataPort port,
     required Widget child,
+    LanguagePackRegistry? registry,
     String langCode = 'es',
-    String langName = '西班牙语',
+    String? langName,
     LocalMediaPicker? mediaPicker,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: <Override>[
         importDataPortProvider.overrideWithValue(port),
-        importActiveLanguageCodeProvider.overrideWith((_) => langCode),
-        importActiveLanguageNameProvider.overrideWith((_) => langName),
-        remoteConnectionsProvider.overrideWith(
-          (ref, protocol) async => const [],
+        remoteConnectionStoreProvider.overrideWithValue(
+          FakeRemoteConnectionStore(),
         ),
+        languagePackRegistryProvider.overrideWithValue(
+          registry ?? LanguagePackRegistry.defaults(),
+        ),
+        importActiveLanguageCodeProvider.overrideWith((_) => langCode),
+        if (langName != null)
+          importActiveLanguageNameProvider.overrideWith((_) => langName),
         if (mediaPicker != null)
           localMediaPickerProvider.overrideWithValue(mediaPicker),
       ],
@@ -144,10 +48,36 @@ void main() {
     );
   }
 
+  test('unbound port placeholders throw UnboundPortError (ADR-0007 Rule #11)',
+      () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    for (final provider in <ProviderBase<Object?>>[
+      importEventBusProvider,
+      securityBookmarkServiceProvider,
+      importCasAssetStoreProvider,
+      importMediaMetadataProbeProvider,
+      importRepositoryProvider,
+      importDataPortProvider,
+      remoteConnectionStoreProvider,
+      remoteConnectionRepositoryProvider,
+      podcastLibraryStoreProvider,
+      vfsAdapterFactoryProvider,
+      streamUrlValidatorProvider,
+      rssFeedClientProvider,
+    ]) {
+      expect(
+        () => container.read(provider),
+        throwsA(isA<UnboundPortError>()),
+      );
+    }
+  });
+
   testWidgets(
       'ImportCenterView displays target library header, shared-source notice, zero language badges/NAS, and D10/D12 match preview without Drift',
       (tester) async {
-    final port = _InMemoryImportPort()
+    final port = FakeImportDataPort()
       ..nextBatchResult = const SingleBatchImportResult(
         importedMediaIds: <String>['m1', 'm2'],
         duplicatePaths: <String>[],
@@ -181,7 +111,6 @@ void main() {
       wrap(
         port: port,
         langCode: 'es',
-        langName: '西班牙语',
         mediaPicker: ({required mediaType, required allowMultiple}) async =>
             const PickedLocalFiles(
           filePaths: <String>['/v/Madrid.mp4', '/v/Unlabeled.mp4'],
@@ -228,27 +157,75 @@ void main() {
   });
 
   testWidgets(
+      'ImportCenterView and NewSeriesConfirmView support synthetic 6th language pack (fr) via languagePackRegistryProvider',
+      (tester) async {
+    final frRegistry =
+        LanguagePackRegistry.defaults().withPack(buildSyntheticFrenchPack());
+    final port = FakeImportDataPort();
+
+    await tester.pumpWidget(
+      wrap(
+        port: port,
+        registry: frRegistry,
+        langCode: 'fr',
+        child: const ImportCenterView(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('导入到：法语学习语库'), findsOneWidget);
+
+    await tester.pumpWidget(
+      wrap(
+        port: port,
+        registry: frRegistry,
+        langCode: 'fr',
+        child: NewSeriesConfirmView(
+          initialTitle: 'Paris Stories',
+          initialEpisodes: const <SeriesEpisodeDraftVm>[
+            SeriesEpisodeDraftVm(
+              filePath: '/fr/ep1.mp4',
+              title: 'Ep1',
+              mediaType: 'video',
+              sidecarSubtitlePath: '/fr/ep1.fr.srt',
+            ),
+            SeriesEpisodeDraftVm(
+              filePath: '/fr/ep2.mp4',
+              title: 'Ep2',
+              mediaType: 'video',
+              sidecarSubtitlePath: '/fr/ep2.en.srt',
+            ),
+          ],
+          onCancel: () {},
+          onCreated: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('主字幕已匹配（fr）'), findsOneWidget);
+    expect(find.textContaining('外挂字幕语种未匹配，稍后可确认或添加'), findsOneWidget);
+  });
+
+  testWidgets(
       'NewSeriesConfirmView allows same name as podcast, blocks duplicate series name, and shows subtitle auto-match status',
       (tester) async {
-    final port = _InMemoryImportPort()
-      ..seedContainer(kind: 'podcast', title: 'Daily Talk')
-      ..seedContainer(kind: 'series', title: 'Existing Drama');
+    final port = FakeImportDataPort()
+      ..seedContainer(id: 'pod_1', kind: 'podcast', title: 'Daily Talk')
+      ..seedContainer(id: 'ser_1', kind: 'series', title: 'Existing Drama');
 
     await tester.pumpWidget(
       wrap(
         port: port,
         langCode: 'ja',
-        langName: '日语',
         child: NewSeriesConfirmView(
           initialTitle: 'Daily Talk',
-          initialEpisodes: const <SeriesEpisodeDraft>[
-            SeriesEpisodeDraft(
+          initialEpisodes: const <SeriesEpisodeDraftVm>[
+            SeriesEpisodeDraftVm(
               filePath: '/a/ep1.mp4',
               title: 'Ep1',
               mediaType: 'video',
               sidecarSubtitlePath: '/a/ep1.ja.srt',
             ),
-            SeriesEpisodeDraft(
+            SeriesEpisodeDraftVm(
               filePath: '/a/ep2.mp4',
               title: 'Ep2',
               mediaType: 'video',
@@ -261,7 +238,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Same name as an existing podcast is ALLOWED for a series (D27).
     expect(
       find.byKey(const ValueKey<String>('series_duplicate_error')),
       findsNothing,
@@ -269,7 +245,6 @@ void main() {
     expect(find.textContaining('主字幕已匹配（ja）'), findsOneWidget);
     expect(find.textContaining('主字幕未匹配（稍后可添加）'), findsOneWidget);
 
-    // Same name as an existing series IS blocked.
     await tester.enterText(
       find.byKey(const ValueKey<String>('series_title_input')),
       'Existing Drama',

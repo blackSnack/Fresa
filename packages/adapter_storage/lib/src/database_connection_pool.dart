@@ -34,15 +34,30 @@ final class StorageDatabasePool {
         _globalDbFactory = globalDbFactory ?? GlobalDatabase.openFile,
         _studyDbFactory = studyDbFactory ??
             ((StudyLibraryId _, File file) =>
-                StudyLibraryDatabase.openFile(file)) {
+                StudyLibraryDatabase.openFile(file)),
+        _keepEntriesOpen = false {
     // Multiple distinct physical files (`study_en.sqlite`, `study_es.sqlite`,
     // etc.) intentionally share the `StudyLibraryDatabase` schema class.
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  }
+
+  /// Creates an in-memory database pool keeping entries open until [closeAll]
+  /// so widget tests running under `FakeAsync` never lose unpinned schema state.
+  StorageDatabasePool.inMemory({
+    required Directory rootDir,
+    required GlobalDatabaseFactory globalDbFactory,
+    required StudyDatabaseFactory studyDbFactory,
+  })  : paths = StoragePaths(rootDir),
+        _globalDbFactory = globalDbFactory,
+        _studyDbFactory = studyDbFactory,
+        _keepEntriesOpen = true {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   }
 
   final StoragePaths paths;
   final GlobalDatabaseFactory _globalDbFactory;
   final StudyDatabaseFactory _studyDbFactory;
+  final bool _keepEntriesOpen;
 
   GlobalDatabase? _globalDb;
   Future<GlobalDatabase>? _openingGlobal;
@@ -319,7 +334,12 @@ final class StorageDatabasePool {
     StudyLibraryId libraryId,
     _LibraryPoolEntry entry,
   ) async {
-    if (entry.closing || entry.pinned || entry.activeLeases > 0) return;
+    if (_keepEntriesOpen ||
+        entry.closing ||
+        entry.pinned ||
+        entry.activeLeases > 0) {
+      return;
+    }
     entry.closing = true;
     if (identical(_entries[libraryId], entry)) {
       _entries.remove(libraryId);

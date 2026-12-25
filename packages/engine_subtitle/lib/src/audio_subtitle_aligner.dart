@@ -3,8 +3,6 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 
-import 'subtitle_models.dart';
-
 /// Continuous speech interval emitted by a neural Voice Activity Detector (VAD).
 final class AudioSpeechSpan {
   const AudioSpeechSpan({

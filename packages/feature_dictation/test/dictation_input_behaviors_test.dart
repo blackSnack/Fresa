@@ -1,4 +1,3 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -7,43 +6,42 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_dictation_ports.dart';
+
 void main() {
   final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
   Future<void> pumpDictation(
     WidgetTester tester, {
-    required EchoDatabase db,
+    required InMemoryLearningRecordPort learningRecords,
     required List<String> played,
     required String sentence,
   }) async {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.dictationItems).insert(
-          DictationItemsCompanion.insert(
-            id: 'beh-${sentence.hashCode}',
-            languageCode: 'en',
-            sourceKind: 'intensive',
-            sentenceText: sentence,
-            updatedAt: now,
-          ),
-        );
+    await learningRecords.saveDictationItem(
+      StudyLibraryId.en,
+      DictationItemRecord(
+        id: 'beh-${sentence.hashCode}',
+        languageCode: 'en',
+        sourceKind: 'intensive',
+        sentenceText: sentence,
+        updatedAt: now,
+      ),
+    );
     await tester.binding.setSurfaceSize(const Size(900, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       ProviderScope(
-        overrides: <Override>[
-          dictationDatabaseProvider.overrideWithValue(db),
-          dictationSfxSettingsProvider.overrideWith(
-            (_) => const DictationSfxSettings(
-              enabled: true,
-              volume: 80,
-              keySfxId: '01',
-              errorSfxId: '01',
-            ),
+        overrides: buildFakeDictationOverrides(
+          learningRecords: learningRecords,
+          sfxSettings: const DictationSfxSettings(
+            enabled: true,
+            volume: 80,
+            keySfxId: '01',
+            errorSfxId: '01',
           ),
-          dictationSfxPlayAssetProvider.overrideWithValue(
-            (assetPath, volume) async => played.add(assetPath),
-          ),
-        ],
+          onPlaySfx: (assetPath, volume) async => played.add(assetPath),
+        ),
         child: EchoDeviceClassScope(
           deviceClass: const DeviceClass(
             os: HostOperatingSystem.windows,
@@ -68,10 +66,14 @@ void main() {
       tester.widget<TextField>(activeField());
 
   testWidgets('deleting a character plays the delete tick', (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'home',
+    );
 
     await tester.enterText(activeField(), 'home');
     await tester.pump();
@@ -85,10 +87,14 @@ void main() {
   testWidgets(
       'a correct sentence plays the success chime then advances after a short pause',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'home',
+    );
 
     await tester.enterText(activeField(), 'home ');
     await tester.pump();
@@ -107,10 +113,14 @@ void main() {
   testWidgets(
       'wrong word Enter cycle: error -> select all -> clear -> retype validates',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'home',
+    );
 
     await tester.enterText(activeField(), 'wrong');
     await tester.pump();
@@ -144,10 +154,14 @@ void main() {
   testWidgets(
       'space after Ctrl+H hint validates instead of replacing the placeholder',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'bright');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'bright',
+    );
 
     await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_hint')));
     await tester.pump();
@@ -165,10 +179,14 @@ void main() {
 
   testWidgets('space on an empty slot validates and never inserts a space',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'home');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'home',
+    );
 
     await tester.sendKeyEvent(LogicalKeyboardKey.space);
     await tester.pump();
@@ -186,10 +204,14 @@ void main() {
 
   testWidgets('hint space validation keeps focus for the next correction edit',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final played = <String>[];
-    await pumpDictation(tester, db: db, played: played, sentence: 'bright day');
+    await pumpDictation(
+      tester,
+      learningRecords: learningRecords,
+      played: played,
+      sentence: 'bright day',
+    );
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyH);

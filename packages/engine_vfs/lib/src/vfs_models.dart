@@ -1,113 +1,14 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 
-/// Supported remote virtual file system / feed protocols.
-enum VfsProtocol {
-  webdav('webdav'),
-  rss('rss'),
-  smb('smb');
-
-  const VfsProtocol(this.dbValue);
-  final String dbValue;
-
-  static VfsProtocol? parse(String raw) {
-    final lower = raw.trim().toLowerCase();
-    for (final v in values) {
-      if (v.dbValue == lower) return v;
-    }
-    return null;
-  }
-}
-
-/// Decrypted connection credentials. [toString] strictly redacts secrets.
-final class VfsCredentials {
-  const VfsCredentials({
-    required this.username,
-    required this.password,
-  });
-
-  final String username;
-  final String password;
-
-  String toBasicAuthHeader() =>
-      'Basic ${base64Encode(utf8.encode('$username:$password'))}';
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'username': username,
-        'password': password,
-      };
-
-  factory VfsCredentials.fromJson(Map<String, dynamic> json) {
-    return VfsCredentials(
-      username: json['username'] as String? ?? '',
-      password: json['password'] as String? ?? '',
-    );
-  }
-
-  @override
-  String toString() => 'VfsCredentials(username: $username, password: [REDACTED])';
-}
-
-/// UI-safe saved remote connection metadata excluding ciphertext/secrets.
-final class VfsConnectionConfig {
-  const VfsConnectionConfig({
-    required this.id,
-    required this.protocol,
-    required this.name,
-    required this.endpointUrl,
-    required this.updatedAt,
-    this.lastBrowseDir,
-    this.hasCredentials = false,
-  });
-
-  final String id;
-  final VfsProtocol protocol;
-  final String name;
-  final String endpointUrl;
-  final String? lastBrowseDir;
-  final int updatedAt;
-  final bool hasCredentials;
-}
-
-/// Single file or directory entry returned by a [VfsAdapter].
-final class VfsEntry {
-  const VfsEntry({
-    required this.path,
-    required this.name,
-    required this.isDirectory,
-    this.sizeBytes,
-    this.modifiedAt,
-    this.contentType,
-    this.etag,
-    this.downloadUri,
-  });
-
-  final String path;
-  final String name;
-  final bool isDirectory;
-  final int? sizeBytes;
-  final DateTime? modifiedAt;
-  final String? contentType;
-  final String? etag;
-  final Uri? downloadUri;
-}
-
-/// Contiguous byte window read from a remote VFS file.
-final class VfsByteSlice {
-  const VfsByteSlice({
-    required this.offset,
-    required this.bytes,
-    this.totalSize,
-    this.etag,
-  });
-
-  final int offset;
-  final Uint8List bytes;
-  final int? totalSize;
-  final String? etag;
-}
+export 'package:core_foundation/core_foundation.dart'
+    show
+        VfsByteSlice,
+        VfsConnectionConfig,
+        VfsCredentials,
+        VfsEntry,
+        VfsProtocol;
 
 /// Abstract Virtual File System adapter contract (WebDAV in 2B, SMB in 2D).
 abstract interface class VfsAdapter {

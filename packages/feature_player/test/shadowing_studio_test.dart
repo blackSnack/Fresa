@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_player_ports.dart';
+
 void main() {
   group('Stage 2.6 Shadowing UX & Auto-Compare', () {
     late FakeMediaEngine fakeEngine;
@@ -63,6 +65,7 @@ void main() {
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
       return ProviderScope(
         overrides: [
+          ...requiredFakePlayerPortOverrides(),
           playerMediaEngineProvider.overrideWithValue(fakeEngine),
           audioSessionBridgeProvider.overrideWithValue(fakeAudioBridge),
           shadowAudioRecorderProvider

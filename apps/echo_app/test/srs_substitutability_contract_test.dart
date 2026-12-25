@@ -5,13 +5,14 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/providers.dart';
-import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_srs/engine_srs.dart'
-    hide FlashcardCategory, FlashcardSettings, FlashcardStatusFilter;
+    hide FlashcardCategory, FlashcardSettings;
 import 'package:feature_dictation/feature_dictation.dart';
-import 'package:feature_flashcards/feature_flashcards.dart';
+import 'package:feature_flashcards/feature_flashcards.dart'
+    hide FlashcardStatusFilter;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -35,6 +36,7 @@ void main() {
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
         hostFormFactor: DeviceFormFactor.desktop,
         animateDictationBreathing: false,
@@ -59,6 +61,7 @@ void main() {
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
         hostFormFactor: DeviceFormFactor.desktop,
         animateDictationBreathing: false,
@@ -171,6 +174,7 @@ void main() {
             initialActiveLibraryId: StudyLibraryId.en,
             reviewScheduler: scenario.scheduler,
             mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
             hostOs: HostOperatingSystem.windows,
             hostFormFactor: DeviceFormFactor.desktop,
             animateDictationBreathing: false,

@@ -10,5 +10,6 @@ export 'src/dictionary_port_providers.dart';
 export 'src/english_lemmatizer.dart';
 export 'src/language_models.dart';
 export 'src/language_pack.dart';
+export 'src/language_pack_registry.dart';
 export 'src/language_profile_service.dart';
 export 'src/study_language_pack.dart';

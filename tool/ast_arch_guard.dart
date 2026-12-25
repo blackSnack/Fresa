@@ -226,71 +226,80 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: '#1',
     id: 'ui-layer-dep',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'feature_*/lib/src/ui/ may depend only on own application/, core_foundation, and core_style.',
+    evaluator: _checkUiLayerDep,
   ),
   ArchRuleSpec(
     catalogId: '#2',
     id: 'application-layer-dep',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'feature_*/lib/src/application/ must remain pure Dart without Flutter, dart:ui, Drift, adapter_*, or sibling feature_*.',
+    evaluator: _checkApplicationLayerDep,
   ),
   ArchRuleSpec(
     catalogId: '#3',
     id: 'engine-layer-dep',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'engine_* may depend only on core_foundation, Dart-only riverpod, and pure Dart utilities.',
+    evaluator: _checkEngineLayerDep,
   ),
   ArchRuleSpec(
     catalogId: '#4',
     id: 'engine-no-sibling-import',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description: 'engine_* packages must not import other engine_* packages.',
+    evaluator: _checkEngineNoSiblingImport,
   ),
   ArchRuleSpec(
     catalogId: '#5',
     id: 'adapter-layer-dep',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'adapter_* must not depend on other adapter_*, feature_*, or apps/echo_app.',
+    evaluator: _checkAdapterLayerDep,
   ),
   ArchRuleSpec(
     catalogId: '#6',
     id: 'table-write-ownership',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-04',
     description: 'Only adapter_storage may perform database table writes.',
+    evaluator: _checkTableWriteOwnership,
   ),
   ArchRuleSpec(
     catalogId: '#7',
     id: 'cross-package-result-contract',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description: 'Cross-package APIs must return Result<T, EchoError>.',
+    evaluator: _checkCrossPackageResultContract,
   ),
   ArchRuleSpec(
     catalogId: '#8',
     id: 'long-task-cancel-progress',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'Long-running tasks must accept CancelToken and emit Stream<TaskProgress>.',
+    evaluator: _checkLongTaskCancelProgress,
   ),
   ArchRuleSpec(
     catalogId: '#9',
     id: 'concrete-impl-location',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-10',
     description:
         'Concrete implementations (EchoDatabase, MediaKit*, Smb*Adapter, Platform*) belong only in adapter_*, app platform glue, or composition root.',
+    evaluator: _checkConcreteImplLocation,
   ),
   ArchRuleSpec(
     catalogId: '#10',
@@ -304,10 +313,11 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: '#11',
     id: 'port-placeholder-must-throw',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-05',
     description:
         'Port Provider placeholders must throw explicitly when not overridden.',
+    evaluator: _checkPortPlaceholderMustThrow,
   ),
   ArchRuleSpec(
     catalogId: '#12',
@@ -393,10 +403,11 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
   ArchRuleSpec(
     catalogId: 'T1',
     id: 'feature-test-no-infra-import',
-    status: ArchRuleStatus.pending,
+    status: ArchRuleStatus.enabled,
     targetTicket: 'F1-17',
     description:
         'packages/feature_*/test/ must not import core_database, drift, or adapter_*.',
+    evaluator: _checkFeatureTestNoInfraImport,
   ),
   ArchRuleSpec(
     catalogId: 'T2',
@@ -2851,4 +2862,897 @@ final class _LegacyProviderSymbolVisitor extends RecursiveAstVisitor<void> {
     _reportIfForbidden(node.name, node.offset);
     super.visitSimpleIdentifier(node);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #1: ui-layer-dep (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _uiForbiddenDartLibs = <String>{
+  'dart:io',
+  'dart:ffi',
+  'dart:mirrors',
+};
+
+const Set<String> _infraPackages = <String>{
+  'core_database',
+  'drift',
+  'drift_flutter',
+  'sqlite3',
+  'sqlite3_flutter_libs',
+  'http',
+  'dio',
+  'smb_connect',
+  'webdav_client',
+  'sodium_libs',
+};
+
+bool _isInfraOrSdkPackage(String pkg) =>
+    _infraPackages.contains(pkg) ||
+    pkg.startsWith('media_kit') ||
+    pkg.startsWith('adapter_') ||
+    pkg.startsWith('drift_');
+
+List<ArchViolation> _checkUiLayerDep(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.featureLibFiles) {
+    final prefix = 'packages/${file.packageName}/lib/src/';
+    if (!file.relPath.startsWith(prefix)) continue;
+    final subPath = file.relPath.substring(prefix.length);
+
+    if (!subPath.contains('/')) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'ui-layer-dep',
+          path: file.relPath,
+          line: 1,
+          detail:
+              '${file.packageName} must place implementation files under lib/src/ui/ or lib/src/application/ instead of flat lib/src/$subPath (ADR-0007).',
+        ),
+      );
+      continue;
+    }
+    if (!subPath.startsWith('ui/')) continue;
+
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (resolved.dartLibrary != null &&
+          _uiForbiddenDartLibs.contains(resolved.dartLibrary)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'ui-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'UI file must not ${ref.kindLabel} "${resolved.dartLibrary}" (ADR-0007).',
+          ),
+        );
+        continue;
+      }
+      final pkg = resolved.packageName;
+      if (pkg != null) {
+        final forbiddenPkg = pkg.startsWith('engine_') ||
+            _isInfraOrSdkPackage(pkg) ||
+            (pkg.startsWith('feature_') && pkg != file.packageName);
+        if (forbiddenPkg) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'ui-layer-dep',
+              path: file.relPath,
+              line: ref.line,
+              detail:
+                  'UI file must not ${ref.kindLabel} "$pkg" via "${ref.uri}" (ADR-0007).',
+            ),
+          );
+        }
+        continue;
+      }
+      if (resolved.escapedPackageBoundary ||
+          (resolved.resolvedRelPath != null &&
+              !resolved.resolvedRelPath!.startsWith(prefix))) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'ui-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'UI file relative ${ref.kindLabel} "${ref.uri}" escapes lib/src/ (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #2: application-layer-dep (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _appForbiddenDartLibs = <String>{
+  'dart:ui',
+  'dart:ffi',
+  'dart:html',
+  'dart:js',
+  'dart:js_interop',
+};
+
+const Set<String> _flutterUiPackages = <String>{
+  'flutter',
+  'flutter_riverpod',
+  'flutter_test',
+  'flutter_localizations',
+  'material_ui',
+  'cupertino_ui',
+  'core_style',
+};
+
+bool _isFlutterOrUiPackage(String pkg) =>
+    _flutterUiPackages.contains(pkg) || pkg.startsWith('flutter_');
+
+List<ArchViolation> _checkApplicationLayerDep(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.featureLibFiles) {
+    final appPrefix = 'packages/${file.packageName}/lib/src/application/';
+    final srcPrefix = 'packages/${file.packageName}/lib/src/';
+    final uiPrefix = 'packages/${file.packageName}/lib/src/ui/';
+    if (!file.relPath.startsWith(appPrefix)) continue;
+
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (resolved.dartLibrary != null &&
+          _appForbiddenDartLibs.contains(resolved.dartLibrary)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'application-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'Application layer must not ${ref.kindLabel} "${resolved.dartLibrary}" (ADR-0007).',
+          ),
+        );
+        continue;
+      }
+      if (resolved.escapedPackageBoundary ||
+          (resolved.resolvedRelPath != null &&
+              resolved.resolvedRelPath!.startsWith(uiPrefix))) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'application-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'Application layer ${ref.kindLabel} "${ref.uri}" must not target ui/ or escape package boundary (ADR-0007).',
+          ),
+        );
+        continue;
+      }
+      final pkg = resolved.packageName;
+      if (pkg != null) {
+        if (ref.kind == DirectiveKind.exportDirective &&
+            pkg.startsWith('engine_')) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'application-layer-dep',
+              path: file.relPath,
+              line: ref.line,
+              detail:
+                  'Application layer must not re-export "$pkg" via "${ref.uri}" (ADR-0007).',
+            ),
+          );
+          continue;
+        }
+        final forbidden = _isFlutterOrUiPackage(pkg) ||
+            _isInfraOrSdkPackage(pkg) ||
+            (pkg.startsWith('feature_') && pkg != file.packageName);
+        if (forbidden) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'application-layer-dep',
+              path: file.relPath,
+              line: ref.line,
+              detail:
+                  'Application layer must not ${ref.kindLabel} "$pkg" via "${ref.uri}" (ADR-0007).',
+            ),
+          );
+        }
+        continue;
+      }
+      if (resolved.resolvedRelPath != null &&
+          !resolved.resolvedRelPath!.startsWith(srcPrefix)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'application-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'Application layer relative ${ref.kindLabel} "${ref.uri}" must not escape lib/src/ (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #3: engine-layer-dep (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _engineForbiddenPluginPackages = <String>{
+  'path_provider',
+  'file_picker',
+  'permission_handler',
+  'record',
+  'audioplayers',
+  'just_audio',
+};
+
+bool _isForbiddenEnginePackage(String pkg) =>
+    _isFlutterOrUiPackage(pkg) ||
+    _isInfraOrSdkPackage(pkg) ||
+    _engineForbiddenPluginPackages.contains(pkg) ||
+    pkg.startsWith('feature_') ||
+    pkg == 'echo_app';
+
+List<ArchViolation> _checkEngineLayerDep(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final pubspec in snapshot.pubspecs) {
+    if (!pubspec.dirName.startsWith('engine_') &&
+        !pubspec.packageName.startsWith('engine_')) {
+      continue;
+    }
+    for (final dep in pubspec.allDependencies) {
+      if (_isForbiddenEnginePackage(dep.name)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-layer-dep',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                '${pubspec.dirName} must not depend on "${dep.name}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  for (final file in snapshot.engineLibFiles) {
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (resolved.dartLibrary == 'dart:ui' ||
+          resolved.dartLibrary == 'dart:ffi') {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} "${resolved.dartLibrary}" (ADR-0007).',
+          ),
+        );
+      }
+      final pkg = resolved.packageName;
+      if (pkg != null && _isForbiddenEnginePackage(pkg)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} "$pkg" via "${ref.uri}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #4: engine-no-sibling-import (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+List<ArchViolation> _checkEngineNoSiblingImport(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final pubspec in snapshot.pubspecs) {
+    if (!pubspec.dirName.startsWith('engine_') &&
+        !pubspec.packageName.startsWith('engine_')) {
+      continue;
+    }
+    for (final dep in pubspec.allDependencies) {
+      if (dep.name.startsWith('engine_') && dep.name != pubspec.packageName) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-no-sibling-import',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                '${pubspec.dirName} must not depend on sibling engine package "${dep.name}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  for (final file in snapshot.engineLibFiles) {
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      final pkg = resolved.packageName;
+      if (pkg != null &&
+          pkg.startsWith('engine_') &&
+          pkg != file.packageName) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'engine-no-sibling-import',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} sibling engine package "$pkg" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #5: adapter-layer-dep (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+List<ArchViolation> _checkAdapterLayerDep(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final pubspec in snapshot.pubspecs) {
+    if (!pubspec.dirName.startsWith('adapter_') &&
+        !pubspec.packageName.startsWith('adapter_')) {
+      continue;
+    }
+    for (final dep in pubspec.allDependencies) {
+      final forbidden =
+          (dep.name.startsWith('adapter_') && dep.name != pubspec.packageName) ||
+              dep.name.startsWith('feature_') ||
+              dep.name == 'echo_app';
+      if (forbidden) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'adapter-layer-dep',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                '${pubspec.dirName} must not depend on "${dep.name}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib ||
+        !file.packageName.startsWith('adapter_')) {
+      continue;
+    }
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      final pkg = resolved.packageName;
+      if (pkg == null) continue;
+      final forbidden =
+          (pkg.startsWith('adapter_') && pkg != file.packageName) ||
+              pkg.startsWith('feature_') ||
+              pkg == 'echo_app';
+      if (forbidden) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'adapter-layer-dep',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                '${file.packageName} must not ${ref.kindLabel} "$pkg" via "${ref.uri}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #6: table-write-ownership (ADR-0007, F1-04/F1-17)
+// ---------------------------------------------------------------------------
+
+final RegExp _dbReceiverPattern =
+    RegExp(r'^(?:_?db|_?database|.*(?:Db|Database))$');
+final RegExp _dmlSqlPattern =
+    RegExp(r'\b(INSERT|UPDATE|DELETE|REPLACE)\b', caseSensitive: false);
+const Set<String> _dbWriteMethods = <String>{
+  'into',
+  'update',
+  'delete',
+  'batch',
+  'customInsert',
+  'customUpdate',
+  'insertSubtitleFtsCues',
+  'deleteSubtitleFtsForMedia',
+};
+
+List<ArchViolation> _checkTableWriteOwnership(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    if (file.packageName == 'adapter_storage') continue;
+    final visitor = _TableWriteVisitor(
+      file: file,
+      isCoreDatabase: file.packageName == 'core_database',
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _TableWriteVisitor extends RecursiveAstVisitor<void> {
+  _TableWriteVisitor({required this.file, required this.isCoreDatabase});
+
+  final ParsedDartFile file;
+  final bool isCoreDatabase;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  bool _isDbLikeExpression(Expression? target) {
+    if (target == null) return isCoreDatabase;
+    if (target is SimpleIdentifier) {
+      return _dbReceiverPattern.hasMatch(target.name);
+    }
+    if (target is PrefixedIdentifier) {
+      return _dbReceiverPattern.hasMatch(target.identifier.name);
+    }
+    if (target is PropertyAccess) {
+      return _dbReceiverPattern.hasMatch(target.propertyName.name);
+    }
+    return false;
+  }
+
+  String? _extractStaticSql(Expression expr) {
+    if (expr is SimpleStringLiteral) return expr.value;
+    if (expr is AdjacentStrings) {
+      final buf = StringBuffer();
+      for (final part in expr.strings) {
+        if (part is! SimpleStringLiteral) return null;
+        buf.write(part.value);
+      }
+      return buf.toString();
+    }
+    return null;
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    final target = node.target;
+    if (name == 'customStatement' && _isDbLikeExpression(target)) {
+      if (isCoreDatabase) {
+        final args = node.argumentList.arguments;
+        final firstArg = args.isNotEmpty ? args.first : null;
+        final sql = firstArg is Expression ? _extractStaticSql(firstArg) : null;
+        if (sql == null || sql.isEmpty || _dmlSqlPattern.hasMatch(sql)) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'table-write-ownership',
+              path: file.relPath,
+              line: file.lineOf(node.offset),
+              detail:
+                  'core_database customStatement must run DDL/PRAGMA only, never DML writes (ADR-0007).',
+            ),
+          );
+        }
+      } else {
+        violations.add(
+          ArchViolation(
+            ruleId: 'table-write-ownership',
+            path: file.relPath,
+            line: file.lineOf(node.offset),
+            detail:
+                'Only adapter_storage may execute SQL customStatement outside core_database DDL (ADR-0007).',
+          ),
+        );
+      }
+    } else if (_dbWriteMethods.contains(name) && _isDbLikeExpression(target)) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'table-write-ownership',
+          path: file.relPath,
+          line: file.lineOf(node.offset),
+          detail:
+              'Only adapter_storage may perform database write "$name(...)" (ADR-0007).',
+        ),
+      );
+    } else if (name == 'setSetting' &&
+        target != null &&
+        _isDbLikeExpression(target)) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'table-write-ownership',
+          path: file.relPath,
+          line: file.lineOf(node.offset),
+          detail:
+              'Only adapter_storage may invoke database setSetting(...) directly (ADR-0007).',
+        ),
+      );
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #7: cross-package-result-contract (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _lifecycleVoidMethods = <String>{
+  'dispose',
+  'close',
+  'stop',
+  'stopAccessing',
+  'release',
+  'cancel',
+  'abortInFlight',
+  'flush',
+  'clear',
+  'reset',
+};
+
+List<ArchViolation> _checkCrossPackageResultContract(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.engineLibFiles) {
+    for (final decl in file.unit.declarations) {
+      if (decl is! ClassDeclaration ||
+          decl.abstractKeyword == null ||
+          decl.interfaceKeyword == null) {
+        continue;
+      }
+      final body = decl.body;
+      if (body is! BlockClassBody) continue;
+      final className = decl.namePart.typeName.lexeme;
+      for (final member in body.members) {
+        if (member is! MethodDeclaration ||
+            member.name.lexeme.startsWith('_')) {
+          continue;
+        }
+        final ret = member.returnType;
+        if (ret is! NamedType || ret.name.lexeme != 'Future') continue;
+        final typeArgs = ret.typeArguments?.arguments;
+        if (typeArgs == null || typeArgs.isEmpty) continue;
+        final inner = typeArgs.first;
+        if (inner is NamedType &&
+            inner.name.lexeme == 'void' &&
+            _lifecycleVoidMethods.contains(member.name.lexeme)) {
+          continue;
+        }
+        if (inner is NamedType && inner.name.lexeme == 'Result') {
+          final resArgs = inner.typeArguments?.arguments;
+          if (resArgs == null ||
+              resArgs.length < 2 ||
+              (resArgs[1] is NamedType &&
+                  (resArgs[1] as NamedType).name.lexeme == 'EchoError')) {
+            continue;
+          }
+        }
+        violations.add(
+          ArchViolation(
+            ruleId: 'cross-package-result-contract',
+            path: file.relPath,
+            line: file.lineOf(member.offset),
+            detail:
+                '$className.${member.name.lexeme} must return Future<Result<..., EchoError>> instead of "${ret.toSource()}" (AGENTS.md §2.4).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule #8: long-task-cancel-progress (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _longTaskMethodNames = <String>{
+  'extractClip',
+  'extractPcm16',
+  'extractSpeechEnvelope',
+  'translateMediaSecondaryTrack',
+  'hashFile',
+  'extract',
+  'probe',
+  'search',
+  'download',
+  'push',
+  'pull',
+  'preAnalyze',
+  'runBatch',
+  'autoAlignTrackWithAudio',
+  'transfer',
+};
+
+const Set<String> _longTaskProgressRequiredNames = <String>{
+  'extractClip',
+  'extractPcm16',
+  'extractSpeechEnvelope',
+  'translateMediaSecondaryTrack',
+};
+
+List<ArchViolation> _checkLongTaskCancelProgress(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.engineLibFiles) {
+    final visitor = _LongTaskVisitor(file: file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _LongTaskVisitor extends RecursiveAstVisitor<void> {
+  _LongTaskVisitor({required this.file});
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  @override
+  void visitMethodDeclaration(MethodDeclaration node) {
+    final name = node.name.lexeme;
+    if (name.startsWith('_')) return;
+    if (!_longTaskMethodNames.contains(name)) return;
+    final ret = node.returnType;
+    if (ret is! NamedType || ret.name.lexeme != 'Future') return;
+    final inner = ret.typeArguments?.arguments.firstOrNull;
+    if (inner is! NamedType || inner.name.lexeme != 'Result') return;
+
+    final paramsSource = node.parameters?.toSource() ?? '';
+    if (!paramsSource.contains('CancelToken')) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'long-task-cancel-progress',
+          path: file.relPath,
+          line: file.lineOf(node.offset),
+          detail:
+              'Long-running method "$name" must accept a CancelToken parameter (AGENTS.md §2.4).',
+        ),
+      );
+    }
+    if (_longTaskProgressRequiredNames.contains(name) &&
+        !paramsSource.contains('TaskProgress') &&
+        !paramsSource.contains('onProgress')) {
+      violations.add(
+        ArchViolation(
+          ruleId: 'long-task-cancel-progress',
+          path: file.relPath,
+          line: file.lineOf(node.offset),
+          detail:
+              'Long-running method "$name" must accept progress reporting (AGENTS.md §2.4).',
+        ),
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #9: concrete-impl-location (ADR-0007, F1-10/F1-17)
+// ---------------------------------------------------------------------------
+
+const Set<String> _concreteImplExactNames = <String>{
+  'EchoDatabase',
+  'GlobalDatabase',
+  'StudyLibraryDatabase',
+  'CasAssetStore',
+  'ServiceProviderStore',
+  'ProviderQuotaTracker',
+  'SqliteCoreEnDictionaryBackend',
+};
+
+final RegExp _concreteImplPattern =
+    RegExp(r'^(?:MediaKit[A-Z]\w*|Smb\w*Adapter|Drift[A-Z]\w*)$');
+
+bool _isConcreteImplAllowed(ParsedDartFile file) {
+  if (file.scope == ArchScope.packagesLib) {
+    if (file.packageName.startsWith('adapter_') ||
+        file.packageName == 'core_database') {
+      return true;
+    }
+  }
+  if (file.scope == ArchScope.appsLib) {
+    final rel = file.relPath;
+    if (rel.startsWith('apps/echo_app/lib/src/adapters/') ||
+        rel == 'apps/echo_app/lib/src/composition_root.dart' ||
+        rel == 'apps/echo_app/lib/src/providers.dart' ||
+        rel == 'apps/echo_app/lib/main.dart' ||
+        p.posix.basename(rel).startsWith('platform_')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+List<ArchViolation> _checkConcreteImplLocation(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    if (_isConcreteImplAllowed(file)) continue;
+    final visitor = _ConcreteImplVisitor(file: file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _ConcreteImplVisitor extends RecursiveAstVisitor<void> {
+  _ConcreteImplVisitor({required this.file});
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _check(String name, int offset) {
+    if (!_concreteImplExactNames.contains(name) &&
+        !_concreteImplPattern.hasMatch(name)) {
+      return;
+    }
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'concrete-impl-location',
+        path: file.relPath,
+        line: line,
+        detail:
+            'Concrete implementation "$name" is allowed only in adapter_*, platform glue, or apps/echo_app composition root (ADR-0007).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    _check(node.name.lexeme, node.offset);
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    _check(node.name, node.offset);
+    super.visitSimpleIdentifier(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #11: port-placeholder-must-throw (ADR-0007, F1-05/F1-17)
+// ---------------------------------------------------------------------------
+
+final RegExp _usableFallbackPattern = RegExp(
+  r'\b(?:Fake\w+|Stub\w+|InMemory\w+|Simulated\w+|LocalPathBookmarkService|UnavailableMediaMetadataProbe)\b|CoreEnDictionary\.inMemory',
+);
+
+const Set<String> _portProviderFactories = <String>{
+  'Provider',
+  'FutureProvider',
+  'StreamProvider',
+};
+
+final class _ThrowsExplicitlyVisitor extends RecursiveAstVisitor<void> {
+  bool found = false;
+
+  @override
+  void visitThrowExpression(ThrowExpression node) {
+    found = true;
+    super.visitThrowExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == 'requirePortOverride') {
+      found = true;
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+bool _isPortProviderCall(Expression? init) {
+  if (init is MethodInvocation) {
+    if (_portProviderFactories.contains(init.methodName.name)) return true;
+    final target = init.target;
+    if (init.methodName.name == 'family' &&
+        target is SimpleIdentifier &&
+        _portProviderFactories.contains(target.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+List<ArchViolation> _checkPortPlaceholderMustThrow(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib) continue;
+    final isEngine = file.packageName.startsWith('engine_');
+    final isFeature = file.packageName.startsWith('feature_');
+    if (!isEngine && !isFeature) continue;
+
+    for (final decl in file.unit.declarations) {
+      if (decl is! TopLevelVariableDeclaration) continue;
+      for (final variable in decl.variables.variables) {
+        final init = variable.initializer;
+        if (!_isPortProviderCall(init) || init is! MethodInvocation) {
+          continue;
+        }
+        final typeArg = init.typeArguments?.arguments.firstOrNull;
+        final isNullable = typeArg != null && typeArg.toSource().endsWith('?');
+        final args = init.argumentList.arguments;
+        if (args.isEmpty) continue;
+        final bodyNode = args.first;
+        final bodySource = bodyNode.toSource();
+        if (isEngine && !isNullable) {
+          final visitor = _ThrowsExplicitlyVisitor();
+          bodyNode.accept(visitor);
+          if (!visitor.found) {
+            violations.add(
+              ArchViolation(
+                ruleId: 'port-placeholder-must-throw',
+                path: file.relPath,
+                line: file.lineOf(variable.offset),
+                detail:
+                    'Engine port placeholder "${variable.name.lexeme}" must throw explicitly or call requirePortOverride (ADR-0007).',
+              ),
+            );
+          }
+        } else if (isFeature && _usableFallbackPattern.hasMatch(bodySource)) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'port-placeholder-must-throw',
+              path: file.relPath,
+              line: file.lineOf(variable.offset),
+              detail:
+                  'Feature port provider "${variable.name.lexeme}" must not supply a fake/stub fallback implementation (ADR-0007).',
+            ),
+          );
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule T1: feature-test-no-infra-import (ADR-0007, F1-17)
+// ---------------------------------------------------------------------------
+
+List<ArchViolation> _checkFeatureTestNoInfraImport(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.featureTest) continue;
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      final pkg = resolved.packageName;
+      if (pkg != null && _isInfraOrSdkPackage(pkg)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'feature-test-no-infra-import',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'feature test must not ${ref.kindLabel} "$pkg" via "${ref.uri}" (ADR-0007).',
+          ),
+        );
+      } else if (resolved.escapedPackageBoundary &&
+          (ref.uri.contains('core_database') ||
+              ref.uri.contains('adapter_'))) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'feature-test-no-infra-import',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'feature test must not escape package boundary to infra via "${ref.uri}" (ADR-0007).',
+          ),
+        );
+      }
+    }
+  }
+  return violations;
 }

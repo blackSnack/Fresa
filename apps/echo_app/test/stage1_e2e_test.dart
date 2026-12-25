@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -14,15 +15,18 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   late Directory tempDir;
   late EchoDatabase db;
+  late SqliteStorageBundle storageBundle;
   late List<Uint8List> playedAudio;
 
   setUp(() {
     playedAudio = <Uint8List>[];
     tempDir = Directory.systemTemp.createTempSync('echo_stage1_e2e_');
     db = EchoDatabase.inMemory();
+    storageBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
   });
 
   tearDown(() async {
+    await storageBundle.closeAll();
     await db.close();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
@@ -38,6 +42,8 @@ void main() {
     return ProviderScope(
       overrides: buildRootProviderOverrides(
         database: db,
+        storageBundle: storageBundle,
+        initialActiveLibraryId: StudyLibraryId.en,
         storageRoot: tempDir,
         assetStringLoader: (path) async => File(path).readAsStringSync(),
         mediaEngine: engine ?? FakeMediaEngine(),
@@ -65,6 +71,17 @@ void main() {
                 updatedAt: now,
               ),
             );
+        final saveDictRes = await storageBundle.learningRecords.saveDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'e2e-dict-1',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: "Don't stop now.",
+            updatedAt: now,
+          ),
+        );
+        expect(saveDictRes.isOk, isTrue, reason: '${saveDictRes.errorOrNull}');
 
         // Phone surface (390x844)
         await tester.binding.setSurfaceSize(const Size(390, 844));

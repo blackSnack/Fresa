@@ -98,8 +98,13 @@ class _EchoShellState extends ConsumerState<EchoShell>
       if (event.languageCode != ref.read(settingsActiveLanguageProvider)) {
         return;
       }
-      final pack = BaseLanguagePacks.requireByCode(event.languageCode);
-      final level = pack.toCefrLevel(event.cefrLevel);
+      final pack = ref
+          .read(languagePackRegistryProvider)
+          .requireSummaryByCode(event.languageCode);
+      final level = CefrLevel.parse(
+        event.cefrLevel,
+        fallback: pack.startingLevel.cefrLevel,
+      );
       ref.read(activeCefrLevelProvider.notifier).state = level;
       ref.read(dictationCefrLevelProvider.notifier).state = level;
       ref.read(settingsCefrLevelProvider.notifier).state = level;
@@ -134,8 +139,11 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   Future<void> _hydrateSavedAudioOutputRouting() async {
     if (!ref.read(settingsIsDesktopPlatformProvider)) return;
-    final prefs = await ref.read(settingsPortProvider).loadAudioDevicePrefs();
-    if (!mounted) return;
+    final prefsRes =
+        await ref.read(settingsPortProvider).loadAudioDevicePrefs();
+    if (!mounted || prefsRes.isErr) return;
+    final prefs = prefsRes.valueOrNull;
+    if (prefs == null) return;
     final outputId = prefs.preferredOutputDeviceId;
     final inputId = prefs.preferredInputDeviceId;
     if ((outputId == null || outputId.isEmpty) &&
@@ -553,7 +561,7 @@ final class _NavDestination {
   final EchoV6IconKind icon;
 }
 
-class _DesktopSidebar extends StatelessWidget {
+class _DesktopSidebar extends ConsumerWidget {
   const _DesktopSidebar({
     super.key,
     required this.destinations,
@@ -574,13 +582,21 @@ class _DesktopSidebar extends StatelessWidget {
   final VoidCallback onTapLanguageBadge;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
-    final pack = BaseLanguagePacks.requireByCode(activeLanguageCode);
-    final levelText = activeLanguageCode == 'en'
-        ? '${activeCefr.label} ${activeCefr.descriptorZh}'
-        : pack.displayLabelForCefr(activeCefr.label);
+    final pack = ref
+        .watch(languagePackRegistryProvider)
+        .requireSummaryByCode(activeLanguageCode);
     final shortLevel = pack.displayLabelForCefr(activeCefr.label);
+    final matchedLevel = pack.levels.where(
+      (l) => l.cefrLevel.label == activeCefr.label,
+    );
+    final levelText = activeLanguageCode == 'en' &&
+            matchedLevel.isNotEmpty &&
+            matchedLevel.first.descriptorZh.trim().isNotEmpty &&
+            !shortLevel.contains(matchedLevel.first.descriptorZh)
+        ? '$shortLevel ${matchedLevel.first.descriptorZh}'
+        : shortLevel;
 
     return Container(
       width: compactRail ? EchoShell.sidebarRailWidth : EchoShell.sidebarWidth,
@@ -1162,7 +1178,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (!mounted) return;
     final detail = detailRes.valueOrNull;
     if (detail != null &&
-        detail.sourceStatus == MediaSourceStatus.sourceUnavailable) {
+        detail.sourceStatus == LibrarySourceStatusVm.sourceUnavailable) {
       final protocol = VfsProtocol.parse(detail.sourceScheme);
       if (protocol != null) {
         final chosen = await _pickOrCreateConnection(protocol);
@@ -1232,7 +1248,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final mode = await showSmartDeleteDialog(
       context,
       title: title,
-      impact: impactRes.valueOrNull!,
+      impact: smartDeleteImpactToVm(impactRes.valueOrNull!),
     );
     if (mode == null || !mounted) return;
 
@@ -1276,7 +1292,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final mode = await showSmartDeleteDialog(
       context,
       title: title,
-      impact: impactRes.valueOrNull!,
+      impact: smartDeleteImpactToVm(impactRes.valueOrNull!),
       isSeries: true,
     );
     if (mode == null || !mounted) return;
@@ -1337,7 +1353,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
 
     final detail = detailRes.valueOrNull!;
-    if (detail.sourceStatus == MediaSourceStatus.sourceUnavailable) {
+    if (detail.sourceStatus == LibrarySourceStatusVm.sourceUnavailable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('来源不可用：关联的全局连接已移除，请重新关联')),
       );

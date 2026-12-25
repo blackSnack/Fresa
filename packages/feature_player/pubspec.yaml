@@ -8,8 +8,6 @@ environment:
   sdk: ^3.6.0
 
 dependencies:
-  core_database:
-    path: ../core_database
   core_foundation:
     path: ../core_foundation
   core_style:
@@ -30,6 +28,8 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^2.6.1
   material_ui: ^1.1.0
+  meta: ^1.15.0
+  riverpod: ^2.6.1
 
 dev_dependencies:
   archive: ^4.0.0

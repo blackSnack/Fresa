@@ -1,7 +1,5 @@
 import 'package:core_foundation/core_foundation.dart';
 
-import 'vfs_models.dart';
-
 /// Transfer mode chosen by the user for a media import operation.
 enum MediaTransferMode {
   localReference,

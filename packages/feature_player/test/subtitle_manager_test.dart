@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
@@ -12,6 +12,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
 
 Future<void> _openTrackManagerFromSubtitleStage(WidgetTester tester) async {
   // The header subtitle button was removed; right-clicking the subtitle stage
@@ -29,21 +31,23 @@ Future<void> _openTrackManagerFromSubtitleStage(WidgetTester tester) async {
 
 void main() {
   late FakeMediaEngine fakeEngine;
-  late EchoDatabase db;
+  late InMemorySubtitleRepository repo;
+  late InMemoryServiceProviderStore store;
 
   setUp(() {
     fakeEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
-    db = EchoDatabase.inMemory();
+    repo = InMemorySubtitleRepository();
+    store = InMemoryServiceProviderStore();
   });
 
   tearDown(() async {
     await fakeEngine.dispose();
-    await db.close();
   });
 
   Widget buildHarness({
     required PlayerLaunchRequest request,
-    EchoDatabase? overrideDb,
+    InMemorySubtitleRepository? overrideRepo,
+    InMemoryServiceProviderStore? overrideStore,
     LocalSubtitlePicker? picker,
     ServiceProviderRegistry? providerRegistry,
     MediaAudioEnvelopeExtractor? envelopeExtractor,
@@ -51,10 +55,14 @@ void main() {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
     return ProviderScope(
       overrides: [
+        ...requiredFakePlayerPortOverrides(),
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
-        if (overrideDb != null)
-          playerDatabaseProvider.overrideWithValue(overrideDb),
+        languagePackRegistryProvider
+            .overrideWithValue(LanguagePackRegistry.defaults()),
+        subtitleRepositoryProvider.overrideWithValue(overrideRepo ?? repo),
+        playerServiceProviderStoreProvider
+            .overrideWithValue(overrideStore ?? store),
         if (picker != null)
           localSubtitlePickerProvider.overrideWithValue(picker),
         if (envelopeExtractor != null)
@@ -224,7 +232,7 @@ void main() {
       );
 
       await tester.pumpWidget(
-        buildHarness(request: request, overrideDb: db),
+        buildHarness(request: request, overrideRepo: repo),
       );
       await tester.pumpAndSettle();
 
@@ -245,24 +253,11 @@ void main() {
     });
 
     testWidgets(
-        'nudges secondary track delay by ±0.1s and persists offsetMs in EchoDatabase',
+        'nudges secondary track delay by ±0.1s and persists offsetMs',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm-offset',
-              mediaType: 'video',
-              title: 'Offset Test',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/offset.mp4',
-              updatedAt: now,
-            ),
-          );
-
-      final repo = SubtitleRepository(db: db);
       const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nHello world!\n';
       const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n你好世界！\n';
 
@@ -300,7 +295,7 @@ void main() {
             .toList(growable: false),
       );
 
-      await tester.pumpWidget(buildHarness(request: request, overrideDb: db));
+      await tester.pumpWidget(buildHarness(request: request, overrideRepo: repo));
       await tester.pumpAndSettle();
 
       await _openTrackManagerFromSubtitleStage(tester);
@@ -332,8 +327,9 @@ void main() {
         '+0.1s',
       );
 
-      var bindings = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-offset' && b.slot == 'secondary_native')
+      var bindings = repo
+          .activeBindingsFor('m-offset')
+          .where((b) => b.slot == SubtitleSlot.secondaryNative)
           .toList();
       expect(bindings.single.offsetMs, 100);
 
@@ -353,8 +349,9 @@ void main() {
         '-0.1s',
       );
 
-      bindings = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-offset' && b.slot == 'secondary_native')
+      bindings = repo
+          .activeBindingsFor('m-offset')
+          .where((b) => b.slot == SubtitleSlot.secondaryNative)
           .toList();
       expect(bindings.single.offsetMs, -100);
 
@@ -378,8 +375,9 @@ void main() {
         find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
       );
       await tester.pumpAndSettle();
-      final primaryBinding = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-offset' && b.slot == 'primary_target')
+      final primaryBinding = repo
+          .activeBindingsFor('m-offset')
+          .where((b) => b.slot == SubtitleSlot.primaryTarget)
           .single;
       expect(primaryBinding.offsetMs, 100);
       expect(find.text('延迟时间'), findsOneWidget);
@@ -410,18 +408,6 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm-bilingual',
-              mediaType: 'video',
-              title: 'Bilingual Import Test',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/bi.mp4',
-              updatedAt: now,
-            ),
-          );
-
       const mixedSrt = '''
 1
 00:00:00,500 --> 00:00:04,500
@@ -445,7 +431,7 @@ Welcome aboard our explorer.
       await tester.pumpWidget(
         buildHarness(
           request: request,
-          overrideDb: db,
+          overrideRepo: repo,
           picker: () async => LocalSubtitlePick(
             fileName: 'bilingual_demo.srt',
             bytes: Uint8List.fromList(utf8.encode(mixedSrt)),
@@ -474,19 +460,19 @@ Welcome aboard our explorer.
       );
       await tester.pumpAndSettle();
 
-      // Verify DB dual bindings & FTS5 index
-      final bindings = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-bilingual')
-          .toList();
+      // Verify dual bindings & searchable cue index
+      final bindings = repo.activeBindingsFor('m-bilingual');
       expect(bindings, hasLength(2));
       expect(
         bindings.map((b) => b.slot).toSet(),
-        equals(<String>{'primary_target', 'secondary_native'}),
+        equals(<SubtitleSlot>{
+          SubtitleSlot.primaryTarget,
+          SubtitleSlot.secondaryNative,
+        }),
       );
 
-      final fts = await db.searchSubtitleFts('Snail');
-      expect(fts, hasLength(1));
-      expect(fts.single.mediaId, 'm-bilingual');
+      final hits = repo.searchCues('Snail');
+      expect(hits, hasLength(1));
 
       // Back to root sheet, then close -> player stage immediately displays imported bilingual cue
       await tester.tap(
@@ -508,19 +494,6 @@ Welcome aboard our explorer.
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm-online-24',
-              mediaType: 'video',
-              title: 'Inception_2010.mp4',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/inception.mp4',
-              updatedAt: now,
-            ),
-          );
-
-      final store = ServiceProviderStore(db: db);
       await store.ensureSeededAndMigrated();
       await store.saveInstance(
         const ServiceProviderInstance(
@@ -653,7 +626,7 @@ Welcome aboard our explorer.
       await tester.pumpWidget(
         buildHarness(
           request: request,
-          overrideDb: db,
+          overrideRepo: repo,
           providerRegistry: registry,
         ),
       );
@@ -691,7 +664,7 @@ Welcome aboard our explorer.
 
       // Player stage updates & FTS5 indexes online_dl subtitle
       expect(find.text('asleep.'), findsOneWidget);
-      expect(await db.searchSubtitleFts('Dreams'), hasLength(1));
+      expect(repo.searchCues('Dreams'), hasLength(1));
 
       // Inline binding leaves the manager open; close it before reopening for the secondary slot.
       await tester.tap(
@@ -760,18 +733,6 @@ Welcome aboard our explorer.
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm-audio-align',
-              mediaType: 'video',
-              title: 'Audio Align Video',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/audio_align.mp4',
-              updatedAt: now,
-            ),
-          );
-
       final levels = Uint8List(360);
       final enBuf = StringBuffer();
       final zhBuf = StringBuffer();
@@ -791,7 +752,6 @@ Welcome aboard our explorer.
         zhBuf.writeln('${i + 1}\n${fmt(sStart + 2000)} --> ${fmt(sEnd + 2000)}\n中文 $i\n');
       }
 
-      final repo = SubtitleRepository(db: db);
       await repo.bindLocalSubtitle(
         mediaId: 'm-audio-align',
         slot: SubtitleSlot.primaryTarget,
@@ -831,7 +791,7 @@ Welcome aboard our explorer.
       await tester.pumpWidget(
         buildHarness(
           request: request,
-          overrideDb: db,
+          overrideRepo: repo,
           envelopeExtractor: fakeEnvExtractor,
         ),
       );
@@ -845,8 +805,9 @@ Welcome aboard our explorer.
       await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
       await tester.pumpAndSettle();
 
-      final pBinding = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-audio-align' && b.slot == 'primary_target')
+      final pBinding = repo
+          .activeBindingsFor('m-audio-align')
+          .where((b) => b.slot == SubtitleSlot.primaryTarget)
           .single;
       expect((pBinding.offsetMs - 1500).abs(), lessThanOrEqualTo(100));
 
@@ -859,8 +820,9 @@ Welcome aboard our explorer.
       await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
       await tester.pumpAndSettle();
 
-      final sBinding = (await db.select(db.subtitleBindings).get())
-          .where((b) => b.mediaId == 'm-audio-align' && b.slot == 'secondary_native')
+      final sBinding = repo
+          .activeBindingsFor('m-audio-align')
+          .where((b) => b.slot == SubtitleSlot.secondaryNative)
           .single;
       expect((sBinding.offsetMs + 2000).abs(), lessThanOrEqualTo(100));
     });
@@ -871,19 +833,6 @@ Welcome aboard our explorer.
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await db.into(db.mediaItems).insert(
-            MediaItemsCompanion.insert(
-              id: 'm-flat-align',
-              mediaType: 'video',
-              title: 'Flat Audio Video',
-              sourceScheme: 'local',
-              sourceUri: '/tmp/flat_audio.mp4',
-              updatedAt: now,
-            ),
-          );
-
-      final repo = SubtitleRepository(db: db);
       const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nHello world!\n';
       await repo.bindLocalSubtitle(
         mediaId: 'm-flat-align',
@@ -917,7 +866,7 @@ Welcome aboard our explorer.
       await tester.pumpWidget(
         buildHarness(
           request: request,
-          overrideDb: db,
+          overrideRepo: repo,
           envelopeExtractor: flatExtractor,
         ),
       );

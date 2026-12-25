@@ -1,4 +1,3 @@
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -6,22 +5,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fake_dictation_ports.dart';
+
 void main() {
   testWidgets(
       'mid-session exit routes to summary view and SFX hooks fire on key & error',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.dictationItems).insert(
-          DictationItemsCompanion.insert(
-            id: 'd-sfx-1',
-            languageCode: 'en',
-            sourceKind: 'intensive',
-            sentenceText: 'Hello world',
-            updatedAt: now,
-          ),
-        );
+    await learningRecords.saveDictationItem(
+      StudyLibraryId.en,
+      DictationItemRecord(
+        id: 'd-sfx-1',
+        languageCode: 'en',
+        sourceKind: 'intensive',
+        sentenceText: 'Hello world',
+        updatedAt: now,
+      ),
+    );
 
     final played = <({String assetPath, int volume})>[];
     late ProviderContainer container;
@@ -29,22 +30,18 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: <Override>[
-          dictationDatabaseProvider.overrideWithValue(db),
-          dictationSfxSettingsProvider.overrideWith(
-            (_) => const DictationSfxSettings(
-              enabled: true,
-              volume: 70,
-              keySfxId: '02',
-              errorSfxId: '05',
-            ),
+        overrides: buildFakeDictationOverrides(
+          learningRecords: learningRecords,
+          sfxSettings: const DictationSfxSettings(
+            enabled: true,
+            volume: 70,
+            keySfxId: '02',
+            errorSfxId: '05',
           ),
-          dictationSfxPlayAssetProvider.overrideWithValue(
-            (assetPath, volume) async {
-              played.add((assetPath: assetPath, volume: volume));
-            },
-          ),
-        ],
+          onPlaySfx: (assetPath, volume) async {
+            played.add((assetPath: assetPath, volume: volume));
+          },
+        ),
         child: Builder(
           builder: (ctx) {
             container = ProviderScope.containerOf(ctx);
@@ -158,40 +155,36 @@ void main() {
   testWidgets(
       'full-sentence blind mode and hint mode fire key SFX on each typed char',
       (tester) async {
-    final db = EchoDatabase.inMemory();
-    addTearDown(db.close);
+    final learningRecords = InMemoryLearningRecordPort();
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await db.into(db.dictationItems).insert(
-          DictationItemsCompanion.insert(
-            id: 'd-sfx-2',
-            languageCode: 'en',
-            sourceKind: 'intensive',
-            sentenceText: 'Hello world',
-            updatedAt: now,
-          ),
-        );
+    await learningRecords.saveDictationItem(
+      StudyLibraryId.en,
+      DictationItemRecord(
+        id: 'd-sfx-2',
+        languageCode: 'en',
+        sourceKind: 'intensive',
+        sentenceText: 'Hello world',
+        updatedAt: now,
+      ),
+    );
 
     final played = <String>[];
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: <Override>[
-          dictationDatabaseProvider.overrideWithValue(db),
-          dictationSfxSettingsProvider.overrideWith(
-            (_) => const DictationSfxSettings(
-              enabled: true,
-              volume: 80,
-              keySfxId: '01',
-              errorSfxId: '01',
-            ),
+        overrides: buildFakeDictationOverrides(
+          learningRecords: learningRecords,
+          sfxSettings: const DictationSfxSettings(
+            enabled: true,
+            volume: 80,
+            keySfxId: '01',
+            errorSfxId: '01',
           ),
-          dictationSfxPlayAssetProvider.overrideWithValue(
-            (assetPath, volume) async {
-              played.add(assetPath);
-            },
-          ),
-        ],
+          onPlaySfx: (assetPath, volume) async {
+            played.add(assetPath);
+          },
+        ),
         child: MaterialApp(
           theme: buildEchoTheme(tokens, Brightness.light),
           home: const Scaffold(

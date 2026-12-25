@@ -2,21 +2,31 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
-import 'arch_guard.dart';
 import 'ast_arch_guard.dart';
 import 'check_architecture.dart';
 
 const Set<String> _expectedEnabledRuleIds = <String>{
+  'ui-layer-dep',
+  'application-layer-dep',
+  'engine-layer-dep',
+  'engine-no-sibling-import',
+  'adapter-layer-dep',
+  'table-write-ownership',
+  'cross-package-result-contract',
+  'long-task-cancel-progress',
+  'concrete-impl-location',
+  'platform-identity-allowlist',
+  'port-placeholder-must-throw',
+  'no-hardcoded-color',
   'core-foundation-self-guard',
   'no-cross-engine-type-bypass',
-  'platform-identity-allowlist',
-  'no-hardcoded-color',
   'no-width-as-device-identity',
   'no-style-id-branch',
   'f2-dual-channel-isolation',
   'engine-vfs-no-sdk',
   'no-legacy-provider-gateway',
   'feature-player-no-media-kit',
+  'feature-test-no-infra-import',
   'feature-test-no-surface-size-device-mock',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
@@ -47,29 +57,24 @@ void main() {
       );
     });
 
-    test('enables only F1-02 cleared rules and requires evaluators strictly for enabled rules', () {
+    test('enables all 26 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
           .toSet();
+      final pending = architectureRuleRegistry
+          .where((r) => r.status == ArchRuleStatus.pending)
+          .toList();
 
+      expect(pending, isEmpty);
       expect(enabledIds, equals(_expectedEnabledRuleIds));
 
       for (final rule in architectureRuleRegistry) {
-        if (rule.status == ArchRuleStatus.enabled) {
-          expect(
-            rule.evaluator,
-            isNotNull,
-            reason: 'Enabled rule ${rule.id} must provide an AST evaluator',
-          );
-        } else {
-          expect(
-            rule.evaluator,
-            isNull,
-            reason: 'Pending rule ${rule.id} must not run before its migration PR',
-          );
-          expect(rule.targetTicket, isNotEmpty);
-        }
+        expect(
+          rule.evaluator,
+          isNotNull,
+          reason: 'Enabled rule ${rule.id} must provide an AST evaluator',
+        );
       }
     });
   });
@@ -235,7 +240,12 @@ final class BetaService {
 ''',
       );
 
-      expect(guard.check(tempRoot), isEmpty);
+      expect(
+        guard
+            .check(tempRoot)
+            .where((v) => v.ruleId == 'no-cross-engine-type-bypass'),
+        isEmpty,
+      );
     });
 
     test('rule #14 no-cross-engine-type-bypass negative catches direct, conditional, relative, pubspec, override, show, alias, and inferred type leakage', () {
@@ -518,14 +528,14 @@ import '../../feature_library/lib/library.dart';
         tempRoot,
         'packages/feature_alpha/lib/alpha.dart',
         '''
-import 'package:feature_alpha/src/local.dart';
+import 'package:feature_alpha/src/application/local.dart';
 // import 'package:feature_beta/beta.dart';
 const note = "import 'package:feature_beta/beta.dart';";
 ''',
       );
       _writeFile(
         tempRoot,
-        'packages/feature_alpha/lib/src/local.dart',
+        'packages/feature_alpha/lib/src/application/local.dart',
         'class Local {}\n',
       );
       expect(guard.check(tempRoot), isEmpty);
@@ -635,7 +645,7 @@ const c = Color(0xFF2563EB);
       expect(violations.single.line, 4);
     });
 
-    test('pending rules remain inactive until their migration ticket clears violations', () {
+    test('previously pending F1-17 rules are now strictly enforced with zero waivers', () {
       _writeFile(
         tempRoot,
         'packages/feature_player/lib/src/ui/view.dart',
@@ -647,7 +657,8 @@ const c = Color(0xFF2563EB);
         "import 'package:core_database/core_database.dart';\n",
       );
 
-      expect(guard.check(tempRoot), isEmpty);
+      final ids = guard.check(tempRoot).map((v) => v.ruleId).toSet();
+      expect(ids, containsAll(<String>['ui-layer-dep', 'feature-test-no-infra-import']));
     });
   });
 
@@ -832,7 +843,7 @@ const c = Color(0xFF2563EB);
       );
       _writeFile(
         tempRoot,
-        'packages/feature_library/lib/src/grid.dart',
+        'packages/feature_library/lib/src/ui/grid.dart',
         'int buildCols(double maxWidth) {\n'
         '  final columns = maxWidth > 1024 ? 4 : 2;\n'
         '  final searchWidth = maxWidth >= 600 ? 192.0 : 144.0;\n'
@@ -920,95 +931,6 @@ const c = Color(0xFF2563EB);
           'packages/feature_player/test/bad_test.dart:7',
         ]),
       );
-    });
-  });
-
-  group('Legacy transitional ArchitectureGuard', () {
-    late Directory tempRoot;
-
-    setUp(() async {
-      tempRoot = await Directory.systemTemp.createTemp('echo_arch_guard_legacy_');
-    });
-
-    tearDown(() async {
-      if (await tempRoot.exists()) {
-        await tempRoot.delete(recursive: true);
-      }
-    });
-
-    test('passes clean modular monolith structure', () {
-      _writeFile(
-        tempRoot,
-        'packages/engine_subtitle/pubspec.yaml',
-        'name: engine_subtitle\ndependencies:\n  core_foundation:\n',
-      );
-      _writeFile(
-        tempRoot,
-        'packages/engine_subtitle/lib/parser.dart',
-        "import 'package:core_foundation/core_foundation.dart';\nclass Parser {}\n",
-      );
-      _writeFile(
-        tempRoot,
-        'packages/feature_library/pubspec.yaml',
-        'name: feature_library\ndependencies:\n  core_style:\n  engine_subtitle:\n',
-      );
-      _writeFile(
-        tempRoot,
-        'packages/feature_library/lib/view.dart',
-        'const transparent = Colors.transparent;\n',
-      );
-
-      final violations = const ArchitectureGuard().check(tempRoot);
-      expect(violations, isEmpty);
-    });
-
-    test('rejects engine importing material.dart, material_ui, or depending on feature', () {
-      _writeFile(
-        tempRoot,
-        'packages/engine_media/pubspec.yaml',
-        'name: engine_media\ndependencies:\n  feature_player:\n  material_ui:\n',
-      );
-      _writeFile(
-        tempRoot,
-        'packages/engine_media/lib/player.dart',
-        "import 'package:flutter/material.dart';\n"
-        "import 'package:material_ui/material_ui.dart';\n"
-        'class Player {}\n',
-      );
-
-      final violations = const ArchitectureGuard().check(tempRoot);
-      expect(violations.map((v) => v.rule), containsAll(<String>[
-        'engine-dep-direction',
-        'engine-no-ui-or-feature-import',
-      ]));
-      expect(
-        violations.where((v) => v.rule == 'engine-no-ui-or-feature-import'),
-        hasLength(2),
-      );
-    });
-
-    test('rejects sibling feature imports, hardcoded colors, and styleId branches', () {
-      _writeFile(
-        tempRoot,
-        'packages/feature_player/pubspec.yaml',
-        'name: feature_player\ndependencies:\n  feature_flashcards:\n',
-      );
-      _writeFile(
-        tempRoot,
-        'packages/feature_player/lib/panel.dart',
-        "import 'package:feature_flashcards/flashcards.dart';\n"
-        'const c = Color(0xFF2563EB);\n'
-        'const b = Colors.red;\n'
-        "final x = styleId == 'washi';\n",
-      );
-
-      final violations = const ArchitectureGuard().check(tempRoot);
-      expect(violations.map((v) => v.rule), containsAll(<String>[
-        'feature-no-sibling-dep',
-        'feature-no-sibling-import',
-        'no-hardcoded-color',
-        'no-style-id-branch',
-      ]));
     });
   });
 
@@ -1596,6 +1518,333 @@ void bad(HttpSubtitleGatewayClient g, WyzieSubtitleProvider w, CoverScraperSourc
           reason: 'Expected violation for $sym, got $violations',
         );
       }
+    });
+  });
+
+  group('F1-17 zero-waiver ratchet rule fixtures (#1-#9, #11, T1)', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_f117_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('#1 ui-layer-dep positive & negative (including flat lib/src file)', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/ui/ok_view.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        "import 'package:core_style/core_style.dart';\n"
+        "import '../application/ok_facade.dart';\n"
+        'class OkView {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/ok_facade.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        'class OkFacade {}\n',
+      );
+      expect(
+        guard.check(tempRoot).where((v) => v.ruleId == 'ui-layer-dep'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/flat_legacy.dart',
+        'class Flat {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/ui/bad_view.dart',
+        "import 'dart:io';\n"
+        "import 'package:engine_subtitle/engine_subtitle.dart';\n"
+        "import 'package:core_database/core_database.dart';\n"
+        'class BadView {}\n',
+      );
+      final bad = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'ui-layer-dep')
+          .toList();
+      expect(bad.any((v) => v.path.endsWith('flat_legacy.dart')), isTrue);
+      expect(bad.any((v) => v.path.endsWith('bad_view.dart') && v.line == 1), isTrue);
+      expect(bad.any((v) => v.path.endsWith('bad_view.dart') && v.line == 2), isTrue);
+      expect(bad.any((v) => v.path.endsWith('bad_view.dart') && v.line == 3), isTrue);
+    });
+
+    test('#2 application-layer-dep positive & negative (blocks Flutter, UI, and engine re-export)', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/good_app.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        "import 'package:engine_subtitle/engine_subtitle.dart';\n"
+        'class GoodApp {}\n',
+      );
+      expect(
+        guard.check(tempRoot).where((v) => v.ruleId == 'application-layer-dep'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/bad_app.dart',
+        "import 'dart:ui';\n"
+        "import 'package:flutter/widgets.dart';\n"
+        "export 'package:engine_subtitle/engine_subtitle.dart';\n"
+        "import '../ui/some_view.dart';\n"
+        'class BadApp {}\n',
+      );
+      final bad = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'application-layer-dep')
+          .toList();
+      expect(bad.map((v) => v.line), containsAll(<int>[1, 2, 3, 4]));
+    });
+
+    test('#3 engine-layer-dep, #4 engine-no-sibling-import & #5 adapter-layer-dep', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/pubspec.yaml',
+        'name: engine_alpha\ndependencies:\n  core_foundation:\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/src/good_a.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        'class GoodA {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_one/pubspec.yaml',
+        'name: adapter_one\ndependencies:\n  core_foundation:\n  engine_alpha:\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_one/lib/src/good_o.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        "import 'package:engine_alpha/engine_alpha.dart';\n"
+        'class GoodO {}\n',
+      );
+      final clean = guard.check(tempRoot);
+      expect(clean.where((v) => v.ruleId == 'engine-layer-dep'), isEmpty);
+      expect(clean.where((v) => v.ruleId == 'engine-no-sibling-import'), isEmpty);
+      expect(clean.where((v) => v.ruleId == 'adapter-layer-dep'), isEmpty);
+
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/pubspec.yaml',
+        'name: engine_alpha\ndependencies:\n  core_database:\n  engine_beta:\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/src/a.dart',
+        "import 'dart:ui';\n"
+        "import 'package:engine_beta/engine_beta.dart';\n"
+        "import 'package:drift/drift.dart';\n",
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_one/pubspec.yaml',
+        'name: adapter_one\ndependencies:\n  adapter_two:\n  feature_demo:\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_one/lib/src/o.dart',
+        "import 'package:adapter_two/adapter_two.dart';\n"
+        "import 'package:feature_demo/feature_demo.dart';\n",
+      );
+
+      final all = guard.check(tempRoot);
+      expect(
+        all
+            .where((v) => v.ruleId == 'engine-layer-dep' && v.path.endsWith('a.dart'))
+            .map((v) => v.line),
+        containsAll(<int>[1, 3]),
+      );
+      expect(
+        all
+            .where((v) =>
+                v.ruleId == 'engine-no-sibling-import' && v.path.endsWith('a.dart'))
+            .map((v) => v.line),
+        <int>[2],
+      );
+      expect(
+        all
+            .where((v) =>
+                v.ruleId == 'adapter-layer-dep' && v.path.endsWith('o.dart'))
+            .map((v) => v.line),
+        containsAll(<int>[1, 2]),
+      );
+      expect(all.where((v) => v.ruleId == 'adapter-layer-dep'), hasLength(4));
+    });
+
+    test('#6 table-write-ownership avoids List/File/port false positives and catches real DB writes & DML', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/safe.dart',
+        '''
+void ok(List<int> items, dynamic file, dynamic settingsPort) {
+  items.insert(0, 1);
+  file.delete();
+  settingsPort.setSetting('k', 'v');
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_database/lib/src/schema.dart',
+        '''
+class Schema {
+  Future<void> migrate() async {
+    await customStatement(
+      'CREATE INDEX idx_ok '
+      'ON media_items(id);',
+    );
+  }
+}
+''',
+      );
+      expect(
+        guard.check(tempRoot).where((v) => v.ruleId == 'table-write-ownership'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/bad_write.dart',
+        '''
+Future<void> bad(dynamic db) async {
+  await db.into(db.clips).insert(null);
+  await db.setSetting('a', 'b');
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_database/lib/src/bad_dml.dart',
+        '''
+class BadDml {
+  Future<void> run() async {
+    await customStatement('DELETE FROM media_items;');
+  }
+}
+''',
+      );
+      final bad = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'table-write-ownership')
+          .toList();
+      expect(bad.any((v) => v.path.endsWith('bad_write.dart') && v.line == 2), isTrue);
+      expect(bad.any((v) => v.path.endsWith('bad_write.dart') && v.line == 3), isTrue);
+      expect(bad.any((v) => v.path.endsWith('bad_dml.dart') && v.line == 3), isTrue);
+    });
+
+    test('#7 cross-package-result-contract & #8 long-task-cancel-progress', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/src/ports.dart',
+        '''
+abstract interface class GoodPort {
+  Future<Result<String, EchoError>> extractClip({
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  });
+  Future<void> dispose();
+}
+abstract interface class BadPort {
+  Future<String?> readRaw();
+  Future<void> writePayload(String hash, String json);
+  Future<Result<String, EchoError>> hashFile(String path);
+}
+''',
+      );
+      final all = guard.check(tempRoot);
+      expect(
+        all
+            .where((v) => v.ruleId == 'cross-package-result-contract')
+            .map((v) => v.line),
+        containsAll(<int>[9, 10]),
+      );
+      expect(
+        all.where((v) => v.ruleId == 'long-task-cancel-progress' && v.line == 11),
+        hasLength(1),
+      );
+    });
+
+    test('#9 concrete-impl-location, #11 port-placeholder-must-throw & T1 feature-test-no-infra-import', () {
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/src/good_p.dart',
+        '''
+final goodPortProvider = Provider<Object>((ref) => requirePortOverride('g'));
+final goodFamilyProvider = Provider.family<Object, String>((ref, _) => throw StateError('x'));
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/adapter_one/lib/src/impl.dart',
+        'void ok(EchoDatabase db) {}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/test/good_test.dart',
+        "import 'package:core_foundation/core_foundation.dart';\n"
+        'void main() {}\n',
+      );
+      final clean = guard.check(tempRoot);
+      expect(clean.where((v) => v.ruleId == 'concrete-impl-location'), isEmpty);
+      expect(clean.where((v) => v.ruleId == 'port-placeholder-must-throw'), isEmpty);
+      expect(clean.where((v) => v.ruleId == 'feature-test-no-infra-import'), isEmpty);
+
+      _writeFile(
+        tempRoot,
+        'packages/engine_alpha/lib/src/p.dart',
+        '''
+final goodPortProvider = Provider<Object>((ref) => requirePortOverride('g'));
+final badPortProvider = Provider<Object>((ref) => Object());
+final badCommentPortProvider = Provider<Object>((ref) {
+  // throw StateError('not real')
+  return Object();
+});
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/lib/src/application/bad.dart',
+        '''
+void f(EchoDatabase db) {}
+final speakerProvider = Provider<Object>((ref) => FakePronunciationSpeaker());
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_demo/test/bad_test.dart',
+        "import 'package:core_database/core_database.dart';\n"
+        "import 'package:adapter_storage/adapter_storage.dart';\n",
+      );
+      final all = guard.check(tempRoot);
+      expect(
+        all.where((v) => v.ruleId == 'port-placeholder-must-throw' && v.path.endsWith('p.dart') && v.line == 2),
+        hasLength(1),
+      );
+      expect(
+        all.where((v) => v.ruleId == 'port-placeholder-must-throw' && v.path.endsWith('bad.dart') && v.line == 2),
+        hasLength(1),
+      );
+      expect(
+        all.where((v) => v.ruleId == 'concrete-impl-location' && v.path.endsWith('bad.dart') && v.line == 1),
+        hasLength(1),
+      );
+      expect(
+        all.where((v) => v.ruleId == 'feature-test-no-infra-import'),
+        hasLength(2),
+      );
     });
   });
 }

@@ -8,6 +8,7 @@ import 'package:echo_app/src/providers.dart';
 import 'package:echo_app/src/study_library_switcher.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_library/feature_library.dart';
@@ -29,6 +30,7 @@ void main() {
         () => bootstrapEchoCompositionRoot(
           storageRoot: storageRoot,
           mediaEngine: FakeMediaEngine(),
+          playbackTransport: InMemoryPlaybackTransportPort(),
           animateDictationBreathing: false,
         ),
       ))!;

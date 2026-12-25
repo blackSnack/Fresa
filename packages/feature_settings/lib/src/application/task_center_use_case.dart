@@ -1,29 +1,27 @@
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:riverpod/riverpod.dart';
 
-/// Pure-Dart application use case fronting [BackgroundTaskCenterPort] so UI
-/// widgets in `feature_settings/lib/src/ui/` never import `engine_*` directly
-/// (ADR-0007 Decision 1).
+/// Pure-Dart application use case fronting [BackgroundTaskCenterPort] and
+/// [LanguagePackRegistry] so UI widgets in `feature_settings/lib/src/ui/` never
+/// import `engine_*` directly (ADR-0007 Decision 1).
 final class TaskCenterUseCase {
-  const TaskCenterUseCase(this._port);
+  const TaskCenterUseCase(
+    this._port,
+    this._languagePackRegistry,
+  );
 
   final BackgroundTaskCenterPort _port;
-
-  static const Map<String, String> languageDisplayNames = <String, String>{
-    'en': '英语',
-    'es': '西班牙语',
-    'ja': '日语',
-    'zh': '中文',
-    'ko': '韩语',
-  };
+  final LanguagePackRegistry _languagePackRegistry;
 
   List<BackgroundTaskSnapshot> get tasks => _port.tasks;
 
   Stream<List<BackgroundTaskSnapshot>> watchTasks() => _port.watchTasks();
 
   String languageLabel(StudyLibraryId libraryId) =>
-      languageDisplayNames[libraryId.value] ?? libraryId.value;
+      _languagePackRegistry.displayNameOrNull(libraryId.value) ??
+      libraryId.value;
 
   Map<StudyLibraryId, List<BackgroundTaskSnapshot>> groupByLibrary(
     List<BackgroundTaskSnapshot> items, {
@@ -56,7 +54,11 @@ final class TaskCenterUseCase {
       _port.retry(taskId).map<void>((_) {});
 }
 
-/// Application-layer provider mediating UI access to [backgroundTaskCenterProvider].
+/// Application-layer provider mediating UI access to [backgroundTaskCenterProvider]
+/// and [languagePackRegistryProvider].
 final taskCenterUseCaseProvider = Provider<TaskCenterUseCase>(
-  (ref) => TaskCenterUseCase(ref.watch(backgroundTaskCenterProvider)),
+  (ref) => TaskCenterUseCase(
+    ref.watch(backgroundTaskCenterProvider),
+    ref.watch(languagePackRegistryProvider),
+  ),
 );

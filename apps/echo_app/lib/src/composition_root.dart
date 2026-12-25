@@ -9,9 +9,9 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_srs/engine_srs.dart';
 import 'package:engine_vfs/engine_vfs.dart';
-import 'package:feature_library/feature_library.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,15 +25,13 @@ import 'study_library_switcher.dart';
 const StudyLibraryId kDefaultInitialStudyLibraryId = StudyLibraryId.en;
 
 /// Returns the lowest starting proficiency label for [libraryId] per D3.
-String initialLevelLabelForLibrary(StudyLibraryId libraryId) {
-  return switch (libraryId.value) {
-    'en' => 'A1',
-    'es' => 'A1',
-    'ja' => 'N5',
-    'zh' => 'HSK1',
-    'ko' => 'TOPIK 1',
-    _ => 'A1',
-  };
+String initialLevelLabelForLibrary(
+  StudyLibraryId libraryId, {
+  LanguagePackRegistry? registry,
+}) {
+  final effectiveRegistry = registry ?? LanguagePackRegistry.defaults();
+  final summary = effectiveRegistry.summaryByCode(libraryId.value);
+  return summary?.startingLevel.displayLabel ?? 'A1';
 }
 
 /// Parses [levelLabel] into [CefrLevel] without defaulting non-CEFR labels
@@ -57,11 +55,17 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   personalFamiliarityStorePortProvider,
   cueGlossCachePortProvider,
   languageResourcePackPortProvider,
+  languagePackRegistryProvider,
+  dictionaryPortProvider,
   lemmaDifficultyPortProvider,
   contextSenseResolverPortProvider,
   contextGlossPortProvider,
   cueGlossBatchExecutorProvider,
   reviewSchedulerPortProvider,
+  clipTimelineStrategyProvider,
+  playbackTransportPortProvider,
+  frameThumbnailPortProvider,
+  audioExtractionPortProvider,
   backgroundTaskCenterProvider,
 ]);
 
@@ -718,12 +722,24 @@ final class EchoCompositionRoot {
 Future<bool> _asyncSourceExists(
   SecurityBookmarkService bookmarks,
   MediaSourceScheme scheme,
-  String uri,
-) async {
+  String uri, {
+  EchoLogger? logger,
+}) async {
   if (scheme == MediaSourceScheme.asset) return true;
   if (scheme == MediaSourceScheme.local) {
     if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
-      return bookmarks.exists(uri);
+      final existsRes = await bookmarks.exists(uri);
+      if (existsRes.isErr) {
+        unawaited(
+          logger?.error(
+            'Security bookmark exists check failed for "$uri": '
+            '${existsRes.errorOrNull!.message}',
+            existsRes.errorOrNull!.cause,
+          ),
+        );
+        return false;
+      }
+      return existsRes.valueOrNull ?? false;
     }
     return File(uri).exists();
   }
@@ -742,6 +758,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   EchoLogger? logger,
   DomainEventBus? eventBus,
   IMediaEngine? mediaEngine,
+  PlaybackTransportPort? playbackTransport,
   SecurityBookmarkService? securityBookmarkService,
   ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
@@ -760,8 +777,12 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   final bundle = SqliteStorageBundle.open(
     rootDir: storageRoot,
     eventBus: effectiveEventBus,
-    sourceExistsCheck: (scheme, uri) =>
-        _asyncSourceExists(effectiveBookmarks, scheme, uri),
+    sourceExistsCheck: (scheme, uri) => _asyncSourceExists(
+      effectiveBookmarks,
+      scheme,
+      uri,
+      logger: logger,
+    ),
   );
   EchoDatabase? ownedTransitionalDb;
   ProviderContainer? container;
@@ -814,6 +835,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           coreEnDictionary: coreEnDictionary,
           logger: logger,
           mediaEngine: mediaEngine,
+          playbackTransport: playbackTransport,
           securityBookmarkService: effectiveBookmarks,
           contentProviderRegistry: contentProviderRegistry,
           smbTransport: smbTransport,

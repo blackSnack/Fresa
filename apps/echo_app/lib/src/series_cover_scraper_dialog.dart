@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:core_database/core_database.dart' hide Clip;
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_media/engine_media.dart';
@@ -13,35 +12,27 @@ import 'cover_asset_replacer.dart';
 import 'providers.dart';
 
 /// Opens the poster scraper dialog for [containerId], saving the selected
-/// poster into [CasAssetStore] and updating `media_containers.cover_blob_hash`.
+/// poster into `CasAssetStorePort` and updating `media_containers.cover_blob_hash`
+/// through `MediaMetadataWritePort`.
 Future<void> showSeriesCoverScraperDialog({
   required BuildContext context,
   required WidgetRef ref,
   required String containerId,
 }) async {
-  final db = ref.read(echoDatabaseProvider);
-  final container = await (db.select(db.mediaContainers)
-        ..where((t) => t.id.equals(containerId)))
-      .getSingleOrNull();
-  if (container == null || !context.mounted) return;
-
-  final episodes = (await (db.select(db.mediaItems)
-        ..where((t) => t.containerId.equals(containerId)))
-      .get())
-    .where((e) => !e.isDeleted)
-    .toList()
-    ..sort((a, b) {
-      final orderCmp = a.episodeOrder.compareTo(b.episodeOrder);
-      return orderCmp != 0 ? orderCmp : a.title.compareTo(b.title);
-    });
-  final sampleEp = episodes.isNotEmpty ? episodes.first.title : null;
+  final detailRes = await ref.read(libraryRepositoryProvider).loadSeriesDetail(
+        containerId,
+      );
+  final detail = detailRes.valueOrNull;
+  if (detail == null || !context.mounted) return;
+  final sampleEp =
+      detail.episodes.isNotEmpty ? detail.episodes.first.title : null;
 
   final applied = await showDialog<bool>(
     context: context,
     builder: (_) => _SeriesCoverScraperDialog(
-      containerId: container.id,
-      previousCoverHash: container.coverBlobHash,
-      initialTitle: container.title,
+      containerId: detail.id,
+      previousCoverHash: detail.coverBlobHash,
+      initialTitle: detail.title,
       sampleEpisodeTitle: sampleEp,
     ),
   );
@@ -99,13 +90,12 @@ class _SeriesCoverScraperDialogState
     if (_loading) return;
     final scraper = ref.read(coverScraperServiceProvider);
     final registry = ref.read(contentProviderRegistryProvider);
-    final db = ref.read(echoDatabaseProvider);
+    final store = ref.read(serviceProviderStoreProvider);
     setState(() {
       _loading = true;
       _statusMessage = null;
       _candidates = const <ScrapedCoverCandidate>[];
     });
-    final store = ServiceProviderStore(db: db);
     final seedRes = await store.ensureSeededAndMigrated();
     if (seedRes.isErr) {
       if (!mounted) return;
@@ -211,16 +201,20 @@ class _SeriesCoverScraperDialogState
         return;
       }
 
-      final db = ref.read(echoDatabaseProvider);
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await (db.update(db.mediaContainers)
-            ..where((t) => t.id.equals(widget.containerId)))
-          .write(
-        MediaContainersCompanion(
-          coverBlobHash: Value(blob.sha256),
-          updatedAt: Value(now),
-        ),
-      );
+      final writeRes = await ref
+          .read(mediaMetadataWritePortProvider)
+          .updateContainerCover(
+            containerId: widget.containerId,
+            coverBlobHash: blob.sha256,
+          );
+      if (writeRes.isErr) {
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _statusMessage = writeRes.errorOrNull!.message;
+        });
+        return;
+      }
       final prev = widget.previousCoverHash;
       if (prev != null && prev.isNotEmpty) {
         ref.invalidate(libraryCoverBytesProvider(prev));

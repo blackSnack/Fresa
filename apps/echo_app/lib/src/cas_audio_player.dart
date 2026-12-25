@@ -3,9 +3,8 @@ import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:flutter/foundation.dart';
-import 'package:media_kit/media_kit.dart';
 
-/// Abstraction over a `media_kit.Player` instance for temp-file CAS playback.
+/// Abstraction over a concrete audio player backend for temp-file CAS playback.
 abstract interface class CasAudioPlaybackBackend {
   Stream<bool> get completedStream;
   Future<void> setPitch(double pitch);
@@ -20,99 +19,17 @@ abstract interface class CasAudioPlaybackBackend {
   Future<void> dispose();
 }
 
-final class _MediaKitCasPlaybackBackend implements CasAudioPlaybackBackend {
-  _MediaKitCasPlaybackBackend(this._player);
-
-  final Player _player;
-
-  @override
-  Stream<bool> get completedStream => _player.stream.completed;
-
-  @override
-  Future<void> setPitch(double pitch) => _player.setPitch(pitch);
-
-  @override
-  Future<void> setRate(double rate) => _player.setRate(rate);
-
-  @override
-  Future<void> setVolume(double volume) => _player.setVolume(volume);
-
-  @override
-  Future<Result<void, EchoError>> setPreferredOutputDevice(
-    String? deviceId, {
-    String? deviceName,
-  }) async {
-    try {
-      if ((deviceId == null || deviceId.isEmpty) &&
-          (deviceName == null || deviceName.isEmpty)) {
-        await _player.setAudioDevice(AudioDevice.auto());
-        return const Ok<void, EchoError>(null);
-      }
-      final devices = _player.state.audioDevices;
-      AudioDevice? match;
-      if (deviceId != null && deviceId.isNotEmpty) {
-        for (final d in devices) {
-          if (d.name == deviceId || d.name.contains(deviceId)) {
-            match = d;
-            break;
-          }
-        }
-      }
-      if (match == null && deviceName != null && deviceName.isNotEmpty) {
-        final lowerTarget = deviceName.toLowerCase();
-        for (final d in devices) {
-          final lowerDesc = d.description.toLowerCase();
-          if (lowerDesc == lowerTarget ||
-              lowerDesc.contains(lowerTarget) ||
-              lowerTarget.contains(lowerDesc)) {
-            match = d;
-            break;
-          }
-        }
-      }
-      if (match == null) {
-        return Err<void, EchoError>(
-          EchoError(
-            code: EchoErrorCode.notFound,
-            message: 'CAS 回放输出设备不可用：${deviceName ?? deviceId}',
-          ),
-        );
-      }
-      await _player.setAudioDevice(match);
-      return const Ok<void, EchoError>(null);
-    } catch (e) {
-      return Err<void, EchoError>(
-        EchoError(
-          code: EchoErrorCode.unknown,
-          message: '切换 CAS 回放输出设备失败：$e',
-          cause: e,
-        ),
-      );
-    }
-  }
-
-  @override
-  Future<void> openAndPlay(String filePath) =>
-      _player.open(Media(filePath), play: true);
-
-  @override
-  Future<void> stop() => _player.stop();
-
-  @override
-  Future<void> dispose() => _player.dispose();
-}
-
-/// Dedicated `media_kit`-backed audio player for offline SHA-256 CAS M4A/WAV
+/// Dedicated audio player for offline SHA-256 CAS M4A/WAV
 /// byte buffers (used by Player shadowing self-playback, Tab 2 Dictation, and
 /// Tab 3 Flashcards) with generation-safe temp-file cleanup so stale
 /// `completed` events from a prior `stop()` can never delete an active file.
 final class CasAudioBytesPlayer {
   CasAudioBytesPlayer({
     Directory? storageRoot,
-    CasAudioPlaybackBackend Function()? backendFactory,
+    required CasAudioPlaybackBackend Function() backendFactory,
     this.onError,
   })  : _storageRoot = storageRoot,
-        _backendFactory = backendFactory ?? _defaultBackendFactory;
+        _backendFactory = backendFactory;
 
   final Directory? _storageRoot;
   final CasAudioPlaybackBackend Function() _backendFactory;
@@ -132,9 +49,6 @@ final class CasAudioBytesPlayer {
   bool _deviceApplyPending = false;
 
   ValueListenable<bool> get playingListenable => _playingNotifier;
-
-  static CasAudioPlaybackBackend _defaultBackendFactory() =>
-      _MediaKitCasPlaybackBackend(Player());
 
   /// Detects whether [bytes] carry a RIFF/WAVE header so temporary playback
   /// files use `.wav` instead of mislabeling uncompressed PCM as `.m4a`.
