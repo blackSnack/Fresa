@@ -140,19 +140,29 @@ final class HttpImdbIdResolver implements ImdbIdLookup {
     final uri = Uri.https('api.tvmaze.com', '/search/shows', <String, String>{
       'q': query,
     });
-    if ((await OutboundUrlPolicy.resolveAndValidate(uri, lookup: _dnsLookup))
-        .isErr) {
+    final respRes = await ValidatedProviderHttp.send(
+      client: _client,
+      method: 'GET',
+      uri: uri,
+      timeout: _timeout,
+      cancelToken: cancelToken,
+      dnsLookup: _dnsLookup,
+    );
+    if (respRes.isErr) {
+      if (respRes.errorOrNull!.code == EchoErrorCode.networkError) {
+        _recordSourceTransientFailure('tvmaze');
+      }
       return null;
     }
     try {
-      final resp = await _client.get(uri).timeout(_timeout);
+      final resp = respRes.valueOrNull!;
       if (resp.statusCode == 429 || resp.statusCode >= 500) {
         _recordSourceTransientFailure('tvmaze');
         return null;
       }
       if (resp.statusCode != 200) return null;
       _recordSourceOk('tvmaze');
-      final decoded = jsonDecode(resp.body);
+      final decoded = jsonDecode(utf8.decode(resp.body));
       if (decoded is! List) return null;
       for (final row in decoded) {
         if (row is! Map<String, dynamic>) continue;
@@ -184,22 +194,30 @@ final class HttpImdbIdResolver implements ImdbIdLookup {
     final uri = Uri.parse(
       'https://v3.sg.media-imdb.com/suggestion/$firstChar/$encoded.json',
     );
-    if ((await OutboundUrlPolicy.resolveAndValidate(uri, lookup: _dnsLookup))
-        .isErr) {
+    final respRes = await ValidatedProviderHttp.send(
+      client: _client,
+      method: 'GET',
+      uri: uri,
+      headers: const <String, String>{'Accept': 'application/json'},
+      timeout: _timeout,
+      cancelToken: cancelToken,
+      dnsLookup: _dnsLookup,
+    );
+    if (respRes.isErr) {
+      if (respRes.errorOrNull!.code == EchoErrorCode.networkError) {
+        _recordSourceTransientFailure('imdb_suggest');
+      }
       return null;
     }
     try {
-      final resp = await _client.get(
-        uri,
-        headers: const <String, String>{'Accept': 'application/json'},
-      ).timeout(_timeout);
+      final resp = respRes.valueOrNull!;
       if (resp.statusCode == 429 || resp.statusCode >= 500) {
         _recordSourceTransientFailure('imdb_suggest');
         return null;
       }
       if (resp.statusCode != 200) return null;
       _recordSourceOk('imdb_suggest');
-      final decoded = jsonDecode(resp.body);
+      final decoded = jsonDecode(utf8.decode(resp.body));
       if (decoded is! Map<String, dynamic>) return null;
       final items = decoded['d'];
       if (items is! List) return null;

@@ -17,6 +17,25 @@ final class ValidatedProviderHttp {
   static const int defaultMaxBytes = 5 * 1024 * 1024;
   static const int maxRedirects = 5;
 
+  static const Set<String> _sensitiveRedirectHeaders = <String>{
+    'authorization',
+    'api-key',
+    'x-api-key',
+    'cookie',
+    'proxy-authorization',
+  };
+
+  static bool _sameOrigin(Uri a, Uri b) {
+    int effectivePort(Uri u) {
+      if (u.hasPort) return u.port;
+      return u.scheme.toLowerCase() == 'https' ? 443 : 80;
+    }
+
+    return a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        effectivePort(a) == effectivePort(b);
+  }
+
   static Future<
       Result<({int statusCode, Uint8List body, Map<String, String> headers}),
           EchoError>> send({
@@ -40,8 +59,15 @@ final class ValidatedProviderHttp {
     var currentUri = uri;
     var currentMethod = method;
     var currentBody = body;
+    var currentHeaders = Map<String, String>.of(headers);
 
     for (var hop = 0; hop <= maxRedirects; hop++) {
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(
+          EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+        );
+      }
+
       final check = await OutboundUrlPolicy.resolveAndValidate(
         currentUri,
         allowPrivateNetwork: allowPrivateNetwork,
@@ -50,20 +76,41 @@ final class ValidatedProviderHttp {
       if (check.isErr) {
         return Err(check.errorOrNull!);
       }
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(
+          EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+        );
+      }
 
       try {
         final req = http.Request(currentMethod, currentUri)
           ..followRedirects = false
-          ..headers.addAll(headers);
+          ..headers.addAll(currentHeaders);
         if (currentBody != null) {
           req.body = currentBody;
         }
-        final streamed = await client.send(req).timeout(timeout);
+        final sendRes = await _awaitSendWithCancel(
+          client.send(req),
+          timeout: timeout,
+          host: currentUri.host,
+          cancelToken: cancelToken,
+        );
+        if (sendRes.isErr) {
+          return Err(sendRes.errorOrNull!);
+        }
+        final streamed = sendRes.valueOrNull!;
 
         if (streamed.statusCode >= 300 &&
             streamed.statusCode < 400 &&
             streamed.headers['location'] != null) {
           final nextUri = currentUri.resolve(streamed.headers['location']!);
+          if (!_sameOrigin(currentUri, nextUri)) {
+            currentHeaders = Map<String, String>.fromEntries(
+              currentHeaders.entries.where(
+                (e) => !_sensitiveRedirectHeaders.contains(e.key.toLowerCase()),
+              ),
+            );
+          }
           if (streamed.statusCode == 303 ||
               streamed.statusCode == 301 ||
               streamed.statusCode == 302) {
@@ -87,15 +134,29 @@ final class ValidatedProviderHttp {
 
         final buffer = BytesBuilder(copy: false);
         var received = 0;
-        final bodyCompleter =
-            Completer<Result<Uint8List, EchoError>>();
+        final bodyCompleter = Completer<Result<Uint8List, EchoError>>();
         late final StreamSubscription<List<int>> sub;
         Timer? bodyTimer;
+        void Function()? cancelListener;
         void finish(Result<Uint8List, EchoError> result) {
           if (bodyCompleter.isCompleted) return;
           bodyTimer?.cancel();
+          if (cancelListener != null) {
+            cancelToken?.removeListener(cancelListener);
+          }
           unawaited(sub.cancel());
           bodyCompleter.complete(result);
+        }
+
+        if (cancelToken != null) {
+          cancelListener = () {
+            finish(
+              const Err(
+                EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+              ),
+            );
+          };
+          cancelToken.addListener(cancelListener);
         }
 
         sub = streamed.stream.listen(
@@ -200,5 +261,81 @@ final class ValidatedProviderHttp {
         message: '重定向次数过多，已中止请求',
       ),
     );
+  }
+
+  static Future<Result<http.StreamedResponse, EchoError>> _awaitSendWithCancel(
+    Future<http.StreamedResponse> future, {
+    required Duration timeout,
+    required String host,
+    CancelToken? cancelToken,
+  }) async {
+    final completer = Completer<Result<http.StreamedResponse, EchoError>>();
+    Timer? timer;
+    void Function()? cancelListener;
+
+    void finish(Result<http.StreamedResponse, EchoError> result) {
+      if (completer.isCompleted) return;
+      timer?.cancel();
+      if (cancelListener != null) {
+        cancelToken?.removeListener(cancelListener);
+      }
+      completer.complete(result);
+    }
+
+    if (cancelToken != null) {
+      cancelListener = () {
+        finish(
+          const Err(
+            EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+          ),
+        );
+      };
+      cancelToken.addListener(cancelListener);
+    }
+
+    timer = Timer(timeout, () {
+      finish(
+        Err(
+          EchoError(
+            code: EchoErrorCode.networkError,
+            message: '请求服务超时（$host）',
+          ),
+        ),
+      );
+    });
+
+    unawaited(
+      future.then(
+        (resp) {
+          if (completer.isCompleted) {
+            // Caller cancelled/timed out before response arrived; drain silently.
+            unawaited(resp.stream.listen((_) {}, onError: (_) {}).cancel());
+            return;
+          }
+          finish(Ok(resp));
+        },
+        onError: (Object err) {
+          if (cancelToken?.isCancelled ?? false) {
+            finish(
+              const Err(
+                EchoError(code: EchoErrorCode.cancelled, message: '请求已取消'),
+              ),
+            );
+            return;
+          }
+          finish(
+            Err(
+              EchoError(
+                code: EchoErrorCode.networkError,
+                message: '请求服务失败（$host）',
+                cause: err.runtimeType.toString(),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    return completer.future;
   }
 }

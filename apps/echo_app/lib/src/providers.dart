@@ -159,10 +159,11 @@ Future<bool> _backfillSeriesContainerMetadata({
       scraperSettings.enabled &&
       scraperSettings.autoScrapeOnImport) {
     final store = ServiceProviderStore(db: db);
-    await store.ensureSeededAndMigrated();
-    final coverInstances =
-        (await store.listByDomain(ServiceDomains.coverScraper)).valueOrNull ??
-            const <ServiceProviderInstance>[];
+    final seedRes = await store.ensureSeededAndMigrated();
+    if (seedRes.isErr) return false;
+    final listRes = await store.listByDomain(ServiceDomains.coverScraper);
+    if (listRes.isErr) return false;
+    final coverInstances = listRes.valueOrNull!;
     final searchRes = await scraper.searchCandidates(
       seriesTitle: container.title,
       sampleEpisodeTitle: episodes.first.title,
@@ -174,42 +175,40 @@ Future<bool> _backfillSeriesContainerMetadata({
       final imgRes = await scraper.downloadImage(candidates.first.imageUrl);
       final bytes = imgRes.valueOrNull;
       if (bytes != null && bytes.isNotEmpty) {
-        final isPng = bytes.length >= 4 &&
-            bytes[0] == 0x89 &&
-            bytes[1] == 0x50 &&
-            bytes[2] == 0x4E &&
-            bytes[3] == 0x47;
-        final mimeType = isPng ? 'image/png' : 'image/jpeg';
-        final ext = isPng ? 'png' : 'jpg';
+        final fmt = sniffCoverImageFormat(bytes);
         if (assetLedgerPort != null &&
             containerPort != null &&
             libraryId != null) {
-          await replaceContainerCoverWithLedger(
+          final ledgerRes = await replaceContainerCoverWithLedger(
             libraryId: libraryId,
             containerId: container.id,
             bytes: bytes,
-            mimeType: mimeType,
-            extension: ext,
+            mimeType: fmt.mimeType,
+            extension: fmt.extension,
             assetLedger: assetLedgerPort,
             containers: containerPort,
           );
+          if (ledgerRes.isErr) {
+            return false;
+          }
         }
+        // Transitional read mirror for feature_library until F1-11 migrates it
+        // off EchoDatabase / CasAssetStore.
         final stored = await casStore.putBytes(
           bytes: bytes,
-          mimeType: mimeType,
-          extension: ext,
+          mimeType: fmt.mimeType,
+          extension: fmt.extension,
         );
         final blob = stored.valueOrNull;
-        if (blob != null) {
-          containerCoverHash = blob.sha256;
-          hasContainerCover = true;
-          await (db.update(db.mediaContainers)
-                ..where((t) => t.id.equals(container.id)))
-              .write(
-            MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
-          );
-          changed = true;
-        }
+        if (blob == null) return false;
+        containerCoverHash = blob.sha256;
+        hasContainerCover = true;
+        await (db.update(db.mediaContainers)
+              ..where((t) => t.id.equals(container.id)))
+            .write(
+          MediaContainersCompanion(coverBlobHash: Value(blob.sha256)),
+        );
+        changed = true;
       }
     }
   }

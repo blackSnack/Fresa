@@ -1057,7 +1057,16 @@ class _OnlineSubtitleSearchDialogState
     required bool showProviderBadge,
   }) {
     if (_searching && items.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      if (warnings.isEmpty) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildWarningsBanner(tokens, warnings),
+          const Expanded(child: Center(child: CircularProgressIndicator())),
+        ],
+      );
     }
     if (items.isEmpty) {
       final hasLangFilter = _selectedLanguage != null;

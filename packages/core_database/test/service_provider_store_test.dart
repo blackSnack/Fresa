@@ -99,6 +99,14 @@ void main() {
         await db.getSetting(ServiceProviderStore.legacyCoverTmdbKey),
         isNull,
       );
+      expect(
+        await db.getSetting(ServiceProviderStore.legacyCoverProviderKey),
+        isNull,
+      );
+      expect(
+        await db.getSetting(ServiceProviderStore.legacyGatewayUrlKey),
+        isNull,
+      );
     });
 
     test('supports CRUD of multiple custom instances with optional secret & consent', () async {

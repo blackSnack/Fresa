@@ -114,6 +114,9 @@ final class ServiceProviderStore {
             ),
             now,
           );
+          await (db.delete(db.appSettings)
+                ..where((t) => t.key.equals(legacyGatewayUrlKey)))
+              .go();
         }
 
         // 2. Migrate legacy `cover.scraperProvider` and plaintext `cover.tmdbApiKey`.
@@ -147,6 +150,9 @@ final class ServiceProviderStore {
               updatedAt: Value(now),
             ),
           );
+          await (db.delete(db.appSettings)
+                ..where((t) => t.key.equals(legacyCoverProviderKey)))
+              .go();
         }
         if (tmdbPlain.isNotEmpty) {
           final putRes = await secretStore.putSecret(

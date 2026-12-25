@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adapter_providers/adapter_providers.dart';
@@ -740,6 +742,183 @@ void main() {
       expect(dl.isOk, isTrue);
       expect(dl.valueOrNull!.fileName, 'Friends.S01E01.srt');
       expect(requestedUrls.last, 'https://file.assrt.net/direct.srt');
+    });
+
+    test('OpenSubtitlesOfficialProvider.download returns Err(invalidInput) on malformed JSON without throwing', () async {
+      final secrets = InMemorySecretStore();
+      final ref = (await secrets.putSecret(plaintext: 'os-key')).valueOrNull!;
+      final provider = OpenSubtitlesOfficialProvider(
+        instance: ServiceProviderInstance(
+          instanceId: 'official_sub_opensubtitles',
+          domain: ServiceDomains.subtitleSearch,
+          typeId: ProviderTypeIds.openSubtitlesOfficial,
+          displayName: 'OpenSubtitles Official',
+          enabled: true,
+          credentialRef: ref,
+        ),
+        secretStore: secrets,
+        httpClient: MockClient((_) async => http.Response('not-json{{{', 200)),
+      );
+      final dl = await provider.download(
+        const OnlineSubtitleCandidate(
+          id: 'os_1',
+          provider: 'opensubtitles',
+          title: 'Demo.srt',
+          language: 'en',
+          format: 'srt',
+          downloadCount: 0,
+          releaseName: 'Demo',
+          downloadToken: '123',
+        ),
+      );
+      expect(dl.isErr, isTrue);
+      expect(dl.errorOrNull!.code, EchoErrorCode.invalidInput);
+    });
+
+    test('HttpImdbIdResolver blocks redirects to private/loopback targets', () async {
+      var hitLoopback = false;
+      final client = MockClient((req) async {
+        if (req.url.host == '127.0.0.1') {
+          hitLoopback = true;
+          return http.Response('secret', 200);
+        }
+        return http.Response(
+          '',
+          302,
+          headers: const <String, String>{
+            'location': 'http://127.0.0.1:9999/internal',
+          },
+        );
+      });
+      final resolver = HttpImdbIdResolver(
+        httpClient: client,
+        dnsLookup: (_) async => <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+        ],
+      );
+      final imdb = await resolver.resolve(title: 'Redirected Show');
+      expect(imdb, isNull);
+      expect(hitLoopback, isFalse);
+    });
+
+    test('OpenAiCompatibleTranslationProvider.translateBatch enforces injected dnsLookup', () async {
+      var lookupCalls = 0;
+      final secrets = InMemorySecretStore();
+      final ref = (await secrets.putSecret(plaintext: 'sk-test')).valueOrNull!;
+      final provider = OpenAiCompatibleTranslationProvider(
+        instance: ServiceProviderInstance(
+          instanceId: 'custom_ai_dns',
+          domain: ServiceDomains.subtitleTranslation,
+          typeId: ProviderTypeIds.openAiCompatibleTranslate,
+          displayName: 'AI DNS Test',
+          enabled: true,
+          credentialRef: ref,
+          config: const <String, Object?>{
+            'baseUrl': 'https://llm.example.com/v1',
+            'model': 'gpt-4o-mini',
+          },
+        ),
+        secretStore: secrets,
+        httpClient: MockClient((_) async => throw StateError('must not send')),
+        dnsLookup: (_) async {
+          lookupCalls++;
+          return <InternetAddress>[InternetAddress('10.0.0.5')];
+        },
+      );
+      final res = await provider.translateBatch(
+        sourceLang: 'en',
+        targetLang: 'zh',
+        items: const <GatewayTranslationCue>[
+          GatewayTranslationCue(index: 0, text: 'Hello'),
+        ],
+      );
+      expect(lookupCalls, 1);
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, EchoErrorCode.permissionDenied);
+    });
+
+    test('ValidatedProviderHttp strips sensitive headers on cross-origin redirect and cancels idle stream', () async {
+      Map<String, String>? redirectedHeaders;
+      final client = MockClient((req) async {
+        if (req.url.host == 'origin.example.com') {
+          return http.Response(
+            '',
+            302,
+            headers: const <String, String>{
+              'location': 'https://cdn.other.example.com/file.srt',
+            },
+          );
+        }
+        redirectedHeaders = Map<String, String>.of(req.headers);
+        return http.Response('ok', 200);
+      });
+      final res = await ValidatedProviderHttp.send(
+        client: client,
+        method: 'POST',
+        uri: Uri.parse('https://origin.example.com/download'),
+        headers: const <String, String>{
+          'Authorization': 'Bearer top-secret',
+          'Api-Key': 'secret-key',
+          'Cookie': 'sid=abc',
+          'Accept': 'text/plain',
+        },
+        body: '{"id":1}',
+        dnsLookup: (_) async => <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+        ],
+      );
+      expect(res.isOk, isTrue);
+      expect(redirectedHeaders, isNotNull);
+      expect(redirectedHeaders!.containsKey('Authorization'), isFalse);
+      expect(redirectedHeaders!.containsKey('Api-Key'), isFalse);
+      expect(redirectedHeaders!.containsKey('Cookie'), isFalse);
+      expect(redirectedHeaders!['Accept'], 'text/plain');
+
+      final idleController = StreamController<List<int>>();
+      addTearDown(idleController.close);
+      final streamingClient = MockClient.streaming(
+        (_, __) async => http.StreamedResponse(idleController.stream, 200),
+      );
+      final token = CancelToken();
+      final pending = ValidatedProviderHttp.send(
+        client: streamingClient,
+        method: 'GET',
+        uri: Uri.parse('https://origin.example.com/slow'),
+        timeout: const Duration(seconds: 30),
+        cancelToken: token,
+        dnsLookup: (_) async => <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+        ],
+      );
+      Future<void>.delayed(
+        const Duration(milliseconds: 20),
+        () => token.cancel('user cancelled'),
+      );
+      final cancelRes = await pending.timeout(const Duration(seconds: 2));
+      expect(cancelRes.errorOrNull?.code, EchoErrorCode.cancelled);
+
+      final neverCompletes = Completer<http.StreamedResponse>();
+      final sendHangClient = MockClient.streaming(
+        (_, __) => neverCompletes.future,
+      );
+      final sendToken = CancelToken();
+      final sendPending = ValidatedProviderHttp.send(
+        client: sendHangClient,
+        method: 'GET',
+        uri: Uri.parse('https://origin.example.com/hang'),
+        timeout: const Duration(seconds: 30),
+        cancelToken: sendToken,
+        dnsLookup: (_) async => <InternetAddress>[
+          InternetAddress('93.184.216.34'),
+        ],
+      );
+      Future<void>.delayed(
+        const Duration(milliseconds: 20),
+        () => sendToken.cancel('abort send'),
+      );
+      final sendCancelRes =
+          await sendPending.timeout(const Duration(seconds: 2));
+      expect(sendCancelRes.errorOrNull?.code, EchoErrorCode.cancelled);
     });
   });
 }

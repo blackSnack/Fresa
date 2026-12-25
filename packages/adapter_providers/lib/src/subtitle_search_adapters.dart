@@ -1075,8 +1075,27 @@ final class OpenSubtitlesOfficialProvider
         ),
       );
     }
-    final meta =
-        jsonDecode(utf8.decode(metaHttp.body)) as Map<String, dynamic>;
+    final Map<String, dynamic> meta;
+    try {
+      final decoded = jsonDecode(utf8.decode(metaHttp.body));
+      if (decoded is! Map<String, dynamic>) {
+        return const Err<OnlineSubtitleDownloadResponse, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'OpenSubtitles 下载响应格式异常',
+          ),
+        );
+      }
+      meta = decoded;
+    } catch (e) {
+      return Err<OnlineSubtitleDownloadResponse, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'OpenSubtitles 下载响应解析失败',
+          cause: e.runtimeType.toString(),
+        ),
+      );
+    }
     final link = Uri.tryParse((meta['link'] as String? ?? '').trim());
     if (link == null) {
       return const Err<OnlineSubtitleDownloadResponse, EchoError>(

@@ -3,9 +3,23 @@ import 'dart:typed_data';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 
-/// Persists new cover bytes for [containerId] and atomically swaps its
-/// `asset_blob_refs` ownership inside the Study Library's asset ledger so the
-/// previous unshared cover reference is released and reclaimed asynchronously.
+/// Detects PNG vs JPEG magic bytes for downloaded series poster covers.
+({String mimeType, String extension}) sniffCoverImageFormat(Uint8List bytes) {
+  final isPng = bytes.length >= 4 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47;
+  return (
+    mimeType: isPng ? 'image/png' : 'image/jpeg',
+    extension: isPng ? 'png' : 'jpg',
+  );
+}
+
+/// Persists new cover bytes for [containerId] and swaps its
+/// `asset_blob_refs` ownership inside the Study Library's asset ledger (with
+/// compensating ref release if the container update fails) so the previous
+/// unshared cover reference is released and reclaimed asynchronously.
 ///
 /// Returns `Ok(null)` when [containerId] is not yet present in the split
 /// study library (e.g. transitional in-memory DB fixtures).

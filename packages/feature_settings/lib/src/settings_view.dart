@@ -745,13 +745,14 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       res = await catalogPort.listByDomain(ServiceDomains.coverScraper);
     } else {
       final providerStore = ref.read(settingsServiceProviderStoreProvider);
-      await providerStore.ensureSeededAndMigrated();
+      final seedRes = await providerStore.ensureSeededAndMigrated();
+      if (seedRes.isErr) return;
       res = await providerStore.listByDomain(ServiceDomains.coverScraper);
     }
-    final enabled = (res.valueOrNull ?? const <ServiceProviderInstance>[])
+    if (res.isErr || !mounted) return;
+    final enabled = res.valueOrNull!
         .where((item) => item.enabled)
         .toList(growable: false);
-    if (!mounted) return;
     setState(() {
       _preferredCoverLabel = enabled.isNotEmpty ? enabled.first.displayName : '';
     });

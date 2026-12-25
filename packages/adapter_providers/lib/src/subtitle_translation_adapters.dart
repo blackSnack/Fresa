@@ -383,6 +383,7 @@ final class OpenAiCompatibleTranslationProvider
       allowPrivateNetwork: instance.allowPrivateNetwork,
       timeout: const Duration(seconds: 45),
       cancelToken: cancelToken,
+      dnsLookup: dnsLookup,
     );
     if (respRes.isErr) {
       return Err<GatewayTranslationResponse, EchoError>(respRes.errorOrNull!);

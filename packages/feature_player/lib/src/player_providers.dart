@@ -280,17 +280,25 @@ final playerServiceProviderStoreProvider =
 
 /// Registry of subtitle search & translation provider factories.
 ///
-/// Populated exclusively by the composition root (`apps/echo_app`) using
+/// Must be overridden by the composition root (`apps/echo_app`) using
 /// `adapter_providers` (or overridden with fakes in tests).
 final playerServiceProviderRegistryProvider =
-    Provider<ServiceProviderRegistry>((ref) => ServiceProviderRegistry());
+    Provider<ServiceProviderRegistry>(
+  (ref) => throw UnimplementedError(
+    'playerServiceProviderRegistryProvider must be overridden in ProviderScope',
+  ),
+);
 
 /// Concurrent subtitle search aggregator.
 ///
-/// Overridden in `apps/echo_app` with `HttpImdbIdResolver` from
-/// `adapter_providers`.
+/// Must be overridden in `apps/echo_app` with `HttpImdbIdResolver` from
+/// `adapter_providers` (or overridden with a test instance in tests).
 final playerSubtitleSearchAggregatorProvider =
-    Provider<SubtitleSearchAggregator>((ref) => SubtitleSearchAggregator());
+    Provider<SubtitleSearchAggregator>(
+  (ref) => throw UnimplementedError(
+    'playerSubtitleSearchAggregatorProvider must be overridden in ProviderScope',
+  ),
+);
 
 /// Optional platform audio speech-envelope extractor for auto-aligning subtitles.
 final playerAudioEnvelopeExtractorProvider =

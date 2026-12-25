@@ -61,6 +61,8 @@ void main() {
         if (providerRegistry != null)
           playerServiceProviderRegistryProvider
               .overrideWithValue(providerRegistry),
+        playerSubtitleSearchAggregatorProvider
+            .overrideWithValue(SubtitleSearchAggregator()),
       ],
       child: EchoDeviceClassScope(
         deviceClass: const DeviceClass(

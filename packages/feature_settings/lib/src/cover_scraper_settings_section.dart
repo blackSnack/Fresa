@@ -40,13 +40,27 @@ class _CoverScraperSettingsSectionState
 
   Future<void> _load() async {
     final store = ref.read(settingsServiceProviderStoreProvider);
-    await store.ensureSeededAndMigrated();
+    final seedRes = await store.ensureSeededAndMigrated();
+    if (!mounted) return;
+    if (seedRes.isErr) {
+      setState(() => _loading = false);
+      showEchoToast(context, seedRes.errorOrNull!.message, isError: true);
+      return;
+    }
     final res = await store.listByDomain(ServiceDomains.coverScraper);
     if (!mounted) return;
-    setState(() {
-      _instances = res.valueOrNull ?? const <ServiceProviderInstance>[];
-      _loading = false;
-    });
+    res.fold(
+      onOk: (list) {
+        setState(() {
+          _instances = list;
+          _loading = false;
+        });
+      },
+      onErr: (err) {
+        setState(() => _loading = false);
+        showEchoToast(context, err.message, isError: true);
+      },
+    );
   }
 
   void _notifyChanged() {
@@ -431,7 +445,12 @@ class _CoverScraperSettingsSectionState
       key: ValueKey<String>('settings_cover_preferred_${item.instanceId}'),
       decoration: BoxDecoration(
         border: index > 0
-            ? Border(top: BorderSide(color: tokens.borderSubtle, width: 1))
+            ? Border(
+                top: BorderSide(
+                  color: tokens.borderSubtle,
+                  width: tokens.borderWidth,
+                ),
+              )
             : null,
       ),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
