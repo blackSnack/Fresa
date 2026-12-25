@@ -330,6 +330,12 @@ void main() {
         ctx.root.container.read(activeTabProvider.notifier).state =
             EchoNavTab.flashcards;
         await tester.pump();
+        // Per #151, switching top-level tabs pauses main playback; resume via
+        // the mini-player transport before testing failed switch rollback.
+        expect(ctx.engine.currentState.isPlaying, isFalse);
+        await ctx.engine.play();
+        await tester.pump();
+        expect(ctx.engine.currentState.isPlaying, isTrue);
 
         final libTickBefore =
             ctx.root.container.read(libraryRefreshTickProvider);

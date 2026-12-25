@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/cas_audio_player.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,10 +39,11 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
   }
 
   @override
-  Future<void> setPreferredOutputDevice(
+  Future<Result<void, EchoError>> setPreferredOutputDevice(
     String? deviceId, {
     String? deviceName,
-  }) async {}
+  }) async =>
+      const Ok<void, EchoError>(null);
 
   @override
   Future<void> stop() async {

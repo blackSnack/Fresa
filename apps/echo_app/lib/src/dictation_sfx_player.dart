@@ -106,6 +106,7 @@ Uint8List scalePcm16Bytes(Uint8List rawPcm, int volumePercent) {
 /// Abstraction over a low-latency in-memory PCM16 SFX playback engine.
 abstract interface class DictationSfxBackend {
   bool playPcm16(Pcm16WavData wav, Uint8List scaledPcm);
+  void stop();
   void dispose();
 }
 
@@ -126,11 +127,13 @@ final class DictationSfxPlayer {
     DictationSfxBackend? backend,
     bool isWindows = false,
     this.fallbackPlayBytes,
+    this.onStopFallback,
     this.onError,
   }) : _backend = backend ?? _createPlatformBackend(isWindows, onError);
 
   final DictationSfxBackend? _backend;
   final Future<void> Function(Uint8List bytes, int volume)? fallbackPlayBytes;
+  final Future<void> Function()? onStopFallback;
   final DictationSfxErrorCallback? onError;
   final Map<String, Pcm16WavData?> _parsedCache = <String, Pcm16WavData?>{};
   bool _disposed = false;
@@ -184,6 +187,17 @@ final class DictationSfxPlayer {
       return fallback(wavBytes, volumePercent);
     }
     return Future<void>.value();
+  }
+
+  /// Stops any currently playing keystroke/error SFX while keeping the
+  /// default system output device boundary intact.
+  Future<void> stop() async {
+    if (_disposed) return;
+    _backend?.stop();
+    final stopFallback = onStopFallback;
+    if (stopFallback != null) {
+      await stopFallback();
+    }
   }
 
   void dispose() {
@@ -545,6 +559,24 @@ final class _WinMmWaveOutPoolBackend implements DictationSfxBackend {
     if (reopened == null) return false;
     pool?.add(reopened);
     return _writeToVoice(reopened, scaledPcm);
+  }
+
+  @override
+  void stop() {
+    if (_disposed) return;
+    for (final pool in _pools.values) {
+      for (final voice in pool) {
+        _waveOutReset(voice.hWaveOut);
+        if (voice.inFlight) {
+          _waveOutUnprepareHeader(
+            voice.hWaveOut,
+            voice.header,
+            sizeOf<_WaveHdr>(),
+          );
+          voice.inFlight = false;
+        }
+      }
+    }
   }
 
   @override

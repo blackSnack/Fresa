@@ -36,8 +36,6 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   auto* messenger = flutter_controller_->engine()->messenger();
-  wasapi_audio_plugin_ = std::make_unique<WasapiAudioPlugin>(messenger);
-  native_tts_plugin_ = std::make_unique<NativeTtsPlugin>(messenger);
   HWND hwnd = GetHandle();
   auto ui_task_poster = [hwnd](std::function<void()> task) {
     auto* heap_task = new std::function<void()>(std::move(task));
@@ -46,6 +44,9 @@ bool FlutterWindow::OnCreate() {
       delete heap_task;
     }
   };
+  wasapi_audio_plugin_ =
+      std::make_unique<WasapiAudioPlugin>(messenger, ui_task_poster);
+  native_tts_plugin_ = std::make_unique<NativeTtsPlugin>(messenger);
   media_extractor_plugin_ =
       std::make_unique<MediaExtractorPlugin>(messenger, ui_task_poster);
   native_file_dialog_plugin_ =

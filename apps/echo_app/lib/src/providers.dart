@@ -406,13 +406,44 @@ final onboardingCompletedProvider = StateProvider<bool>((ref) => true);
 /// Dedicated `media_kit`-backed CAS byte-buffer audio player shared by
 /// Dictation and Flashcards offline playback.
 final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
+  final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+  final logger = ref.watch(echoLoggerProvider);
   final player = CasAudioBytesPlayer(
     storageRoot: ref.watch(appStorageRootProvider),
+    onError: (err) {
+      unawaited(
+        logger.error('CAS audio playback error: ${err.message}', err.cause),
+      );
+    },
   );
+  coordinator.bindHandlers(
+    onStopCasPlayback: () async {
+      await player.stop();
+      return const Ok<void, EchoError>(null);
+    },
+  );
+  void onPlayingChanged() {
+    if (!player.playingListenable.value) {
+      coordinator.releaseChannel(AudioFocusChannel.casPlayback);
+    }
+  }
+  player.playingListenable.addListener(onPlayingChanged);
   ref.onDispose(() {
+    player.playingListenable.removeListener(onPlayingChanged);
     unawaited(player.dispose());
   });
   return player;
+});
+
+/// Composition-root 5-channel audio focus coordinator governing main playback,
+/// CAS replay, shadowing capture, dictation SFX, and offline dictionary TTS.
+final echoAudioFocusCoordinatorProvider = Provider<AudioFocusCoordinator>((ref) {
+  final bridge = ref.watch(audioSessionBridgeProvider);
+  final coordinator = AudioFocusCoordinator(sessionBridge: bridge);
+  ref.onDispose(() {
+    unawaited(coordinator.dispose());
+  });
+  return coordinator;
 });
 
 /// Dedicated lightweight WAV SFX player so short typing/error feedback never
@@ -429,8 +460,11 @@ final dictationSfxBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
 
 /// Low-latency dictation SFX player (`winmm.dll` persistent `waveOut` pool on
 /// Windows, with [dictationSfxBytesPlayerProvider] fallback elsewhere).
+///
+/// Strictly follows the system default output device boundary.
 final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
   final fallback = ref.watch(dictationSfxBytesPlayerProvider);
+  final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
   final logger = ref.watch(echoLoggerProvider);
   final isWindows =
       ref.watch(hostOperatingSystemProvider) == HostOperatingSystem.windows;
@@ -438,6 +472,7 @@ final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
     isWindows: isWindows,
     fallbackPlayBytes: (bytes, volume) =>
         fallback.playBytes(bytes, 1.0, volume: volume.toDouble()),
+    onStopFallback: fallback.stop,
     onError: (err, st) {
       unawaited(
         logger.error(
@@ -445,6 +480,12 @@ final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
           err,
         ),
       );
+    },
+  );
+  coordinator.bindHandlers(
+    onStopDictationSfx: () async {
+      await player.stop();
+      return const Ok<void, EchoError>(null);
     },
   );
   ref.onDispose(player.dispose);
@@ -455,6 +496,7 @@ final dictationSfxPlayerProvider = Provider<DictationSfxPlayer>((ref) {
 final dictationSfxAssetPlayerProvider =
     Provider<Future<void> Function(String assetPath, int volume)>((ref) {
   final sfxPlayer = ref.watch(dictationSfxPlayerProvider);
+  final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
   final logger = ref.watch(echoLoggerProvider);
   final cache = <String, Uint8List>{};
   final loading = <String, Future<Uint8List?>>{};
@@ -485,16 +527,30 @@ final dictationSfxAssetPlayerProvider =
     return future;
   }
 
-  return (String assetPath, int volume) {
-    if (volume <= 0 || assetPath.isEmpty) return Future<void>.value();
-    final cached = cache[assetPath];
-    if (cached != null) {
-      return sfxPlayer.playWavBytes(cached, volume, cacheKey: assetPath);
+  return (String assetPath, int volume) async {
+    if (volume <= 0 || assetPath.isEmpty) return;
+    final focusRes = await coordinator.requestDictationSfx();
+    if (focusRes.isErr) {
+      unawaited(
+        logger.error(
+          'Dictation SFX audio focus denied: ${focusRes.errorOrNull!.message}',
+          focusRes.errorOrNull!.cause,
+        ),
+      );
+      return;
     }
-    return loadAsset(assetPath).then((bytes) {
-      if (bytes == null) return null;
-      return sfxPlayer.playWavBytes(bytes, volume, cacheKey: assetPath);
-    });
+    try {
+      final cached = cache[assetPath];
+      if (cached != null) {
+        await sfxPlayer.playWavBytes(cached, volume, cacheKey: assetPath);
+        return;
+      }
+      final bytes = await loadAsset(assetPath);
+      if (bytes == null) return;
+      await sfxPlayer.playWavBytes(bytes, volume, cacheKey: assetPath);
+    } finally {
+      coordinator.releaseChannel(AudioFocusChannel.dictationSfx);
+    }
   };
 });
 
@@ -527,8 +583,109 @@ final localVfsStreamProxyProvider = Provider<LocalVfsStreamProxy>((ref) {
 final casAudioPlayBytesProvider =
     Provider<Future<void> Function(Uint8List m4aBytes, double speed)>((ref) {
   final player = ref.watch(casAudioBytesPlayerProvider);
-  return player.playBytes;
+  final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+  final logger = ref.watch(echoLoggerProvider);
+  return (bytes, speed) async {
+    final focusRes = await coordinator.requestCasPlayback();
+    if (focusRes.isErr) {
+      unawaited(
+        logger.error(
+          'CAS playback audio focus denied: ${focusRes.errorOrNull!.message}',
+          focusRes.errorOrNull!.cause,
+        ),
+      );
+      return;
+    }
+    await player.playBytes(bytes, speed);
+  };
 });
+
+/// Thin decorator routing main playback start/pause/natural-stop transitions
+/// through [AudioFocusCoordinator] without recursion in `onPauseMainPlayback`.
+final class _CoordinatedMediaEngine implements IMediaEngine {
+  _CoordinatedMediaEngine({
+    required IMediaEngine inner,
+    required AudioFocusCoordinator coordinator,
+  })  : _inner = inner,
+        _coordinator = coordinator {
+    _stateSub = _inner.stateStream.listen((next) {
+      if (!next.isPlaying) {
+        _coordinator.releaseChannel(AudioFocusChannel.mainPlayback);
+      }
+    });
+  }
+
+  final IMediaEngine _inner;
+  final AudioFocusCoordinator _coordinator;
+  StreamSubscription<MediaPlaybackState>? _stateSub;
+
+  @override
+  MediaPlaybackState get currentState => _inner.currentState;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => _inner.stateStream;
+
+  @override
+  Stream<Duration> get positionStream => _inner.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) =>
+      _inner.open(
+        uri,
+        initialPosition: initialPosition,
+        httpHeaders: httpHeaders,
+      );
+
+  @override
+  Future<Result<void, EchoError>> play() async {
+    final focusRes = await _coordinator.requestMainPlayback();
+    if (focusRes.isErr) {
+      return focusRes;
+    }
+    return _inner.play();
+  }
+
+  @override
+  Future<Result<void, EchoError>> pause() {
+    _coordinator.releaseChannel(AudioFocusChannel.mainPlayback);
+    return _inner.pause();
+  }
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      _inner.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) => _inner.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      _inner.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) =>
+      _inner.setAbLoop(start, end);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() => _inner.clearAbLoop();
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) =>
+      _inner.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() async {
+    await _stateSub?.cancel();
+    _stateSub = null;
+    await _inner.dispose();
+  }
+}
 
 /// Wires root database, CAS store, logger, settings callbacks, and event bus into
 /// all feature packages in a single top-level [ProviderScope].
@@ -585,8 +742,6 @@ List<Override> buildRootProviderOverrides({
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
-  final effectiveAudioBridge =
-      audioSessionBridge ?? MethodChannelAudioSessionBridge();
   final effectiveClipStrategy =
       clipTimelineStrategy ?? const MagneticClipTimelineStrategy();
   final hasExplicitMetadataProbe = mediaMetadataProbe != null;
@@ -756,14 +911,23 @@ List<Override> buildRootProviderOverrides({
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader),
     playerMediaEngineProvider.overrideWith((ref) {
-      if (mediaEngine != null) return mediaEngine;
-      final bridge = TransportMediaEngineBridge(
-        ref.watch(playbackTransportPortProvider),
+      final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+      final raw = mediaEngine ??
+          TransportMediaEngineBridge(ref.watch(playbackTransportPortProvider));
+      final ownsRaw = mediaEngine == null;
+      coordinator.bindHandlers(
+        onPauseMainPlayback: () => raw.pause(),
+      );
+      final wrapped = _CoordinatedMediaEngine(
+        inner: raw,
+        coordinator: coordinator,
       );
       ref.onDispose(() {
-        unawaited(bridge.dispose());
+        if (ownsRaw) {
+          unawaited(raw.dispose());
+        }
       });
-      return bridge;
+      return wrapped;
     }),
     onboardingCompletedProvider.overrideWith((_) => onboardingCompleted),
     if (initialThemeMode != null) ...<Override>[
@@ -831,7 +995,27 @@ List<Override> buildRootProviderOverrides({
       ),
     ],
     if (onPlayCasAudioBytes != null)
-      casAudioPlayBytesProvider.overrideWithValue(onPlayCasAudioBytes),
+      casAudioPlayBytesProvider.overrideWith((ref) {
+        final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+        final logger = ref.watch(echoLoggerProvider);
+        return (bytes, speed) async {
+          final focusRes = await coordinator.requestCasPlayback();
+          if (focusRes.isErr) {
+            unawaited(
+              logger.error(
+                'CAS playback audio focus denied: ${focusRes.errorOrNull!.message}',
+                focusRes.errorOrNull!.cause,
+              ),
+            );
+            return;
+          }
+          try {
+            await onPlayCasAudioBytes(bytes, speed);
+          } finally {
+            coordinator.releaseChannel(AudioFocusChannel.casPlayback);
+          }
+        };
+      }),
     playerPlayAudioBytesProvider.overrideWith(
       (ref) => ref.watch(casAudioPlayBytesProvider),
     ),
@@ -859,8 +1043,23 @@ List<Override> buildRootProviderOverrides({
     if (smbTransport != null)
       smbTransportProvider.overrideWithValue(smbTransport),
     securityBookmarkServiceProvider.overrideWithValue(effectiveBookmarks),
-    audioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
-    settingsAudioSessionBridgeProvider.overrideWithValue(effectiveAudioBridge),
+    audioSessionBridgeProvider.overrideWith((ref) {
+      if (audioSessionBridge != null) return audioSessionBridge;
+      final native = MethodChannelAudioSessionBridge();
+      ref.onDispose(() {
+        unawaited(native.dispose());
+      });
+      return native;
+    }),
+    settingsAudioSessionBridgeProvider.overrideWith(
+      (ref) => ref.watch(audioSessionBridgeProvider),
+    ),
+    settingsAudioFocusCoordinatorProvider.overrideWith(
+      (ref) => ref.watch(echoAudioFocusCoordinatorProvider),
+    ),
+    audioFocusCoordinatorProvider.overrideWith(
+      (ref) => ref.watch(echoAudioFocusCoordinatorProvider),
+    ),
     shadowAudioRecorderProvider.overrideWith((ref) {
       if (shadowAudioRecorder != null) return shadowAudioRecorder;
       final recorder = PlatformShadowAudioRecorder();
@@ -904,8 +1103,27 @@ List<Override> buildRootProviderOverrides({
       },
     ),
     pronunciationSpeakerProvider.overrideWith((ref) {
-      if (pronunciationSpeaker != null) return pronunciationSpeaker;
-      final speaker = PlatformPronunciationSpeaker();
+      final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+      if (pronunciationSpeaker != null) {
+        coordinator.bindHandlers(
+          onStopDictionaryTts: () async {
+            await pronunciationSpeaker.stop();
+            return const Ok<void, EchoError>(null);
+          },
+        );
+        return pronunciationSpeaker;
+      }
+      final speaker = PlatformPronunciationSpeaker(
+        onBeforeSpeak: coordinator.requestDictionaryTts,
+        onAfterStop: () =>
+            coordinator.releaseChannel(AudioFocusChannel.dictionaryTts),
+      );
+      coordinator.bindHandlers(
+        onStopDictionaryTts: () async {
+          await speaker.stop();
+          return const Ok<void, EchoError>(null);
+        },
+      );
       ref.onDispose(() {
         unawaited(speaker.stop());
       });
@@ -1098,18 +1316,82 @@ List<Override> buildRootProviderOverrides({
             prefs.backgroundPlayback;
       },
     ),
+    settingsApplyAudioDeviceSelectionProvider.overrideWith(
+      (ref) => ({
+        String? inputId,
+        String? inputName,
+        String? outputId,
+        String? outputName,
+      }) async {
+        final logger = ref.read(echoLoggerProvider);
+        final errors = <String>[];
+        if (mediaEngine == null || playbackTransport != null) {
+          final transport = ref.read(playbackTransportPortProvider);
+          final mainRes = await transport.setPreferredOutputDevice(
+            outputId,
+            deviceName: outputName,
+          );
+          if (mainRes.isErr) {
+            final msg = mainRes.errorOrNull!.message;
+            errors.add('主播放：$msg');
+            unawaited(logger.error('Main playback output routing failed', msg));
+          }
+        }
+        final casRes = await ref
+            .read(casAudioBytesPlayerProvider)
+            .setPreferredOutputDevice(outputId, deviceName: outputName);
+        if (casRes.isErr) {
+          final msg = casRes.errorOrNull!.message;
+          errors.add('CAS 回放：$msg');
+          unawaited(logger.error('CAS playback output routing failed', msg));
+        }
+        if (errors.isNotEmpty) {
+          return Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.notFound,
+              message: '输出设备切换失败（${errors.join('；')}），请检查设备连接或改选系统默认输出',
+            ),
+          );
+        }
+        ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
+        ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+        return const Ok<void, EchoError>(null);
+      },
+    ),
     settingsOnAudioDevicesChangedProvider.overrideWith(
       (ref) => (inputId, outputId) {
         ref.read(selectedAudioInputDeviceIdProvider.notifier).state = inputId;
         ref.read(selectedAudioOutputDeviceIdProvider.notifier).state = outputId;
+        final logger = ref.read(echoLoggerProvider);
         if (mediaEngine == null || playbackTransport != null) {
           final transport = ref.read(playbackTransportPortProvider);
-          unawaited(transport.setPreferredOutputDevice(outputId));
+          unawaited(
+            transport.setPreferredOutputDevice(outputId).then((res) {
+              if (res.isErr) {
+                unawaited(
+                  logger.error(
+                    'Main playback output routing failed',
+                    res.errorOrNull!.message,
+                  ),
+                );
+              }
+            }),
+          );
         }
         unawaited(
           ref
               .read(casAudioBytesPlayerProvider)
-              .setPreferredOutputDevice(outputId),
+              .setPreferredOutputDevice(outputId)
+              .then((res) {
+            if (res.isErr) {
+              unawaited(
+                logger.error(
+                  'CAS playback output routing failed',
+                  res.errorOrNull!.message,
+                ),
+              );
+            }
+          }),
         );
       },
     ),

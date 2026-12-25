@@ -171,10 +171,19 @@ final subtitleAppearancePrefsProvider = StateProvider<SubtitleAppearancePrefs>(
 /// Maximum duration of a saved clip, in seconds.
 final playerClipMaxDurationSecProvider = StateProvider<int>((_) => 20);
 
-/// Cross-platform audio session bridge seam (iOS AVAudioSession & Windows WASAPI).
-final audioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>((ref) {
-  return FakeAudioSessionBridge();
-});
+/// Fail-fast cross-platform audio session bridge seam (iOS AVAudioSession &
+/// Windows WASAPI). Must be overridden at the composition root or in tests.
+final audioSessionBridgeProvider = Provider<AudioSessionPlatformBridge>(
+  (ref) => requirePortOverride(
+    'audioSessionBridge',
+    moduleName: 'feature_player',
+  ),
+);
+
+/// Optional shared 5-channel [AudioFocusCoordinator] injected by `apps/echo_app`.
+final audioFocusCoordinatorProvider = Provider<AudioFocusCoordinator?>(
+  (ref) => null,
+);
 
 /// Live microphone PCM recorder seam for Shadowing Studio.
 final shadowAudioRecorderProvider = Provider<ShadowAudioRecorder>((ref) {
@@ -203,16 +212,22 @@ final shadowingConfigProvider = StateProvider<ShadowingConfig>(
 final shadowingEngineProvider = Provider<ShadowingEngine>((ref) {
   final bridge = ref.watch(audioSessionBridgeProvider);
   final recorder = ref.watch(shadowAudioRecorderProvider);
+  final coordinator = ref.watch(audioFocusCoordinatorProvider);
   final inputId = ref.watch(selectedAudioInputDeviceIdProvider);
   final outputId = ref.watch(selectedAudioOutputDeviceIdProvider);
   final baseConfig = ref.read(shadowingConfigProvider);
   final engine = ShadowingEngine(
     audioSessionBridge: bridge,
     recorder: recorder,
+    audioFocusCoordinator: coordinator,
     config: baseConfig.copyWith(
       preferredInputDeviceId: inputId ?? baseConfig.preferredInputDeviceId,
       preferredOutputDeviceId: outputId ?? baseConfig.preferredOutputDeviceId,
     ),
+  );
+  coordinator?.bindHandlers(
+    onAbortShadowRecording: (reason, {error}) =>
+        engine.abortFromCoordinator(reason: reason, error: error),
   );
   ref.listen<ShadowingConfig>(shadowingConfigProvider, (_, next) {
     engine.updateConfig(
