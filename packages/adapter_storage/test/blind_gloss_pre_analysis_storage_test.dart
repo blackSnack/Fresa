@@ -37,6 +37,61 @@ final class _StorageWorkerConfig {
   final String? blockSentinelPath;
 }
 
+final class _MutableStoragePackPort implements LanguageResourcePackPort {
+  _MutableStoragePackPort(this.config);
+
+  _StorageWorkerConfig config;
+
+  @override
+  Future<Result<LanguageResourcePackAvailability, EchoError>> inspectPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      _StoragePackPort(config).inspectPack(studyLanguage);
+
+  @override
+  Future<Result<LanguageFilterPackData, EchoError>> loadFilterData(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      _StoragePackPort(config).loadFilterData(studyLanguage);
+
+  @override
+  Future<Result<void, EchoError>> uninstallPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      _StoragePackPort(config).uninstallPack(studyLanguage);
+}
+
+final class _DirectSnapshotExecutor implements CueGlossBatchExecutor {
+  @override
+  Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
+    CueGlossRequest request, {
+    CancelToken? cancelToken,
+    bool highPriority = false,
+  }) {
+    if (cancelToken?.isCancelled == true) {
+      return Future<Result<CueGlossSnapshot, EchoError>>.value(
+        const Err<CueGlossSnapshot, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: 'cancelled'),
+        ),
+      );
+    }
+    return Future<Result<CueGlossSnapshot, EchoError>>.value(
+      CueGlossSnapshot.create(
+        subtitleRevision: request.subtitleRevision,
+        cueId: request.cueId,
+        entries: const <CueGlossTokenSnapshot>[],
+        computedAtMs: 5000,
+      ),
+    );
+  }
+
+  @override
+  Future<void> abortInFlight([String? reason]) async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
 final class _StoragePackPort implements LanguageResourcePackPort {
   const _StoragePackPort(this.config);
 
@@ -624,6 +679,135 @@ void main() {
     ))
         .valueOrNull!;
     expect(cached, hasLength(28));
+  });
+
+  test('different-revision invalidation leaves zero residual old row in real SQLite after oldHandle completes even when write was in flight', () async {
+    final seeded = await _seedMediaWithSubtitles(
+      bundle,
+      tempDir,
+      libraryId: StudyLibraryId.en,
+      mediaId: 'm-rev-purge',
+      bindingId: 'b-rev-purge',
+      languageCode: 'en',
+      cues: _makeCues(1, prefix: 'quantum'),
+    );
+    final trackV1 = await buildTrack(
+      libraryId: StudyLibraryId.en,
+      mediaId: seeded.media.id,
+      packVersion: 'en-1.0',
+      expectation: seeded.expectation,
+    );
+    final trackV2 = await buildTrack(
+      libraryId: StudyLibraryId.en,
+      mediaId: seeded.media.id,
+      packVersion: 'en-2.0',
+      expectation: seeded.expectation,
+    );
+    final rev1 = trackV1.subtitleRevision;
+    final rev2 = trackV2.subtitleRevision;
+    expect(rev2, isNot(equals(rev1)));
+
+    final rev1WriteEntered = Completer<void>();
+    final releaseRev1Write = Completer<void>();
+    final packPort = _MutableStoragePackPort(_StorageWorkerConfig(
+      studyLanguage: StudyLibraryId.en,
+      glossLanguage: LanguageTag('zh-CN'),
+      packVersion: 'en-1.0',
+    ));
+    final configV2 = _StorageWorkerConfig(
+      studyLanguage: StudyLibraryId.en,
+      glossLanguage: LanguageTag('zh-CN'),
+      packVersion: 'en-2.0',
+    );
+    var rev1PurgesCompleted = 0;
+    final analyzer = BlindGlossPreAnalyzer(
+      packPort: packPort,
+      executor: _DirectSnapshotExecutor(),
+      lemmatizer: _lemmatizePreAnalysis,
+      familiarityLookup: bundle.personalFamiliarity.getFamiliarityMap,
+      writeSnapshot: (
+        lib,
+        snap, {
+        expectation,
+        verifyLiveSubtitle = false,
+        subtitleCefrLevel = 'B1',
+      }) async {
+        if (snap.subtitleRevision == rev1 && !rev1WriteEntered.isCompleted) {
+          rev1WriteEntered.complete();
+          await releaseRev1Write.future;
+        }
+        return bundle.cueGlossCache.putSnapshot(
+          lib,
+          snap,
+          expectation: expectation,
+          verifyLiveSubtitle: verifyLiveSubtitle,
+          subtitleCefrLevel: subtitleCefrLevel,
+        );
+      },
+      readSnapshot: bundle.cueGlossCache.getSnapshot,
+      listCachedCueIds: bundle.cueGlossCache.listCachedCueIds,
+      deleteByRevision: (lib, r) async {
+        final res = await bundle.cueGlossCache.deleteByRevision(lib, r);
+        if (r == rev1) {
+          rev1PurgesCompleted++;
+        }
+        return res;
+      },
+    );
+    addTearDown(analyzer.dispose);
+
+    final oldHandle = analyzer.startFullTrack(trackV1);
+    await rev1WriteEntered.future;
+
+    // Switch active resource pack version (verifyLiveSubtitle cannot reject
+    // pack-version drift inside SQLite, so post-write purge is essential).
+    packPort.config = configV2;
+    final newHandle = analyzer.startFullTrack(trackV2);
+    expect(oldHandle.cancelToken.isCancelled, isTrue);
+    expect(analyzer.getReadySnapshot(rev1, 'cue-0'), isNull);
+
+    // Wait for newHandle to finish its initial stale purge and commit rev2
+    // BEFORE releasing rev1's in-flight write, so rev1 strictly lands last.
+    final newRes = await newHandle.result;
+    expect(newRes.isOk, isTrue);
+    expect(newRes.valueOrNull!.cancelled, isFalse);
+
+    releaseRev1Write.complete();
+    final oldRes = await oldHandle.result;
+    expect(oldRes.isOk, isTrue);
+    expect(oldRes.valueOrNull!.cancelled, isTrue);
+    expect(oldRes.valueOrNull!.computedCues, 0);
+    expect(oldRes.valueOrNull!.discardedLateCues, 1);
+    // Post-write purge must have finished BEFORE oldHandle.result resolves.
+    expect(rev1PurgesCompleted, 2);
+
+    // Immediately after oldHandle.result resolves (zero sleep), rev1 must have
+    // zero residual rows in real SQLite and must never be displayed.
+    final staleDbSnap = await bundle.cueGlossCache.getSnapshot(
+      StudyLibraryId.en,
+      rev1,
+      'cue-0',
+    );
+    expect(staleDbSnap.isOk, isTrue);
+    expect(staleDbSnap.valueOrNull, isNull);
+    final staleIds = await bundle.cueGlossCache.listCachedCueIds(
+      StudyLibraryId.en,
+      rev1,
+    );
+    expect(staleIds.valueOrNull, isEmpty);
+    expect(analyzer.getReadySnapshot(rev1, 'cue-0'), isNull);
+    final readStale = await analyzer.readCachedOrBlank(rev1, 'cue-0');
+    expect(readStale.isOk, isTrue);
+    expect(readStale.valueOrNull, isNull);
+
+    // New revision row remains intact and readable.
+    final liveDbSnap = await bundle.cueGlossCache.getSnapshot(
+      StudyLibraryId.en,
+      rev2,
+      'cue-0',
+    );
+    expect(liveDbSnap.valueOrNull, isNotNull);
+    expect(analyzer.getReadySnapshot(rev2, 'cue-0'), isNotNull);
   });
 
   group('D24 & live subtitle writeback negative cases', () {

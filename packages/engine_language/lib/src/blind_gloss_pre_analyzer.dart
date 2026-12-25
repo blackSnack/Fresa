@@ -1034,31 +1034,25 @@ final class BlindGlossPreAnalyzer {
     );
   }
 
-  void _safePurgeRevision(SubtitleRevision revision) {
+  Future<void> _safePurgeRevision(SubtitleRevision revision) async {
     final invalidator = deleteByRevision;
     if (invalidator == null) return;
-    unawaited(
-      Future<Result<int, EchoError>>.sync(
-        () => invalidator(revision.studyLanguage, revision),
-      ).then<void>(
-        (res) {
-          if (res.isErr) {
-            onWarning?.call(
-              'Failed to purge stale cue_gloss_cache revision '
-              '(${revision.mediaId}): ${res.errorOrNull!.message}',
-              res.errorOrNull!.cause,
-            );
-          }
-        },
-        onError: (Object error, StackTrace _) {
-          onWarning?.call(
-            'Unexpected error purging stale cue_gloss_cache revision '
-            '(${revision.mediaId})',
-            error,
-          );
-        },
-      ),
-    );
+    try {
+      final res = await invalidator(revision.studyLanguage, revision);
+      if (res.isErr) {
+        onWarning?.call(
+          'Failed to purge stale cue_gloss_cache revision '
+          '(${revision.mediaId}): ${res.errorOrNull!.message}',
+          res.errorOrNull!.cause,
+        );
+      }
+    } catch (error) {
+      onWarning?.call(
+        'Unexpected error purging stale cue_gloss_cache revision '
+        '(${revision.mediaId})',
+        error,
+      );
+    }
   }
 
   bool _isStale(_ActiveRun run) =>
@@ -1128,7 +1122,7 @@ final class BlindGlossPreAnalyzer {
     }) async {
       if (countLate) discardedLateCues++;
       if (purgeIfFlagged && run.purgeIfLateWrite) {
-        _safePurgeRevision(rev);
+        await _safePurgeRevision(rev);
       }
       await finish(
         Ok<PreAnalysisRunSummary, EchoError>(summary(cancelled: true)),
@@ -1141,7 +1135,7 @@ final class BlindGlossPreAnalyzer {
       await Future<void>.delayed(Duration.zero);
 
       if (staleSameMediaToPurge != null) {
-        _safePurgeRevision(staleSameMediaToPurge);
+        await _safePurgeRevision(staleSameMediaToPurge);
       }
 
       if (_isStale(run)) {
