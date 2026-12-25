@@ -75,8 +75,9 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
   }
 
   Future<void> _openConnectionForm([VfsConnectionConfig? existing]) async {
-    final saved = await showDialog<bool>(
+    final saved = await showEchoModal<bool>(
       context: context,
+      maxWidth: 460,
       builder: (_) => _ConnectionFormDialog(
         protocol: widget.protocol,
         protocolLabel: _protocolLabel,
@@ -122,60 +123,51 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
   }
 
   Future<void> _confirmDeleteConnection(VfsConnectionConfig conn) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showEchoModal<bool>(
       context: context,
+      maxWidth: 360,
       builder: (dialogContext) {
         final tokens = EchoStyleTokens.of(dialogContext);
-        return Dialog(
-          backgroundColor: tokens.bgSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 360),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              EchoModalHeader(
+                title: '删除连接',
+                centered: false,
+                onClose: () => Navigator.of(dialogContext).pop(false),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '确定删除全局连接「${conn.name}」吗？此操作会影响所有学习语库中依赖该连接的未下载远程媒体（打开、播放或刷新时将判定为「来源不可用」）；不会删除远程文件、已下载文件或各库学习记录。',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
-                  EchoModalHeader(
-                    title: '删除连接',
-                    centered: false,
-                    onClose: () => Navigator.of(dialogContext).pop(false),
+                  EchoPillButton(
+                    label: '取消',
+                    compact: true,
+                    onTap: () => Navigator.of(dialogContext).pop(false),
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '确定删除全局连接「${conn.name}」吗？此操作会影响所有学习语库中依赖该连接的未下载远程媒体（打开、播放或刷新时将判定为「来源不可用」）；不会删除远程文件、已下载文件或各库学习记录。',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 13,
-                      height: 1.45,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      EchoPillButton(
-                        label: '取消',
-                        compact: true,
-                        onTap: () => Navigator.of(dialogContext).pop(false),
-                      ),
-                      const SizedBox(width: 8),
-                      EchoPillButton(
-                        label: '删除',
-                        compact: true,
-                        primary: true,
-                        destructive: true,
-                        onTap: () => Navigator.of(dialogContext).pop(true),
-                      ),
-                    ],
+                  const SizedBox(width: 8),
+                  EchoPillButton(
+                    label: '删除',
+                    compact: true,
+                    primary: true,
+                    destructive: true,
+                    onTap: () => Navigator.of(dialogContext).pop(true),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
         );
       },
@@ -783,203 +775,193 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
     final tokens = EchoStyleTokens.of(context);
     final isEdit = widget.existing != null;
     final busy = _saving || _testing;
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              EchoModalHeader(
-                title: isEdit
-                    ? '编辑 ${widget.protocolLabel} 连接'
-                    : '添加 ${widget.protocolLabel} 连接',
-                centered: false,
-                onClose: busy ? null : () => Navigator.of(context).pop(false),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          EchoModalHeader(
+            title: isEdit
+                ? '编辑 ${widget.protocolLabel} 连接'
+                : '添加 ${widget.protocolLabel} 连接',
+            centered: false,
+            onClose: busy ? null : () => Navigator.of(context).pop(false),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey<String>('webdav_form_name'),
+            controller: _nameCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: _fieldDecoration(
+              tokens,
+              labelText: '连接名称',
+              hintText: _isSmb ? '例如：局域网媒体共享 SMB' : '例如：个人 WebDAV 媒体库',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey<String>('webdav_form_url'),
+            controller: _urlCtrl,
+            textInputAction: TextInputAction.next,
+            style: TextStyle(
+              color: tokens.textPrimary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 13,
+            ),
+            decoration: _fieldDecoration(
+              tokens,
+              labelText: _isSmb ? 'SMB 服务器地址' : '服务器地址',
+              hintText: _isSmb
+                  ? r'smb://192.168.1.10/共享名 或 \\主机\共享名'
+                  : 'https://dav.example.com/media',
+            ),
+          ),
+          if (_isSmb) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
               ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey<String>('webdav_form_name'),
-                controller: _nameCtrl,
-                textInputAction: TextInputAction.next,
-                decoration: _fieldDecoration(
-                  tokens,
-                  labelText: '连接名称',
-                  hintText: _isSmb ? '例如：局域网媒体共享 SMB' : '例如：个人 WebDAV 媒体库',
-                ),
+              decoration: BoxDecoration(
+                color: tokens.bgElevated,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+                border: Border.fromBorderSide(tokens.subtleBorderSide),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey<String>('webdav_form_url'),
-                controller: _urlCtrl,
-                textInputAction: TextInputAction.next,
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 13,
-                ),
-                decoration: _fieldDecoration(
-                  tokens,
-                  labelText: _isSmb ? 'SMB 服务器地址' : '服务器地址',
-                  hintText: _isSmb
-                      ? r'smb://192.168.1.10/共享名 或 \\主机\共享名'
-                      : 'https://dav.example.com/media',
-                ),
-              ),
-              if (_isSmb) ...<Widget>[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: tokens.bgElevated,
-                    borderRadius: BorderRadius.circular(tokens.controlRadius),
-                    border: Border.fromBorderSide(tokens.subtleBorderSide),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          '匿名访问（Guest / 当前系统凭据）',
-                          style: TextStyle(
-                            color: tokens.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      Switch.adaptive(
-                        key: const ValueKey<String>(
-                          'remote_form_anonymous_switch',
-                        ),
-                        value: _anonymous,
-                        onChanged: busy
-                            ? null
-                            : (val) => setState(() {
-                                  _anonymous = val;
-                                  _testFeedback = null;
-                                }),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (!(_isSmb && _anonymous)) ...<Widget>[
-                const SizedBox(height: 12),
-                TextField(
-                  key: const ValueKey<String>('webdav_form_user'),
-                  controller: _userCtrl,
-                  textInputAction: TextInputAction.next,
-                  decoration: _fieldDecoration(
-                    tokens,
-                    labelText: isEdit ? '用户名（留空保留原凭据）' : '用户名（可选）',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const ValueKey<String>('webdav_form_pass'),
-                  controller: _passCtrl,
-                  obscureText: _obscurePassword,
-                  decoration: _fieldDecoration(
-                    tokens,
-                    labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',
-                    suffixIcon: IconButton(
-                      tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
-                      onPressed: () => setState(
-                        () => _obscurePassword = !_obscurePassword,
-                      ),
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                        size: 18,
-                        color: tokens.textSecondary,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-              if (_testFeedback != null) ...<Widget>[
-                const SizedBox(height: 10),
-                Container(
-                  key: const ValueKey<String>('remote_form_test_status'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _testIsError
-                        ? tokens.dangerSoft
-                        : (_testFeedback == '连接成功'
-                            ? tokens.accentAcousticSoft
-                            : tokens.bgElevated),
-                    borderRadius: BorderRadius.circular(tokens.controlRadius),
-                  ),
-                  child: Text(
-                    _testFeedback!,
-                    style: TextStyle(
-                      color: _testIsError
-                          ? tokens.danger
-                          : (_testFeedback == '连接成功'
-                              ? tokens.accentAcoustic
-                              : tokens.textSecondary),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-              if (_formError != null) ...<Widget>[
-                const SizedBox(height: 10),
-                Text(
-                  _formError!,
-                  style: TextStyle(
-                    color: tokens.danger,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 18),
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                runSpacing: 8,
+              child: Row(
                 children: <Widget>[
-                  EchoPillButton(
-                    key: const ValueKey<String>('remote_form_test_btn'),
-                    label: _testing ? '测试中...' : '测试连接',
-                    compact: true,
-                    loading: _testing,
-                    onTap: busy ? null : _testDraft,
+                  Expanded(
+                    child: Text(
+                      '匿名访问（Guest / 当前系统凭据）',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ),
-                  EchoPillButton(
-                    label: '取消',
-                    compact: true,
-                    onTap: busy ? null : () => Navigator.of(context).pop(false),
-                  ),
-                  EchoPillButton(
-                    key: const ValueKey<String>('webdav_form_save_btn'),
-                    label: _saving ? '保存中...' : '保存连接',
-                    primary: true,
-                    compact: true,
-                    loading: _saving,
-                    onTap: busy ? null : _save,
+                  Switch.adaptive(
+                    key: const ValueKey<String>(
+                      'remote_form_anonymous_switch',
+                    ),
+                    value: _anonymous,
+                    onChanged: busy
+                        ? null
+                        : (val) => setState(() {
+                              _anonymous = val;
+                              _testFeedback = null;
+                            }),
                   ),
                 ],
               ),
+            ),
+          ],
+          if (!(_isSmb && _anonymous)) ...<Widget>[
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey<String>('webdav_form_user'),
+              controller: _userCtrl,
+              textInputAction: TextInputAction.next,
+              decoration: _fieldDecoration(
+                tokens,
+                labelText: isEdit ? '用户名（留空保留原凭据）' : '用户名（可选）',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey<String>('webdav_form_pass'),
+              controller: _passCtrl,
+              obscureText: _obscurePassword,
+              decoration: _fieldDecoration(
+                tokens,
+                labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',
+                suffixIcon: IconButton(
+                  tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 18,
+                    color: tokens.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (_testFeedback != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey<String>('remote_form_test_status'),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 7,
+              ),
+              decoration: BoxDecoration(
+                color: _testIsError
+                    ? tokens.dangerSoft
+                    : (_testFeedback == '连接成功'
+                        ? tokens.accentAcousticSoft
+                        : tokens.bgElevated),
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+              ),
+              child: Text(
+                _testFeedback!,
+                style: TextStyle(
+                  color: _testIsError
+                      ? tokens.danger
+                      : (_testFeedback == '连接成功'
+                          ? tokens.accentAcoustic
+                          : tokens.textSecondary),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          if (_formError != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              _formError!,
+              style: TextStyle(
+                color: tokens.danger,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              EchoPillButton(
+                key: const ValueKey<String>('remote_form_test_btn'),
+                label: _testing ? '测试中...' : '测试连接',
+                compact: true,
+                loading: _testing,
+                onTap: busy ? null : _testDraft,
+              ),
+              EchoPillButton(
+                label: '取消',
+                compact: true,
+                onTap: busy ? null : () => Navigator.of(context).pop(false),
+              ),
+              EchoPillButton(
+                key: const ValueKey<String>('webdav_form_save_btn'),
+                label: _saving ? '保存中...' : '保存连接',
+                primary: true,
+                compact: true,
+                loading: _saving,
+                onTap: busy ? null : _save,
+              ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }

@@ -5,8 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import '../application/import_actions.dart';
 import '../application/import_view_models.dart';
 
-/// Modal dialog validating `.m3u8` / `.mp4` / audio HTTP links and importing
+/// Modal content validating `.m3u8` / `.mp4` / audio HTTP links and importing
 /// them cleanly with `source_scheme = 'stream'`.
+///
+/// Present via `showEchoModal` so phone devices render a bottom rounded sheet
+/// while tablet and desktop render a centered dialog (ADR-0005).
 class StreamUrlImportDialog extends ConsumerStatefulWidget {
   const StreamUrlImportDialog({
     super.key,
@@ -99,148 +102,132 @@ class _StreamUrlImportDialogState extends ConsumerState<StreamUrlImportDialog> {
       borderSide: tokens.subtleBorderSide,
     );
 
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.sheetRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '在线视频链接',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  EchoNavButton.close(
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const ValueKey<String>('stream_url_input'),
-                controller: _urlController,
-                decoration: InputDecoration(
-                  labelText: '流媒体地址（.m3u8 / .mp4 / .mp3 / .m4a）',
-                  hintText: 'https://cdn.example.com/talk.m3u8',
-                  filled: true,
-                  fillColor: tokens.bgElevated,
-                  border: fieldBorder,
-                  enabledBorder: fieldBorder,
-                  focusedBorder: fieldBorder.copyWith(
-                    borderSide: BorderSide(color: tokens.accentPrimary),
+              Expanded(
+                child: Text(
+                  '在线视频链接',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const ValueKey<String>('stream_title_input'),
-                controller: _titleController,
-                decoration: InputDecoration(
-                  labelText: '标题（可选，检测后自动填充）',
-                  filled: true,
-                  fillColor: tokens.bgElevated,
-                  border: fieldBorder,
-                  enabledBorder: fieldBorder,
-                  focusedBorder: fieldBorder.copyWith(
-                    borderSide: BorderSide(color: tokens.accentPrimary),
-                  ),
-                ),
-              ),
-              if (probe != null) ...<Widget>[
-                const SizedBox(height: 12),
-                Container(
-                  key: const ValueKey<String>('stream_probe_card'),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: tokens.accentAcousticSoft,
-                    borderRadius:
-                        BorderRadius.circular(tokens.controlRadius),
-                    border: Border.fromBorderSide(tokens.subtleBorderSide),
-                  ),
-                  child: Text(
-                    () {
-                      final typeText =
-                          probe.mediaType == 'audio' ? '音频' : '视频';
-                      final sizeText = probe.contentLength != null
-                          ? ' (${(probe.contentLength! / (1024 * 1024)).toStringAsFixed(1)} MB)'
-                          : '';
-                      return probe.isHls
-                          ? '校验通过 · 在线流媒体 ($typeText)'
-                          : '校验通过 · 直链$typeText$sizeText';
-                    }(),
-                    style: TextStyle(
-                      color: tokens.accentAcoustic,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-              if (_errorMessage != null) ...<Widget>[
-                const SizedBox(height: 10),
-                Text(
-                  _errorMessage!,
-                  style: TextStyle(color: tokens.danger, fontSize: 12.5),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: <Widget>[
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    key: const ValueKey<String>('stream_validate_btn'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: tokens.textPrimary,
-                      side: tokens.subtleBorderSide,
-                      shape: RoundedRectangleBorder(
-                        borderRadius:
-                            BorderRadius.circular(tokens.controlRadius),
-                      ),
-                    ),
-                    onPressed: _probing ? null : _validateUrl,
-                    child: Text(_probing ? '检测中...' : '检测并验证'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('stream_confirm_import_btn'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tokens.accentPrimary,
-                      foregroundColor: tokens.onAccentPrimary,
-                      shape: RoundedRectangleBorder(
-                        borderRadius:
-                            BorderRadius.circular(tokens.controlRadius),
-                      ),
-                    ),
-                    onPressed: (probe == null || _saving)
-                        ? null
-                        : _confirmImport,
-                    child: Text(_saving ? '导入中...' : '导入资料库'),
-                  ),
-                ],
+              EchoNavButton.close(
+                onPressed: () => Navigator.of(context).pop(),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey<String>('stream_url_input'),
+            controller: _urlController,
+            decoration: InputDecoration(
+              labelText: '流媒体地址（.m3u8 / .mp4 / .mp3 / .m4a）',
+              hintText: 'https://cdn.example.com/talk.m3u8',
+              filled: true,
+              fillColor: tokens.bgElevated,
+              border: fieldBorder,
+              enabledBorder: fieldBorder,
+              focusedBorder: fieldBorder.copyWith(
+                borderSide: BorderSide(color: tokens.accentPrimary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey<String>('stream_title_input'),
+            controller: _titleController,
+            decoration: InputDecoration(
+              labelText: '标题（可选，检测后自动填充）',
+              filled: true,
+              fillColor: tokens.bgElevated,
+              border: fieldBorder,
+              enabledBorder: fieldBorder,
+              focusedBorder: fieldBorder.copyWith(
+                borderSide: BorderSide(color: tokens.accentPrimary),
+              ),
+            ),
+          ),
+          if (probe != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey<String>('stream_probe_card'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: tokens.accentAcousticSoft,
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
+                border: Border.fromBorderSide(tokens.subtleBorderSide),
+              ),
+              child: Text(
+                () {
+                  final typeText = probe.mediaType == 'audio' ? '音频' : '视频';
+                  final sizeText = probe.contentLength != null
+                      ? ' (${(probe.contentLength! / (1024 * 1024)).toStringAsFixed(1)} MB)'
+                      : '';
+                  return probe.isHls
+                      ? '校验通过 · 在线流媒体 ($typeText)'
+                      : '校验通过 · 直链$typeText$sizeText';
+                }(),
+                style: TextStyle(
+                  color: tokens.accentAcoustic,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          if (_errorMessage != null) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              _errorMessage!,
+              style: TextStyle(color: tokens.danger, fontSize: 12.5),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                key: const ValueKey<String>('stream_validate_btn'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: tokens.textPrimary,
+                  side: tokens.subtleBorderSide,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  ),
+                ),
+                onPressed: _probing ? null : _validateUrl,
+                child: Text(_probing ? '检测中...' : '检测并验证'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const ValueKey<String>('stream_confirm_import_btn'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.accentPrimary,
+                  foregroundColor: tokens.onAccentPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  ),
+                ),
+                onPressed: (probe == null || _saving) ? null : _confirmImport,
+                child: Text(_saving ? '导入中...' : '导入资料库'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

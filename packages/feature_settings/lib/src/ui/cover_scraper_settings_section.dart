@@ -127,8 +127,9 @@ class _CoverScraperSettingsSectionState
   }
 
   Future<void> _editSecretKey(ServiceProviderInstance item) async {
-    final saved = await showDialog<String>(
+    final saved = await showEchoModal<String>(
       context: context,
+      maxWidth: 420,
       builder: (_) => _CoverProviderKeyDialog(item: item),
     );
     if (saved == null || !mounted) return;
@@ -560,70 +561,60 @@ class _CoverProviderKeyDialogState extends State<_CoverProviderKeyDialog> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    return Dialog(
-      backgroundColor: tokens.bgSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          EchoModalHeader(
+            title: widget.item.hasCredential
+                ? '修改 ${widget.item.displayName} Key'
+                : '配置 ${widget.item.displayName} Key',
+            centered: false,
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const ValueKey<String>('settings_cover_key_input'),
+            controller: _controller,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'API Key / Read Access Token',
+              hintText: widget.item.hasCredential
+                  ? '已加密保存，留空保持不变'
+                  : '粘贴密钥（保存后需手动启用）',
+            ),
+          ),
+          const SizedBox(height: 18),
+          Row(
             children: <Widget>[
-              EchoModalHeader(
-                title: widget.item.hasCredential
-                    ? '修改 ${widget.item.displayName} Key'
-                    : '配置 ${widget.item.displayName} Key',
-                centered: false,
-                onClose: () => Navigator.of(context).pop(),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey<String>('settings_cover_key_input'),
-                controller: _controller,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: 'API Key / Read Access Token',
-                  hintText: widget.item.hasCredential
-                      ? '已加密保存，留空保持不变'
-                      : '粘贴密钥（保存后需手动启用）',
+              if (widget.item.hasCredential)
+                TextButton(
+                  key: const ValueKey<String>('settings_cover_key_clear'),
+                  onPressed: () => Navigator.of(context).pop(''),
+                  style: TextButton.styleFrom(
+                    foregroundColor: tokens.danger,
+                  ),
+                  child: const Text('清除'),
                 ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
               ),
-              const SizedBox(height: 18),
-              Row(
-                children: <Widget>[
-                  if (widget.item.hasCredential)
-                    TextButton(
-                      key: const ValueKey<String>('settings_cover_key_clear'),
-                      onPressed: () => Navigator.of(context).pop(''),
-                      style: TextButton.styleFrom(
-                        foregroundColor: tokens.danger,
-                      ),
-                      child: const Text('清除'),
-                    ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('取消'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey<String>('settings_cover_key_save_btn'),
-                    onPressed: () {
-                      final typed = _controller.text.trim();
-                      Navigator.of(context).pop(typed.isEmpty ? null : typed);
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
+              const SizedBox(width: 8),
+              FilledButton(
+                key: const ValueKey<String>('settings_cover_key_save_btn'),
+                onPressed: () {
+                  final typed = _controller.text.trim();
+                  Navigator.of(context).pop(typed.isEmpty ? null : typed);
+                },
+                child: const Text('保存'),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }

@@ -151,63 +151,54 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
   }
 
   Future<void> _confirmRemoveSavedSource(VfsConnectionConfig conn) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showEchoModal<bool>(
       context: context,
+      maxWidth: 360,
       builder: (dialogContext) {
         final tokens = EchoStyleTokens.of(dialogContext);
-        return Dialog(
-          backgroundColor: tokens.bgSurface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(tokens.sheetRadius),
-            side: tokens.subtleBorderSide,
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 360),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              EchoModalHeader(
+                title: '移除 RSS 订阅源',
+                centered: false,
+                onClose: () => Navigator.of(dialogContext).pop(false),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '确定移除全局 RSS 订阅源「${conn.name}」吗？此操作会影响所有学习语库中依赖该订阅源的播客刷新与未下载单集（读时将显示为「来源不可用」）；不会删除已下载文件或学习记录。',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
-                  EchoModalHeader(
-                    title: '移除 RSS 订阅源',
-                    centered: false,
-                    onClose: () => Navigator.of(dialogContext).pop(false),
+                  EchoPillButton(
+                    label: '取消',
+                    compact: true,
+                    onTap: () => Navigator.of(dialogContext).pop(false),
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '确定移除全局 RSS 订阅源「${conn.name}」吗？此操作会影响所有学习语库中依赖该订阅源的播客刷新与未下载单集（读时将显示为「来源不可用」）；不会删除已下载文件或学习记录。',
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 13,
-                      height: 1.45,
+                  const SizedBox(width: 8),
+                  EchoPillButton(
+                    key: const ValueKey<String>(
+                      'rss_confirm_remove_source_btn',
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: <Widget>[
-                      EchoPillButton(
-                        label: '取消',
-                        compact: true,
-                        onTap: () => Navigator.of(dialogContext).pop(false),
-                      ),
-                      const SizedBox(width: 8),
-                      EchoPillButton(
-                        key: const ValueKey<String>(
-                          'rss_confirm_remove_source_btn',
-                        ),
-                        label: '移除',
-                        compact: true,
-                        primary: true,
-                        destructive: true,
-                        onTap: () => Navigator.of(dialogContext).pop(true),
-                      ),
-                    ],
+                    label: '移除',
+                    compact: true,
+                    primary: true,
+                    destructive: true,
+                    onTap: () => Navigator.of(dialogContext).pop(true),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
         );
       },
