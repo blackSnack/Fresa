@@ -13,7 +13,8 @@ import 'package:material_ui/material_ui.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
-import 'subtitle_track_manager_sheet.dart';
+import 'skip_intro_outro_dialog.dart';
+import 'track_manager_shell.dart';
 
 /// Mutually exclusive L4 overlay panels inside the fullscreen player.
 enum FullscreenOverlayPanel {
@@ -802,6 +803,56 @@ class _FullscreenPlayerOverlayState
                     ),
                   ),
                 ),
+              const SizedBox(width: 6),
+              PlayerMoreMenuButton(
+                skipConfig: uiState.skipConfig,
+                iconColor: tokens.mediaOverlayForeground,
+                backgroundColor: tokens.overlayScrim.withValues(alpha: 0.35),
+                showBorder: false,
+                onOpenSkipIntroOutro: () {
+                  final controller = ref.read(
+                    intensivePlayerControllerProvider(widget.request).notifier,
+                  );
+                  unawaited(
+                    showSkipIntroOutroDialog(
+                      context: context,
+                      initialConfig: uiState.skipConfig,
+                      currentPositionMs:
+                          uiState.playback.position.inMilliseconds,
+                      totalDurationMs:
+                          uiState.playback.duration.inMilliseconds,
+                      readCurrentPositionMs: () => ref
+                          .read(
+                            intensivePlayerControllerProvider(widget.request),
+                          )
+                          .playback
+                          .position
+                          .inMilliseconds,
+                      readTotalDurationMs: () => ref
+                          .read(
+                            intensivePlayerControllerProvider(widget.request),
+                          )
+                          .playback
+                          .duration
+                          .inMilliseconds,
+                      isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
+                      onSaveCurrentEpisode: (cfg) {
+                        unawaited(
+                          controller.updateSkipConfig(cfg).then((res) {
+                            final err = res.errorOrNull;
+                            if (err != null && mounted) {
+                              showEchoToast(context, err.message, isError: true);
+                            }
+                          }),
+                        );
+                      },
+                      onApplyToSeries: uiState.launchRequest.isSeriesEpisode
+                          ? controller.applySkipConfigToSeries
+                          : null,
+                    ),
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -2280,13 +2331,20 @@ class _FullscreenPlayerOverlayState
                         ),
                       ),
                     )
-                  : SubtitleTrackManagerSheet(
+                  : UnifiedTrackManagerHost(
                       mediaId: uiState.launchRequest.mediaId,
-                      repository: repo,
-                      pickLocalSubtitle: picker,
-                      initialSearchQuery: uiState.launchRequest.title,
+                      title: uiState.launchRequest.title,
                       sourceScheme: uiState.launchRequest.sourceScheme,
                       sourceUri: uiState.launchRequest.sourceUri,
+                      repository: repo,
+                      pickLocalSubtitle: picker,
+                      audioController: ref
+                          .read(
+                            intensivePlayerControllerProvider(widget.request)
+                                .notifier,
+                          )
+                          .audioTrackController,
+                      isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
                       embeddedInDrawer: true,
                       onTrackUpdated: _applyAlignedTrack,
                     )),

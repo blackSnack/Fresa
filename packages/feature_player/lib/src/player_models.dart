@@ -103,6 +103,11 @@ final class PlayerLaunchRequest {
     this.secondarySlotLabel = '未绑定副字幕',
     this.secondaryOffsetMs = 0,
     this.httpHeaders,
+    this.containerId,
+    this.skipIntroMs = 0,
+    this.skipOutroMs = 0,
+    this.nextEpisodeId,
+    this.autoAdvanceFromPreviousOutro = false,
   });
 
   final String mediaId;
@@ -116,6 +121,14 @@ final class PlayerLaunchRequest {
   final String secondarySlotLabel;
   final int secondaryOffsetMs;
   final Map<String, String>? httpHeaders;
+  final String? containerId;
+  final int skipIntroMs;
+  final int skipOutroMs;
+  final String? nextEpisodeId;
+  final bool autoAdvanceFromPreviousOutro;
+
+  bool get isSeriesEpisode => containerId != null && containerId!.isNotEmpty;
+  bool get hasNextEpisode => nextEpisodeId != null && nextEpisodeId!.isNotEmpty;
 
   String get playableUri {
     if (sourceScheme == 'asset') {
@@ -133,8 +146,22 @@ final class PlayerLaunchRequest {
           runtimeType == other.runtimeType &&
           mediaId == other.mediaId &&
           sourceUri == other.sourceUri &&
-          initialPositionMs == other.initialPositionMs;
+          initialPositionMs == other.initialPositionMs &&
+          containerId == other.containerId &&
+          skipIntroMs == other.skipIntroMs &&
+          skipOutroMs == other.skipOutroMs &&
+          nextEpisodeId == other.nextEpisodeId &&
+          autoAdvanceFromPreviousOutro == other.autoAdvanceFromPreviousOutro;
 
   @override
-  int get hashCode => Object.hash(mediaId, sourceUri, initialPositionMs);
+  int get hashCode => Object.hash(
+        mediaId,
+        sourceUri,
+        initialPositionMs,
+        containerId,
+        skipIntroMs,
+        skipOutroMs,
+        nextEpisodeId,
+        autoAdvanceFromPreviousOutro,
+      );
 }

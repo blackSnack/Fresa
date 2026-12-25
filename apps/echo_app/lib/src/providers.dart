@@ -38,6 +38,7 @@ import 'platform_bookmarks.dart';
 import 'platform_file_pickers.dart';
 import 'platform_pronunciation_speaker.dart';
 import 'platform_shadow_recorder.dart';
+import 'track_skip_persistence_adapter.dart';
 
 /// Fills in missing duration/cover metadata for legacy library rows and
 /// deferred series imports without blocking the list render or import dialog.
@@ -842,6 +843,18 @@ List<Override> buildRootProviderOverrides({
       if (mediaEngine != null && playbackTransport == null) return null;
       return ref.watch(playbackTransportPortProvider).renderSurface;
     }),
+    playerPlaybackTransportProvider.overrideWith((ref) {
+      if (mediaEngine != null && playbackTransport == null) return null;
+      return ref.watch(playbackTransportPortProvider);
+    }),
+    if (storageBundle != null)
+      playerTrackAndSkipPersistenceProvider.overrideWith(
+        (ref) => LibraryTrackAndSkipPersistenceAdapter(
+          libraryId: ref.watch(activeStudyLibraryIdProvider),
+          mediaLibrary: ref.watch(mediaLibraryPortProvider),
+          containerAndGroup: ref.watch(containerAndGroupPortProvider),
+        ),
+      ),
     if (hostOs != null) hostOperatingSystemProvider.overrideWithValue(hostOs),
     if (hostFormFactor != null)
       hostDeviceFormFactorProvider.overrideWithValue(hostFormFactor),

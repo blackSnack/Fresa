@@ -245,6 +245,9 @@ abstract interface class MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   });

@@ -614,14 +614,39 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
     required int delayMs,
     required int gainDb,
     Set<String>? matchingEpisodeIds,
+    Map<String, String>? resolvedTrackIdsByEpisode,
   }) async {
-    final validated = AudioTrackConfig.create(
-      trackId: trackId,
-      delayMs: delayMs,
-      gainDb: gainDb,
-    );
-    if (validated.isErr) {
-      return Err<SeriesAudioApplyReport, EchoError>(validated.errorOrNull!);
+    if (delayMs < AudioTrackConfig.minDelayMs ||
+        delayMs > AudioTrackConfig.maxDelayMs) {
+      return Err<SeriesAudioApplyReport, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'delayMs must be within [${AudioTrackConfig.minDelayMs}, ${AudioTrackConfig.maxDelayMs}]: $delayMs',
+        ),
+      );
+    }
+    if (gainDb < AudioTrackConfig.minGainDb ||
+        gainDb > AudioTrackConfig.maxGainDb) {
+      return Err<SeriesAudioApplyReport, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message:
+              'gainDb must be within [${AudioTrackConfig.minGainDb}, ${AudioTrackConfig.maxGainDb}]: $gainDb',
+        ),
+      );
+    }
+    String defaultTrackId = '';
+    if (resolvedTrackIdsByEpisode == null) {
+      final validated = AudioTrackConfig.create(
+        trackId: trackId,
+        delayMs: delayMs,
+        gainDb: gainDb,
+      );
+      if (validated.isErr) {
+        return Err<SeriesAudioApplyReport, EchoError>(validated.errorOrNull!);
+      }
+      defaultTrackId = validated.valueOrNull!.trackId;
     }
     try {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
@@ -634,19 +659,48 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
           var updated = 0;
           var skipped = 0;
           for (final ep in episodes) {
-            if (matchingEpisodeIds != null &&
-                !matchingEpisodeIds.contains(ep.id)) {
-              skipped++;
-              continue;
+            final String targetTrackId;
+            if (resolvedTrackIdsByEpisode != null) {
+              final rawTarget = resolvedTrackIdsByEpisode[ep.id];
+              if (rawTarget == null) {
+                skipped++;
+                continue;
+              }
+              final targetValidation = AudioTrackConfig.create(
+                trackId: rawTarget,
+                delayMs: delayMs,
+                gainDb: gainDb,
+              );
+              if (targetValidation.isErr) {
+                throw targetValidation.errorOrNull!;
+              }
+              targetTrackId = targetValidation.valueOrNull!.trackId;
+            } else {
+              if (matchingEpisodeIds != null &&
+                  !matchingEpisodeIds.contains(ep.id)) {
+                skipped++;
+                continue;
+              }
+              targetTrackId = defaultTrackId;
             }
+            final existingSetting = await (db.select(
+              db.studyMediaAudioTrackSettings,
+            )..where(
+                (t) =>
+                    t.mediaId.equals(ep.id) &
+                    t.trackId.equals(targetTrackId),
+              )).getSingleOrNull();
             await db
                 .into(db.studyMediaAudioTrackSettings)
                 .insertOnConflictUpdate(
                   StudyMediaAudioTrackSettingsCompanion.insert(
                     mediaId: ep.id,
-                    trackId: trackId,
+                    trackId: targetTrackId,
                     delayMs: Value(delayMs),
                     gainDb: Value(gainDb),
+                    languageCode: Value(existingSetting?.languageCode),
+                    title: Value(existingSetting?.title),
+                    isDefault: Value(existingSetting?.isDefault ?? false),
                     updatedAt: now,
                   ),
                 );
@@ -654,7 +708,7 @@ final class SqliteMediaLibraryAdapter implements MediaLibraryPort {
                   ..where((t) => t.id.equals(ep.id)))
                 .write(
               StudyMediaItemsCompanion(
-                selectedAudioTrackId: Value(trackId),
+                selectedAudioTrackId: Value(targetTrackId),
                 updatedAt: Value(now),
               ),
             );

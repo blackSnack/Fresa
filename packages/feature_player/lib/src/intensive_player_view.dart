@@ -18,7 +18,8 @@ import 'online_subtitle_search_dialog.dart';
 import 'player_models.dart';
 import 'player_providers.dart';
 import 'sentence_study_sheet.dart';
-import 'subtitle_track_manager_sheet.dart';
+import 'skip_intro_outro_dialog.dart';
+import 'track_manager_shell.dart';
 
 class _TogglePlayIntent extends Intent {
   const _TogglePlayIntent();
@@ -64,6 +65,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     this.onTrackUpdated,
     this.onTapWord,
     this.customWordLookupBuilder,
+    this.onAdvanceToNextEpisode,
   });
 
   final PlayerLaunchRequest request;
@@ -79,6 +81,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     String? selectedWord,
     PlayerCueItem? cue,
   )? customWordLookupBuilder;
+  final VoidCallback? onAdvanceToNextEpisode;
 
   @override
   ConsumerState<IntensivePlayerView> createState() =>
@@ -215,19 +218,57 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       context: context,
       maxWidth: 480,
       maxHeightFactor: 0.90,
-      builder: (_) => SubtitleTrackManagerSheet(
+      builder: (_) => UnifiedTrackManagerHost(
         mediaId: currentRequest.mediaId,
-        repository: repo,
-        pickLocalSubtitle: picker,
-        initialSearchQuery: currentRequest.title,
+        title: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
         sourceUri: currentRequest.sourceUri,
+        repository: repo,
+        pickLocalSubtitle: picker,
+        audioController: controller.audioTrackController,
+        isSeriesEpisode: currentRequest.isSeriesEpisode,
         onTrackUpdated: (aligned) => _applyAlignedTrack(
           controller,
           currentRequest,
           aligned,
         ),
       ),
+    );
+  }
+
+  Future<void> _openSkipIntroOutroDialog(
+    IntensivePlayerController controller,
+    PlayerUiState uiState,
+  ) async {
+    await showSkipIntroOutroDialog(
+      context: context,
+      initialConfig: uiState.skipConfig,
+      currentPositionMs: uiState.playback.position.inMilliseconds,
+      totalDurationMs: uiState.playback.duration.inMilliseconds,
+      readCurrentPositionMs: () => ref
+          .read(intensivePlayerControllerProvider(widget.request))
+          .playback
+          .position
+          .inMilliseconds,
+      readTotalDurationMs: () => ref
+          .read(intensivePlayerControllerProvider(widget.request))
+          .playback
+          .duration
+          .inMilliseconds,
+      isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
+      onSaveCurrentEpisode: (cfg) {
+        unawaited(
+          controller.updateSkipConfig(cfg).then((res) {
+            final err = res.errorOrNull;
+            if (err != null && mounted) {
+              showEchoToast(context, err.message, isError: true);
+            }
+          }),
+        );
+      },
+      onApplyToSeries: uiState.launchRequest.isSeriesEpisode
+          ? controller.applySkipConfigToSeries
+          : null,
     );
   }
 
@@ -239,6 +280,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         ref.watch(intensivePlayerControllerProvider(widget.request));
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    controller.setAdvanceToNextEpisodeHandler(widget.onAdvanceToNextEpisode);
 
     ref.listen<String?>(
       intensivePlayerControllerProvider(widget.request)
@@ -333,6 +375,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             children: <Widget>[
               _PlayerHeader(
                 title: uiState.launchRequest.title,
+                skipConfig: uiState.skipConfig,
+                onOpenSkipIntroOutro: () =>
+                    _openSkipIntroOutroDialog(controller, uiState),
                 onBack: () {
                   unawaited(
                     controller.handleExitPlayer().then((_) {
@@ -411,10 +456,14 @@ class _PlayerHeader extends StatelessWidget {
   const _PlayerHeader({
     required this.title,
     required this.onBack,
+    required this.skipConfig,
+    required this.onOpenSkipIntroOutro,
   });
 
   final String title;
   final VoidCallback onBack;
+  final SkipIntroOutroConfig skipConfig;
+  final VoidCallback onOpenSkipIntroOutro;
 
   @override
   Widget build(BuildContext context) {
@@ -453,6 +502,14 @@ class _PlayerHeader extends StatelessWidget {
               child: EchoNavButton.back(
                 key: const ValueKey<String>('player_back_btn'),
                 onPressed: onBack,
+              ),
+            ),
+            Positioned(
+              right: 16,
+              top: 7,
+              child: PlayerMoreMenuButton(
+                skipConfig: skipConfig,
+                onOpenSkipIntroOutro: onOpenSkipIntroOutro,
               ),
             ),
           ],
