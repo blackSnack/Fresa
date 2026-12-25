@@ -373,6 +373,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkEngineVfsNoSdk,
   ),
   ArchRuleSpec(
+    catalogId: 'F1-10',
+    id: 'feature-player-no-media-kit',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F1-10',
+    description:
+        'feature_player must have zero media_kit or adapter_media dependencies, directives, or concrete video SDK references (VideoController/VideoState/MediaKitEngineAdapter) (ADR-0007, #150).',
+    evaluator: _checkFeaturePlayerNoMediaKit,
+  ),
+  ArchRuleSpec(
     catalogId: 'T1',
     id: 'feature-test-no-infra-import',
     status: ArchRuleStatus.pending,
@@ -2568,4 +2577,126 @@ List<ArchViolation> _checkEngineVfsNoSdk(RepoSnapshot snapshot) {
   }
 
   return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule F1-10: feature-player-no-media-kit (ADR-0007, #150)
+// ---------------------------------------------------------------------------
+
+const Set<String> _featurePlayerForbiddenPackages = <String>{
+  'adapter_media',
+};
+
+const Set<String> _featurePlayerForbiddenMediaKitSymbols = <String>{
+  'MediaKitEngineAdapter',
+  'MediaKitVideoRenderSurface',
+  'MediaKitVideoSurfaceWidget',
+  'VideoController',
+  'VideoControllerConfiguration',
+  'VideoState',
+};
+
+bool _isForbiddenMediaKitPackage(String pkg) =>
+    pkg.startsWith('media_kit') || _featurePlayerForbiddenPackages.contains(pkg);
+
+List<ArchViolation> _checkFeaturePlayerNoMediaKit(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+
+  for (final pubspec in snapshot.pubspecs) {
+    if (pubspec.dirName != 'feature_player' &&
+        pubspec.packageName != 'feature_player') {
+      continue;
+    }
+    for (final dep in pubspec.allDependencies) {
+      if (_isForbiddenMediaKitPackage(dep.name)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'feature-player-no-media-kit',
+            path: pubspec.relPath,
+            line: dep.line,
+            detail:
+                'feature_player must not depend on "${dep.name}" (ADR-0007, #150).',
+          ),
+        );
+      }
+    }
+  }
+
+  for (final file in snapshot.dartFiles) {
+    if (file.packageName != 'feature_player') continue;
+    if (file.scope != ArchScope.packagesLib &&
+        file.scope != ArchScope.featureTest) {
+      continue;
+    }
+    for (final ref in file.directives) {
+      final resolved = _resolveDirective(file.relPath, ref.uri);
+      if (resolved.escapedPackageBoundary &&
+          (ref.uri.contains('adapter_media') || ref.uri.contains('media_kit'))) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'feature-player-no-media-kit',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'feature_player must not escape its boundary to media_kit/adapter_media via "${ref.uri}" (ADR-0007, #150).',
+          ),
+        );
+        continue;
+      }
+      final pkg = resolved.packageName;
+      if (pkg != null && _isForbiddenMediaKitPackage(pkg)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'feature-player-no-media-kit',
+            path: file.relPath,
+            line: ref.line,
+            detail:
+                'feature_player must not ${ref.kindLabel} forbidden package "$pkg" via "${ref.uri}" (ADR-0007, #150).',
+          ),
+        );
+      }
+    }
+
+    final visitor = _FeaturePlayerMediaKitSymbolVisitor(file: file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+
+  return violations;
+}
+
+final class _FeaturePlayerMediaKitSymbolVisitor
+    extends RecursiveAstVisitor<void> {
+  _FeaturePlayerMediaKitSymbolVisitor({required this.file});
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _reportIfForbidden(String name, int offset) {
+    if (!_featurePlayerForbiddenMediaKitSymbols.contains(name)) return;
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'feature-player-no-media-kit',
+        path: file.relPath,
+        line: line,
+        detail:
+            'feature_player must not reference "$name" directly; use engine_playback ports and opaque VideoRenderSurface (ADR-0007, #150).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    _reportIfForbidden(node.name.lexeme, node.offset);
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    _reportIfForbidden(node.name, node.offset);
+    super.visitSimpleIdentifier(node);
+  }
 }
