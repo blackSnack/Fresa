@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:adapter_providers/adapter_providers.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -12,10 +13,16 @@ import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_srs/engine_srs.dart';
 import 'package:engine_vfs/engine_vfs.dart';
+import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
+import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
+import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'cover_asset_replacer.dart';
 import 'platform_bookmarks.dart';
 import 'providers.dart';
 import 'study_library_switcher.dart';
@@ -76,6 +83,56 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
 void verifyCompositionRootPorts(ProviderContainer container) {
   for (final port in requiredCompositionRootPorts) {
     container.read(port);
+  }
+}
+
+/// Verifies every port overridden for the split-DB production composition root
+/// (global + per-library bindings that replace legacy `EchoDatabase` sites).
+///
+/// Missing any override throws `UnboundPortError` or [StateError] instead of
+/// silently falling back to `EchoDatabase.inMemory()` or null no-op defaults.
+void verifySplitDbCompositionRootPorts(ProviderContainer container) {
+  final splitDbPorts = <ProviderBase<Object?>>[
+    appSettingStoreProvider,
+    serviceProviderStoreProvider,
+    providerQuotaPortProvider,
+    settingsProviderCatalogPortProvider,
+    remoteConnectionStoreProvider,
+    contentProviderRegistryProvider,
+    echoCasAssetStoreProvider,
+    libraryCasAssetStoreProvider,
+    importCasAssetStoreProvider,
+    casAssetStoreProvider,
+    flashcardsCasAssetStoreProvider,
+    dictationCasAssetStoreProvider,
+    echoSubtitleRepositoryProvider,
+    mediaMetadataWritePortProvider,
+    subtitlePayloadStoreProvider,
+    libraryRepositoryProvider,
+    smartDeleteServiceProvider,
+    demoSeederProvider,
+    libraryMetadataBackfillerProvider,
+    importRepositoryProvider,
+    podcastLibraryStoreProvider,
+    languageProfileServiceProvider,
+    flashcardRepositoryProvider,
+    settingsPortProvider,
+    settingsStorageMaintenancePortProvider,
+    settingsActiveLanguageProvider,
+    flashcardActiveLanguageProvider,
+  ];
+  for (final port in splitDbPorts) {
+    container.read(port);
+  }
+  if (container.read(seriesCoverLedgerReplacerProvider) == null) {
+    throw StateError(
+      'seriesCoverLedgerReplacerProvider must be wired in split-DB composition root',
+    );
+  }
+  if (container.read(libraryMetadataBackfillerProvider) == null) {
+    throw StateError(
+      'libraryMetadataBackfillerProvider must be wired in split-DB composition root',
+    );
   }
 }
 
@@ -603,6 +660,221 @@ Future<PostFrameMaintenanceReport> executePostFrameMaintenance({
   );
 }
 
+/// Backfills missing duration and cover metadata directly through split-DB
+/// ports and `asset_blob_refs` without touching legacy `EchoDatabase` or
+/// ownerless `CasAssetStore`.
+Future<bool> _backfillSplitDbLibraryEntryMetadata({
+  required StudyLibraryId libraryId,
+  required MediaLibraryPort mediaLibrary,
+  required ContainerAndGroupPort containerAndGroup,
+  required AssetLedgerPort assetLedger,
+  required ServiceProviderStorePort serviceProviderStore,
+  required MediaMetadataProbe probe,
+  required LibraryEntry entry,
+  required SecurityBookmarkService bookmarkService,
+  required CoverScraperService scraper,
+  required CoverScraperSettings scraperSettings,
+  required ServiceProviderRegistry contentRegistry,
+}) async {
+  if (entry.isContainer && entry.mediaType == 'series') {
+    final detailRes =
+        await containerAndGroup.loadSeriesDetail(libraryId, entry.id);
+    final detail = detailRes.valueOrNull;
+    if (detail == null || detail.episodes.isEmpty) return false;
+
+    final container = detail.container;
+    var changed = false;
+    final existingCoverHash = container.coverBlobHash;
+    var hasContainerCover = existingCoverHash != null &&
+        existingCoverHash.isNotEmpty &&
+        (await assetLedger.readAssetBytes(libraryId, existingCoverHash))
+                .valueOrNull !=
+            null;
+
+    if (!hasContainerCover &&
+        scraperSettings.enabled &&
+        scraperSettings.autoScrapeOnImport) {
+      final seedRes = await serviceProviderStore.ensureSeededAndMigrated();
+      if (seedRes.isOk) {
+        final listRes = await serviceProviderStore
+            .listByDomain(ServiceDomains.coverScraper);
+        final coverInstances =
+            listRes.valueOrNull ?? const <ServiceProviderInstance>[];
+        final searchRes = await scraper.searchCandidates(
+          seriesTitle: container.title,
+          sampleEpisodeTitle: detail.episodes.first.item.title,
+          registry: contentRegistry,
+          instances: coverInstances,
+        );
+        final candidates =
+            searchRes.valueOrNull ?? const <ScrapedCoverCandidate>[];
+        if (candidates.isNotEmpty) {
+          final imgRes = await scraper.downloadImage(candidates.first.imageUrl);
+          final bytes = imgRes.valueOrNull;
+          if (bytes != null && bytes.isNotEmpty) {
+            final fmt = sniffCoverImageFormat(bytes);
+            final ledgerRes = await replaceContainerCoverWithLedger(
+              libraryId: libraryId,
+              containerId: container.id,
+              bytes: bytes,
+              mimeType: fmt.mimeType,
+              extension: fmt.extension,
+              assetLedger: assetLedger,
+              containers: containerAndGroup,
+            );
+            if (ledgerRes.isOk && ledgerRes.valueOrNull != null) {
+              hasContainerCover = true;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    for (final ep in detail.episodes) {
+      final item = ep.item;
+      if (item.sourceScheme != MediaSourceScheme.local ||
+          item.sourceUri.isEmpty) {
+        continue;
+      }
+      final needsDuration = item.durationMs <= 0;
+      final needsCover = !hasContainerCover && item.mediaType == 'video';
+      if (!needsDuration && !needsCover) continue;
+
+      final result = item.sourceUri
+              .startsWith(SecurityBookmarkService.schemePrefix)
+          ? await bookmarkService.withAccess<MediaMetadata>(
+              item.sourceUri,
+              (access) =>
+                  probe.probe(access.resolvedPath, mediaType: item.mediaType),
+            )
+          : await probe.probe(item.sourceUri, mediaType: item.mediaType);
+      final metadata = result.valueOrNull;
+      if (metadata == null) continue;
+
+      int? epDurationToWrite;
+      String? epCoverToWrite;
+      var epChanged = false;
+      if (needsDuration && metadata.durationMs > 0) {
+        epDurationToWrite = metadata.durationMs;
+        epChanged = true;
+      }
+      final frame = metadata.firstFrameJpeg;
+      if (needsCover && frame != null && frame.isNotEmpty) {
+        final stored = await assetLedger.putAssetBytes(
+          libraryId,
+          bytes: frame,
+          mimeType: 'image/jpeg',
+          extension: 'jpg',
+          ownerKind: AssetOwnerKind.media,
+          ownerId: item.id,
+        );
+        final blob = stored.valueOrNull;
+        if (blob != null) {
+          epCoverToWrite = blob.sha256;
+          epChanged = true;
+          final refRes = AssetBlobRef.create(
+            libraryId: libraryId,
+            blobSha256: blob.sha256,
+            ownerKind: AssetOwnerKind.container,
+            ownerId: container.id,
+          );
+          if (refRes.isOk) {
+            final attachRes = await assetLedger.attachAssetRef(
+              libraryId,
+              refRes.valueOrNull!,
+            );
+            if (attachRes.isOk) {
+              final coverRes = await containerAndGroup.updateContainerCover(
+                libraryId,
+                container.id,
+                blob.sha256,
+              );
+              if (coverRes.isOk) {
+                hasContainerCover = true;
+              }
+            }
+          }
+        }
+      }
+      if (epChanged) {
+        final updateRes = await mediaLibrary.updateMediaItem(
+          libraryId,
+          item.copyWith(
+            durationMs: epDurationToWrite ?? item.durationMs,
+            coverBlobHash: epCoverToWrite ?? item.coverBlobHash,
+            updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+        );
+        if (updateRes.isOk) {
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  final uri = entry.sourceUri;
+  if (uri == null || uri.isEmpty) return false;
+  final existingRes = await mediaLibrary.getMediaItem(libraryId, entry.id);
+  final existing = existingRes.valueOrNull;
+  if (existing == null) return false;
+
+  final existingCoverHash = existing.coverBlobHash;
+  final hasCoverBytes = existingCoverHash != null &&
+      existingCoverHash.isNotEmpty &&
+      (await assetLedger.readAssetBytes(libraryId, existingCoverHash))
+              .valueOrNull !=
+          null;
+  final needsDuration = existing.durationMs <= 0;
+  final needsCover = existing.mediaType == 'video' && !hasCoverBytes;
+  if (!needsDuration && !needsCover) return false;
+
+  final result = uri.startsWith(SecurityBookmarkService.schemePrefix)
+      ? await bookmarkService.withAccess<MediaMetadata>(
+          uri,
+          (access) =>
+              probe.probe(access.resolvedPath, mediaType: existing.mediaType),
+        )
+      : await probe.probe(uri, mediaType: existing.mediaType);
+  final metadata = result.valueOrNull;
+  if (metadata == null) return false;
+
+  int? durationToWrite;
+  String? coverToWrite;
+  var changed = false;
+  if (needsDuration && metadata.durationMs > 0) {
+    durationToWrite = metadata.durationMs;
+    changed = true;
+  }
+  final frame = metadata.firstFrameJpeg;
+  if (needsCover && frame != null && frame.isNotEmpty) {
+    final stored = await assetLedger.putAssetBytes(
+      libraryId,
+      bytes: frame,
+      mimeType: 'image/jpeg',
+      extension: 'jpg',
+      ownerKind: AssetOwnerKind.media,
+      ownerId: existing.id,
+    );
+    final blob = stored.valueOrNull;
+    if (blob != null) {
+      coverToWrite = blob.sha256;
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  final updateRes = await mediaLibrary.updateMediaItem(
+    libraryId,
+    existing.copyWith(
+      durationMs: durationToWrite ?? existing.durationMs,
+      coverBlobHash: coverToWrite ?? existing.coverBlobHash,
+      updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+    ),
+  );
+  return updateRes.isOk;
+}
+
 /// Live handle returned by [bootstrapEchoCompositionRoot].
 final class EchoCompositionRoot {
   EchoCompositionRoot._({
@@ -611,15 +883,13 @@ final class EchoCompositionRoot {
     required this.container,
     required this.activeLibraryId,
     required this.startupPrefs,
-    required EchoDatabase? ownedTransitionalDb,
-  }) : _ownedTransitionalDb = ownedTransitionalDb;
+  });
 
   final Directory storageRoot;
   final SqliteStorageBundle bundle;
   final ProviderContainer container;
   final StudyLibraryId activeLibraryId;
   final CompositionRootStartupPrefs startupPrefs;
-  final EchoDatabase? _ownedTransitionalDb;
   final CancelToken _postFrameCancelToken = CancelToken();
   final StreamController<TaskProgress> _maintenanceProgressController =
       StreamController<TaskProgress>.broadcast();
@@ -712,9 +982,6 @@ final class EchoCompositionRoot {
     _postFrameCancelToken.cancel('Composition root disposed');
     await _maintenanceProgressController.close();
     container.dispose();
-    if (_ownedTransitionalDb != null) {
-      await _ownedTransitionalDb.close();
-    }
     await bundle.closeAll();
   }
 }
@@ -762,6 +1029,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   SecurityBookmarkService? securityBookmarkService,
   ServiceProviderRegistry? contentProviderRegistry,
   SmbTransport? smbTransport,
+  Future<List<InternetAddress>> Function(String host)? outboundDnsLookup,
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
@@ -784,7 +1052,6 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       logger: logger,
     ),
   );
-  EchoDatabase? ownedTransitionalDb;
   ProviderContainer? container;
 
   try {
@@ -819,15 +1086,14 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       activeLibraryId: activeLibraryId,
     );
 
-    // Transitional in-memory legacy DB strictly for unmigrated feature_* UI
-    // until F1-06/F1-11..13 switch them off EchoDatabase. Never touches disk.
-    final effectiveLegacyDb =
-        transitionalDatabase ?? (ownedTransitionalDb = EchoDatabase.inMemory());
-
+    // Production split-DB composition root NEVER constructs an in-memory
+    // legacy EchoDatabase. Global & per-library split-DB overrides come from
+    // `buildRootProviderOverrides(storageBundle: bundle, database: null)` as
+    // the single source of truth.
     container = ProviderContainer(
       overrides: <Override>[
         ...buildRootProviderOverrides(
-          database: effectiveLegacyDb,
+          database: transitionalDatabase,
           storageBundle: bundle,
           initialActiveLibraryId: activeLibraryId,
           eventBus: effectiveEventBus,
@@ -839,6 +1105,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           securityBookmarkService: effectiveBookmarks,
           contentProviderRegistry: contentProviderRegistry,
           smbTransport: smbTransport,
+          outboundDnsLookup: outboundDnsLookup,
           hostOs: hostOs,
           hostFormFactor: hostFormFactor,
           initialDebugDeviceOverride: initialDebugDeviceOverride,
@@ -855,9 +1122,36 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           onboardingCompleted: startupPrefs.onboardingCompleted,
           seedBundledDemo: false,
         ),
+        if (transitionalDatabase == null)
+          echoDatabaseProvider.overrideWith(
+            (_) => throw StateError(
+              'Legacy EchoDatabase is disabled in split-DB composition root',
+            ),
+          ),
+        libraryMetadataBackfillerProvider.overrideWith((ref) {
+          final activeId = ref.watch(activeStudyLibraryIdProvider);
+          final probe = ref.watch(importMediaMetadataProbeProvider);
+          return (LibraryEntry entry) => _backfillSplitDbLibraryEntryMetadata(
+                libraryId: activeId,
+                mediaLibrary: ref.read(mediaLibraryPortProvider),
+                containerAndGroup: ref.read(containerAndGroupPortProvider),
+                assetLedger: ref.read(assetLedgerPortProvider),
+                serviceProviderStore: ref.read(serviceProviderStoreProvider),
+                probe: probe,
+                entry: entry,
+                bookmarkService: effectiveBookmarks,
+                scraper: ref.read(coverScraperServiceProvider),
+                scraperSettings: ref.read(coverScraperSettingsProvider),
+                contentRegistry: ref.read(contentProviderRegistryProvider),
+              );
+        }),
         settingsActiveLanguageProvider
             .overrideWith((_) => activeLibraryId.value),
+        flashcardActiveLanguageProvider
+            .overrideWith((_) => activeLibraryId.value),
         settingsLanguageLevelMirrorsProvider.overrideWith((ref) async {
+          ref.watch(activeStudyLibraryIdProvider);
+          ref.watch(settingsRefreshTickProvider);
           final res =
               await ref.read(globalStoragePortProvider).listLevelMirrors();
           return res.fold(
@@ -892,6 +1186,9 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
     );
 
     verifyCompositionRootPorts(container);
+    if (transitionalDatabase == null) {
+      verifySplitDbCompositionRootPorts(container);
+    }
 
     return EchoCompositionRoot._(
       storageRoot: storageRoot,
@@ -899,13 +1196,9 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       container: container,
       activeLibraryId: activeLibraryId,
       startupPrefs: startupPrefs,
-      ownedTransitionalDb: ownedTransitionalDb,
     );
   } catch (_) {
     container?.dispose();
-    if (ownedTransitionalDb != null) {
-      await ownedTransitionalDb.close();
-    }
     await bundle.closeAll();
     rethrow;
   }

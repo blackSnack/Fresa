@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:feature_dictation/feature_dictation.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:feature_settings/feature_settings.dart';
@@ -583,6 +584,8 @@ final studyLibrarySwitcherProvider =
         ref.read(settingsActiveLanguageProvider.notifier).state =
             targetLibraryId.value;
         ref.read(dictationActiveLanguageProvider.notifier).state =
+            targetLibraryId.value;
+        ref.read(flashcardActiveLanguageProvider.notifier).state =
             targetLibraryId.value;
         ref.read(activeCefrLevelProvider.notifier).state = cefrLevel;
         ref.read(settingsCefrLevelProvider.notifier).state = cefrLevel;
