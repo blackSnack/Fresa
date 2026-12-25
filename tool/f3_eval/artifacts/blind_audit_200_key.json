@@ -7,10 +7,10 @@
   "sampling_pool": "glossed_entries_only",
   "sampling_method": "uniform_random_without_replacement_shuffled_opaque_ids",
   "sample_size": 200,
-  "population_size": 2369,
+  "population_size": 2360,
   "total_pack_size": 4600,
-  "excluded_uncovered_count": 2231,
-  "pack_sha256": "87d47328763b6d520d853d84d3065d7ac20e43dc4d259704831f08914937de22",
+  "excluded_uncovered_count": 2240,
+  "pack_sha256": "f274cb3475cd03eb1a9ac92b2a96ca0066c027cef49e29cf5f14ef676f016441",
   "max_allowed_errors": 2,
   "max_allowed_error_rate_point_estimate": 0.01,
   "max_allowed_must_reject_errors": 0,
@@ -21,87 +21,49 @@
     "upper_95_bound_at_2_errors": 0.031143
   },
   "sample_bucket_distribution": {
-    "polysemous_cow_covered": 175,
-    "tier1_strict_monosemy": 25
+    "polysemous_cow_covered": 178,
+    "tier1_strict_monosemy": 22
   },
+  "verified_context_count_in_key": 22,
+  "empty_context_count_in_key": 178,
+  "sheet_cues_omitted_for_blindness": 200,
   "entries": [
     {
       "audit_id": "BA-001",
-      "coarse_sense_id": "cs-v1:president:n:e61938b2f670d54bef55c204c5b989dc",
-      "lemma": "president",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 9,
-      "rank": 797
-    },
-    {
-      "audit_id": "BA-002",
-      "coarse_sense_id": "cs-v1:pound:n:1d98dbc6e09a6b986c64a532973a65b7",
-      "lemma": "pound",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3716
-    },
-    {
-      "audit_id": "BA-003",
-      "coarse_sense_id": "cs-v1:bolt:n:9e8bd5b9ce075aed5d11c9d386988de1",
-      "lemma": "bolt",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1910
-    },
-    {
-      "audit_id": "BA-004",
-      "coarse_sense_id": "cs-v1:sub:v:1af42f6ddcc9f496d756d1e264a85c8c",
-      "lemma": "sub",
+      "coarse_sense_id": "cs-v1:characterize:v:4b8b95f2236f6437f801afac9dfb02de",
+      "lemma": "characterize",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 5,
-      "rank": 1683
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2414
     },
     {
-      "audit_id": "BA-005",
-      "coarse_sense_id": "cs-v1:directly:r:86c9106885ef3276f392d04cfdda35b8",
-      "lemma": "directly",
-      "pos": "r",
+      "audit_id": "BA-002",
+      "coarse_sense_id": "cs-v1:ensure:v:c1907898e8c73dba4cfb6774a0465d20",
+      "lemma": "ensure",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 7,
-      "rank": 1111
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2475
     },
     {
-      "audit_id": "BA-006",
+      "audit_id": "BA-003",
       "coarse_sense_id": "cs-v1:applicable:a:7e35fcff2dbb5d4664aea7b5ffbdb234",
       "lemma": "applicable",
       "pos": "a",
@@ -110,13 +72,34 @@
       "risk_flags": [
         "secondary_gloss_check"
       ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "wikimedia_podcasting:0008",
+      "example_cue_text": "of the year last year. So first a general point that is applicable to every time that you are",
       "corpus_freq": 3,
       "rank": 51
     },
     {
-      "audit_id": "BA-007",
-      "coarse_sense_id": "cs-v1:institution:n:3e9bd7573c1a3bf6d058fdb06bc0454f",
-      "lemma": "institution",
+      "audit_id": "BA-004",
+      "coarse_sense_id": "cs-v1:rise:v:2e68478ff980d53d1a095d8a21f9c0a0",
+      "lemma": "rise",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 652
+    },
+    {
+      "audit_id": "BA-005",
+      "coarse_sense_id": "cs-v1:breakdown:n:3ec47b09c3c586c5aab56eb3c72d3a31",
+      "lemma": "breakdown",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -124,72 +107,121 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2529
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3313
+    },
+    {
+      "audit_id": "BA-006",
+      "coarse_sense_id": "cs-v1:grab:v:0e51e08e6fd5c53de4429d356f6ec6dc",
+      "lemma": "grab",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1598
+    },
+    {
+      "audit_id": "BA-007",
+      "coarse_sense_id": "cs-v1:prove:v:5bb02236f23d0540bd5fed2dbd5208c3",
+      "lemma": "prove",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 11,
+      "rank": 546
     },
     {
       "audit_id": "BA-008",
-      "coarse_sense_id": "cs-v1:pattern:n:36db162fb964990bf50c2483c0431a3e",
-      "lemma": "pattern",
-      "pos": "n",
+      "coarse_sense_id": "cs-v1:bolt:v:0d00fa84e573b1888e998318831a1e45",
+      "lemma": "bolt",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "cross_pos_homograph",
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 9,
-      "rank": 789
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1912
     },
     {
       "audit_id": "BA-009",
-      "coarse_sense_id": "cs-v1:resolution:n:535ccf3cf9c6b542432c0ce4d6400759",
-      "lemma": "resolution",
+      "coarse_sense_id": "cs-v1:nonsense:n:6485bb167d1cbf24ad7b6af0a3d4de13",
+      "lemma": "nonsense",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
+        "cross_pos_homograph",
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 11,
-      "rank": 555
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1152
     },
     {
       "audit_id": "BA-010",
-      "coarse_sense_id": "cs-v1:welfare:n:2ae97cf5a0376551d5355632f63f382b",
-      "lemma": "welfare",
+      "coarse_sense_id": "cs-v1:malaise:n:6aa91de14e31fb5533f532b63933533b",
+      "lemma": "malaise",
       "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
       "risk_flags": [
-        "high_risk_review",
         "secondary_gloss_check"
       ],
-      "corpus_freq": 3,
-      "rank": 2758
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "the_terror_1963:0312",
+      "example_cue_text": "Later, I gave out a story that she had died of some malaise.",
+      "corpus_freq": 1,
+      "rank": 4543
     },
     {
       "audit_id": "BA-011",
-      "coarse_sense_id": "cs-v1:translate:v:caa6a157c05dcc66759797aa86ac1486",
-      "lemma": "translate",
+      "coarse_sense_id": "cs-v1:subscribe:v:7b1242ad81c54a4e3f6fd61f8547ba10",
+      "lemma": "subscribe",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
+        "high_risk_review"
       ],
-      "corpus_freq": 3,
-      "rank": 2738
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1685
     },
     {
       "audit_id": "BA-012",
-      "coarse_sense_id": "cs-v1:approach:n:10a63f80269363f75c44ca1cef323532",
-      "lemma": "approach",
-      "pos": "n",
+      "coarse_sense_id": "cs-v1:spare:v:b72255379150b78a99b257e281e7f208",
+      "lemma": "spare",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
@@ -197,506 +229,67 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 19,
-      "rank": 323
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2695
     },
     {
       "audit_id": "BA-013",
-      "coarse_sense_id": "cs-v1:organization:n:160654a2d544a16d289405babc83ed06",
-      "lemma": "organization",
+      "coarse_sense_id": "cs-v1:demonstration:n:2a58ae7df66ddc7f8f273d34d8e169ec",
+      "lemma": "demonstration",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 30,
-      "rank": 200
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 757
     },
     {
       "audit_id": "BA-014",
-      "coarse_sense_id": "cs-v1:truthful:a:bdb748dbb7280d4708a4b040f724c89d",
-      "lemma": "truthful",
-      "pos": "a",
+      "coarse_sense_id": "cs-v1:polish:v:47998ed8a2c60481f8faf7f8b1adf74b",
+      "lemma": "polish",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
+        "cross_pos_homograph",
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 4,
-      "rank": 2069
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2634
     },
     {
       "audit_id": "BA-015",
-      "coarse_sense_id": "cs-v1:mass:n:485066990989ea31dbe23b0f3989ab1b",
-      "lemma": "mass",
-      "pos": "n",
+      "coarse_sense_id": "cs-v1:intrude:v:f482cc6ab79f783e2aee9303ea6da081",
+      "lemma": "intrude",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 9,
-      "rank": 784
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3615
     },
     {
       "audit_id": "BA-016",
-      "coarse_sense_id": "cs-v1:conflict:n:b5d128de7febab64e233df160b5e23db",
-      "lemma": "conflict",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2429
-    },
-    {
-      "audit_id": "BA-017",
-      "coarse_sense_id": "cs-v1:department:n:fc1988d36d0ec944962a6e52a190ce7c",
-      "lemma": "department",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1552
-    },
-    {
-      "audit_id": "BA-018",
-      "coarse_sense_id": "cs-v1:active:a:4433f7cf68fe095bebcc9f48b87ba211",
-      "lemma": "active",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3250
-    },
-    {
-      "audit_id": "BA-019",
-      "coarse_sense_id": "cs-v1:connection:n:bd663a2a22583ee8fe2cad9b50c647b9",
-      "lemma": "connection",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 18,
-      "rank": 341
-    },
-    {
-      "audit_id": "BA-020",
-      "coarse_sense_id": "cs-v1:quiver:n:7cff93b221bbd5abb27ed211403a69b3",
-      "lemma": "quiver",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3742
-    },
-    {
-      "audit_id": "BA-021",
-      "coarse_sense_id": "cs-v1:desire:n:be4b4466cbccd037dedd0ca312191c76",
-      "lemma": "desire",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2455
-    },
-    {
-      "audit_id": "BA-022",
-      "coarse_sense_id": "cs-v1:frequency:n:5923ea2b8bb762d9b50ec4e1a85d934a",
-      "lemma": "frequency",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review"
-      ],
-      "corpus_freq": 2,
-      "rank": 3551
-    },
-    {
-      "audit_id": "BA-023",
-      "coarse_sense_id": "cs-v1:loathe:v:ac35f5458044ec24529fb156be86104d",
-      "lemma": "loathe",
-      "pos": "v",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4539
-    },
-    {
-      "audit_id": "BA-024",
-      "coarse_sense_id": "cs-v1:peek:v:05131e8516ad1814fb97e4549ac0d1c9",
-      "lemma": "peek",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3696
-    },
-    {
-      "audit_id": "BA-025",
-      "coarse_sense_id": "cs-v1:bolt:n:ff0d31d7f3ee753b7a5bafea02f8aa8e",
-      "lemma": "bolt",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1911
-    },
-    {
-      "audit_id": "BA-026",
-      "coarse_sense_id": "cs-v1:soul:n:5f8688836bc1b137c88ff41bdba5f9e0",
-      "lemma": "soul",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1179
-    },
-    {
-      "audit_id": "BA-027",
-      "coarse_sense_id": "cs-v1:mile:n:160253b50dcbeb1f21aa619eedde1e95",
-      "lemma": "mile",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1631
-    },
-    {
-      "audit_id": "BA-028",
-      "coarse_sense_id": "cs-v1:civilization:n:6baf60fa5a22e7b948b3fdc51eb5bf62",
-      "lemma": "civilization",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1927
-    },
-    {
-      "audit_id": "BA-029",
-      "coarse_sense_id": "cs-v1:gigantic:a:1a84b0101b1f35a9d1a1af9f2c690557",
-      "lemma": "gigantic",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 2,
-      "rank": 98
-    },
-    {
-      "audit_id": "BA-030",
-      "coarse_sense_id": "cs-v1:nail:v:3c8788a218f06f96c1a97352a035f97a",
-      "lemma": "nail",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1641
-    },
-    {
-      "audit_id": "BA-031",
-      "coarse_sense_id": "cs-v1:assume:v:849ee3d0af647dd986fae3fd9afc0dbd",
-      "lemma": "assume",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1091
-    },
-    {
-      "audit_id": "BA-032",
-      "coarse_sense_id": "cs-v1:regional:a:ebfca9147ac74ec722d80d1ce805b362",
-      "lemma": "regional",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3772
-    },
-    {
-      "audit_id": "BA-033",
-      "coarse_sense_id": "cs-v1:expand:v:7a47e8c10db23acb82bcd170d5129637",
-      "lemma": "expand",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 8,
-      "rank": 939
-    },
-    {
-      "audit_id": "BA-034",
-      "coarse_sense_id": "cs-v1:link:v:91e4cd2482832715e6d9994383f74398",
-      "lemma": "link",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 9,
-      "rank": 778
-    },
-    {
-      "audit_id": "BA-035",
-      "coarse_sense_id": "cs-v1:able:a:3d429d471e726ebca3a43e5ee380a8ee",
-      "lemma": "able",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 40,
-      "rank": 159
-    },
-    {
-      "audit_id": "BA-036",
-      "coarse_sense_id": "cs-v1:deputy:n:8f1c37cab68d51cc09bbaf721cfbdafb",
-      "lemma": "deputy",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3436
-    },
-    {
-      "audit_id": "BA-037",
-      "coarse_sense_id": "cs-v1:conflict:n:d1f14cf2e6fd80e94e56c7d83848a91b",
-      "lemma": "conflict",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2430
-    },
-    {
-      "audit_id": "BA-038",
-      "coarse_sense_id": "cs-v1:tend:v:37288e744ac39269f17eb7c740fa6790",
-      "lemma": "tend",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 4,
-      "rank": 2061
-    },
-    {
-      "audit_id": "BA-039",
-      "coarse_sense_id": "cs-v1:blast:n:45fffeaf2eadf38f0d7b28bfabe578b5",
-      "lemma": "blast",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3308
-    },
-    {
-      "audit_id": "BA-040",
-      "coarse_sense_id": "cs-v1:expand:v:ee0c3a9b1c3b8b167f4a9a1f120131c4",
-      "lemma": "expand",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 8,
-      "rank": 942
-    },
-    {
-      "audit_id": "BA-041",
-      "coarse_sense_id": "cs-v1:fund:v:9bce0066bd3a3775945c96c645f27743",
-      "lemma": "fund",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1144
-    },
-    {
-      "audit_id": "BA-042",
-      "coarse_sense_id": "cs-v1:carbon:n:30579d61d8e166911648cbcda908342c",
-      "lemma": "carbon",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review"
-      ],
-      "corpus_freq": 2,
-      "rank": 3344
-    },
-    {
-      "audit_id": "BA-043",
-      "coarse_sense_id": "cs-v1:dot:v:1153e11fda5686609e201434b8ae5550",
-      "lemma": "dot",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1561
-    },
-    {
-      "audit_id": "BA-044",
-      "coarse_sense_id": "cs-v1:institution:n:e5bc5885cd30dc11c434b52e7803aa9e",
-      "lemma": "institution",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2530
-    },
-    {
-      "audit_id": "BA-045",
-      "coarse_sense_id": "cs-v1:expectation:n:80de993f2705898edc2ee691e1707b0d",
-      "lemma": "expectation",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1969
-    },
-    {
-      "audit_id": "BA-046",
-      "coarse_sense_id": "cs-v1:connect:v:50c3434ba3fc3924154f17ec037e315a",
-      "lemma": "connect",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 10,
-      "rank": 609
-    },
-    {
-      "audit_id": "BA-047",
-      "coarse_sense_id": "cs-v1:rise:v:2b3e4a89266fa979a8b42c11a0ed616f",
+      "coarse_sense_id": "cs-v1:rise:v:0106a1cc2593a18260600976cc23e247",
       "lemma": "rise",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
@@ -707,24 +300,35 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
-      "rank": 652
+      "rank": 650
     },
     {
-      "audit_id": "BA-048",
-      "coarse_sense_id": "cs-v1:breathtaking:a:3061e17cc2c181e33973b1e9375ada2f",
-      "lemma": "breathtaking",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4472
+      "audit_id": "BA-017",
+      "coarse_sense_id": "cs-v1:total:v:d1ffabd5bbbd10fbf38c52bc9d184d63",
+      "lemma": "total",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1390
     },
     {
-      "audit_id": "BA-049",
-      "coarse_sense_id": "cs-v1:regard:n:2ce99c226e13e3b53e1a8fab7c04000a",
-      "lemma": "regard",
+      "audit_id": "BA-018",
+      "coarse_sense_id": "cs-v1:link:n:7a365d50e0d07fd214939186722b5f8c",
+      "lemma": "link",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -733,26 +337,341 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3764
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 772
     },
     {
-      "audit_id": "BA-050",
-      "coarse_sense_id": "cs-v1:suburb:n:e4480a3e2cece259340c6b997d6d1d8f",
-      "lemma": "suburb",
+      "audit_id": "BA-019",
+      "coarse_sense_id": "cs-v1:biological:a:5122dd1943dd1a9fee15d067af37173b",
+      "lemma": "biological",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1301
+    },
+    {
+      "audit_id": "BA-020",
+      "coarse_sense_id": "cs-v1:operation:n:b2f1b8d8a0498ed6a90b8995a490c104",
+      "lemma": "operation",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 961
+    },
+    {
+      "audit_id": "BA-021",
+      "coarse_sense_id": "cs-v1:able:a:d1a08067d546467b28ab8e140f9e32c0",
+      "lemma": "able",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 40,
+      "rank": 159
+    },
+    {
+      "audit_id": "BA-022",
+      "coarse_sense_id": "cs-v1:compose:v:8b9c3d12497d4a13c0f39c2d519ebc67",
+      "lemma": "compose",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3388
+    },
+    {
+      "audit_id": "BA-023",
+      "coarse_sense_id": "cs-v1:movement:n:031cbabe34b7a5bd3e14ca9431f54b90",
+      "lemma": "movement",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1633
+    },
+    {
+      "audit_id": "BA-024",
+      "coarse_sense_id": "cs-v1:factor:n:360229ff01e31da87fb1ad041f7bcd75",
+      "lemma": "factor",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1971
+    },
+    {
+      "audit_id": "BA-025",
+      "coarse_sense_id": "cs-v1:formal:a:473aa9cd9c8d6904be70250b466a883c",
+      "lemma": "formal",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2490
+    },
+    {
+      "audit_id": "BA-026",
+      "coarse_sense_id": "cs-v1:drizzling:a:e0bf634b800dff6b8f50a63964c6d722",
+      "lemma": "drizzling",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0024",
+      "example_cue_text": "I know it's drizzling outside, but always try to take the opportunities come down to Johnson and connect what we do in the Space Comm and Nav network to the real users, right?",
+      "corpus_freq": 1,
+      "rank": 4495
+    },
+    {
+      "audit_id": "BA-027",
+      "coarse_sense_id": "cs-v1:infrared:a:4c794703c7f5b349199b7b454f42a711",
+      "lemma": "infrared",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2525
+    },
+    {
+      "audit_id": "BA-028",
+      "coarse_sense_id": "cs-v1:cabinet:n:d0044cad4d8c6a8a60ae4b51b8dcc77d",
+      "lemma": "cabinet",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2399
+    },
+    {
+      "audit_id": "BA-029",
+      "coarse_sense_id": "cs-v1:challenging:a:de81b527331fd5a8d8cfbaa9bdb37cdb",
+      "lemma": "challenging",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3350
+    },
+    {
+      "audit_id": "BA-030",
+      "coarse_sense_id": "cs-v1:gain:n:e34cce415db076d0a7325a9b506b48d8",
+      "lemma": "gain",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1592
+    },
+    {
+      "audit_id": "BA-031",
+      "coarse_sense_id": "cs-v1:morgue:n:49f8800cdcd0745f09cdd18087f0a4da",
+      "lemma": "morgue",
       "pos": "n",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
       "risk_flags": [
         "secondary_gloss_check"
       ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "night_of_living_dead_1968:0570",
+      "example_cue_text": "A widespread investigation of reports from funeral homes, morgues & hospitals",
       "corpus_freq": 1,
-      "rank": 4594
+      "rank": 4552
     },
     {
-      "audit_id": "BA-051",
-      "coarse_sense_id": "cs-v1:peer:n:bc75e80eea792c4e3e6273af90c2fcbb",
-      "lemma": "peer",
+      "audit_id": "BA-032",
+      "coarse_sense_id": "cs-v1:cabin:n:b9ea4447477ade1c35d9bdbbf348997f",
+      "lemma": "cabin",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3334
+    },
+    {
+      "audit_id": "BA-033",
+      "coarse_sense_id": "cs-v1:demographic:a:ed2be296e8a86e0d679460b70c1ea434",
+      "lemma": "demographic",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3433
+    },
+    {
+      "audit_id": "BA-034",
+      "coarse_sense_id": "cs-v1:virus:n:937b8d50c292ecbd028ac3d3b433c6f9",
+      "lemma": "virus",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2739
+    },
+    {
+      "audit_id": "BA-035",
+      "coarse_sense_id": "cs-v1:charity:n:fd67c6a9905a8438960c1daf5db90fe4",
+      "lemma": "charity",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 931
+    },
+    {
+      "audit_id": "BA-036",
+      "coarse_sense_id": "cs-v1:investment:n:b6804c8e924a98f9662b1a7418e59aa8",
+      "lemma": "investment",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 18,
+      "rank": 342
+    },
+    {
+      "audit_id": "BA-037",
+      "coarse_sense_id": "cs-v1:dimensional:a:ca22b746e6be0057de318abd565a1904",
+      "lemma": "dimensional",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3442
+    },
+    {
+      "audit_id": "BA-038",
+      "coarse_sense_id": "cs-v1:pattern:n:c6ee1393e4ca59f2421aac932711216e",
+      "lemma": "pattern",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -762,149 +681,223 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 5,
-      "rank": 1645
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 791
     },
     {
-      "audit_id": "BA-052",
-      "coarse_sense_id": "cs-v1:breakdown:n:d10ce2ba154188a245a305813c11d975",
-      "lemma": "breakdown",
+      "audit_id": "BA-039",
+      "coarse_sense_id": "cs-v1:agenda:n:27460ee507c50788a2ed1b9cb60967d8",
+      "lemma": "agenda",
       "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1871
+    },
+    {
+      "audit_id": "BA-040",
+      "coarse_sense_id": "cs-v1:combine:n:7e3ba339777e70e7a80a02555c7af52f",
+      "lemma": "combine",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1306
+    },
+    {
+      "audit_id": "BA-041",
+      "coarse_sense_id": "cs-v1:dive:n:ef475a2a9d671f2de72eaab58c84bc62",
+      "lemma": "dive",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3448
+    },
+    {
+      "audit_id": "BA-042",
+      "coarse_sense_id": "cs-v1:federal:a:11fac09f1de748aa3d81b643c2487bd0",
+      "lemma": "federal",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2486
+    },
+    {
+      "audit_id": "BA-043",
+      "coarse_sense_id": "cs-v1:directly:r:cbebb899ed0850698f73a88e22c490bc",
+      "lemma": "directly",
+      "pos": "r",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3315
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1112
     },
     {
-      "audit_id": "BA-053",
-      "coarse_sense_id": "cs-v1:keyhole:n:4ac0c276afb373c478c9a4aeae4cfc53",
-      "lemma": "keyhole",
-      "pos": "n",
+      "audit_id": "BA-044",
+      "coarse_sense_id": "cs-v1:mid:a:a17a6b035881af480e33d0699b374163",
+      "lemma": "mid",
+      "pos": "a",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
       "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "sem_lecture_2:0038",
+      "example_cue_text": "It has more surfaces around that they can penetrate out from if you compare to the mid",
       "corpus_freq": 1,
-      "rank": 4534
+      "rank": 4548
     },
     {
-      "audit_id": "BA-054",
-      "coarse_sense_id": "cs-v1:energy:n:e53cde24669e6c87c99c9b5a320ddb0a",
-      "lemma": "energy",
-      "pos": "n",
+      "audit_id": "BA-045",
+      "coarse_sense_id": "cs-v1:honest:a:f1195f5f5df57bab923ed63e0345babf",
+      "lemma": "honest",
+      "pos": "a",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 12,
-      "rank": 483
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1145
     },
     {
-      "audit_id": "BA-055",
-      "coarse_sense_id": "cs-v1:imply:v:5e59321700daa9c3ee14bcedf098deb2",
-      "lemma": "imply",
+      "audit_id": "BA-046",
+      "coarse_sense_id": "cs-v1:intern:v:d0c654f5e37c628155ad05f852a52d78",
+      "lemma": "intern",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2534
+    },
+    {
+      "audit_id": "BA-047",
+      "coarse_sense_id": "cs-v1:sometime:a:0496bbc0f1fbc13b0e1a14793761ce21",
+      "lemma": "sometime",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2685
+    },
+    {
+      "audit_id": "BA-048",
+      "coarse_sense_id": "cs-v1:connect:v:798353a075c1bac490647b26dba64f10",
+      "lemma": "connect",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2521
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 609
     },
     {
-      "audit_id": "BA-056",
-      "coarse_sense_id": "cs-v1:adaptation:n:65bb0997318125c49b4b73b3f1380a18",
-      "lemma": "adaptation",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1861
-    },
-    {
-      "audit_id": "BA-057",
-      "coarse_sense_id": "cs-v1:mist:n:ce60f9dafac3ac0d22a1e1af66e6a1ea",
-      "lemma": "mist",
+      "audit_id": "BA-049",
+      "coarse_sense_id": "cs-v1:supply:n:79338510d6a3c3eadfbf45c143a19b40",
+      "lemma": "supply",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "cross_pos_homograph",
         "high_risk_review",
-        "sibling_uncovered_gap"
+        "secondary_gloss_check"
       ],
-      "corpus_freq": 2,
-      "rank": 3659
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1180
     },
     {
-      "audit_id": "BA-058",
-      "coarse_sense_id": "cs-v1:commonly:r:d134948fd6b10ba9223b2493e40008a8",
-      "lemma": "commonly",
-      "pos": "r",
+      "audit_id": "BA-050",
+      "coarse_sense_id": "cs-v1:inspirational:a:f7465d8bdf48be8a9600b6ae78783421",
+      "lemma": "inspirational",
+      "pos": "a",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4478
-    },
-    {
-      "audit_id": "BA-059",
-      "coarse_sense_id": "cs-v1:transport:n:a28e2f45f82375417957e3d5a21b3399",
-      "lemma": "transport",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
+        "secondary_gloss_check"
       ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0548",
+      "example_cue_text": "Just those inspirational things that we got to be a part of and witness to know that you guys are working on delivering it faster, delivering it more, right?",
       "corpus_freq": 5,
-      "rank": 1691
+      "rank": 28
     },
     {
-      "audit_id": "BA-060",
-      "coarse_sense_id": "cs-v1:freak:n:dc40b877d4cddbe060893e54e929ca00",
-      "lemma": "freak",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1984
-    },
-    {
-      "audit_id": "BA-061",
-      "coarse_sense_id": "cs-v1:charity:n:3b894af9d64ae480ef8c3b85298ac51a",
-      "lemma": "charity",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 8,
-      "rank": 930
-    },
-    {
-      "audit_id": "BA-062",
-      "coarse_sense_id": "cs-v1:tough:a:b60cb53fa974e5de97700d153c327e71",
+      "audit_id": "BA-051",
+      "coarse_sense_id": "cs-v1:tough:a:57b3c7ed7ebc53392f82ee83e2c46404",
       "lemma": "tough",
       "pos": "a",
       "prescreen_bucket": "polysemous_cow_covered",
@@ -914,94 +907,363 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
-      "rank": 2730
+      "rank": 2725
+    },
+    {
+      "audit_id": "BA-052",
+      "coarse_sense_id": "cs-v1:observe:v:c0fa8f2b800904813d142fcbb9de5d98",
+      "lemma": "observe",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2026
+    },
+    {
+      "audit_id": "BA-053",
+      "coarse_sense_id": "cs-v1:recall:v:7f432bb797766772b1cd5bbf930e07c4",
+      "lemma": "recall",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3753
+    },
+    {
+      "audit_id": "BA-054",
+      "coarse_sense_id": "cs-v1:bubble:v:b00e1e871cf2252e191ebea4cd4978c8",
+      "lemma": "bubble",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3321
+    },
+    {
+      "audit_id": "BA-055",
+      "coarse_sense_id": "cs-v1:conference:n:8d129e5dac9aa0b9d413f2a9ebef954a",
+      "lemma": "conference",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1537
+    },
+    {
+      "audit_id": "BA-056",
+      "coarse_sense_id": "cs-v1:resolution:n:60f88017dad826d57e90b0a030f402ae",
+      "lemma": "resolution",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 11,
+      "rank": 555
+    },
+    {
+      "audit_id": "BA-057",
+      "coarse_sense_id": "cs-v1:warn:v:38aa24188462c76a7808472273c5938c",
+      "lemma": "warn",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2075
+    },
+    {
+      "audit_id": "BA-058",
+      "coarse_sense_id": "cs-v1:morally:r:2976e366c9625ae38d18ec49ad0ef627",
+      "lemma": "morally",
+      "pos": "r",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3667
+    },
+    {
+      "audit_id": "BA-059",
+      "coarse_sense_id": "cs-v1:estimate:n:49d112e1f6d7dfbac02ce405ced4475c",
+      "lemma": "estimate",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2477
+    },
+    {
+      "audit_id": "BA-060",
+      "coarse_sense_id": "cs-v1:broadcast:v:8a643a5e2dfa61a8b8552612c61a9758",
+      "lemma": "broadcast",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3316
+    },
+    {
+      "audit_id": "BA-061",
+      "coarse_sense_id": "cs-v1:reaction:n:2d9a104232297a3f121c8b5e30876e2f",
+      "lemma": "reaction",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3748
+    },
+    {
+      "audit_id": "BA-062",
+      "coarse_sense_id": "cs-v1:respect:v:d83a4932e401b3f7feec371b1f14ec15",
+      "lemma": "respect",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2054
     },
     {
       "audit_id": "BA-063",
-      "coarse_sense_id": "cs-v1:digit:n:edcde93c70ac0ed0ff4895a33831e6bb",
-      "lemma": "digit",
+      "coarse_sense_id": "cs-v1:protection:n:41c20a820ce9a2358d7263f3421eb1c4",
+      "lemma": "protection",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3442
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1369
     },
     {
       "audit_id": "BA-064",
-      "coarse_sense_id": "cs-v1:operation:n:3e65235ce31a1cbbe4b91aa1145b216a",
-      "lemma": "operation",
-      "pos": "n",
+      "coarse_sense_id": "cs-v1:translate:v:9c20556500cc54b5828e618be9fc4b81",
+      "lemma": "translate",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 8,
-      "rank": 960
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2734
     },
     {
       "audit_id": "BA-065",
+      "coarse_sense_id": "cs-v1:reduce:v:d6928188cb4a263544f2b29043df5604",
+      "lemma": "reduce",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 16,
+      "rank": 386
+    },
+    {
+      "audit_id": "BA-066",
+      "coarse_sense_id": "cs-v1:lobby:n:6f6eb2ef823ff38b189097db4f09ab73",
+      "lemma": "lobby",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3642
+    },
+    {
+      "audit_id": "BA-067",
       "coarse_sense_id": "cs-v1:assets:n:134ec28b1a9d184c5f2ff1c4f0855827",
       "lemma": "assets",
       "pos": "n",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
       "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0009",
+      "example_cue_text": "This includes assets that supported the Near Space Network and Deep Space Network, traditional radio communications networks that are shared with other users.",
       "corpus_freq": 12,
       "rank": 4
     },
     {
-      "audit_id": "BA-066",
-      "coarse_sense_id": "cs-v1:loop:v:780ab85eda07b97e7bb64707f366df60",
-      "lemma": "loop",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 10,
-      "rank": 634
-    },
-    {
-      "audit_id": "BA-067",
-      "coarse_sense_id": "cs-v1:update:v:c663297f33ba8403dfead5250e8f557f",
-      "lemma": "update",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 2070
-    },
-    {
       "audit_id": "BA-068",
-      "coarse_sense_id": "cs-v1:inspirational:a:f7465d8bdf48be8a9600b6ae78783421",
-      "lemma": "inspirational",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
+      "coarse_sense_id": "cs-v1:breakdown:n:d10ce2ba154188a245a305813c11d975",
+      "lemma": "breakdown",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
       "risk_flags": [
-        "secondary_gloss_check"
+        "high_risk_review",
+        "sibling_uncovered_gap"
       ],
-      "corpus_freq": 5,
-      "rank": 28
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3314
     },
     {
       "audit_id": "BA-069",
-      "coarse_sense_id": "cs-v1:decade:n:636f328a592e174245eb82e97be37cf4",
+      "coarse_sense_id": "cs-v1:computation:n:103b2d07ec18f54eab4dac293e6e6116",
+      "lemma": "computation",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1929
+    },
+    {
+      "audit_id": "BA-070",
+      "coarse_sense_id": "cs-v1:unprecedented:a:ecd3a736c207dd97e52d2a3697d0dcfc",
+      "lemma": "unprecedented",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "quantum_utility:0042",
+      "example_cue_text": "built a quantum system of unprecedented scale",
+      "corpus_freq": 3,
+      "rank": 70
+    },
+    {
+      "audit_id": "BA-071",
+      "coarse_sense_id": "cs-v1:sex:n:0340696519f2a5a65d7d12d67608e4e8",
+      "lemma": "sex",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2677
+    },
+    {
+      "audit_id": "BA-072",
+      "coarse_sense_id": "cs-v1:decade:n:db3003db938b44ac8233ba2eee5fe1ee",
       "lemma": "decade",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
@@ -1009,13 +1271,119 @@
       "risk_flags": [
         "high_risk_review"
       ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 10,
       "rank": 613
     },
     {
-      "audit_id": "BA-070",
-      "coarse_sense_id": "cs-v1:loop:n:4cdc72468c98a2f3535a21c4c62c216a",
-      "lemma": "loop",
+      "audit_id": "BA-073",
+      "coarse_sense_id": "cs-v1:hell:n:25218ab38faf2d2443e4f2e503f09a80",
+      "lemma": "hell",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1986
+    },
+    {
+      "audit_id": "BA-074",
+      "coarse_sense_id": "cs-v1:recording:n:a6d1f7638298a59ef626d3e211135dd8",
+      "lemma": "recording",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1170
+    },
+    {
+      "audit_id": "BA-075",
+      "coarse_sense_id": "cs-v1:bolt:v:196972811818e8873e18ff90b6b20519",
+      "lemma": "bolt",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1913
+    },
+    {
+      "audit_id": "BA-076",
+      "coarse_sense_id": "cs-v1:congress:n:824693fec3701757f0d73b6048600e55",
+      "lemma": "congress",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2433
+    },
+    {
+      "audit_id": "BA-077",
+      "coarse_sense_id": "cs-v1:region:n:3ddb974a4978f33fa94e799d0c05552b",
+      "lemma": "region",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 797
+    },
+    {
+      "audit_id": "BA-078",
+      "coarse_sense_id": "cs-v1:insatiable:a:4643fef3b90dc9f3ab6b38652299b05e",
+      "lemma": "insatiable",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [
+        "secondary_gloss_check"
+      ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0016",
+      "example_cue_text": "The demand for data delivered quickly is insatiable.",
+      "corpus_freq": 1,
+      "rank": 4529
+    },
+    {
+      "audit_id": "BA-079",
+      "coarse_sense_id": "cs-v1:pound:n:589ffb8ff457b25a22a3def357a6f449",
+      "lemma": "pound",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1024,204 +1392,193 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 10,
-      "rank": 632
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3718
     },
     {
-      "audit_id": "BA-071",
-      "coarse_sense_id": "cs-v1:ignition:n:faf75f544ad841edbf9d2ae09d546fc8",
-      "lemma": "ignition",
+      "audit_id": "BA-080",
+      "coarse_sense_id": "cs-v1:intrude:v:acac64b0d419c9ab75d46b4c5d346bea",
+      "lemma": "intrude",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3614
+    },
+    {
+      "audit_id": "BA-081",
+      "coarse_sense_id": "cs-v1:filter:v:61e9d4eac4bdbecb79e93ade5577d9ef",
+      "lemma": "filter",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1977
+    },
+    {
+      "audit_id": "BA-082",
+      "coarse_sense_id": "cs-v1:document:n:e1eccbe650482da69b9c5d7d42e5ee48",
+      "lemma": "document",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3455
+    },
+    {
+      "audit_id": "BA-083",
+      "coarse_sense_id": "cs-v1:micrometer:n:23e0ed6b6945466465ed3eac1d1fbd58",
+      "lemma": "micrometer",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review"
       ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
-      "rank": 3594
-    },
-    {
-      "audit_id": "BA-072",
-      "coarse_sense_id": "cs-v1:regard:v:2df4f75845c89f0be56479e109cb1fba",
-      "lemma": "regard",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3766
-    },
-    {
-      "audit_id": "BA-073",
-      "coarse_sense_id": "cs-v1:crush:v:78c65b88c9c9bdb3930fc8f0ee4d6963",
-      "lemma": "crush",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3427
-    },
-    {
-      "audit_id": "BA-074",
-      "coarse_sense_id": "cs-v1:emerge:v:b35614602820b5ae2994494c44acd183",
-      "lemma": "emerge",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 5,
-      "rank": 1572
-    },
-    {
-      "audit_id": "BA-075",
-      "coarse_sense_id": "cs-v1:nonprofit:n:35b55ac28c3a6a202976170a09c91afd",
-      "lemma": "nonprofit",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 2024
-    },
-    {
-      "audit_id": "BA-076",
-      "coarse_sense_id": "cs-v1:security:n:9d106336ed09af993c6c25335b1b2816",
-      "lemma": "security",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 6,
-      "rank": 1382
-    },
-    {
-      "audit_id": "BA-077",
-      "coarse_sense_id": "cs-v1:punch:n:74ea0cebb4caf0d30dc3d812f8cfb0bd",
-      "lemma": "punch",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1654
-    },
-    {
-      "audit_id": "BA-078",
-      "coarse_sense_id": "cs-v1:arise:v:2c0de1792266e9e21b0b8221eda838f6",
-      "lemma": "arise",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2377
-    },
-    {
-      "audit_id": "BA-079",
-      "coarse_sense_id": "cs-v1:extent:n:61ae749a374df827008177bb3ef35f9b",
-      "lemma": "extent",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3508
-    },
-    {
-      "audit_id": "BA-080",
-      "coarse_sense_id": "cs-v1:sub:n:1b694336630703d6c908fa6fdcfc22b4",
-      "lemma": "sub",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1682
-    },
-    {
-      "audit_id": "BA-081",
-      "coarse_sense_id": "cs-v1:central:a:86e5ca57597f594f452dbe5bf813cf3d",
-      "lemma": "central",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3349
-    },
-    {
-      "audit_id": "BA-082",
-      "coarse_sense_id": "cs-v1:ambitious:a:37e86b1d12762453e9483a683015ea06",
-      "lemma": "ambitious",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3267
-    },
-    {
-      "audit_id": "BA-083",
-      "coarse_sense_id": "cs-v1:cluster:v:14225f6cc3a66646f731468e66e3fd99",
-      "lemma": "cluster",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1105
+      "rank": 3655
     },
     {
       "audit_id": "BA-084",
-      "coarse_sense_id": "cs-v1:connection:n:e253ab52537c716cb5db592e1172d3fb",
-      "lemma": "connection",
+      "coarse_sense_id": "cs-v1:damage:v:f9af3b0f10301a2504b5ccc80a9d52e2",
+      "lemma": "damage",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1942
+    },
+    {
+      "audit_id": "BA-085",
+      "coarse_sense_id": "cs-v1:subscribe:v:782883855336d5756f835858229a0649",
+      "lemma": "subscribe",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1684
+    },
+    {
+      "audit_id": "BA-086",
+      "coarse_sense_id": "cs-v1:management:n:17d1243ee19f889d78c04851c266efce",
+      "lemma": "management",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 778
+    },
+    {
+      "audit_id": "BA-087",
+      "coarse_sense_id": "cs-v1:rage:v:8d1690cf49c342bc61f1cc3ee9c4a8ae",
+      "lemma": "rage",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 980
+    },
+    {
+      "audit_id": "BA-088",
+      "coarse_sense_id": "cs-v1:punch:v:f49184e6bb1e6ed9432ed33c272307e2",
+      "lemma": "punch",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1656
+    },
+    {
+      "audit_id": "BA-089",
+      "coarse_sense_id": "cs-v1:witness:v:615d72cccc3a520e479e7a71ccbd5be8",
+      "lemma": "witness",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2762
+    },
+    {
+      "audit_id": "BA-090",
+      "coarse_sense_id": "cs-v1:suppression:n:04f30ec9e247652e95d9474e8230963c",
+      "lemma": "suppression",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1229,28 +1586,49 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 18,
-      "rank": 342
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1187
     },
     {
-      "audit_id": "BA-085",
-      "coarse_sense_id": "cs-v1:supply:v:7b2ec16f54a030bc4e74fb543d09ec4f",
-      "lemma": "supply",
-      "pos": "v",
+      "audit_id": "BA-091",
+      "coarse_sense_id": "cs-v1:organization:n:66730a6541e6548c9c9f82d0349f5ee0",
+      "lemma": "organization",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
-        "secondary_gloss_check"
+        "sibling_uncovered_gap"
       ],
-      "corpus_freq": 7,
-      "rank": 1186
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 30,
+      "rank": 200
     },
     {
-      "audit_id": "BA-086",
-      "coarse_sense_id": "cs-v1:massive:a:fcd66ff9e70b14ed8fd344a528d5e3fe",
-      "lemma": "massive",
+      "audit_id": "BA-092",
+      "coarse_sense_id": "cs-v1:virus:n:ea106ee069040d4755aa0de0b8bcb261",
+      "lemma": "virus",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2740
+    },
+    {
+      "audit_id": "BA-093",
+      "coarse_sense_id": "cs-v1:mathematical:a:eee23746e4836089c049c09f078588f2",
+      "lemma": "mathematical",
       "pos": "a",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1258,192 +1636,100 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
       "rank": 3649
     },
     {
-      "audit_id": "BA-087",
-      "coarse_sense_id": "cs-v1:translate:v:8a7715a050283c0f470000ed954e98d4",
-      "lemma": "translate",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2736
-    },
-    {
-      "audit_id": "BA-088",
-      "coarse_sense_id": "cs-v1:unprecedented:a:ecd3a736c207dd97e52d2a3697d0dcfc",
-      "lemma": "unprecedented",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 3,
-      "rank": 70
-    },
-    {
-      "audit_id": "BA-089",
-      "coarse_sense_id": "cs-v1:translate:v:5932ba387bc90b2d3cf0db5192679595",
-      "lemma": "translate",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2735
-    },
-    {
-      "audit_id": "BA-090",
-      "coarse_sense_id": "cs-v1:campaign:v:917bce9ecd06cc4e2f18c51ce92dfaf3",
-      "lemma": "campaign",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2410
-    },
-    {
-      "audit_id": "BA-091",
-      "coarse_sense_id": "cs-v1:span:n:c9dc06df32029991f164e2be45900f26",
-      "lemma": "span",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2691
-    },
-    {
-      "audit_id": "BA-092",
-      "coarse_sense_id": "cs-v1:instance:n:5ee7e97d0fc3d253fd3f86a4fe074aad",
-      "lemma": "instance",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3608
-    },
-    {
-      "audit_id": "BA-093",
-      "coarse_sense_id": "cs-v1:blast:v:19e40d634d7cd731980a716dadd19a3e",
-      "lemma": "blast",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3310
-    },
-    {
       "audit_id": "BA-094",
-      "coarse_sense_id": "cs-v1:joint:v:c57a4e394a59789cea6797d38595f133",
-      "lemma": "joint",
-      "pos": "v",
+      "coarse_sense_id": "cs-v1:vision:n:0c242118a9e102449d91003fc61206ec",
+      "lemma": "vision",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3636
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2742
     },
     {
       "audit_id": "BA-095",
-      "coarse_sense_id": "cs-v1:gain:v:4071d3ae34d7f6cf13b0eb30606bc8e6",
-      "lemma": "gain",
-      "pos": "v",
+      "coarse_sense_id": "cs-v1:portion:n:033a1e2aa7bd3576888aa93b8eb6d538",
+      "lemma": "portion",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "cross_pos_homograph",
         "high_risk_review",
-        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 5,
-      "rank": 1596
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3702
     },
     {
       "audit_id": "BA-096",
-      "coarse_sense_id": "cs-v1:dynamic:a:e89f6c1a25073f5338af4c1e747735f8",
-      "lemma": "dynamic",
-      "pos": "a",
+      "coarse_sense_id": "cs-v1:heaven:n:e068929315a563b68af845f3571adca7",
+      "lemma": "heaven",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
+        "high_risk_review"
       ],
-      "corpus_freq": 3,
-      "rank": 2471
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3580
     },
     {
       "audit_id": "BA-097",
-      "coarse_sense_id": "cs-v1:rage:n:c634796f126eb6ad9a5c34873f56cac7",
-      "lemma": "rage",
+      "coarse_sense_id": "cs-v1:beltway:n:c087f0f62e358c2e941866b024d5eb4d",
+      "lemma": "beltway",
       "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
       "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
+        "secondary_gloss_check"
       ],
-      "corpus_freq": 8,
-      "rank": 979
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "icann_mike_roberts:0143",
+      "example_cue_text": "We were 180 out from that model. But certainly inside the beltway, there were lots of people",
+      "corpus_freq": 1,
+      "rank": 4469
     },
     {
       "audit_id": "BA-098",
-      "coarse_sense_id": "cs-v1:seal:n:c0a82242bb5399764d10488e473d6537",
-      "lemma": "seal",
+      "coarse_sense_id": "cs-v1:agreement:n:389dac0241882d6ac48c548b65272ac9",
+      "lemma": "agreement",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
-        "known_homograph_high_risk",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2673
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1878
     },
     {
       "audit_id": "BA-099",
-      "coarse_sense_id": "cs-v1:label:n:b79fa27ecee2d18c2f98950eccfa112a",
-      "lemma": "label",
+      "coarse_sense_id": "cs-v1:core:n:74874aece2a68ae54ac53102fcce2488",
+      "lemma": "core",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1452,39 +1738,80 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2539
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 750
     },
     {
       "audit_id": "BA-100",
-      "coarse_sense_id": "cs-v1:robust:a:deb85838aca28693e386b527a28497e1",
-      "lemma": "robust",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 6,
-      "rank": 1378
-    },
-    {
-      "audit_id": "BA-101",
       "coarse_sense_id": "cs-v1:physician:n:7b12aebdb70a783bd7702b00132dd0d3",
       "lemma": "physician",
       "pos": "n",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
       "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "niosh_science_speaks:0012",
+      "example_cue_text": "going to be able to save him. It really made me think about what I wanted to do as a physician.",
       "corpus_freq": 4,
       "rank": 43
     },
     {
+      "audit_id": "BA-101",
+      "coarse_sense_id": "cs-v1:scheduled:a:8aa20ce789b33e8371e41f183ab7eeb1",
+      "lemma": "scheduled",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [
+        "secondary_gloss_check"
+      ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "night_of_living_dead_1968:0232",
+      "example_cue_text": "The meeting is scheduled to convene within the hour.",
+      "corpus_freq": 1,
+      "rank": 4584
+    },
+    {
       "audit_id": "BA-102",
-      "coarse_sense_id": "cs-v1:career:v:7fd4ed37b4a0659c4a91cf6949c50758",
-      "lemma": "career",
-      "pos": "v",
+      "coarse_sense_id": "cs-v1:controller:n:dbf1518e66681a1d9701760ff3379287",
+      "lemma": "controller",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3412
+    },
+    {
+      "audit_id": "BA-103",
+      "coarse_sense_id": "cs-v1:airline:n:9c6994f3fb5d9eb32d992bec8fa17d21",
+      "lemma": "airline",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2359
+    },
+    {
+      "audit_id": "BA-104",
+      "coarse_sense_id": "cs-v1:portion:n:7894d21d693bff18ffb0489e6ce6f7ff",
+      "lemma": "portion",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
@@ -1493,57 +1820,16 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 6,
-      "rank": 1305
-    },
-    {
-      "audit_id": "BA-103",
-      "coarse_sense_id": "cs-v1:primarily:r:50971776d6c961bcdeb4c84ce23fe041",
-      "lemma": "primarily",
-      "pos": "r",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
-      "rank": 3727
-    },
-    {
-      "audit_id": "BA-104",
-      "coarse_sense_id": "cs-v1:foot:n:1b6871922847d3a76b5af7e8d8ca377b",
-      "lemma": "foot",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 8,
-      "rank": 943
+      "rank": 3704
     },
     {
       "audit_id": "BA-105",
-      "coarse_sense_id": "cs-v1:mist:v:6964d7af44381599011039e5dc4ab021",
-      "lemma": "mist",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3661
-    },
-    {
-      "audit_id": "BA-106",
-      "coarse_sense_id": "cs-v1:consideration:n:2aab2ed39bad4d2ea32c93b36363a33d",
-      "lemma": "consideration",
+      "coarse_sense_id": "cs-v1:security:n:8430639e51a685ffc9b312c027b20f97",
+      "lemma": "security",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1551,26 +1837,97 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3401
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1379
     },
     {
-      "audit_id": "BA-107",
-      "coarse_sense_id": "cs-v1:total:a:10e993577db29107dbe2fb9300c2cbea",
-      "lemma": "total",
+      "audit_id": "BA-106",
+      "coarse_sense_id": "cs-v1:alert:a:8b1f4cfed65974b360ee0f72cd012619",
+      "lemma": "alert",
       "pos": "a",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "cross_pos_homograph",
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 6,
-      "rank": 1389
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3261
+    },
+    {
+      "audit_id": "BA-107",
+      "coarse_sense_id": "cs-v1:consumer:n:d48c78b9931a24a3087eda8a7a10c608",
+      "lemma": "consumer",
+      "pos": "n",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0229",
+      "example_cue_text": "Comm to remote vehicles, the only way you're going to operate that, if you're a science mission, it's the only way you're going to get the science data back to Earth, to the scientists, the real consumers.",
+      "corpus_freq": 8,
+      "rank": 13
     },
     {
       "audit_id": "BA-108",
+      "coarse_sense_id": "cs-v1:regional:a:ebfca9147ac74ec722d80d1ce805b362",
+      "lemma": "regional",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3770
+    },
+    {
+      "audit_id": "BA-109",
+      "coarse_sense_id": "cs-v1:victim:n:dded890d169a83e6b598c93c3ad8afaf",
+      "lemma": "victim",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 14,
+      "rank": 443
+    },
+    {
+      "audit_id": "BA-110",
+      "coarse_sense_id": "cs-v1:announce:v:81ef7bc581b57117626dffd1d9284e66",
+      "lemma": "announce",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1520
+    },
+    {
+      "audit_id": "BA-111",
       "coarse_sense_id": "cs-v1:defraud:v:44202195197a489511d562b4252c0efb",
       "lemma": "defraud",
       "pos": "v",
@@ -1579,24 +1936,227 @@
       "risk_flags": [
         "secondary_gloss_check"
       ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "fbi_charity_scams:0014",
+      "example_cue_text": "to use fraudulent fundraising to defraud victims into funding their operations.",
       "corpus_freq": 1,
-      "rank": 4486
+      "rank": 4487
     },
     {
-      "audit_id": "BA-109",
-      "coarse_sense_id": "cs-v1:temporarily:r:fc1a4d94d0bfac9fc2c3b3b1dce39100",
-      "lemma": "temporarily",
-      "pos": "r",
+      "audit_id": "BA-112",
+      "coarse_sense_id": "cs-v1:expand:v:e29f8aff79e75c509fbea72409cb6761",
+      "lemma": "expand",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 940
+    },
+    {
+      "audit_id": "BA-113",
+      "coarse_sense_id": "cs-v1:operational:a:d910c0a63192fcd6ea0c9bfee47f5331",
+      "lemma": "operational",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2605
+    },
+    {
+      "audit_id": "BA-114",
+      "coarse_sense_id": "cs-v1:evil:a:fdcd98e0dbf6454eeb44626cbe4a2b30",
+      "lemma": "evil",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3489
+    },
+    {
+      "audit_id": "BA-115",
+      "coarse_sense_id": "cs-v1:beat:v:519e325e4c25dbf80356e85fba6e65f8",
+      "lemma": "beat",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1896
+    },
+    {
+      "audit_id": "BA-116",
+      "coarse_sense_id": "cs-v1:hang:v:8e1e11205ea4737dcece7a21b0eba41c",
+      "lemma": "hang",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3574
+    },
+    {
+      "audit_id": "BA-117",
+      "coarse_sense_id": "cs-v1:mass:v:b3b63f48b8f799fc7afe20c0031b9319",
+      "lemma": "mass",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 9,
+      "rank": 784
+    },
+    {
+      "audit_id": "BA-118",
+      "coarse_sense_id": "cs-v1:rise:v:a10637b5046762e66d5d0dd8444bf519",
+      "lemma": "rise",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 656
+    },
+    {
+      "audit_id": "BA-119",
+      "coarse_sense_id": "cs-v1:solar:a:7727cfe523950d4af041a58e4ff634de",
+      "lemma": "solar",
+      "pos": "a",
       "prescreen_bucket": "tier1_strict_monosemy",
       "priority_tier": 1,
       "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4599
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0010",
+      "example_cue_text": "These assets have been used for decades and help to support missions from low Earth orbit to the farthest stretches of our solar system.",
+      "corpus_freq": 11,
+      "rank": 9
     },
     {
-      "audit_id": "BA-110",
-      "coarse_sense_id": "cs-v1:beat:n:e05e4c0ea6135231c1fbfb52f7d521c2",
-      "lemma": "beat",
+      "audit_id": "BA-120",
+      "coarse_sense_id": "cs-v1:bet:v:7ee9df624181d72f9c589bbd182ec4e1",
+      "lemma": "bet",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2393
+    },
+    {
+      "audit_id": "BA-121",
+      "coarse_sense_id": "cs-v1:analysis:n:ddd0d7bb51979f39a771ea689bbae1fc",
+      "lemma": "analysis",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 11,
+      "rank": 527
+    },
+    {
+      "audit_id": "BA-122",
+      "coarse_sense_id": "cs-v1:lower:v:a5c7a03e9d34ec1f5682d05833633316",
+      "lemma": "lower",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2552
+    },
+    {
+      "audit_id": "BA-123",
+      "coarse_sense_id": "cs-v1:powder:n:993a529d7cffd6812afab7bf4da80e87",
+      "lemma": "powder",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3722
+    },
+    {
+      "audit_id": "BA-124",
+      "coarse_sense_id": "cs-v1:flash:n:913935887162c01c611d74b145c820c6",
+      "lemma": "flash",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -1606,11 +2166,260 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 4,
-      "rank": 1894
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3521
     },
     {
-      "audit_id": "BA-111",
+      "audit_id": "BA-125",
+      "coarse_sense_id": "cs-v1:stable:n:7768e81d1f40194707b0fa58020dc01c",
+      "lemma": "stable",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1383
+    },
+    {
+      "audit_id": "BA-126",
+      "coarse_sense_id": "cs-v1:reduce:v:12537c78f723db0d863d6ab66cc45cfd",
+      "lemma": "reduce",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 16,
+      "rank": 382
+    },
+    {
+      "audit_id": "BA-127",
+      "coarse_sense_id": "cs-v1:charge:n:81169aae531133c72e3817fc15b99adc",
+      "lemma": "charge",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "known_homograph_high_risk",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3355
+    },
+    {
+      "audit_id": "BA-128",
+      "coarse_sense_id": "cs-v1:remains:n:7b074d0703c037ca0a7b4b5a744ed5d4",
+      "lemma": "remains",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3778
+    },
+    {
+      "audit_id": "BA-129",
+      "coarse_sense_id": "cs-v1:peak:n:8ff001459afd440cca1553c29d744589",
+      "lemma": "peak",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2618
+    },
+    {
+      "audit_id": "BA-130",
+      "coarse_sense_id": "cs-v1:define:v:b591d53837eac18e9ff617a3e2d8fbf9",
+      "lemma": "define",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 13,
+      "rank": 457
+    },
+    {
+      "audit_id": "BA-131",
+      "coarse_sense_id": "cs-v1:contend:v:0e7c03965935bfe05984f76cdf013622",
+      "lemma": "contend",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3407
+    },
+    {
+      "audit_id": "BA-132",
+      "coarse_sense_id": "cs-v1:register:n:287ca25704fb2cbc3bf047a1c45289f3",
+      "lemma": "register",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3772
+    },
+    {
+      "audit_id": "BA-133",
+      "coarse_sense_id": "cs-v1:earphone:n:b33a0b6312c480bca35045df4c8524c4",
+      "lemma": "earphone",
+      "pos": "n",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0075",
+      "example_cue_text": "They're sitting in front of a gigantic antenna with maybe their earphones on, right?",
+      "corpus_freq": 1,
+      "rank": 4496
+    },
+    {
+      "audit_id": "BA-134",
+      "coarse_sense_id": "cs-v1:army:n:3ba7318378c142f75177a5fd31528a8f",
+      "lemma": "army",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2381
+    },
+    {
+      "audit_id": "BA-135",
+      "coarse_sense_id": "cs-v1:variant:a:f4fa011c3a7c4afae29f652a3aa900a2",
+      "lemma": "variant",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2072
+    },
+    {
+      "audit_id": "BA-136",
+      "coarse_sense_id": "cs-v1:accessible:a:3d6d9d2e574b9c97a792f517ad475047",
+      "lemma": "accessible",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3240
+    },
+    {
+      "audit_id": "BA-137",
+      "coarse_sense_id": "cs-v1:detector:n:6243756ba9c8031ea224957c32206fc4",
+      "lemma": "detector",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1106
+    },
+    {
+      "audit_id": "BA-138",
+      "coarse_sense_id": "cs-v1:actual:a:6e65ed5ffe13ea514cf100822c80ac10",
+      "lemma": "actual",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3256
+    },
+    {
+      "audit_id": "BA-139",
       "coarse_sense_id": "cs-v1:pattern:n:899d94fd1f9e2e37534b0bdedcfb4157",
       "lemma": "pattern",
       "pos": "n",
@@ -1622,420 +2431,33 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 9,
-      "rank": 791
-    },
-    {
-      "audit_id": "BA-112",
-      "coarse_sense_id": "cs-v1:rare:a:d8b8c2452d72254d3e2e4c1e01200aa0",
-      "lemma": "rare",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3747
-    },
-    {
-      "audit_id": "BA-113",
-      "coarse_sense_id": "cs-v1:administration:n:59b298907a9d822c54c453bd71e83278",
-      "lemma": "administration",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2355
-    },
-    {
-      "audit_id": "BA-114",
-      "coarse_sense_id": "cs-v1:torch:v:a238dcddf2df98cfd63512b507f8281e",
-      "lemma": "torch",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review"
-      ],
-      "corpus_freq": 3,
-      "rank": 2721
-    },
-    {
-      "audit_id": "BA-115",
-      "coarse_sense_id": "cs-v1:relevancy:n:6474977c9a45e1be39e3887f3a112b01",
-      "lemma": "relevancy",
-      "pos": "n",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4575
-    },
-    {
-      "audit_id": "BA-116",
-      "coarse_sense_id": "cs-v1:analysis:n:903c3b48e6e30c710d06933cf5437775",
-      "lemma": "analysis",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 11,
-      "rank": 527
-    },
-    {
-      "audit_id": "BA-117",
-      "coarse_sense_id": "cs-v1:loss:n:38169e8a21acd23a70c1cd8cdf8a2ce8",
-      "lemma": "loss",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2548
-    },
-    {
-      "audit_id": "BA-118",
-      "coarse_sense_id": "cs-v1:architectural:a:3165808a75bfffaf6f400bcd4da35ac0",
-      "lemma": "architectural",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 1,
-      "rank": 4458
-    },
-    {
-      "audit_id": "BA-119",
-      "coarse_sense_id": "cs-v1:node:n:763a116d1f6b60dfddd551b9ff7496de",
-      "lemma": "node",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 11,
-      "rank": 545
-    },
-    {
-      "audit_id": "BA-120",
-      "coarse_sense_id": "cs-v1:fellow:n:ed30eebf38c3532ca04a3faf8b645a87",
-      "lemma": "fellow",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3515
-    },
-    {
-      "audit_id": "BA-121",
-      "coarse_sense_id": "cs-v1:surrounding:a:3099097e304b37fe03e4fc69d4f8f0be",
-      "lemma": "surrounding",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4596
-    },
-    {
-      "audit_id": "BA-122",
-      "coarse_sense_id": "cs-v1:ascribe:v:4ea51f68a3621d16fcb2f69a56c986c3",
-      "lemma": "ascribe",
-      "pos": "v",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4460
-    },
-    {
-      "audit_id": "BA-123",
-      "coarse_sense_id": "cs-v1:emerge:v:7ea3fc780aa503dd619cdc003b26e4d2",
-      "lemma": "emerge",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review"
-      ],
-      "corpus_freq": 5,
-      "rank": 1571
-    },
-    {
-      "audit_id": "BA-124",
-      "coarse_sense_id": "cs-v1:factor:n:bb7b41f5def5b320265fafb87fb33b60",
-      "lemma": "factor",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1975
-    },
-    {
-      "audit_id": "BA-125",
-      "coarse_sense_id": "cs-v1:depressing:a:1d59629bb4ee1d6b2391e5425d833677",
-      "lemma": "depressing",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 1,
-      "rank": 4487
-    },
-    {
-      "audit_id": "BA-126",
-      "coarse_sense_id": "cs-v1:lobby:n:1f6ea3a2a943b8ccda27fbe6d228671e",
-      "lemma": "lobby",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3643
-    },
-    {
-      "audit_id": "BA-127",
-      "coarse_sense_id": "cs-v1:thus:r:8531ca6c1e37478d7c93aa8a4c1493c2",
-      "lemma": "thus",
-      "pos": "r",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 14,
-      "rank": 443
-    },
-    {
-      "audit_id": "BA-128",
-      "coarse_sense_id": "cs-v1:risk:v:31b2dd838db748a274b34f0cb84fbbac",
-      "lemma": "risk",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 10,
-      "rank": 663
-    },
-    {
-      "audit_id": "BA-129",
-      "coarse_sense_id": "cs-v1:active:a:bf402d600d0a2f662c556e2b2da3d72a",
-      "lemma": "active",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3253
-    },
-    {
-      "audit_id": "BA-130",
-      "coarse_sense_id": "cs-v1:command:v:c44e40bf820a76261eea78e4f070a3ed",
-      "lemma": "command",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3382
-    },
-    {
-      "audit_id": "BA-131",
-      "coarse_sense_id": "cs-v1:mile:n:7d528e9503c5ab84c9859a5be81cad5e",
-      "lemma": "mile",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1633
-    },
-    {
-      "audit_id": "BA-132",
-      "coarse_sense_id": "cs-v1:instance:n:d29f9d8f9d631992863a6954b4869f13",
-      "lemma": "instance",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3609
-    },
-    {
-      "audit_id": "BA-133",
-      "coarse_sense_id": "cs-v1:innocent:a:0c17c06334c9c85e2708b91d599b11a2",
-      "lemma": "innocent",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3606
-    },
-    {
-      "audit_id": "BA-134",
-      "coarse_sense_id": "cs-v1:widow:v:296f3ffde73a9b64db19aa2285223928",
-      "lemma": "widow",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review"
-      ],
-      "corpus_freq": 3,
-      "rank": 2762
-    },
-    {
-      "audit_id": "BA-135",
-      "coarse_sense_id": "cs-v1:greeting:n:d034778d88545216dbb6f5e623fd9b6d",
-      "lemma": "greeting",
-      "pos": "n",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4519
-    },
-    {
-      "audit_id": "BA-136",
-      "coarse_sense_id": "cs-v1:confidence:n:faf68b788e461e6c85c6d794bdf093b1",
-      "lemma": "confidence",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1940
-    },
-    {
-      "audit_id": "BA-137",
-      "coarse_sense_id": "cs-v1:disposed:a:d1f887e71c2f8c6cc9ba33eac6456b70",
-      "lemma": "disposed",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review"
-      ],
-      "corpus_freq": 2,
-      "rank": 3449
-    },
-    {
-      "audit_id": "BA-138",
-      "coarse_sense_id": "cs-v1:classical:a:bbf64eda3f8c6cdc2803e1f5f1a5ea0f",
-      "lemma": "classical",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 13,
-      "rank": 457
-    },
-    {
-      "audit_id": "BA-139",
-      "coarse_sense_id": "cs-v1:relate:v:ceb15e9ffc95146bca603b53d4477239",
-      "lemma": "relate",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 7,
-      "rank": 1174
+      "rank": 789
     },
     {
       "audit_id": "BA-140",
-      "coarse_sense_id": "cs-v1:active:n:44aabfcbe1766ab78c0b72c2aebb4eac",
-      "lemma": "active",
+      "coarse_sense_id": "cs-v1:connection:n:e253ab52537c716cb5db592e1172d3fb",
+      "lemma": "connection",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3255
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 18,
+      "rank": 341
     },
     {
       "audit_id": "BA-141",
-      "coarse_sense_id": "cs-v1:pole:n:f3cdba27e324c75a96bbda14543d55ec",
-      "lemma": "pole",
+      "coarse_sense_id": "cs-v1:approach:n:32dadb5d8ee98a298d3b8422f2cc3191",
+      "lemma": "approach",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2044,600 +2466,32 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2630
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 19,
+      "rank": 323
     },
     {
       "audit_id": "BA-142",
-      "coarse_sense_id": "cs-v1:consumer:n:d48c78b9931a24a3087eda8a7a10c608",
-      "lemma": "consumer",
+      "coarse_sense_id": "cs-v1:experiment:n:7a7476e2884c040c228cf5a7793b0296",
+      "lemma": "experiment",
       "pos": "n",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 8,
-      "rank": 13
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 625
     },
     {
       "audit_id": "BA-143",
-      "coarse_sense_id": "cs-v1:link:n:3e75d3840968186b2580aa9f3eefafd7",
-      "lemma": "link",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 9,
-      "rank": 772
-    },
-    {
-      "audit_id": "BA-144",
-      "coarse_sense_id": "cs-v1:engage:v:89029a59b403aee5cdedce63d5517f48",
-      "lemma": "engage",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3483
-    },
-    {
-      "audit_id": "BA-145",
-      "coarse_sense_id": "cs-v1:fuel:n:feecf60b743d9ca8c88f044fc537980e",
-      "lemma": "fuel",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 5,
-      "rank": 1590
-    },
-    {
-      "audit_id": "BA-146",
-      "coarse_sense_id": "cs-v1:approximate:v:d466b7679d3997dfff6b4531a4940a17",
-      "lemma": "approximate",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review"
-      ],
-      "corpus_freq": 3,
-      "rank": 2375
-    },
-    {
-      "audit_id": "BA-147",
-      "coarse_sense_id": "cs-v1:guide:n:9c03967bd2369aed636ec47b09e8c22d",
-      "lemma": "guide",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3566
-    },
-    {
-      "audit_id": "BA-148",
-      "coarse_sense_id": "cs-v1:manufacturing:n:bcf3846b3a7aca5f51b05af681171a71",
-      "lemma": "manufacturing",
-      "pos": "n",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4543
-    },
-    {
-      "audit_id": "BA-149",
-      "coarse_sense_id": "cs-v1:backbone:n:1a2659618d3c3276b7c815c499840105",
-      "lemma": "backbone",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2389
-    },
-    {
-      "audit_id": "BA-150",
-      "coarse_sense_id": "cs-v1:rise:v:9e1b34ea7c831c4d0f7c347e93c7ae05",
-      "lemma": "rise",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 10,
-      "rank": 656
-    },
-    {
-      "audit_id": "BA-151",
-      "coarse_sense_id": "cs-v1:solar:a:7727cfe523950d4af041a58e4ff634de",
-      "lemma": "solar",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 11,
-      "rank": 9
-    },
-    {
-      "audit_id": "BA-152",
-      "coarse_sense_id": "cs-v1:dive:v:408a79eacee49dde21a33df2df580f38",
-      "lemma": "dive",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3452
-    },
-    {
-      "audit_id": "BA-153",
-      "coarse_sense_id": "cs-v1:administrator:n:b4fb981000676a1068965a09eabfd3fd",
-      "lemma": "administrator",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3261
-    },
-    {
-      "audit_id": "BA-154",
-      "coarse_sense_id": "cs-v1:quote:v:5b72dc6d6bc30ee8a833399403913556",
-      "lemma": "quote",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 2052
-    },
-    {
-      "audit_id": "BA-155",
-      "coarse_sense_id": "cs-v1:eternal:a:5f50108f38c8b53f9950c8dd15a0ed72",
-      "lemma": "eternal",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 3,
-      "rank": 2482
-    },
-    {
-      "audit_id": "BA-156",
-      "coarse_sense_id": "cs-v1:sharp:a:4ccb57b8b74964cf5470277498770e25",
-      "lemma": "sharp",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2681
-    },
-    {
-      "audit_id": "BA-157",
-      "coarse_sense_id": "cs-v1:desire:n:bb6158d00f2295c77af68931dd99a92e",
-      "lemma": "desire",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2454
-    },
-    {
-      "audit_id": "BA-158",
-      "coarse_sense_id": "cs-v1:aggregate:n:42ae7a5a41ffffc82253b37750277cdd",
-      "lemma": "aggregate",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1876
-    },
-    {
-      "audit_id": "BA-159",
-      "coarse_sense_id": "cs-v1:rise:n:ef85c1366931d1a7146019eef6395873",
-      "lemma": "rise",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 10,
-      "rank": 650
-    },
-    {
-      "audit_id": "BA-160",
-      "coarse_sense_id": "cs-v1:core:n:2620ed1804a648764ebd1c4bf2a94274",
-      "lemma": "core",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 9,
-      "rank": 750
-    },
-    {
-      "audit_id": "BA-161",
-      "coarse_sense_id": "cs-v1:nanometer:n:16ceee74117e14a8394a7e78b08dc575",
-      "lemma": "nanometer",
-      "pos": "n",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 2,
-      "rank": 110
-    },
-    {
-      "audit_id": "BA-162",
-      "coarse_sense_id": "cs-v1:label:n:821707e7e20636f0f752960cb1a7b3be",
-      "lemma": "label",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2538
-    },
-    {
-      "audit_id": "BA-163",
-      "coarse_sense_id": "cs-v1:volume:n:733348790f08a620698199cf63799ec5",
-      "lemma": "volume",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1197
-    },
-    {
-      "audit_id": "BA-164",
-      "coarse_sense_id": "cs-v1:urge:v:65ac679e700b9188e41000a52f9d71e6",
-      "lemma": "urge",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 2073
-    },
-    {
-      "audit_id": "BA-165",
-      "coarse_sense_id": "cs-v1:persistent:a:751ce956de74091a98d2de34bd86a979",
-      "lemma": "persistent",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3698
-    },
-    {
-      "audit_id": "BA-166",
-      "coarse_sense_id": "cs-v1:regard:v:f8409aef9237e3bae3b349fa4e4bb85a",
-      "lemma": "regard",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3768
-    },
-    {
-      "audit_id": "BA-167",
-      "coarse_sense_id": "cs-v1:harebrained:a:7c4031c18694c5740f8a0b45334cd86d",
-      "lemma": "harebrained",
-      "pos": "a",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 1,
-      "rank": 4520
-    },
-    {
-      "audit_id": "BA-168",
-      "coarse_sense_id": "cs-v1:advance:v:a86569c7cf13ddc96070c76a03fff526",
-      "lemma": "advance",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 4,
-      "rank": 1869
-    },
-    {
-      "audit_id": "BA-169",
-      "coarse_sense_id": "cs-v1:soul:n:aed7f1ef092e84317d5555f397043bb3",
-      "lemma": "soul",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1180
-    },
-    {
-      "audit_id": "BA-170",
-      "coarse_sense_id": "cs-v1:relief:n:7a9a5a4ceebd58b5f979dc6625babb88",
-      "lemma": "relief",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2655
-    },
-    {
-      "audit_id": "BA-171",
-      "coarse_sense_id": "cs-v1:tend:v:3a612b881ad963eaed6bc7a062bb6ba5",
-      "lemma": "tend",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 4,
-      "rank": 2062
-    },
-    {
-      "audit_id": "BA-172",
-      "coarse_sense_id": "cs-v1:render:v:e402c53823f4eb4c8f652b3689f59029",
-      "lemma": "render",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2663
-    },
-    {
-      "audit_id": "BA-173",
-      "coarse_sense_id": "cs-v1:exterior:n:d2a80310f14cf5b1b3bf646bd64bbc86",
-      "lemma": "exterior",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 3,
-      "rank": 2486
-    },
-    {
-      "audit_id": "BA-174",
-      "coarse_sense_id": "cs-v1:engine:n:6e6c942229d254c79fbbdd0e81cc1af5",
-      "lemma": "engine",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 6,
-      "rank": 1329
-    },
-    {
-      "audit_id": "BA-175",
-      "coarse_sense_id": "cs-v1:authority:n:ee2378abfe564e0d01b6b90c52ce989c",
-      "lemma": "authority",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 6,
-      "rank": 1300
-    },
-    {
-      "audit_id": "BA-176",
-      "coarse_sense_id": "cs-v1:marine:a:a87e9f46beab4ac7dff1aaab83eabbed",
-      "lemma": "marine",
-      "pos": "a",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 7,
-      "rank": 1151
-    },
-    {
-      "audit_id": "BA-177",
-      "coarse_sense_id": "cs-v1:bet:v:fd439480a897943ae3544fa496338413",
-      "lemma": "bet",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review"
-      ],
-      "corpus_freq": 3,
-      "rank": 2395
-    },
-    {
-      "audit_id": "BA-178",
-      "coarse_sense_id": "cs-v1:guide:v:4352339fcb63059d97db6cdef09e9748",
-      "lemma": "guide",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3568
-    },
-    {
-      "audit_id": "BA-179",
-      "coarse_sense_id": "cs-v1:accord:n:93c7ade80217f063cf2181bb73a62c77",
-      "lemma": "accord",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3245
-    },
-    {
-      "audit_id": "BA-180",
-      "coarse_sense_id": "cs-v1:god:n:f82b058015868f5006d69775eedca6ee",
-      "lemma": "god",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 8,
-      "rank": 951
-    },
-    {
-      "audit_id": "BA-181",
-      "coarse_sense_id": "cs-v1:legislate:v:1f2d83bc6381961e743fcbb47fbe5305",
-      "lemma": "legislate",
-      "pos": "v",
-      "prescreen_bucket": "tier1_strict_monosemy",
-      "priority_tier": 1,
-      "risk_flags": [],
-      "corpus_freq": 1,
-      "rank": 4538
-    },
-    {
-      "audit_id": "BA-182",
-      "coarse_sense_id": "cs-v1:pose:v:3d66d0efae1142c2b9daa535daebe5ad",
-      "lemma": "pose",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 2,
-      "rank": 3712
-    },
-    {
-      "audit_id": "BA-183",
       "coarse_sense_id": "cs-v1:hang:v:610f1e1c9c735f3e07035d56e2cc3a8e",
       "lemma": "hang",
       "pos": "v",
@@ -2648,28 +2502,17 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 2,
-      "rank": 3574
+      "rank": 3572
     },
     {
-      "audit_id": "BA-184",
-      "coarse_sense_id": "cs-v1:bureau:n:326cebc859dc2875f6411a99246e8d1b",
-      "lemma": "bureau",
-      "pos": "n",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "secondary_gloss_check"
-      ],
-      "corpus_freq": 2,
-      "rank": 3328
-    },
-    {
-      "audit_id": "BA-185",
-      "coarse_sense_id": "cs-v1:disorder:n:6d0d8cc36b5608b9732cbccbc470ba30",
-      "lemma": "disorder",
-      "pos": "n",
+      "audit_id": "BA-144",
+      "coarse_sense_id": "cs-v1:drag:v:3fd43f0520811ce78d12b5ef75702d88",
+      "lemma": "drag",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
@@ -2678,43 +2521,123 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1563
+    },
+    {
+      "audit_id": "BA-145",
+      "coarse_sense_id": "cs-v1:fuse:v:f8871174769f62eb3f6118e00e106ab6",
+      "lemma": "fuse",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3557
+    },
+    {
+      "audit_id": "BA-146",
+      "coarse_sense_id": "cs-v1:monster:n:59d9a726bc195aaa1149fc2544b3a0dd",
+      "lemma": "monster",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3665
+    },
+    {
+      "audit_id": "BA-147",
+      "coarse_sense_id": "cs-v1:propagate:v:54ccf24e3c21d88c1fedef8dca3379ea",
+      "lemma": "propagate",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3733
+    },
+    {
+      "audit_id": "BA-148",
+      "coarse_sense_id": "cs-v1:nail:v:f4d91b40d86ece5be2a019d55c712eb3",
+      "lemma": "nail",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1643
+    },
+    {
+      "audit_id": "BA-149",
+      "coarse_sense_id": "cs-v1:arise:v:b881268bab16004682e4163f0fb1ade9",
+      "lemma": "arise",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 3,
-      "rank": 2463
+      "rank": 2379
     },
     {
-      "audit_id": "BA-186",
-      "coarse_sense_id": "cs-v1:press:v:9c0bb425ff37fdce7a0a68d2ed271d3a",
-      "lemma": "press",
+      "audit_id": "BA-150",
+      "coarse_sense_id": "cs-v1:transport:v:daafe71e792f75131a1595b7b53d8634",
+      "lemma": "transport",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "cross_pos_homograph",
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 6,
-      "rank": 1366
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1693
     },
     {
-      "audit_id": "BA-187",
-      "coarse_sense_id": "cs-v1:damn:v:202cf69f5bb3f8e70198df5a2f25be6d",
-      "lemma": "damn",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "cross_pos_homograph",
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 9,
-      "rank": 757
-    },
-    {
-      "audit_id": "BA-188",
-      "coarse_sense_id": "cs-v1:consistent:a:a581b7801b8a9b37864bd28527e8c29a",
-      "lemma": "consistent",
+      "audit_id": "BA-151",
+      "coarse_sense_id": "cs-v1:legal:a:fc8f24a1380e902e11c776516bf00902",
+      "lemma": "legal",
       "pos": "a",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2723,13 +2646,118 @@
         "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3406
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2542
     },
     {
-      "audit_id": "BA-189",
-      "coarse_sense_id": "cs-v1:blast:n:15eb13f15dee1e138cf4cbbba44c2794",
-      "lemma": "blast",
+      "audit_id": "BA-152",
+      "coarse_sense_id": "cs-v1:platform:n:b5654288b4ed8626f7bdeea780c109a3",
+      "lemma": "platform",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1647
+    },
+    {
+      "audit_id": "BA-153",
+      "coarse_sense_id": "cs-v1:related:a:089bea69c3121115366c554952d6106e",
+      "lemma": "related",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1175
+    },
+    {
+      "audit_id": "BA-154",
+      "coarse_sense_id": "cs-v1:device:n:6ca1cf83402fa5086979dabb4b7d53b5",
+      "lemma": "device",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1554
+    },
+    {
+      "audit_id": "BA-155",
+      "coarse_sense_id": "cs-v1:domestic:a:b99741fe9adb96d317bb64317a6b81e7",
+      "lemma": "domestic",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3458
+    },
+    {
+      "audit_id": "BA-156",
+      "coarse_sense_id": "cs-v1:ambitious:a:b298c5fe127f8e463785f1b4c450b477",
+      "lemma": "ambitious",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3267
+    },
+    {
+      "audit_id": "BA-157",
+      "coarse_sense_id": "cs-v1:influential:a:ea6720975af900802bc7973d2d3a403e",
+      "lemma": "influential",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [
+        "secondary_gloss_check"
+      ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "copyrightx_lecture_2_1:0094",
+      "example_cue_text": "popular and influential in common law countries, such as Great",
+      "corpus_freq": 1,
+      "rank": 4528
+    },
+    {
+      "audit_id": "BA-158",
+      "coarse_sense_id": "cs-v1:contract:n:443c4f25961c830c753d1567b070ab21",
+      "lemma": "contract",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2738,13 +2766,16 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3307
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2434
     },
     {
-      "audit_id": "BA-190",
-      "coarse_sense_id": "cs-v1:passion:n:ae7af5de6a9d701160a6f0508493f39c",
-      "lemma": "passion",
+      "audit_id": "BA-159",
+      "coarse_sense_id": "cs-v1:fellow:n:fa5812570abc0d43679e6e205e628b98",
+      "lemma": "fellow",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2752,13 +2783,67 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2614
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3514
     },
     {
-      "audit_id": "BA-191",
-      "coarse_sense_id": "cs-v1:commute:v:57180c06c3f24ce0cd62a777f898676e",
-      "lemma": "commute",
+      "audit_id": "BA-160",
+      "coarse_sense_id": "cs-v1:reduce:v:eb0ade55c1fc7b83b95e64035ded881b",
+      "lemma": "reduce",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 16,
+      "rank": 387
+    },
+    {
+      "audit_id": "BA-161",
+      "coarse_sense_id": "cs-v1:examine:v:4dc3725efc6ab3b610a9997988f31695",
+      "lemma": "examine",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1574
+    },
+    {
+      "audit_id": "BA-162",
+      "coarse_sense_id": "cs-v1:movement:n:a8027c06ee9d91917e6b3a87a0b031c4",
+      "lemma": "movement",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1635
+    },
+    {
+      "audit_id": "BA-163",
+      "coarse_sense_id": "cs-v1:urge:v:6e5cc82e9b03386662f5f99b4e983758",
+      "lemma": "urge",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2767,13 +2852,66 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 2,
-      "rank": 3383
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2071
     },
     {
-      "audit_id": "BA-192",
-      "coarse_sense_id": "cs-v1:entire:n:e689bd3addc52474a111f4115797ef00",
-      "lemma": "entire",
+      "audit_id": "BA-164",
+      "coarse_sense_id": "cs-v1:scope:n:9103a5e25f7fc09d073b273051bdb9fc",
+      "lemma": "scope",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2667
+    },
+    {
+      "audit_id": "BA-165",
+      "coarse_sense_id": "cs-v1:render:v:43a2c34694eb438b62275e93c5e9008b",
+      "lemma": "render",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2659
+    },
+    {
+      "audit_id": "BA-166",
+      "coarse_sense_id": "cs-v1:memo:n:271a34993194faea4f1551e8aef9af8d",
+      "lemma": "memo",
+      "pos": "n",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "charade_1963:1404",
+      "example_cue_text": "Mrs. Foster, take a memo to Bartholomew in Security recommending...",
+      "corpus_freq": 1,
+      "rank": 4547
+    },
+    {
+      "audit_id": "BA-167",
+      "coarse_sense_id": "cs-v1:foot:n:2769d3dc34f0b0045160bd54b93fd27b",
+      "lemma": "foot",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2782,11 +2920,116 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 10,
-      "rank": 625
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 943
     },
     {
-      "audit_id": "BA-193",
+      "audit_id": "BA-168",
+      "coarse_sense_id": "cs-v1:transportation:n:3a78eb390cc4159ca13874eac150da2e",
+      "lemma": "transportation",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2063
+    },
+    {
+      "audit_id": "BA-169",
+      "coarse_sense_id": "cs-v1:loop:n:f592a3c3cd02829b0838d1edf372ad53",
+      "lemma": "loop",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 632
+    },
+    {
+      "audit_id": "BA-170",
+      "coarse_sense_id": "cs-v1:complicated:a:51e0dc1d862cb80b31d1c2d30e736119",
+      "lemma": "complicated",
+      "pos": "a",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [
+        "secondary_gloss_check"
+      ],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0017",
+      "example_cue_text": "Developing the infrastructure for how to get more data and establish overall better and more diverse capabilities is a complicated task.",
+      "corpus_freq": 1,
+      "rank": 4481
+    },
+    {
+      "audit_id": "BA-171",
+      "coarse_sense_id": "cs-v1:diner:n:f50291a86a2e55b7778e2b9ed1c0fc92",
+      "lemma": "diner",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2459
+    },
+    {
+      "audit_id": "BA-172",
+      "coarse_sense_id": "cs-v1:supply:n:ab5c72aa953cf915c98191685f4f895c",
+      "lemma": "supply",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1181
+    },
+    {
+      "audit_id": "BA-173",
+      "coarse_sense_id": "cs-v1:transportation:n:5cc20940ebe5ec34c40f33fdf46b9a67",
+      "lemma": "transportation",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2064
+    },
+    {
+      "audit_id": "BA-174",
       "coarse_sense_id": "cs-v1:prove:v:31b242123086ad3eb0abccaaeb8b6927",
       "lemma": "prove",
       "pos": "v",
@@ -2796,43 +3039,363 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
       "corpus_freq": 11,
-      "rank": 546
+      "rank": 545
+    },
+    {
+      "audit_id": "BA-175",
+      "coarse_sense_id": "cs-v1:intern:v:9481b2b9a45b811166a9455aeb4707cc",
+      "lemma": "intern",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2533
+    },
+    {
+      "audit_id": "BA-176",
+      "coarse_sense_id": "cs-v1:spin:n:8697ef8ba1ddd1d572a0a750bcac9efe",
+      "lemma": "spin",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 663
+    },
+    {
+      "audit_id": "BA-177",
+      "coarse_sense_id": "cs-v1:fighting:a:45bd3965cbc4a75fcbda5b421d9e4269",
+      "lemma": "fighting",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1330
+    },
+    {
+      "audit_id": "BA-178",
+      "coarse_sense_id": "cs-v1:limited:a:ec0386de11a64e8bcced9effc3ccce2b",
+      "lemma": "limited",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2543
+    },
+    {
+      "audit_id": "BA-179",
+      "coarse_sense_id": "cs-v1:billion:a:2d6860f9a218271afe0f415a04102506",
+      "lemma": "billion",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1092
+    },
+    {
+      "audit_id": "BA-180",
+      "coarse_sense_id": "cs-v1:interface:n:d1bb8c27be38ed2960db89eedbea7ceb",
+      "lemma": "interface",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3612
+    },
+    {
+      "audit_id": "BA-181",
+      "coarse_sense_id": "cs-v1:register:v:09ee1bf7462c4c7587cf860ceda98082",
+      "lemma": "register",
+      "pos": "v",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3774
+    },
+    {
+      "audit_id": "BA-182",
+      "coarse_sense_id": "cs-v1:advance:n:f2bc3be39dc579395260ac36984a13e4",
+      "lemma": "advance",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 1863
+    },
+    {
+      "audit_id": "BA-183",
+      "coarse_sense_id": "cs-v1:limit:n:ae6efe601d7907a7f69b7d7c50382c77",
+      "lemma": "limit",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 952
+    },
+    {
+      "audit_id": "BA-184",
+      "coarse_sense_id": "cs-v1:glacier:n:68b97bcd49524cca59ec4b4119152b35",
+      "lemma": "glacier",
+      "pos": "n",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_mariner4_60yr:0067",
+      "example_cue_text": "that have huge subsurface glaciers with,",
+      "corpus_freq": 2,
+      "rank": 98
+    },
+    {
+      "audit_id": "BA-185",
+      "coarse_sense_id": "cs-v1:volume:n:f9b66b48c00458c1947d751002851209",
+      "lemma": "volume",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 7,
+      "rank": 1198
+    },
+    {
+      "audit_id": "BA-186",
+      "coarse_sense_id": "cs-v1:diner:n:190214a41e098bb89af12974662d1763",
+      "lemma": "diner",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2458
+    },
+    {
+      "audit_id": "BA-187",
+      "coarse_sense_id": "cs-v1:practical:a:041d846d4d9af92c555df2ddeca5c349",
+      "lemma": "practical",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "secondary_gloss_check"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 4,
+      "rank": 2038
+    },
+    {
+      "audit_id": "BA-188",
+      "coarse_sense_id": "cs-v1:ad:r:41f61a7bad5a6c443dd4fd3d2da37592",
+      "lemma": "ad",
+      "pos": "r",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3259
+    },
+    {
+      "audit_id": "BA-189",
+      "coarse_sense_id": "cs-v1:probe:n:76a5cad2845ab59d00bb16a4a5d4fca6",
+      "lemma": "probe",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 6,
+      "rank": 1367
+    },
+    {
+      "audit_id": "BA-190",
+      "coarse_sense_id": "cs-v1:phenomenon:n:1a158ce72f52c2d7c1105c2a74ef379a",
+      "lemma": "phenomenon",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 12,
+      "rank": 483
+    },
+    {
+      "audit_id": "BA-191",
+      "coarse_sense_id": "cs-v1:active:a:91b7602bd80dd43d1c04bd67fc8da88c",
+      "lemma": "active",
+      "pos": "a",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "secondary_gloss_check",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3251
+    },
+    {
+      "audit_id": "BA-192",
+      "coarse_sense_id": "cs-v1:associate:n:04715d8b7b86e5ddf1d3157323c563d7",
+      "lemma": "associate",
+      "pos": "n",
+      "prescreen_bucket": "polysemous_cow_covered",
+      "priority_tier": 3,
+      "risk_flags": [
+        "cross_pos_homograph",
+        "high_risk_review",
+        "sibling_uncovered_gap"
+      ],
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3273
+    },
+    {
+      "audit_id": "BA-193",
+      "coarse_sense_id": "cs-v1:battlefield:n:1c6a87189350aaa97d4b0901167b9964",
+      "lemma": "battlefield",
+      "pos": "n",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "nasa_hwhap_ep425:0202",
+      "example_cue_text": "Do you download up gigantic updates to Battlefield one every weekend, and you don't want that to take seven hours.",
+      "corpus_freq": 1,
+      "rank": 4467
     },
     {
       "audit_id": "BA-194",
-      "coarse_sense_id": "cs-v1:nut:n:877775835a0bc11eb853cb89bf8c25c6",
-      "lemma": "nut",
-      "pos": "n",
+      "coarse_sense_id": "cs-v1:compose:v:c063df7cd8506eaf8d3f4c3dceb62519",
+      "lemma": "compose",
+      "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
-        "cross_pos_homograph",
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2601
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3389
     },
     {
       "audit_id": "BA-195",
-      "coarse_sense_id": "cs-v1:reduce:v:0b6feeb89f4629ecd0f04e901bd9f3f4",
-      "lemma": "reduce",
-      "pos": "v",
-      "prescreen_bucket": "polysemous_cow_covered",
-      "priority_tier": 3,
-      "risk_flags": [
-        "high_risk_review",
-        "sibling_uncovered_gap"
-      ],
-      "corpus_freq": 16,
-      "rank": 382
-    },
-    {
-      "audit_id": "BA-196",
-      "coarse_sense_id": "cs-v1:press:v:d23d9ab15ffd6c856bb292b50728014e",
-      "lemma": "press",
-      "pos": "v",
+      "coarse_sense_id": "cs-v1:foot:n:74f4d6ed7662cb6192ba8ad0bf9d969f",
+      "lemma": "foot",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
@@ -2840,13 +3403,16 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 6,
-      "rank": 1368
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 8,
+      "rank": 944
     },
     {
-      "audit_id": "BA-197",
-      "coarse_sense_id": "cs-v1:enemy:n:5086a133ef74a76f8d0708135b5e3094",
-      "lemma": "enemy",
+      "audit_id": "BA-196",
+      "coarse_sense_id": "cs-v1:impression:n:616ef2bf6755f5e11e16cc676c0cf904",
+      "lemma": "impression",
       "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2854,27 +3420,34 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 3,
-      "rank": 2473
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 2,
+      "rank": 3600
     },
     {
-      "audit_id": "BA-198",
-      "coarse_sense_id": "cs-v1:reduce:v:50d9ec983e4a9366262cbc8971b4bbff",
-      "lemma": "reduce",
-      "pos": "v",
+      "audit_id": "BA-197",
+      "coarse_sense_id": "cs-v1:equation:n:3e36abc62dc686417461e6712cc3ab1a",
+      "lemma": "equation",
+      "pos": "n",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
         "high_risk_review",
+        "secondary_gloss_check",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 16,
-      "rank": 386
+      "context_status": "unverified_polysemous_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 5,
+      "rank": 1573
     },
     {
-      "audit_id": "BA-199",
-      "coarse_sense_id": "cs-v1:affect:v:cad2abccce455dcdbcad12f69363f215",
-      "lemma": "affect",
+      "audit_id": "BA-198",
+      "coarse_sense_id": "cs-v1:loop:v:87ff30466b33f2af5b81ccbdbd26ea77",
+      "lemma": "loop",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
@@ -2883,23 +3456,44 @@
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 5,
-      "rank": 1518
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 10,
+      "rank": 634
+    },
+    {
+      "audit_id": "BA-199",
+      "coarse_sense_id": "cs-v1:newly:r:9d72f9a87068d08b728a7b4f0759c754",
+      "lemma": "newly",
+      "pos": "r",
+      "prescreen_bucket": "tier1_strict_monosemy",
+      "priority_tier": 1,
+      "risk_flags": [],
+      "context_status": "verified_monosemous_single_pos",
+      "example_cue_id": "cdc_pepfar_briefing:0102",
+      "example_cue_text": "the number of people newly diagnosed with HIV who started HIV treatment increased eight-fold in just",
+      "corpus_freq": 2,
+      "rank": 110
     },
     {
       "audit_id": "BA-200",
-      "coarse_sense_id": "cs-v1:recognize:v:a8e090fa7538ca64c56c926fafa99e80",
-      "lemma": "recognize",
+      "coarse_sense_id": "cs-v1:drip:v:f9767c708d41f2aa26b62e6658efa8f2",
+      "lemma": "drip",
       "pos": "v",
       "prescreen_bucket": "polysemous_cow_covered",
       "priority_tier": 3,
       "risk_flags": [
+        "cross_pos_homograph",
         "high_risk_review",
         "sibling_uncovered_gap"
       ],
-      "corpus_freq": 7,
-      "rank": 1169
+      "context_status": "unverified_cross_pos_empty",
+      "example_cue_id": null,
+      "example_cue_text": "",
+      "corpus_freq": 3,
+      "rank": 2467
     }
   ],
-  "sheet_sha256": "8de21dbd4a2b601ba9249d9525c14801c40c322dee5e779b4785601e86bf4248"
+  "sheet_sha256": "221fa7257700d0ab035a13e02c9f3eb724006023a948703cf2891dadbb90bc2e"
 }

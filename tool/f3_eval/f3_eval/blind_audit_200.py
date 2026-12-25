@@ -32,6 +32,7 @@ FORBIDDEN_SHEET_KEYS = frozenset(
         "source_url",
         "in_head_80pct_lemmas",
         "genres",
+        "example_cue_id",
     }
 )
 
@@ -92,13 +93,18 @@ def sample_blind_audit_200(
     for pos, idx in enumerate(indices, 1):
         rec = eligible[idx]
         audit_id = f"BA-{pos:03d}"
+        cue_text = str(rec.get("example_cue_text") or "")
+        # Omit cues uniformly on the blind worksheet: attaching cues only to single-POS
+        # monosemous items creates a 100% bijection revealing prescreen_bucket to reviewers.
+        # Verified monosemous cues remain preserved in pareto_candidates.jsonl & blind_audit_200_key.json.
         sheet_row = {
             "audit_id": audit_id,
             "lemma": rec["lemma"],
             "pos": rec["pos"],
             "pwn_en_glosses": rec.get("pwn_en_glosses", []),
             "candidate_zh_glosses": rec.get("cow_zh_glosses", []),
-            "example_cue_text": rec.get("example_cue_text", ""),
+            "example_cue_text": "",
+            "context_status": "omitted_for_blind_review_pending_human",
             "human_verdict": "",
             "error_type": "",
             "reviewer_note": "",
@@ -120,10 +126,16 @@ def sample_blind_audit_200(
                 "prescreen_bucket": bucket,
                 "priority_tier": rec.get("priority_tier"),
                 "risk_flags": rec.get("risk_flags", []),
+                "context_status": rec.get("context_status", "unverified_empty"),
+                "example_cue_id": rec.get("example_cue_id"),
+                "example_cue_text": cue_text,
                 "corpus_freq": rec.get("corpus_freq"),
                 "rank": rec.get("rank"),
             }
         )
+
+    verified_ctx_count = sum(1 for e in key_entries if e["example_cue_text"])
+    empty_ctx_count = len(key_entries) - verified_ctx_count
 
     key_doc = {
         "schema_version": "1.0",
@@ -148,6 +160,9 @@ def sample_blind_audit_200(
             "upper_95_bound_at_2_errors": clopper_pearson_upper_95(2, sample_size),
         },
         "sample_bucket_distribution": dict(sorted(bucket_counts.items())),
+        "verified_context_count_in_key": verified_ctx_count,
+        "empty_context_count_in_key": empty_ctx_count,
+        "sheet_cues_omitted_for_blindness": len(sheet),
         "entries": key_entries,
     }
     return sheet, key_doc
@@ -220,6 +235,9 @@ def generate_blind_audit_files(
         "seed": seed,
         "pack_sha256": pack_sha,
         "sample_bucket_distribution": key_doc["sample_bucket_distribution"],
+        "verified_context_count_in_key": key_doc["verified_context_count_in_key"],
+        "empty_context_count_in_key": key_doc["empty_context_count_in_key"],
+        "sheet_cues_omitted_for_blindness": key_doc["sheet_cues_omitted_for_blindness"],
         "statistical_power_disclosure": key_doc["statistical_power_disclosure"],
     }
 

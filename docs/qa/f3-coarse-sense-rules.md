@@ -14,7 +14,7 @@
 1. **严格按 `(lemma, pos)` 隔离**：绝不跨词性归并（如 `run/n` 与 `run/v`、`light/n` 与 `light/a`、`bank/n` 与 `bank/v` 永远属于不同 `CoarseSense`）。
 2. **先隔离、后归并（Quarantine First）**：
    - COW v1.1 原始 XML 中 `82,506` 条源自 CC-CEDICT 的 `<Pronunciation>` 拼音节点在解析期**全部剥离**（`retained = 0`）。
-   - `corrections/senses.tsv` 中 `1,078` 条 `action == "add"` 拯救条目默认**全部排除**（`quarantine_clean = true`），待 F3-04 人工决定。
+   - `corrections/senses.tsv` 中 `1,078` 条 `action == "add"` 拯救条目按上游 [`bond-lab/cow` `scripts/build_cow.py` L156–158](https://github.com/bond-lab/cow/blob/75d76e52c80895052e181ee22859c405474015ff/scripts/build_cow.py#L156-L158) 规范化规则（`raw_lemma.strip().replace("+", "")`）展开 **`145`** 条含 `+` 词形后（`1,078/1,078` 精确匹配 `cow-1.1.xml`），默认**全部排除**（`quarantine_clean = true`，`cow_covered_pwn_synsets_quarantine_clean = 43,751`），待 F3-04 人工决定。
 3. **第 0 层永不回写义项难度**：所有 `CoarseSense` 的 `objective_level` 恒为 `null`；Octanove C1/C2（CC BY-SA 4.0）物理隔离于 `isolated_cc_by_sa/octanove/`，绝不进入任何短释归并或预筛输出。
 4. **版本化 128 位稳定 ID**：
    ```text

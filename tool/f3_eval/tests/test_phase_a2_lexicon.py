@@ -108,13 +108,17 @@ def _make_upstream_fixture(root: Path) -> None:
       <Lemma writtenForm="抛弃" partOfSpeech="v"><Pronunciation>pao1 qi4</Pronunciation></Lemma>
       <Sense id="cow-02228031-v-w4" synset="cow-02228031-v" />
     </LexicalEntry>
+    <LexicalEntry id="cow-w4b">
+      <Lemma writtenForm="有益的" partOfSpeech="v"><Pronunciation>you3 yi4 de5</Pronunciation></Lemma>
+      <Sense id="cow-02228031-v-w4b" synset="cow-02228031-v" />
+    </LexicalEntry>
     <LexicalEntry id="cow-w5">
       <Lemma writtenForm="港口" partOfSpeech="n"><Pronunciation>gang3 kou3</Pronunciation></Lemma>
       <Sense id="cow-08633957-n-w5" synset="cow-08633957-n" />
     </LexicalEntry>
     <Synset id="cow-08420278-n" partOfSpeech="n" members="cow-08420278-n-w1" />
     <Synset id="cow-09213565-n" partOfSpeech="n" members="cow-09213565-n-w2" />
-    <Synset id="cow-02228031-v" partOfSpeech="v" members="cow-02228031-v-w3 cow-02228031-v-w4">
+    <Synset id="cow-02228031-v" partOfSpeech="v" members="cow-02228031-v-w3 cow-02228031-v-w4 cow-02228031-v-w4b">
       <Definition>离开或抛弃</Definition>
     </Synset>
     <Synset id="cow-08633957-n" partOfSpeech="n" members="cow-08633957-n-w5" />
@@ -132,6 +136,7 @@ def _make_upstream_fixture(root: Path) -> None:
             [
                 "synset_id\tlemma\taction\tconfidence\treason\tsource\tdate\tnew_lemma",
                 "cow-02228031-v\t抛弃\tadd\t\trescued\trescue: 2 blind opus\t2026-10-24\t",
+                "cow-02228031-v\t有益+的\tadd\t\trescued\trescue: 2 blind opus\t2026-10-24\t",
                 "cow-08420278-n\t旧词\tremove\t\tbad\ttriage: haiku + 2 blind opus\t2026-10-24\t",
             ]
         )
@@ -168,16 +173,18 @@ class TestLexiconLoader(unittest.TestCase):
             _make_upstream_fixture(root)
             lex = load_pwn_and_cow(root)
 
-            # All 5 <Pronunciation> elements stripped; zero pinyin retained
-            self.assertEqual(lex.stats["pronunciations_stripped"], 5)
+            # All 6 <Pronunciation> elements stripped; zero pinyin retained
+            self.assertEqual(lex.stats["pronunciations_stripped"], 6)
             # PWN synsets never carry Layer 0 CEFR objective level
             abandon_ss = lex.lemma_pos_synsets[("abandon", "v")]
             self.assertEqual(abandon_ss, ["02228031-v"])
             self.assertEqual(lex.synsets["02228031-v"].objective_level, None)
-            # As-released includes rescued add; quarantine-clean excludes it
-            self.assertEqual(lex.cow_lemmas("02228031-v", exclude_rescued=False), ["放弃", "抛弃"])
+            # As-released includes rescued adds (incl. '+的' normalized per build_cow.py L158); quarantine-clean excludes ALL
+            self.assertEqual(lex.cow_lemmas("02228031-v", exclude_rescued=False), ["放弃", "抛弃", "有益的"])
             self.assertEqual(lex.cow_lemmas("02228031-v", exclude_rescued=True), ["放弃"])
             self.assertTrue(lex.is_rescued_sense("02228031-v", "抛弃"))
+            self.assertTrue(lex.is_rescued_sense("02228031-v", "有益的"))
+            self.assertEqual(lex.stats["rescued_add_plus_normalized"], 1)
             self.assertFalse(lex.is_rescued_sense("02228031-v", "放弃"))
             # Unmatched COW synset tracked
             self.assertEqual(lex.stats["cow_unmatched_pwn_synsets"], 1)
@@ -195,6 +202,12 @@ class TestLexiconLoader(unittest.TestCase):
         lex = load_pwn_and_cow(DEFAULT_UPSTREAM_DIR)
         self.assertEqual(lex.stats["pronunciations_stripped"], 82506)
         self.assertEqual(lex.stats["rescued_add_pairs"], 1078)
+        self.assertEqual(lex.stats["rescued_add_plus_normalized"], 145)
+        matched_in_xml = sum(
+            1 for (sid, zh) in lex.rescued_add_pairs if zh in lex.cow_lemmas_by_synset.get(sid, ())
+        )
+        self.assertEqual(matched_in_xml, 1078)
+        self.assertEqual(lex.stats["cow_covered_pwn_synsets_quarantine_clean"], 43751)
         self.assertEqual(lex.stats["cow_synsets_total"], 46189)
         self.assertEqual(lex.stats["cow_matched_pwn_synsets"], 44156)
 
