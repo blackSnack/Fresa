@@ -552,5 +552,122 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets(
+        'grid card expands cover area, keeps compact bottom padding, and avoids title jitter or overflow (#227)',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final port = FakeLibraryDataPort(
+        entries: const <LibraryEntry>[
+          LibraryEntry(
+            id: 'vid-short',
+            isContainer: false,
+            mediaType: 'video',
+            title: 'Short',
+            sourceScheme: 'local',
+            sourceLabel: '本地',
+            durationMs: 3185000,
+            lastPositionMs: 0,
+            updatedAt: 400,
+            sourceStatus: MediaSourceStatus.available,
+          ),
+          LibraryEntry(
+            id: 'vid-long',
+            isContainer: false,
+            mediaType: 'video',
+            title:
+                'Understand FAST English in 2027 [480p] Very Long Title That Truncates Cleanly',
+            sourceScheme: 'local',
+            sourceLabel: '本地',
+            durationMs: 3185000,
+            lastPositionMs: 600000,
+            updatedAt: 300,
+            sourceStatus: MediaSourceStatus.available,
+          ),
+          LibraryEntry(
+            id: 'aud-1',
+            isContainer: false,
+            mediaType: 'audio',
+            title: 'Daily Podcast Episode',
+            sourceScheme: 'local',
+            sourceLabel: '本地',
+            durationMs: 900000,
+            lastPositionMs: 0,
+            updatedAt: 200,
+            sourceStatus: MediaSourceStatus.available,
+          ),
+          LibraryEntry(
+            id: 'ser-1',
+            isContainer: true,
+            mediaType: 'series',
+            title: 'Friends Season 1',
+            sourceScheme: 'local',
+            sourceLabel: '本地',
+            durationMs: 7200000,
+            lastPositionMs: 0,
+            updatedAt: 100,
+            episodeCount: 10,
+            sourceStatus: MediaSourceStatus.available,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          port: port,
+          child: LibraryHomeView(onOpenMedia: (_) {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+
+      final shortCardRect = tester.getRect(
+        find.byKey(const ValueKey<String>('library_card_vid-short')),
+      );
+      final longCardRect = tester.getRect(
+        find.byKey(const ValueKey<String>('library_card_vid-long')),
+      );
+      final audioCardRect = tester.getRect(
+        find.byKey(const ValueKey<String>('library_card_aud-1')),
+      );
+      final seriesCardRect = tester.getRect(
+        find.byKey(const ValueKey<String>('library_card_ser-1')),
+      );
+
+      expect(shortCardRect.height, equals(longCardRect.height));
+      expect(shortCardRect.height, equals(audioCardRect.height));
+      expect(shortCardRect.height, equals(seriesCardRect.height));
+
+      final shortCoverRect = tester.getRect(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey<String>('library_card_vid-short')),
+              matching: find.byType(Stack),
+            )
+            .first,
+      );
+      final longCoverRect = tester.getRect(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey<String>('library_card_vid-long')),
+              matching: find.byType(Stack),
+            )
+            .first,
+      );
+      expect(shortCoverRect.height, greaterThanOrEqualTo(124));
+      expect(shortCoverRect.height, equals(longCoverRect.height));
+
+      final metaFinder = find.descendant(
+        of: find.byKey(const ValueKey<String>('library_card_vid-long')),
+        matching: find.text('本地 · 53:05'),
+      );
+      expect(metaFinder, findsOneWidget);
+      final metaRect = tester.getRect(metaFinder);
+      final bottomGap = longCardRect.bottom - metaRect.bottom;
+      expect(bottomGap, inInclusiveRange(8.0, 14.0));
+    });
   });
 }
