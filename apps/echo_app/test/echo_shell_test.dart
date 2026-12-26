@@ -10,6 +10,7 @@ import 'package:echo_app/src/echo_shell.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:feature_flashcards/feature_flashcards.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -517,6 +518,50 @@ void main() {
           find.byKey(const ValueKey<String>('echo_desktop_sidebar')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      '#137 FlashcardSavedEvent refreshes only when libraryId matches active study library',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          _pumpEchoHarness(
+            db: db,
+            storageBundle: storageBundle,
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(EchoShell)),
+        );
+        final bus = container.read(domainEventBusProvider);
+        final before = container.read(flashcardRefreshTickProvider);
+
+        bus.emit(
+          FlashcardSavedEvent(
+            cardId: 'card-zh',
+            libraryId: StudyLibraryId.zh,
+            cardType: 'subtitle',
+          ),
+        );
+        await tester.pump();
+        expect(container.read(flashcardRefreshTickProvider), before);
+
+        bus.emit(
+          FlashcardSavedEvent(
+            cardId: 'card-en',
+            libraryId: StudyLibraryId.en,
+            cardType: 'subtitle',
+          ),
+        );
+        await tester.pump();
+        expect(container.read(flashcardRefreshTickProvider), before + 1);
       },
     );
   });

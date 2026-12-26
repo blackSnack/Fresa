@@ -61,10 +61,13 @@ class _FullscreenPlayerOverlayState
   final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_overlay');
   Timer? _hideTimer;
   Timer? _recordTickTimer;
+  Timer? _exitResetTimer;
   DateTime? _recordStartAt;
   bool _controlsVisible = true;
   bool _micHovered = false;
   bool _showRecordingExitConfirm = false;
+  bool _exiting = false;
+  String? _dismissedErrorMessage;
   FullscreenOverlayPanel _activePanel = FullscreenOverlayPanel.none;
   int _subtitleSettingsTab = 0;
   bool _isTempSlowActive = false;
@@ -99,6 +102,7 @@ class _FullscreenPlayerOverlayState
     }
     _hideTimer?.cancel();
     _recordTickTimer?.cancel();
+    _exitResetTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
   }
@@ -157,6 +161,24 @@ class _FullscreenPlayerOverlayState
     _restartHideTimer();
   }
 
+  void _requestExit() {
+    _hideTimer?.cancel();
+    if (_activePanel != FullscreenOverlayPanel.none ||
+        _showRecordingExitConfirm) {
+      setState(() {
+        _activePanel = FullscreenOverlayPanel.none;
+        _showRecordingExitConfirm = false;
+      });
+    }
+    if (_exiting) return;
+    _exiting = true;
+    _exitResetTimer?.cancel();
+    _exitResetTimer = Timer(const Duration(milliseconds: 500), () {
+      if (mounted) _exiting = false;
+    });
+    widget.onExitFullscreen();
+  }
+
   void _handleEscapePeel() {
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
@@ -183,11 +205,11 @@ class _FullscreenPlayerOverlayState
       _hideTimer?.cancel();
       return;
     }
-    widget.onExitFullscreen();
+    _requestExit();
   }
 
   bool _handleHardwareKey(KeyEvent event) {
-    if (!mounted) return false;
+    if (!mounted || _exiting) return false;
     return _processKeyEvent(event) == KeyEventResult.handled;
   }
 
@@ -315,6 +337,7 @@ class _FullscreenPlayerOverlayState
     final activeRevision = ref.read(
       playerSubtitleRevisionProvider(uiState.launchRequest),
     );
+    final originLibraryId = ref.read(playerActiveLibraryIdProvider);
     await showEchoModal<void>(
       context: context,
       maxWidth: 480,
@@ -323,9 +346,11 @@ class _FullscreenPlayerOverlayState
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
         languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
+        libraryId: originLibraryId,
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
+        onPlayCue: () => controller.playCueFromStart(cue),
         onToggleShadowRecording: controller.toggleShadowRecording,
         onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
@@ -507,6 +532,15 @@ class _FullscreenPlayerOverlayState
     final tokens = EchoStyleTokens.of(context);
     final uiState =
         ref.watch(intensivePlayerControllerProvider(widget.request));
+    ref.listen<String?>(
+      intensivePlayerControllerProvider(widget.request)
+          .select((s) => s.playback.errorMessage),
+      (prev, next) {
+        if (next != prev && _dismissedErrorMessage != null) {
+          setState(() => _dismissedErrorMessage = null);
+        }
+      },
+    );
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
     final prefs = ref.watch(subtitleAppearancePrefsProvider);
@@ -760,6 +794,60 @@ class _FullscreenPlayerOverlayState
                 ),
               ),
 
+              if ((uiState.playback.errorMessage ?? '').isNotEmpty &&
+                  uiState.playback.errorMessage != _dismissedErrorMessage)
+                Positioned(
+                  key: const ValueKey<String>('fullscreen_media_error_banner'),
+                  top: safePadding.top + (_controlsVisible ? 58 : 12),
+                  left: 14,
+                  right: 14 + rightDrawerWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: tokens.overlayScrim,
+                      borderRadius: BorderRadius.circular(tokens.controlRadius),
+                      border: Border.all(color: tokens.mediaOverlayForeground),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              uiState.playback.errorMessage!,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: tokens.mediaOverlayForeground,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            key: const ValueKey<String>(
+                              'fullscreen_media_error_dismiss_btn',
+                            ),
+                            borderRadius:
+                                BorderRadius.circular(tokens.pillRadius),
+                            onTap: () => setState(
+                              () => _dismissedErrorMessage =
+                                  uiState.playback.errorMessage,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 14,
+                                color: tokens.mediaOverlayForeground,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
               if (uiState.launchRequest.isPrimaryLanguageMismatch)
                 Positioned(
                   top: safePadding.top + (_controlsVisible ? 58 : 12),
@@ -907,7 +995,7 @@ class _FullscreenPlayerOverlayState
               InkWell(
                 key: const ValueKey<String>('fullscreen_top_exit_btn'),
                 borderRadius: BorderRadius.circular(tokens.pillRadius),
-                onTap: widget.onExitFullscreen,
+                onTap: _requestExit,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -1618,7 +1706,7 @@ class _FullscreenPlayerOverlayState
     final exitBtn = IconButton(
       key: const ValueKey<String>('player_fullscreen_exit_btn'),
       tooltip: '退出全屏',
-      onPressed: widget.onExitFullscreen,
+      onPressed: _requestExit,
       icon: Icon(
         Icons.fullscreen_exit_rounded,
         size: 18,

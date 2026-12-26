@@ -763,7 +763,11 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (mounted) widget.onClose();
   }
 
-  Future<String?> _saveNamedClip(String rawTitle) async {
+  Future<String?> _saveNamedClip(
+    String rawTitle, {
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) async {
     final useCase = ref.read(clipUseCaseProvider);
     if (useCase == null) return '当前离线预览模式尚未挂载存储，无法保存切片';
     final scheme = MediaSourceScheme.tryParse(widget.request.sourceScheme);
@@ -799,18 +803,24 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         delayMs: trackConfig?.delayMs ?? 0,
         gainDb: trackConfig?.gainDb ?? 0,
         preventClipping: true,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
       ),
     );
     if (!mounted) return null;
     return res.fold(
       onOk: (committed) {
+        // Always surface confirmation even if cancel raced past DB commit.
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(content: Text('已保存切片：${committed.clip.title}')),
         );
-        _closePanel();
+        if (!(cancelToken?.isCancelled ?? false)) {
+          _closePanel();
+        }
         return null;
       },
-      onErr: (error) => error.message,
+      onErr: (error) =>
+          (cancelToken?.isCancelled ?? false) ? null : error.message,
     );
   }
 
@@ -825,6 +835,11 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       builder: (_) => TrimSaveModal(
         initialName: initialName,
         onSave: _saveNamedClip,
+        onSaveWithCancel: (name, cancelToken, onProgress) => _saveNamedClip(
+          name,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+        ),
       ),
     );
   }
@@ -1532,10 +1547,16 @@ class TrimSaveModal extends StatefulWidget {
     super.key,
     required this.initialName,
     required this.onSave,
+    this.onSaveWithCancel,
   });
 
   final String initialName;
   final Future<String?> Function(String name) onSave;
+  final Future<String?> Function(
+    String name,
+    CancelToken cancelToken,
+    void Function(TaskProgress) onProgress,
+  )? onSaveWithCancel;
 
   @override
   State<TrimSaveModal> createState() => _TrimSaveModalState();
@@ -1544,13 +1565,23 @@ class TrimSaveModal extends StatefulWidget {
 class _TrimSaveModalState extends State<TrimSaveModal> {
   late final TextEditingController _controller =
       TextEditingController(text: widget.initialName);
+  CancelToken? _cancelToken;
   bool _saving = false;
+  double? _progress;
   String? _error;
 
   @override
   void dispose() {
+    _cancelToken?.cancel('modal_disposed');
     _controller.dispose();
     super.dispose();
+  }
+
+  void _cancelOrClose() {
+    _cancelToken?.cancel('user_cancelled');
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _save() async {
@@ -1558,18 +1589,34 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
     // Stop EditableText's cursor activity while persistence and the sheet
     // dismissal are in flight; this keeps save deterministic in widget tests.
     FocusScope.of(context).unfocus();
+    final token = CancelToken();
     setState(() {
+      _cancelToken = token;
       _saving = true;
+      _progress = null;
       _error = null;
     });
-    final error = await widget.onSave(_controller.text);
-    if (!mounted) return;
+    final saveWithCancel = widget.onSaveWithCancel;
+    final error = saveWithCancel != null
+        ? await saveWithCancel(
+            _controller.text,
+            token,
+            (progress) {
+              if (!mounted || token.isCancelled || progress.total <= 0) return;
+              final ratio = (progress.completed / progress.total).clamp(0.0, 1.0);
+              setState(() => _progress = ratio);
+            },
+          )
+        : await widget.onSave(_controller.text);
+    if (!mounted || token.isCancelled) return;
     if (error == null) {
       Navigator.of(context).pop();
       return;
     }
     setState(() {
+      _cancelToken = null;
       _saving = false;
+      _progress = null;
       _error = error;
     });
   }
@@ -1577,13 +1624,12 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final progressPct =
+        _progress != null && _progress! > 0 ? ' ${(_progress! * 100).round()}%' : '';
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        16,
-        16,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
+      // showEchoModal already applies MediaQuery.viewInsets.bottom on phones;
+      // do not double-add it here (#134).
+      padding: const EdgeInsets.all(16),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Column(
@@ -1624,8 +1670,7 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
                 Expanded(
                   child: OutlinedButton(
                     key: const ValueKey<String>('trim_cancel_btn'),
-                    onPressed:
-                        _saving ? null : () => Navigator.of(context).pop(),
+                    onPressed: _cancelOrClose,
                     child: const Text('取消'),
                   ),
                 ),
@@ -1638,7 +1683,7 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
                       backgroundColor: tokens.accentPrimary,
                       foregroundColor: tokens.onAccentPrimary,
                     ),
-                    child: Text(_saving ? '保存中...' : '保存'),
+                    child: Text(_saving ? '保存中...$progressPct' : '保存'),
                   ),
                 ),
               ],

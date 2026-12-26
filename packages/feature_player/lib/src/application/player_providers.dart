@@ -17,6 +17,7 @@ import 'blind_gloss_view_model.dart';
 import 'clip_use_case.dart';
 import 'player_models.dart';
 import 'player_subtitle_ops.dart';
+import 'sentence_flashcard_use_case.dart';
 import 'subtitle_track_models.dart';
 import 'track_and_skip_models.dart';
 
@@ -593,6 +594,11 @@ final audioExtractorProvider = Provider<AudioExtractor>(
 /// overridden at the composition root (`apps/echo_app`) against
 /// [AudioExtractionPort] and [LearningRecordPort] (#124 §5, #154).
 final clipUseCaseProvider = Provider<ClipUseCase?>((ref) => null);
+
+/// Pure-Dart use case persisting subtitle cues from Single-Sentence Study as
+/// real `subtitle` flashcards (#137), overridden at the composition root.
+final sentenceFlashcardUseCaseProvider =
+    Provider<SentenceFlashcardUseCase?>((ref) => null);
 
 /// Active CEFR threshold for the player's target subtitle language (default B1).
 final activeCefrLevelProvider = StateProvider<CefrLevel>((ref) => CefrLevel.b1);
@@ -1279,6 +1285,26 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         Duration(milliseconds: cue.endMs),
       );
     }
+  }
+
+  /// Seeks to [cue]'s start timestamp and starts playback immediately (#137).
+  Future<void> playCueFromStart(PlayerCueItem cue) async {
+    final cues = state.launchRequest.cues;
+    final matchedIdx = cues.indexWhere(
+      (c) => c.index == cue.index && c.startMs == cue.startMs,
+    );
+    if (matchedIdx >= 0) {
+      await jumpToCue(matchedIdx);
+    } else {
+      await engine.seek(Duration(milliseconds: cue.startMs));
+      if (state.cueLoopMode != PlayerCueLoopMode.off) {
+        await engine.setAbLoop(
+          Duration(milliseconds: cue.startMs),
+          Duration(milliseconds: cue.endMs),
+        );
+      }
+    }
+    await engine.play();
   }
 
   /// Seeks without changing cue selection through an implicit cue jump.

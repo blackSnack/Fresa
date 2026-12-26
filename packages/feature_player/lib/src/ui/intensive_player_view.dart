@@ -124,6 +124,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     final activeRevision = ref.read(
       playerSubtitleRevisionProvider(uiState.launchRequest),
     );
+    final originLibraryId = ref.read(playerActiveLibraryIdProvider);
     await showEchoModal<void>(
       context: context,
       maxWidth: 480,
@@ -132,9 +133,11 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
         languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
+        libraryId: originLibraryId,
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
+        onPlayCue: () => controller.playCueFromStart(cue),
         onToggleShadowRecording: controller.toggleShadowRecording,
         onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
@@ -368,16 +371,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     ref.listen<String?>(
       intensivePlayerControllerProvider(widget.request)
           .select((s) => s.shadowingState.lastErrorMessage),
-      (prev, next) {
-        if (next != null && next.isNotEmpty && next != prev) {
-          _showSnack(next);
-        }
-      },
-    );
-
-    ref.listen<String?>(
-      intensivePlayerControllerProvider(widget.request)
-          .select((s) => s.playback.errorMessage),
       (prev, next) {
         if (next != null && next.isNotEmpty && next != prev) {
           _showSnack(next);
@@ -1414,6 +1407,16 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
 class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
   Timer? _hideTimer;
   bool _controlsVisible = false;
+  String? _dismissedErrorMessage;
+
+  @override
+  void didUpdateWidget(covariant _LockedVideoStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextErr = widget.uiState.playback.errorMessage;
+    if (nextErr != oldWidget.uiState.playback.errorMessage) {
+      _dismissedErrorMessage = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -1495,34 +1498,55 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
                 ),
               ),
             ),
-          if ((uiState.playback.errorMessage ?? '').isNotEmpty)
+          if ((uiState.playback.errorMessage ?? '').isNotEmpty &&
+              uiState.playback.errorMessage != _dismissedErrorMessage)
             Positioned(
               key: const ValueKey<String>('player_media_error_banner'),
               left: 12,
               right: 12,
               top: 12,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: tokens.overlayScrim,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: tokens.mediaOverlayForeground),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    child: Text(
-                      uiState.playback.errorMessage!,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: tokens.mediaOverlayForeground,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: tokens.overlayScrim,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: tokens.mediaOverlayForeground),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          uiState.playback.errorMessage!,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: tokens.mediaOverlayForeground,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        key: const ValueKey<String>(
+                          'player_media_error_dismiss_btn',
+                        ),
+                        borderRadius: BorderRadius.circular(tokens.pillRadius),
+                        onTap: () => setState(
+                          () => _dismissedErrorMessage =
+                              uiState.playback.errorMessage,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 14,
+                            color: tokens.mediaOverlayForeground,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1892,48 +1916,11 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
     final cuesEmpty = widget.uiState.launchRequest.cues.isEmpty;
     final showPopover =
         widget.isPhone && widget.uiState.popoverWord != null && cue != null;
-    final card = GestureDetector(
-      key: const ValueKey<String>('player_subtitle_stage'),
-      onTap: () {
-        if (cuesEmpty && widget.onOpenTrackManager != null) {
-          widget.onOpenTrackManager!.call();
-          return;
-        }
-        widget.controller.clearWordPopover();
-      },
-      // Right-clicking the subtitle card is the non-visual shortcut to the
-      // track manager; it never competes with word taps or double-taps.
-      onSecondaryTap: widget.onOpenTrackManager,
-      onHorizontalDragEnd: (details) {
-        final velocity = details.primaryVelocity ?? 0;
-        if (velocity < -150) {
-          widget.controller.stepCue(1);
-        } else if (velocity > 150) {
-          widget.controller.stepCue(-1);
-        }
-      },
-      // On phones this card lives inside a vertical ScrollView. Let that
-      // scroll gesture win instead of claiming the arena and appearing frozen.
-      onVerticalDragEnd: widget.isPhone
-          ? null
-          : (details) {
-              if ((details.primaryVelocity ?? 0).abs() > 150) {
-                widget.controller.cycleDisplayMode();
-              }
-            },
-      onLongPressStart: (_) => widget.controller.beginTempSlowSpeed(),
-      onLongPressEnd: (_) => widget.controller.endTempSlowSpeed(),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 116),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        decoration: BoxDecoration(
-          color: tokens.bgSurface,
-          borderRadius: BorderRadius.circular(tokens.cardRadius),
-          border: Border.fromBorderSide(tokens.subtleBorderSide),
-          boxShadow: tokens.cardShadows,
-        ),
-        child: cuesEmpty
+    final card = LayoutBuilder(
+      builder: (context, cardConstraints) {
+        final stageHeight =
+            widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0;
+        final content = cuesEmpty
             ? _EmptySubtitleGuide(
                 onLocal: widget.onOpenLocalSubtitleImport,
                 onOnline: widget.onOpenOnlineSubtitleNotice,
@@ -2000,8 +1987,63 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         ),
                       ],
                     ],
-                  ),
+                  );
+        return GestureDetector(
+          key: const ValueKey<String>('player_subtitle_stage'),
+      onTap: () {
+        if (cuesEmpty && widget.onOpenTrackManager != null) {
+          widget.onOpenTrackManager!.call();
+          return;
+        }
+        widget.controller.clearWordPopover();
+      },
+      // Right-clicking the subtitle card is the non-visual shortcut to the
+      // track manager; it never competes with word taps or double-taps.
+      onSecondaryTap: widget.onOpenTrackManager,
+      onHorizontalDragEnd: (details) {
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity < -150) {
+          widget.controller.stepCue(1);
+        } else if (velocity > 150) {
+          widget.controller.stepCue(-1);
+        }
+      },
+      // On phones this card lives inside a vertical ScrollView. Let that
+      // scroll gesture win instead of claiming the arena and appearing frozen.
+      onVerticalDragEnd: widget.isPhone
+          ? null
+          : (details) {
+              if ((details.primaryVelocity ?? 0).abs() > 150) {
+                widget.controller.cycleDisplayMode();
+              }
+            },
+      onLongPressStart: (_) => widget.controller.beginTempSlowSpeed(),
+      onLongPressEnd: (_) => widget.controller.endTempSlowSpeed(),
+      child: Container(
+        // Lock inline subtitle card height so multi-line or bilingual cues
+        // scroll inside instead of pushing/shrinking the video stage (#130).
+        // Ultra-narrow (<300px) phone viewports stay unconstrained vertically
+        // so short single cues remain fully visible without clipping.
+        height: stageHeight,
+        constraints:
+            stageHeight == null ? const BoxConstraints(minHeight: 116) : null,
+        alignment: Alignment.center,
+        padding: EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: stageHeight == null ? 16 : 12,
+        ),
+        decoration: BoxDecoration(
+          color: tokens.bgSurface,
+          borderRadius: BorderRadius.circular(tokens.cardRadius),
+          border: Border.fromBorderSide(tokens.subtleBorderSide),
+          boxShadow: tokens.cardShadows,
+        ),
+        child: stageHeight == null
+            ? content
+            : Scrollbar(child: SingleChildScrollView(child: content)),
       ),
+        );
+      },
     );
 
     if (!widget.isPhone) return card;

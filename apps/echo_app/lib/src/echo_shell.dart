@@ -43,6 +43,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
       GlobalKey<_LibraryTabHostState>();
   StreamSubscription<LanguageChangedEvent>? _langSub;
   StreamSubscription<ClipCreatedEvent>? _clipSub;
+  StreamSubscription<FlashcardSavedEvent>? _flashcardSavedSub;
   StreamSubscription<MediaDetachedEvent>? _detachSub;
   StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
   StreamSubscription<MediaLibraryChangedEvent>? _libSub;
@@ -116,6 +117,11 @@ class _EchoShellState extends ConsumerState<EchoShell>
       ref.read(libraryRefreshTickProvider.notifier).state++;
       ref.read(flashcardRefreshTickProvider.notifier).state++;
       ref.read(dictationRefreshTickProvider.notifier).state++;
+    });
+    _flashcardSavedSub = bus.on<FlashcardSavedEvent>().listen((event) {
+      if (!mounted) return;
+      if (event.libraryId != ref.read(activeStudyLibraryIdProvider)) return;
+      ref.read(flashcardRefreshTickProvider.notifier).state++;
     });
     _detachSub = bus.on<MediaDetachedEvent>().listen((_) {
       if (!mounted) return;
@@ -199,6 +205,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     _playbackRegistry.detach(_readActivePlaybackSnapshot);
     unawaited(_langSub?.cancel());
     unawaited(_clipSub?.cancel());
+    unawaited(_flashcardSavedSub?.cancel());
     unawaited(_detachSub?.cancel());
     unawaited(_reviewSub?.cancel());
     unawaited(_libSub?.cancel());

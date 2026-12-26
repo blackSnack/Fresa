@@ -77,6 +77,23 @@ final class FlashcardReviewedEvent extends DomainEvent {
   final int rating;
 }
 
+/// Emitted after a flashcard record is persisted into [libraryId].
+///
+/// Scoped explicitly to [libraryId] so foreground views for a different
+/// active study library are never refreshed or polluted (D22–D24).
+final class FlashcardSavedEvent extends DomainEvent {
+  FlashcardSavedEvent({
+    required this.cardId,
+    required this.libraryId,
+    required this.cardType,
+    super.occurredAt,
+  });
+
+  final String cardId;
+  final StudyLibraryId libraryId;
+  final String cardType;
+}
+
 /// Emitted after a cross-library background task reaches a terminal state.
 ///
 /// Scoped explicitly to the originating [libraryId] so foreground views for a
