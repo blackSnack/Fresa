@@ -10,6 +10,22 @@ import 'package:material_ui/material_ui.dart';
 
 import 'support/fake_player_ports.dart';
 
+const BaseLanguagePack _syntheticFrenchPack = BaseLanguagePack(
+  code: 'fr',
+  displayNameZh: '法语',
+  nativeName: 'Français',
+  hasSemanticSupport: false,
+  audioTagAliases: <String>{'fr', 'fra'},
+  subtitleTagAliases: <String>{'fr', 'fra'},
+  levels: <LanguageLevelEntry>[
+    LanguageLevelEntry(
+      cefrLevel: CefrLevel.a1,
+      displayLabel: 'A1',
+      descriptorZh: '入门',
+    ),
+  ],
+);
+
 final class _RecordedLookup {
   const _RecordedLookup({
     required this.studyLanguage,
@@ -312,6 +328,9 @@ void main() {
       key: UniqueKey(),
       overrides: <Override>[
         ...requiredFakePlayerPortOverrides(),
+        languagePackRegistryProvider.overrideWithValue(
+          LanguagePackRegistry.defaults().withPack(_syntheticFrenchPack),
+        ),
         dictionaryPortProvider.overrideWith((_) => spyDict),
         playerActiveLibraryIdProvider.overrideWith((_) => studyLanguage),
         playerBlindGlossGlossLanguageProvider.overrideWithValue(

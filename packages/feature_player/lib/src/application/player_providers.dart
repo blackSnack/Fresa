@@ -537,11 +537,220 @@ final coreEnDictionaryProvider = Provider<CoreEnDictionary>(
   ),
 );
 
-/// CEFR threshold + lemmatization analyzer (retained for out-of-scope
-/// `analyzeCue` highlighting; manual lookups route through [DictionaryPort]).
+/// CEFR threshold + lemmatization analyzer (strictly gated inside
+/// [playerCueAnalysisProvider] to legacy English when no [CueGlossSnapshot]
+/// is present; UI widgets must never reference this directly, #222).
 final cefrAnalyzerProvider = Provider<CefrAnalyzer>((ref) {
   return CefrAnalyzer(dictionary: ref.watch(coreEnDictionaryProvider));
 });
+
+/// Capability-gating outcome produced by [playerCueAnalysisProvider] (#222).
+enum PlayerCueAnalysisStatus {
+  mismatch,
+  snapshotBacked,
+  legacyEnglish,
+  unavailable,
+}
+
+/// UI-safe cue token analysis result shared by normal desktop/phone,
+/// fullscreen, and single-sentence study views (#222).
+@immutable
+final class PlayerCueAnalysisView {
+  const PlayerCueAnalysisView({
+    required this.status,
+    required this.studyLanguage,
+    required this.tokens,
+    required this.isLanguageRegistered,
+    this.snapshot,
+    this.unavailableReason,
+    this.unavailableNotice,
+  });
+
+  final PlayerCueAnalysisStatus status;
+  final StudyLibraryId studyLanguage;
+  final List<AnalyzedToken> tokens;
+  final bool isLanguageRegistered;
+  final CueGlossSnapshot? snapshot;
+  final ResourceUnavailableReason? unavailableReason;
+  final String? unavailableNotice;
+
+  bool get isMismatch => status == PlayerCueAnalysisStatus.mismatch;
+  bool get isUnavailable => status == PlayerCueAnalysisStatus.unavailable;
+  bool get hasSnapshot => snapshot != null;
+}
+
+typedef PlayerCueAnalysisQuery = ({
+  String text,
+  int? cueIndex,
+  SubtitleRevision? subtitleRevision,
+  bool isPrimaryLanguageMismatch,
+  StudyLibraryId studyLanguage,
+});
+
+final RegExp _cueWhitespaceSplit = RegExp(r'\s+');
+final RegExp _cueUnicodeEdgePunct = RegExp(
+  r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$',
+  unicode: true,
+);
+
+List<AnalyzedToken> _rawCueTokensWithoutAnalysis(
+  String text, {
+  BaseLanguagePack? pack,
+  bool forceWhitespace = false,
+}) {
+  final chunks =
+      text.split(_cueWhitespaceSplit).where((s) => s.isNotEmpty);
+  final result = <AnalyzedToken>[];
+  for (final raw in chunks) {
+    if (!forceWhitespace && pack != null) {
+      final tokenized = pack.tokenizeSentence(raw);
+      if (tokenized.isNotEmpty) {
+        final joined = tokenized
+            .map((t) => '${t.leadingPunctuation}${t.word}${t.trailingPunctuation}')
+            .join();
+        if (joined == raw) {
+          for (final t in tokenized) {
+            final surface =
+                '${t.leadingPunctuation}${t.word}${t.trailingPunctuation}';
+            final normalized = t.word.trim().toLowerCase();
+            result.add(
+              AnalyzedToken(
+                surface: surface,
+                normalized: normalized,
+                lemma: normalized,
+                isWord: normalized.isNotEmpty,
+                isUnfamiliar: false,
+              ),
+            );
+          }
+          continue;
+        }
+      } else {
+        // Standalone punctuation / musical symbols / emoji carry no word runes;
+        // preserve them verbatim so playback subtitles never drop display spans.
+        result.add(
+          AnalyzedToken(
+            surface: raw,
+            normalized: '',
+            lemma: '',
+            isWord: false,
+            isUnfamiliar: false,
+          ),
+        );
+        continue;
+      }
+    }
+    final cleaned = raw.replaceAll(_cueUnicodeEdgePunct, '').toLowerCase();
+    result.add(
+      AnalyzedToken(
+        surface: raw,
+        normalized: cleaned,
+        lemma: cleaned,
+        isWord: cleaned.isNotEmpty,
+        isUnfamiliar: false,
+      ),
+    );
+  }
+  return List<AnalyzedToken>.unmodifiable(result);
+}
+
+/// Single capability-gated cue analysis provider for all 3 player views (#222).
+///
+/// Guarantees zero reads of [cefrAnalyzerProvider] / [coreEnDictionaryProvider]
+/// when mismatched, backed by a certified [CueGlossSnapshot], unregistered,
+/// lacking semantic support, or non-English.
+final playerCueAnalysisProvider =
+    Provider.autoDispose.family<PlayerCueAnalysisView, PlayerCueAnalysisQuery>(
+  (ref, query) {
+    if (query.isPrimaryLanguageMismatch) {
+      return PlayerCueAnalysisView(
+        status: PlayerCueAnalysisStatus.mismatch,
+        studyLanguage: query.studyLanguage,
+        isLanguageRegistered: true,
+        tokens: _rawCueTokensWithoutAnalysis(
+          query.text,
+          forceWhitespace: true,
+        ),
+      );
+    }
+
+    final packAvailability = ref.watch(playerBlindGlossPackAvailabilityProvider);
+    final blindGlossAvailable = packAvailability.isAvailable &&
+        packAvailability.studyLanguage == query.studyLanguage;
+    final expectedRevision = query.subtitleRevision;
+    final expectedCueId =
+        query.cueIndex != null ? formatBlindGlossCueId(query.cueIndex!) : null;
+    final rawSnapshot =
+        (!blindGlossAvailable || expectedRevision == null || expectedCueId == null)
+            ? null
+            : ref.watch(
+                playerCueGlossSnapshotProvider((
+                  revision: expectedRevision,
+                  cueId: expectedCueId,
+                )),
+              );
+    final activeSnapshot = rawSnapshot != null &&
+            rawSnapshot.cueId == expectedCueId &&
+            rawSnapshot.subtitleRevision == expectedRevision
+        ? rawSnapshot
+        : null;
+
+    if (activeSnapshot != null) {
+      return PlayerCueAnalysisView(
+        status: PlayerCueAnalysisStatus.snapshotBacked,
+        studyLanguage: query.studyLanguage,
+        isLanguageRegistered: true,
+        snapshot: activeSnapshot,
+        tokens: _rawCueTokensWithoutAnalysis(
+          query.text,
+          forceWhitespace: true,
+        ),
+      );
+    }
+
+    final pack = ref
+        .watch(languagePackRegistryProvider)
+        .byCode(query.studyLanguage.value);
+    if (pack == null) {
+      return PlayerCueAnalysisView(
+        status: PlayerCueAnalysisStatus.unavailable,
+        studyLanguage: query.studyLanguage,
+        isLanguageRegistered: false,
+        unavailableReason: ResourceUnavailableReason.unsupportedLanguage,
+        unavailableNotice: '当前学习语种暂不支持离线词汇难度分析，手动点词不受影响',
+        tokens: _rawCueTokensWithoutAnalysis(
+          query.text,
+          forceWhitespace: true,
+        ),
+      );
+    }
+
+    if (!pack.hasSemanticSupport || query.studyLanguage != StudyLibraryId.en) {
+      return PlayerCueAnalysisView(
+        status: PlayerCueAnalysisStatus.unavailable,
+        studyLanguage: query.studyLanguage,
+        isLanguageRegistered: true,
+        unavailableReason: ResourceUnavailableReason.unsupportedLanguage,
+        unavailableNotice: pack.semanticUnavailableNoticeZh,
+        tokens: _rawCueTokensWithoutAnalysis(query.text, pack: pack),
+      );
+    }
+
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final userLevel = ref.watch(activeCefrLevelProvider);
+    final prefs = ref.watch(vocabRecognitionPrefsProvider);
+    return PlayerCueAnalysisView(
+      status: PlayerCueAnalysisStatus.legacyEnglish,
+      studyLanguage: query.studyLanguage,
+      isLanguageRegistered: true,
+      tokens: analyzer.analyzeCue(
+        query.text,
+        userLevel: userLevel,
+        prefs: prefs,
+      ),
+    );
+  },
+);
 
 /// Outcome state returned by [manualWordLookupProvider] across all 4 manual
 /// dictionary entry points (desktop, phone, fullscreen, single-sentence study).

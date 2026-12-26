@@ -392,6 +392,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkFeatureDictationNoLegacyLookup,
   ),
   ArchRuleSpec(
+    catalogId: 'F2-01C',
+    id: 'feature-player-ui-no-cefr-analyzer',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F2-01C',
+    description:
+        'packages/feature_player/lib/src/ui/ must not reference cefrAnalyzerProvider/CefrAnalyzer or call .analyzeCue(...) (route cue analysis through language-gated playerCueAnalysisProvider, #222).',
+    evaluator: _checkFeaturePlayerUiNoCefrAnalyzer,
+  ),
+  ArchRuleSpec(
     catalogId: 'F1-08',
     id: 'engine-vfs-no-sdk',
     status: ArchRuleStatus.enabled,
@@ -2648,6 +2657,95 @@ final class _FeatureDictationLegacyLookupVisitor
     final name = node.name;
     if (forbidden.contains(name)) _report(node.offset, name);
     super.visitSimpleIdentifier(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule F2-01C: feature-player-ui-no-cefr-analyzer (ADR-0007, ADR-0009, #222)
+// ---------------------------------------------------------------------------
+
+const Set<String> _featurePlayerUiForbiddenCefrSymbols = <String>{
+  'cefrAnalyzerProvider',
+  'CefrAnalyzer',
+};
+
+List<ArchViolation> _checkFeaturePlayerUiNoCefrAnalyzer(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib) continue;
+    if (file.packageName != 'feature_player') continue;
+    if (!file.relPath.startsWith('packages/feature_player/lib/src/ui/')) {
+      continue;
+    }
+    final visitor = _FeaturePlayerUiCefrAnalyzerVisitor(file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _FeaturePlayerUiCefrAnalyzerVisitor
+    extends RecursiveAstVisitor<void> {
+  _FeaturePlayerUiCefrAnalyzerVisitor(this.file);
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _report(int offset, String name) {
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'feature-player-ui-no-cefr-analyzer',
+        path: file.relPath,
+        line: line,
+        detail:
+            'feature_player UI must not reference "$name" directly; use language-gated playerCueAnalysisProvider (#222).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    final name = node.name.lexeme;
+    if (_featurePlayerUiForbiddenCefrSymbols.contains(name)) {
+      _report(node.offset, name);
+    }
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    final name = node.name;
+    if (_featurePlayerUiForbiddenCefrSymbols.contains(name)) {
+      _report(node.offset, name);
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == 'analyzeCue') {
+      _report(node.methodName.offset, 'analyzeCue');
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitPropertyAccess(PropertyAccess node) {
+    if (node.propertyName.name == 'analyzeCue') {
+      _report(node.propertyName.offset, 'analyzeCue');
+    }
+    super.visitPropertyAccess(node);
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    if (node.identifier.name == 'analyzeCue') {
+      _report(node.identifier.offset, 'analyzeCue');
+    }
+    super.visitPrefixedIdentifier(node);
   }
 }
 
