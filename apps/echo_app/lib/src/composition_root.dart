@@ -660,10 +660,61 @@ Future<PostFrameMaintenanceReport> executePostFrameMaintenance({
   );
 }
 
+Future<Result<MediaMetadata, EchoError>> _probeWithBookmark({
+  required String sourceUri,
+  required String mediaType,
+  required MediaMetadataProbe probe,
+  required SecurityBookmarkService bookmarkService,
+  CancelToken? cancelToken,
+}) {
+  if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
+    return bookmarkService.withAccess<MediaMetadata>(
+      sourceUri,
+      (access) => probe.probe(
+        access.resolvedPath,
+        mediaType: mediaType,
+        cancelToken: cancelToken,
+      ),
+    );
+  }
+  return probe.probe(
+    sourceUri,
+    mediaType: mediaType,
+    cancelToken: cancelToken,
+  );
+}
+
+Future<bool> _attachAndSetContainerCover({
+  required StudyLibraryId libraryId,
+  required String containerId,
+  required String blobSha256,
+  required AssetLedgerPort assetLedger,
+  required ContainerAndGroupPort containerAndGroup,
+}) async {
+  final refRes = AssetBlobRef.create(
+    libraryId: libraryId,
+    blobSha256: blobSha256,
+    ownerKind: AssetOwnerKind.container,
+    ownerId: containerId,
+  );
+  if (refRes.isErr) return false;
+  final attachRes = await assetLedger.attachAssetRef(
+    libraryId,
+    refRes.valueOrNull!,
+  );
+  if (attachRes.isErr) return false;
+  final coverRes = await containerAndGroup.updateContainerCover(
+    libraryId,
+    containerId,
+    blobSha256,
+  );
+  return coverRes.isOk;
+}
+
 /// Backfills missing duration and cover metadata directly through split-DB
 /// ports and `asset_blob_refs` without touching legacy `EchoDatabase` or
 /// ownerless `CasAssetStore`.
-Future<bool> _backfillSplitDbLibraryEntryMetadata({
+Future<bool> backfillSplitDbLibraryEntryMetadata({
   required StudyLibraryId libraryId,
   required MediaLibraryPort mediaLibrary,
   required ContainerAndGroupPort containerAndGroup,
@@ -675,7 +726,10 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
   required CoverScraperService scraper,
   required CoverScraperSettings scraperSettings,
   required ServiceProviderRegistry contentRegistry,
+  EchoLogger? logger,
+  CancelToken? cancelToken,
 }) async {
+  if (cancelToken?.isCancelled ?? false) return false;
   if (entry.isContainer && entry.mediaType == 'series') {
     final detailRes =
         await containerAndGroup.loadSeriesDetail(libraryId, entry.id);
@@ -691,6 +745,31 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
                 .valueOrNull !=
             null;
 
+    // Preserve/promote an existing valid episode cover before scraping or probing.
+    final validEpisodeCoverById = <String, String>{};
+    for (final ep in detail.episodes) {
+      if (cancelToken?.isCancelled ?? false) return changed;
+      final epHash = ep.item.coverBlobHash;
+      if (epHash == null || epHash.isEmpty) continue;
+      final bytesRes = await assetLedger.readAssetBytes(libraryId, epHash);
+      if (bytesRes.valueOrNull != null) {
+        validEpisodeCoverById[ep.item.id] = epHash;
+        if (!hasContainerCover) {
+          final promoted = await _attachAndSetContainerCover(
+            libraryId: libraryId,
+            containerId: container.id,
+            blobSha256: epHash,
+            assetLedger: assetLedger,
+            containerAndGroup: containerAndGroup,
+          );
+          if (promoted) {
+            hasContainerCover = true;
+            changed = true;
+          }
+        }
+      }
+    }
+
     if (!hasContainerCover &&
         scraperSettings.enabled &&
         scraperSettings.autoScrapeOnImport) {
@@ -705,11 +784,33 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
           sampleEpisodeTitle: detail.episodes.first.item.title,
           registry: contentRegistry,
           instances: coverInstances,
+          cancelToken: cancelToken,
         );
+        if (searchRes.isErr) {
+          unawaited(
+            logger?.error(
+              'Series cover scrape failed for container=${container.id}: '
+              '${searchRes.errorOrNull!.message}',
+              searchRes.errorOrNull!.cause,
+            ),
+          );
+        }
         final candidates =
             searchRes.valueOrNull ?? const <ScrapedCoverCandidate>[];
         if (candidates.isNotEmpty) {
-          final imgRes = await scraper.downloadImage(candidates.first.imageUrl);
+          final imgRes = await scraper.downloadImage(
+            candidates.first.imageUrl,
+            cancelToken: cancelToken,
+          );
+          if (imgRes.isErr) {
+            unawaited(
+              logger?.error(
+                'Series cover download failed for container=${container.id}: '
+                '${imgRes.errorOrNull!.message}',
+                imgRes.errorOrNull!.cause,
+              ),
+            );
+          }
           final bytes = imgRes.valueOrNull;
           if (bytes != null && bytes.isNotEmpty) {
             final fmt = sniffCoverImageFormat(bytes);
@@ -731,26 +832,41 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
       }
     }
 
+    var failedCoverProbes = 0;
     for (final ep in detail.episodes) {
+      if (cancelToken?.isCancelled ?? false) return changed;
       final item = ep.item;
       if (item.sourceScheme != MediaSourceScheme.local ||
           item.sourceUri.isEmpty) {
         continue;
       }
+      final epHasValidCover = validEpisodeCoverById.containsKey(item.id);
       final needsDuration = item.durationMs <= 0;
-      final needsCover = !hasContainerCover && item.mediaType == 'video';
+      final needsCover = !hasContainerCover &&
+          !epHasValidCover &&
+          item.mediaType == 'video' &&
+          failedCoverProbes < 2;
       if (!needsDuration && !needsCover) continue;
 
-      final result = item.sourceUri
-              .startsWith(SecurityBookmarkService.schemePrefix)
-          ? await bookmarkService.withAccess<MediaMetadata>(
-              item.sourceUri,
-              (access) =>
-                  probe.probe(access.resolvedPath, mediaType: item.mediaType),
-            )
-          : await probe.probe(item.sourceUri, mediaType: item.mediaType);
-      final metadata = result.valueOrNull;
-      if (metadata == null) continue;
+      final result = await _probeWithBookmark(
+        sourceUri: item.sourceUri,
+        mediaType: item.mediaType,
+        probe: probe,
+        bookmarkService: bookmarkService,
+        cancelToken: cancelToken,
+      );
+      if (result.isErr) {
+        if (needsCover) failedCoverProbes++;
+        unawaited(
+          logger?.error(
+            'Series episode metadata probe failed for media=${item.id}: '
+            '${result.errorOrNull!.message}',
+            result.errorOrNull!.cause,
+          ),
+        );
+        continue;
+      }
+      final metadata = result.valueOrNull!;
 
       int? epDurationToWrite;
       String? epCoverToWrite;
@@ -773,29 +889,25 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
         if (blob != null) {
           epCoverToWrite = blob.sha256;
           epChanged = true;
-          final refRes = AssetBlobRef.create(
+          final attached = await _attachAndSetContainerCover(
             libraryId: libraryId,
+            containerId: container.id,
             blobSha256: blob.sha256,
-            ownerKind: AssetOwnerKind.container,
-            ownerId: container.id,
+            assetLedger: assetLedger,
+            containerAndGroup: containerAndGroup,
           );
-          if (refRes.isOk) {
-            final attachRes = await assetLedger.attachAssetRef(
-              libraryId,
-              refRes.valueOrNull!,
-            );
-            if (attachRes.isOk) {
-              final coverRes = await containerAndGroup.updateContainerCover(
-                libraryId,
-                container.id,
-                blob.sha256,
-              );
-              if (coverRes.isOk) {
-                hasContainerCover = true;
-              }
-            }
+          if (attached) {
+            hasContainerCover = true;
           }
         }
+      } else if (needsCover) {
+        failedCoverProbes++;
+        unawaited(
+          logger?.error(
+            'Series episode cover extraction produced no frame for media=${item.id}: '
+            '${metadata.thumbnailFailureReason ?? 'empty_frame'}',
+          ),
+        );
       }
       if (epChanged) {
         final updateRes = await mediaLibrary.updateMediaItem(
@@ -818,7 +930,9 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
   if (uri == null || uri.isEmpty) return false;
   final existingRes = await mediaLibrary.getMediaItem(libraryId, entry.id);
   final existing = existingRes.valueOrNull;
-  if (existing == null) return false;
+  if (existing == null || existing.sourceScheme != MediaSourceScheme.local) {
+    return false;
+  }
 
   final existingCoverHash = existing.coverBlobHash;
   final hasCoverBytes = existingCoverHash != null &&
@@ -830,15 +944,24 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
   final needsCover = existing.mediaType == 'video' && !hasCoverBytes;
   if (!needsDuration && !needsCover) return false;
 
-  final result = uri.startsWith(SecurityBookmarkService.schemePrefix)
-      ? await bookmarkService.withAccess<MediaMetadata>(
-          uri,
-          (access) =>
-              probe.probe(access.resolvedPath, mediaType: existing.mediaType),
-        )
-      : await probe.probe(uri, mediaType: existing.mediaType);
-  final metadata = result.valueOrNull;
-  if (metadata == null) return false;
+  final result = await _probeWithBookmark(
+    sourceUri: uri,
+    mediaType: existing.mediaType,
+    probe: probe,
+    bookmarkService: bookmarkService,
+    cancelToken: cancelToken,
+  );
+  if (result.isErr) {
+    unawaited(
+      logger?.error(
+        'Media metadata probe failed for media=${existing.id}: '
+        '${result.errorOrNull!.message}',
+        result.errorOrNull!.cause,
+      ),
+    );
+    return false;
+  }
+  final metadata = result.valueOrNull!;
 
   int? durationToWrite;
   String? coverToWrite;
@@ -862,6 +985,13 @@ Future<bool> _backfillSplitDbLibraryEntryMetadata({
       coverToWrite = blob.sha256;
       changed = true;
     }
+  } else if (needsCover) {
+    unawaited(
+      logger?.error(
+        'Video cover extraction produced no frame for media=${existing.id}: '
+        '${metadata.thumbnailFailureReason ?? 'empty_frame'}',
+      ),
+    );
   }
   if (!changed) return false;
   final updateRes = await mediaLibrary.updateMediaItem(
@@ -1143,7 +1273,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
         libraryMetadataBackfillerProvider.overrideWith((ref) {
           final activeId = ref.watch(activeStudyLibraryIdProvider);
           final probe = ref.watch(importMediaMetadataProbeProvider);
-          return (LibraryEntry entry) => _backfillSplitDbLibraryEntryMetadata(
+          return (LibraryEntry entry) => backfillSplitDbLibraryEntryMetadata(
                 libraryId: activeId,
                 mediaLibrary: ref.read(mediaLibraryPortProvider),
                 containerAndGroup: ref.read(containerAndGroupPortProvider),
@@ -1155,6 +1285,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
                 scraper: ref.read(coverScraperServiceProvider),
                 scraperSettings: ref.read(coverScraperSettingsProvider),
                 contentRegistry: ref.read(contentProviderRegistryProvider),
+                logger: ref.read(echoLoggerProvider),
               );
         }),
         settingsActiveLanguageProvider

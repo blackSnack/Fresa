@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -14,10 +16,17 @@ import 'mpv_audio_filter_builder.dart';
 /// [MediaKitFrameThumbnailAdapter] so pool caching and `httpHeaders`
 /// propagation can be unit-tested without spinning up native libmpv windows.
 abstract interface class HeadlessMediaWorkerBackend {
-  Future<void> open(MediaSourceHandle source);
+  String? get lastError;
+  Future<void> open(
+    MediaSourceHandle source, {
+    bool preciseSeek = false,
+  });
   Future<Duration> waitForDuration(Duration timeout);
   Future<void> seek(Duration position);
-  Future<Uint8List?> screenshotJpeg();
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  });
   Future<List<PlaybackAudioTrack>> listAudioTracks();
   Future<void> dispose();
 }
@@ -25,6 +34,103 @@ abstract interface class HeadlessMediaWorkerBackend {
 typedef HeadlessMediaWorkerFactory = HeadlessMediaWorkerBackend Function({
   required int maxWidth,
 });
+
+/// Callback inspecting a decoded JPEG frame to detect solid-black / blank
+/// frames during cover extraction.
+typedef BlankFrameDetector = Future<bool> Function(Uint8List jpegBytes);
+
+const List<Duration> _kPostSeekScreenshotRetryDelays = <Duration>[
+  Duration(milliseconds: 120),
+  Duration(milliseconds: 160),
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 240),
+  Duration(milliseconds: 260),
+];
+
+final List<Duration> _kDefaultScreenshotRetryDelays = <Duration>[
+  const Duration(milliseconds: 24),
+  ..._kPostSeekScreenshotRetryDelays,
+];
+
+bool _isJpegHeaderValid(Uint8List? bytes) {
+  return bytes != null &&
+      bytes.length >= 4 &&
+      bytes[0] == 0xFF &&
+      bytes[1] == 0xD8;
+}
+
+/// Captures a valid JPEG frame with bounded backoff retries, briefly resuming
+/// paused software-VO instances so libmpv presents a decoded frame.
+@visibleForTesting
+Future<Uint8List?> captureJpegWithRetry({
+  required bool Function() isPlaying,
+  required Future<void> Function() play,
+  required Future<void> Function() pause,
+  required Future<Uint8List?> Function() takeScreenshot,
+  List<Duration>? delays,
+  CancelToken? cancelToken,
+}) async {
+  final effectiveDelays = delays ?? _kDefaultScreenshotRetryDelays;
+  if (cancelToken?.isCancelled ?? false) return null;
+  final wasPlaying = isPlaying();
+  if (!wasPlaying) {
+    await play();
+  }
+  try {
+    for (final delay in effectiveDelays) {
+      if (cancelToken?.isCancelled ?? false) return null;
+      if (delay > Duration.zero) {
+        await Future<void>.delayed(delay);
+      }
+      if (cancelToken?.isCancelled ?? false) return null;
+      final bytes = await takeScreenshot();
+      if (_isJpegHeaderValid(bytes)) {
+        return Uint8List.fromList(bytes!);
+      }
+    }
+    return null;
+  } finally {
+    if (!wasPlaying && isPlaying()) {
+      try {
+        await pause();
+      } catch (_) {}
+    }
+  }
+}
+
+Future<bool> _defaultBlankFrameDetector(Uint8List jpegBytes) async {
+  ui.Codec? codec;
+  ui.FrameInfo? frame;
+  try {
+    codec = await ui.instantiateImageCodec(
+      jpegBytes,
+      targetWidth: 32,
+      targetHeight: 18,
+    );
+    frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(
+      format: ui.ImageByteFormat.rawRgba,
+    );
+    if (data == null || data.lengthInBytes < 4) return false;
+    final bytes = data.buffer.asUint8List();
+    var maxLuma = 0.0;
+    var minLuma = 255.0;
+    for (var i = 0; i + 3 < bytes.length; i += 4) {
+      final luma =
+          0.2126 * bytes[i] + 0.7152 * bytes[i + 1] + 0.0722 * bytes[i + 2];
+      if (luma > maxLuma) maxLuma = luma;
+      if (luma < minLuma) minLuma = luma;
+    }
+    // Reject only near-uniform solid black/very dark fade-ins; dark scenes
+    // with visible subjects have contrast well above this threshold.
+    return maxLuma <= 18.0 && (maxLuma - minLuma) <= 8.0;
+  } catch (_) {
+    return false;
+  } finally {
+    frame?.image.dispose();
+    codec?.dispose();
+  }
+}
 
 /// Real `media_kit` headless worker preserving `MediaSourceHandle.httpHeaders`.
 final class _MediaKitHeadlessWorkerBackend
@@ -38,7 +144,7 @@ final class _MediaKitHeadlessWorkerBackend
           ),
         ) {
     final safeWidth = maxWidth.clamp(64, 1280).toInt();
-    VideoController(
+    _videoController = VideoController(
       player,
       configuration: VideoControllerConfiguration(
         width: safeWidth,
@@ -46,12 +152,34 @@ final class _MediaKitHeadlessWorkerBackend
         enableHardwareAcceleration: false,
       ),
     );
+    // VideoController defers native texture creation to addPostFrameCallback;
+    // nudge the scheduler so headless probes never stall when UI is idle.
+    try {
+      WidgetsBinding.instance.ensureVisualUpdate();
+    } catch (_) {}
+    _logSub = player.stream.log.listen((log) {
+      if (log.level == 'error' || log.level == 'fatal') {
+        final msg = log.text.trim();
+        if (msg.isNotEmpty) {
+          _lastError = msg;
+        }
+      }
+    });
   }
 
   final Player player;
+  late final VideoController _videoController;
+  late final StreamSubscription<PlayerLog> _logSub;
+  String? _lastError;
 
   @override
-  Future<void> open(MediaSourceHandle source) async {
+  String? get lastError => _lastError;
+
+  @override
+  Future<void> open(
+    MediaSourceHandle source, {
+    bool preciseSeek = false,
+  }) async {
     final durationReady = Completer<void>();
     final durationSub = player.stream.duration.listen((duration) {
       if (duration > Duration.zero && !durationReady.isCompleted) {
@@ -71,14 +199,17 @@ final class _MediaKitHeadlessWorkerBackend
         play: false,
       );
       try {
-        await (player.platform as dynamic).setProperty('hr-seek', 'no');
+        await (player.platform as dynamic).setProperty(
+          'hr-seek',
+          preciseSeek ? 'yes' : 'no',
+        );
       } catch (_) {}
       if (player.state.duration <= Duration.zero &&
           !durationReady.isCompleted) {
         await durationReady.future.timeout(const Duration(seconds: 2));
       }
-    } catch (_) {
-      // Containers missing duration metadata can still seek and capture frames.
+    } catch (e) {
+      _lastError ??= e.toString();
     } finally {
       await durationSub.cancel();
     }
@@ -100,21 +231,20 @@ final class _MediaKitHeadlessWorkerBackend
   Future<void> seek(Duration position) => player.seek(position);
 
   @override
-  Future<Uint8List?> screenshotJpeg() async {
-    final wasPlaying = player.state.playing;
-    if (!wasPlaying) await player.play();
-    try {
-      await Future<void>.delayed(const Duration(milliseconds: 24));
-      final bytes = await player.screenshot(format: 'image/jpeg');
-      if (bytes == null || bytes.isEmpty) return null;
-      return bytes;
-    } finally {
-      if (!wasPlaying && player.state.playing) {
-        try {
-          await player.pause();
-        } catch (_) {}
-      }
-    }
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) {
+    return captureJpegWithRetry(
+      isPlaying: () => player.state.playing,
+      play: player.play,
+      pause: player.pause,
+      takeScreenshot: () => player.screenshot(format: 'image/jpeg'),
+      delays: waitForSeekFlush
+          ? _kPostSeekScreenshotRetryDelays
+          : _kDefaultScreenshotRetryDelays,
+      cancelToken: cancelToken,
+    );
   }
 
   @override
@@ -133,6 +263,8 @@ final class _MediaKitHeadlessWorkerBackend
 
   @override
   Future<void> dispose() async {
+    _videoController.id.value;
+    await _logSub.cancel();
     try {
       await player.dispose();
     } catch (_) {}
@@ -171,17 +303,20 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
     int cacheLimit = 480,
     Duration probeTimeout = const Duration(seconds: 8),
     HeadlessMediaWorkerFactory? workerFactory,
+    BlankFrameDetector? blankFrameDetector,
   })  : _workerCount = workerCount.clamp(1, 8).toInt(),
         _cacheLimit = cacheLimit.clamp(16, 2000).toInt(),
         _probeTimeout = probeTimeout,
         _workerFactory = workerFactory ??
             (({required int maxWidth}) =>
-                _MediaKitHeadlessWorkerBackend(maxWidth: maxWidth));
+                _MediaKitHeadlessWorkerBackend(maxWidth: maxWidth)),
+        _blankFrameDetector = blankFrameDetector ?? _defaultBlankFrameDetector;
 
   final int _workerCount;
   final int _cacheLimit;
   final Duration _probeTimeout;
   final HeadlessMediaWorkerFactory _workerFactory;
+  final BlankFrameDetector _blankFrameDetector;
 
   final List<_PooledWorker> _workers = <_PooledWorker>[];
   final List<_PooledWorker> _idleWorkers = <_PooledWorker>[];
@@ -281,11 +416,27 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
     _idleWorkers.add(worker);
   }
 
-  static bool _isValidJpeg(Uint8List? bytes) {
-    return bytes != null &&
-        bytes.length >= 4 &&
-        bytes[0] == 0xFF &&
-        bytes[1] == 0xD8;
+  static List<int> _candidateOffsetsMs(int durationMs) {
+    if (durationMs <= 0) return const <int>[0];
+    final maxSeek = (durationMs - 200).clamp(0, durationMs);
+    final primary = durationMs >= 6000
+        ? 3000
+        : (durationMs >= 1000 ? durationMs ~/ 3 : 0);
+    final raw = <int>[
+      primary,
+      (durationMs * 0.10).round(),
+      (durationMs * 0.25).round(),
+      (durationMs * 0.50).round(),
+    ];
+    final deduped = <int>[];
+    for (final ms in raw) {
+      final clamped = ms.clamp(0, maxSeek);
+      if (!deduped.contains(clamped)) {
+        deduped.add(clamped);
+      }
+      if (deduped.length >= 4) break;
+    }
+    return deduped;
   }
 
   @override
@@ -337,20 +488,27 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
         );
       }
       await worker.backend.seek(request.position);
-      final bytes = await worker.backend.screenshotJpeg();
-      if (bytes == null || bytes.isEmpty) {
-        return const Err<Uint8List, EchoError>(
+      final bytes = await worker.backend.screenshotJpeg(
+        waitForSeekFlush: request.position > Duration.zero,
+        cancelToken: cancelToken,
+      );
+      if (!_isJpegHeaderValid(bytes)) {
+        final detail = worker.backend.lastError;
+        return Err<Uint8List, EchoError>(
           EchoError(
             code: EchoErrorCode.unknown,
-            message: 'Empty thumbnail frame',
+            message: detail == null
+                ? 'Empty thumbnail frame'
+                : 'Empty thumbnail frame: $detail',
           ),
         );
       }
-      _cache[key] = bytes;
+      final valid = Uint8List.fromList(bytes!);
+      _cache[key] = valid;
       while (_cache.length > _cacheLimit) {
         _cache.remove(_cache.keys.first);
       }
-      return Ok<Uint8List, EchoError>(Uint8List.fromList(bytes));
+      return Ok<Uint8List, EchoError>(Uint8List.fromList(valid));
     } catch (e) {
       return Err<Uint8List, EchoError>(
         EchoError(
@@ -387,7 +545,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
 
     final worker = _workerFactory(maxWidth: maxThumbnailWidth.clamp(160, 1280));
     try {
-      await worker.open(source);
+      await worker.open(source, preciseSeek: mediaType == 'video');
       if (cancelToken?.isCancelled ?? false) {
         return const Err<MediaProbeResult, EchoError>(
           EchoError(code: EchoErrorCode.cancelled, message: '媒体探测已取消'),
@@ -395,33 +553,65 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
       }
       final duration = await worker.waitForDuration(_probeTimeout);
       if (duration <= Duration.zero) {
-        return const Err<MediaProbeResult, EchoError>(
+        final detail = worker.lastError;
+        return Err<MediaProbeResult, EchoError>(
           EchoError(
             code: EchoErrorCode.unknown,
-            message: 'Media duration is unavailable',
+            message: detail == null
+                ? 'Media duration is unavailable'
+                : 'Media duration is unavailable: $detail',
           ),
         );
       }
       final durationMs = duration.inMilliseconds.clamp(0, 0x7fffffff).toInt();
-      Uint8List? firstFrame;
+      Uint8List? selectedFrame;
+      String? failureReason;
       if (mediaType == 'video') {
-        final seekOffsetMs = durationMs >= 6000
-            ? 3000
-            : (durationMs >= 1000 ? durationMs ~/ 3 : 0);
-        if (seekOffsetMs > 0) {
-          await worker.seek(Duration(milliseconds: seekOffsetMs));
+        Uint8List? fallbackValidFrame;
+        final candidates = _candidateOffsetsMs(durationMs);
+        for (var i = 0; i < candidates.length; i++) {
+          final offsetMs = candidates[i];
+          if (cancelToken?.isCancelled ?? false) {
+            return const Err<MediaProbeResult, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: '媒体探测已取消'),
+            );
+          }
+          if (offsetMs > 0) {
+            await worker.seek(Duration(milliseconds: offsetMs));
+          }
+          final bytes = await worker.screenshotJpeg(
+            waitForSeekFlush: offsetMs > 0 || i > 0,
+            cancelToken: cancelToken,
+          );
+          if (!_isJpegHeaderValid(bytes)) continue;
+          final copy = Uint8List.fromList(bytes!);
+          fallbackValidFrame ??= copy;
+          final isBlank = await _blankFrameDetector(copy);
+          if (!isBlank) {
+            selectedFrame = copy;
+            break;
+          }
         }
-        final bytes = await worker.screenshotJpeg();
-        if (_isValidJpeg(bytes)) {
-          firstFrame = Uint8List.fromList(bytes!);
+        selectedFrame ??= fallbackValidFrame;
+        if (selectedFrame == null) {
+          final detail = worker.lastError;
+          failureReason = detail == null
+              ? 'empty_frame_after_retries'
+              : 'empty_frame_after_retries: $detail';
         }
+      }
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err<MediaProbeResult, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '媒体探测已取消'),
+        );
       }
       final tracks = await worker.listAudioTracks();
       return Ok<MediaProbeResult, EchoError>(
         MediaProbeResult(
           durationMs: durationMs,
-          firstFrameJpeg: firstFrame,
+          firstFrameJpeg: selectedFrame,
           audioTracks: tracks,
+          thumbnailFailureReason: failureReason,
         ),
       );
     } catch (e) {
@@ -480,12 +670,14 @@ final class FrameThumbnailMetadataProbe implements MediaMetadataProbe {
       handleRes.valueOrNull!,
       mediaType: mediaType,
       maxThumbnailWidth: maxThumbnailWidth,
+      cancelToken: cancelToken,
     );
     return probeRes.fold(
       onOk: (result) => Ok<MediaMetadata, EchoError>(
         MediaMetadata(
           durationMs: result.durationMs,
           firstFrameJpeg: result.firstFrameJpeg,
+          thumbnailFailureReason: result.thumbnailFailureReason,
         ),
       ),
       onErr: (err) => Err<MediaMetadata, EchoError>(err),
