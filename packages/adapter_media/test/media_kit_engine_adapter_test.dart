@@ -7,12 +7,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-final class _FakeNativePlatform extends Fake {
+final class _FakeNativePlatform extends Fake implements PlatformPlayer {
+  _FakeNativePlatform(this._events);
+
+  final List<String> _events;
   final List<({String name, String value})> propertyCalls =
       <({String name, String value})>[];
 
   Future<void> setProperty(String name, String value) async {
     propertyCalls.add((name: name, value: value));
+    _events.add('setProperty:$name=$value');
   }
 }
 
@@ -47,15 +51,17 @@ final class _FakePlayerStream extends Fake implements PlayerStream {
 
 final class _FakePlayer extends Fake implements Player {
   _FakePlayer()
-      : _platform = _FakeNativePlatform(),
-        _playing = StreamController<bool>.broadcast(),
+      : _playing = StreamController<bool>.broadcast(),
         _duration = StreamController<Duration>.broadcast(),
         _rate = StreamController<double>.broadcast(),
         _tracks = StreamController<Tracks>.broadcast(),
         _position = StreamController<Duration>.broadcast(),
-        _log = StreamController<PlayerLog>.broadcast();
+        _log = StreamController<PlayerLog>.broadcast() {
+    _platform = _FakeNativePlatform(events);
+  }
 
-  final _FakeNativePlatform _platform;
+  final List<String> events = <String>[];
+  late final _FakeNativePlatform _platform;
   final StreamController<bool> _playing;
   final StreamController<Duration> _duration;
   final StreamController<double> _rate;
@@ -70,7 +76,7 @@ final class _FakePlayer extends Fake implements Player {
   final List<String> openedUris = <String>[];
 
   @override
-  PlatformPlayer? get platform => null;
+  PlatformPlayer? get platform => _platform;
 
   _FakeNativePlatform get fakePlatform => _platform;
 
@@ -103,9 +109,14 @@ final class _FakePlayer extends Fake implements Player {
     _duration.add(duration);
   }
 
+  void emitLog(PlayerLog log) {
+    _log.add(log);
+  }
+
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     final media = playable as Media;
+    events.add('open:${media.uri}');
     openedUris.add(media.uri);
     final shouldThrow = throwOnNextOpen;
     throwOnNextOpen = false;
@@ -280,4 +291,135 @@ void main() {
       expect(adapter.currentState.activeAudioTrackId, isNull);
     },
   );
+
+  group('MediaKitEngineAdapter file-cache warning & real error handling (#129)',
+      () {
+    test(
+      'sets cache-on-disk=no before open, ignores recoverable Failed to create file cache log, keeps watchdog armed, and still surfaces real errors',
+      () async {
+        final player = _FakePlayer();
+        final recoverableLogs = <PlayerLog>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(milliseconds: 120),
+          onRecoverableLog: recoverableLogs.add,
+        );
+        addTearDown(adapter.dispose);
+
+        final streamMedia = MediaSourceHandle(
+          uri: 'http://127.0.0.1:41234/token/1/episode.mp4',
+          scheme: MediaSourceScheme.stream,
+        );
+
+        final openRes = await adapter.open(streamMedia);
+        expect(openRes.isOk, isTrue);
+
+        // Verify cache-on-disk=no was applied strictly before player.open().
+        final cacheIdx = player.events.indexOf('setProperty:cache-on-disk=no');
+        final openIdx = player.events.indexOf('open:${streamMedia.uri}');
+        expect(cacheIdx, greaterThanOrEqualTo(0));
+        expect(openIdx, greaterThan(cacheIdx));
+
+        // Recoverable disk-cache fallback log while duration is still 0 must
+        // neither surface as an error banner nor cancel the load watchdog.
+        player.emitLog(
+          const PlayerLog(
+            prefix: 'cache',
+            level: 'error',
+            text: '  Failed to create file cache.\n',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(adapter.currentState.errorMessage, isNull);
+        expect(recoverableLogs, hasLength(1));
+        expect(
+          recoverableLogs.single.text.trim(),
+          'Failed to create file cache.',
+        );
+
+        // Because the load watchdog stayed armed, a genuine stall still times out.
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+        expect(
+          adapter.currentState.errorMessage,
+          contains('媒体加载超时'),
+        );
+
+        // Happy path: when duration arrives after a recoverable cache log,
+        // the watchdog is cancelled cleanly and errorMessage stays null.
+        await adapter.open(streamMedia);
+        player.emitLog(
+          const PlayerLog(
+            prefix: 'cache',
+            level: 'error',
+            text: 'Failed to create file cache.',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        player.emitDuration(const Duration(minutes: 55, seconds: 44));
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+        expect(adapter.currentState.duration, const Duration(minutes: 55, seconds: 44));
+        expect(adapter.currentState.errorMessage, isNull);
+      },
+    );
+
+    test(
+      'never hides real mpv playback errors or breaks when onRecoverableLog throws',
+      () async {
+        final player = _FakePlayer();
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(seconds: 10),
+          onRecoverableLog: (_) => throw StateError('logger failure'),
+        );
+        addTearDown(adapter.dispose);
+
+        final localMedia = MediaSourceHandle(
+          uri: 'file:///broken.mkv',
+          scheme: MediaSourceScheme.local,
+        );
+
+        for (final realError in const <PlayerLog>[
+          PlayerLog(
+            prefix: 'ffmpeg',
+            level: 'error',
+            text: 'tcp: Connection to tcp://127.0.0.1:55560 failed: Connection refused',
+          ),
+          PlayerLog(
+            prefix: 'cplayer',
+            level: 'error',
+            text: 'Failed to recognize file format.',
+          ),
+          PlayerLog(
+            prefix: 'file',
+            level: 'error',
+            text: 'Cannot open file: No such file or directory',
+          ),
+          PlayerLog(
+            prefix: 'ao',
+            level: 'error',
+            text: 'Could not open/initialize audio device -> no sound.',
+          ),
+        ]) {
+          await adapter.open(localMedia);
+          player.emitLog(
+            const PlayerLog(
+              prefix: 'demux',
+              level: 'error',
+              text: 'Failed to create file cache.',
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(adapter.currentState.errorMessage, isNull);
+
+          player.emitLog(realError);
+          await Future<void>.delayed(Duration.zero);
+          expect(adapter.currentState.errorMessage, realError.text);
+        }
+      },
+    );
+  });
 }
