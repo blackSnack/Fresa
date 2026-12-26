@@ -76,51 +76,38 @@ class SentenceStudySheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
-    final analyzer = ref.watch(cefrAnalyzerProvider);
-    final cefrLevel = ref.watch(activeCefrLevelProvider);
-    final prefs = ref.watch(vocabRecognitionPrefsProvider);
     final StudyLibraryId originLibraryId =
         libraryId ?? ref.watch(playerActiveLibraryIdProvider);
-    final blindGlossAvailable = !isPrimaryLanguageMismatch &&
-        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
-    final expectedCueId = formatBlindGlossCueId(cue.index);
-    final expectedRevision = subtitleRevision;
-    final rawSnapshot = !blindGlossAvailable || expectedRevision == null
-        ? null
-        : ref.watch(
-            playerCueGlossSnapshotProvider((
-              revision: expectedRevision,
-              cueId: expectedCueId,
-            )),
-          );
-    final activeSnapshot = rawSnapshot != null &&
-            expectedRevision != null &&
-            rawSnapshot.cueId == expectedCueId &&
-            rawSnapshot.subtitleRevision == expectedRevision
-        ? rawSnapshot
-        : null;
+    final cueAnalysis = ref.watch(
+      playerCueAnalysisProvider((
+        text: cue.text,
+        cueIndex: cue.index,
+        subtitleRevision: subtitleRevision,
+        isPrimaryLanguageMismatch: isPrimaryLanguageMismatch,
+        studyLanguage: originLibraryId,
+      )),
+    );
+    final activeSnapshot = cueAnalysis.snapshot;
+    final unavailableNotice = cueAnalysis.unavailableNotice;
 
     final List<SentenceStudyWordRow> studyRows;
-    if (isPrimaryLanguageMismatch) {
+    if (cueAnalysis.isMismatch) {
       studyRows = const <SentenceStudyWordRow>[];
     } else if (activeSnapshot != null) {
       studyRows = buildSentenceStudyWordRows(activeSnapshot);
+    } else if (cueAnalysis.isUnavailable && !cueAnalysis.isLanguageRegistered) {
+      studyRows = const <SentenceStudyWordRow>[];
     } else {
-      final analyzed = analyzer.analyzeCue(
-        cue.text,
-        userLevel: cefrLevel,
-        prefs: prefs,
-      );
       final seenLemmas = <String>{};
       final fallback = <SentenceStudyWordRow>[];
       var pos = 0;
-      for (final token in analyzed) {
+      for (final token in cueAnalysis.tokens) {
         if (!token.isWord || token.lemma.isEmpty) continue;
         if (!seenLemmas.add(token.lemma)) continue;
         fallback.add(
           SentenceStudyWordRow(
             lemma: token.lemma,
-            cefrLabel: token.cefr?.label,
+            cefrLabel: cueAnalysis.isUnavailable ? null : token.cefr?.label,
             snapshotEntry: null,
             firstUtf16Start: pos++,
           ),
@@ -364,17 +351,52 @@ class SentenceStudySheet extends ConsumerWidget {
                                   ),
                                 ),
                               )
-                            : ListView.separated(
-                          padding: EdgeInsets.zero,
-                          itemCount: studyRows.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: 6),
-                          itemBuilder: (ctx, index) => _SentenceStudyWordRowTile(
-                            row: studyRows[index],
-                            cue: cue,
-                            mediaId: mediaId,
-                            originLibraryId: originLibraryId,
-                          ),
-                        ),
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  if (unavailableNotice != null) ...<Widget>[
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tokens.bgElevated,
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.controlRadius,
+                                        ),
+                                        border: Border.fromBorderSide(
+                                          tokens.subtleBorderSide,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        unavailableNotice,
+                                        style: TextStyle(
+                                          color: tokens.textSecondary,
+                                          fontSize: 11.5,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                  Expanded(
+                                    child: ListView.separated(
+                                      padding: EdgeInsets.zero,
+                                      itemCount: studyRows.length,
+                                      separatorBuilder: (_, __) =>
+                                          const SizedBox(height: 6),
+                                      itemBuilder: (ctx, index) =>
+                                          _SentenceStudyWordRowTile(
+                                        row: studyRows[index],
+                                        cue: cue,
+                                        mediaId: mediaId,
+                                        originLibraryId: originLibraryId,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                         SingleChildScrollView(
                           padding: EdgeInsets.zero,
                           child: ShadowingStudioPanel(

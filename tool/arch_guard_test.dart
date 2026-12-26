@@ -25,6 +25,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'f2-dual-channel-isolation',
   'feature-player-ui-no-legacy-lookup',
   'feature-dictation-no-legacy-lookup',
+  'feature-player-ui-no-cefr-analyzer',
   'engine-vfs-no-sdk',
   'no-legacy-provider-gateway',
   'feature-player-no-media-kit',
@@ -47,7 +48,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F2-01B', 'F1-08', 'F1-09', 'F1-10']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F2-01B', 'F2-01C', 'F1-08', 'F1-09', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -59,7 +60,7 @@ void main() {
       );
     });
 
-    test('enables all 28 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
+    test('enables all 29 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
@@ -1983,6 +1984,48 @@ void badWire(dynamic ref) {
         ),
         hasLength(1),
       );
+    });
+
+    test('rule F2-01C feature-player-ui-no-cefr-analyzer allows playerCueAnalysisProvider and blocks cefrAnalyzerProvider/CefrAnalyzer/analyzeCue', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/good_cue_view.dart',
+        '''
+class GoodCueView {
+  void build(dynamic ref) {
+    final view = ref.watch(playerCueAnalysisProvider((text: 'hola', cueIndex: null, subtitleRevision: null, isPrimaryLanguageMismatch: false, studyLanguage: StudyLibraryId.es)));
+    print(view);
+  }
+}
+''',
+      );
+      expect(
+        guard
+            .check(tempRoot)
+            .where((v) => v.ruleId == 'feature-player-ui-no-cefr-analyzer'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/bad_cue_view.dart',
+        '''
+class BadCueView {
+  void build(dynamic ref, CefrAnalyzer analyzer) {
+    final a = ref.watch(cefrAnalyzerProvider);
+    final b = a.analyzeCue('hello');
+    final c = a.analyzeCue;
+    print([analyzer, b, c]);
+  }
+}
+''',
+      );
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-player-ui-no-cefr-analyzer')
+          .toList();
+      expect(violations.map((v) => v.line), containsAll(<int>[2, 3, 4, 5]));
+      expect(violations, hasLength(4));
     });
   });
 }

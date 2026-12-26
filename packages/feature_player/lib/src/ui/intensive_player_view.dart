@@ -567,24 +567,6 @@ class _LanguageMismatchBanner extends StatelessWidget {
   }
 }
 
-List<AnalyzedToken> _rawTokensWithoutAnalysis(String text) {
-  final edgePunct = RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true);
-  return text
-      .split(RegExp(r'\s+'))
-      .where((s) => s.isNotEmpty)
-      .map((surface) {
-        final cleaned = surface.replaceAll(edgePunct, '').toLowerCase();
-        return AnalyzedToken(
-          surface: surface,
-          normalized: cleaned,
-          lemma: cleaned,
-          isWord: cleaned.isNotEmpty,
-          isUnfamiliar: false,
-        );
-      })
-      .toList(growable: false);
-}
-
 class _PlayerHeader extends StatelessWidget {
   const _PlayerHeader({
     required this.title,
@@ -2187,29 +2169,21 @@ class _InteractiveCueText extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
-    final analyzer = ref.watch(cefrAnalyzerProvider);
-    final userLevel = ref.watch(activeCefrLevelProvider);
+    final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
     final appearancePrefs = ref.watch(subtitleAppearancePrefsProvider);
-    final blindGlossAvailable = !isPrimaryLanguageMismatch &&
-        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
-    final cueGlossSnapshot = blindGlossAvailable &&
-            cueIndex != null &&
-            subtitleRevision != null
-        ? ref.watch(
-            playerCueGlossSnapshotProvider((
-              revision: subtitleRevision,
-              cueId: formatBlindGlossCueId(cueIndex!),
-            )),
-          )
-        : null;
-    final analyzedTokens = isPrimaryLanguageMismatch
-        ? _rawTokensWithoutAnalysis(text)
-        : analyzer.analyzeCue(
-            text,
-            userLevel: userLevel,
-            prefs: prefs,
-          );
+    final cueAnalysis = ref.watch(
+      playerCueAnalysisProvider((
+        text: text,
+        cueIndex: cueIndex,
+        subtitleRevision: subtitleRevision,
+        isPrimaryLanguageMismatch: isPrimaryLanguageMismatch,
+        studyLanguage: activeLibraryId,
+      )),
+    );
+    final cueGlossSnapshot = cueAnalysis.snapshot;
+    final blindGlossAvailable = cueAnalysis.hasSnapshot;
+    final analyzedTokens = cueAnalysis.tokens;
     final matchedGlossEntries = matchCueGlossEntriesForChunks(
       text: text,
       snapshot: cueGlossSnapshot,

@@ -403,24 +403,6 @@ class _FullscreenPlayerOverlayState
     return trimmed.toUpperCase();
   }
 
-  static List<AnalyzedToken> _rawTokensWithoutAnalysis(String text) {
-    final edgePunct = RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true);
-    return text
-        .split(RegExp(r'\s+'))
-        .where((s) => s.isNotEmpty)
-        .map((surface) {
-          final cleaned = surface.replaceAll(edgePunct, '').toLowerCase();
-          return AnalyzedToken(
-            surface: surface,
-            normalized: cleaned,
-            lemma: cleaned,
-            isWord: cleaned.isNotEmpty,
-            isUnfamiliar: false,
-          );
-        })
-        .toList(growable: false);
-  }
-
   void _showSnack(String message) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
@@ -1243,22 +1225,22 @@ class _FullscreenPlayerOverlayState
     if (cue == null) return const SizedBox.shrink();
 
     final isMismatch = uiState.launchRequest.isPrimaryLanguageMismatch;
-    final analyzer = ref.watch(cefrAnalyzerProvider);
-    final activeLevel = ref.watch(activeCefrLevelProvider);
+    final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
     final vocabPrefs = ref.watch(vocabRecognitionPrefsProvider);
-    final blindGlossAvailable = !isMismatch &&
-        ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
     final activeRevision = ref.watch(
       playerSubtitleRevisionProvider(uiState.launchRequest),
     );
-    final cueGlossSnapshot = blindGlossAvailable && activeRevision != null
-        ? ref.watch(
-            playerCueGlossSnapshotProvider((
-              revision: activeRevision,
-              cueId: formatBlindGlossCueId(cue.index),
-            )),
-          )
-        : null;
+    final cueAnalysis = ref.watch(
+      playerCueAnalysisProvider((
+        text: cue.text,
+        cueIndex: cue.index,
+        subtitleRevision: activeRevision,
+        isPrimaryLanguageMismatch: isMismatch,
+        studyLanguage: activeLibraryId,
+      )),
+    );
+    final cueGlossSnapshot = cueAnalysis.snapshot;
+    final blindGlossAvailable = cueAnalysis.hasSnapshot;
     final isRecording = uiState.shadowingState.isRecording;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
@@ -1266,13 +1248,7 @@ class _FullscreenPlayerOverlayState
 
     final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
     final secondaryTextSize = primaryTextSize * 0.74;
-    final analyzed = isMismatch
-        ? _rawTokensWithoutAnalysis(cue.text)
-        : analyzer.analyzeCue(
-            cue.text,
-            userLevel: activeLevel,
-            prefs: vocabPrefs,
-          );
+    final analyzed = cueAnalysis.tokens;
     final matchedGlossEntries = matchCueGlossEntriesForChunks(
       text: cue.text,
       snapshot: cueGlossSnapshot,

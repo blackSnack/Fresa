@@ -93,6 +93,8 @@ final class _TestCoreEnDictionaryPortAdapter implements DictionaryPort {
 /// in `player_providers.dart`. Place before test-specific overrides so tests
 /// can replace any individual port.
 List<Override> requiredFakePlayerPortOverrides() => <Override>[
+      languagePackRegistryProvider
+          .overrideWithValue(LanguagePackRegistry.defaults()),
       shadowAudioRecorderProvider.overrideWith((ref) {
         final recorder = SimulatedShadowAudioRecorder();
         ref.onDispose(() => unawaited(recorder.dispose()));
