@@ -442,3 +442,30 @@ final class SemanticPackTier1SenseResolverAdapter
     return Ok<_CachedTier1Index, EchoError>(index);
   }
 }
+
+/// Wraps a [ContextGlossPort] (such as `BlindGlossPipeline`) so each
+/// [analyzeCue] call executes inside [SemanticResourcePackManager.runWithVerifiedPackScope].
+///
+/// This guarantees one full directory scan + SHA-256 verification per cue
+/// analysis job while reusing the verified snapshot across `loadFilterData`,
+/// Layer 0 difficulty lookups, and Tier-1 sense resolutions for every token in
+/// the cue. Replacement, uninstall, and tampering still trigger full
+/// re-verification immediately on the next job or invalidation.
+final class ScopedSemanticPackContextGlossPort implements ContextGlossPort {
+  const ScopedSemanticPackContextGlossPort({
+    required this.packManager,
+    required this.delegate,
+  });
+
+  final SemanticResourcePackManager packManager;
+  final ContextGlossPort delegate;
+
+  @override
+  Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
+    CueGlossRequest request, {
+    CancelToken? cancelToken,
+  }) =>
+      packManager.runWithVerifiedPackScope(
+        () => delegate.analyzeCue(request, cancelToken: cancelToken),
+      );
+}

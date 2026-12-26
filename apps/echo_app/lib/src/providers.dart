@@ -1110,14 +1110,22 @@ List<Override> buildRootProviderOverrides({
           const UnavailableCueGlossBatchExecutor(),
         ),
       contextGlossPortProvider.overrideWith(
-        (ref) =>
-            contextGlossPort ??
-            BlindGlossPipeline(
-              packPort: ref.watch(languageResourcePackPortProvider),
-              difficultyPort: ref.watch(lemmaDifficultyPortProvider),
-              senseResolver: ref.watch(contextSenseResolverPortProvider),
-              lemmatizer: _pureBlindGlossLemmatizer,
-            ),
+        (ref) {
+          if (contextGlossPort != null) return contextGlossPort;
+          final pipeline = BlindGlossPipeline(
+            packPort: ref.watch(languageResourcePackPortProvider),
+            difficultyPort: ref.watch(lemmaDifficultyPortProvider),
+            senseResolver: ref.watch(contextSenseResolverPortProvider),
+            lemmatizer: _pureBlindGlossLemmatizer,
+          );
+          if (candidatePackManager != null) {
+            return ScopedSemanticPackContextGlossPort(
+              packManager: candidatePackManager,
+              delegate: pipeline,
+            );
+          }
+          return pipeline;
+        },
       ),
       playerBlindGlossPackAvailabilityProvider.overrideWith(
         (ref) => _resolveEffectiveBlindGlossAvailability(

@@ -40,14 +40,17 @@ ContextGlossPort buildCandidateSemanticPackWorker(
     maxExpandedBytes: config.maxExpandedBytes,
     onClearCueGlossCache: _readOnlyWorkerClearCacheNoop,
   );
-  return BlindGlossPipeline(
-    packPort: packManager,
-    difficultyPort: SemanticPackLayer0DifficultyAdapter(
-      packManager: packManager,
+  return ScopedSemanticPackContextGlossPort(
+    packManager: packManager,
+    delegate: BlindGlossPipeline(
+      packPort: packManager,
+      difficultyPort: SemanticPackLayer0DifficultyAdapter(
+        packManager: packManager,
+      ),
+      senseResolver: SemanticPackTier1SenseResolverAdapter(
+        packManager: packManager,
+      ),
+      lemmatizer: _isolatePureLemmatizer,
     ),
-    senseResolver: SemanticPackTier1SenseResolverAdapter(
-      packManager: packManager,
-    ),
-    lemmatizer: _isolatePureLemmatizer,
   );
 }

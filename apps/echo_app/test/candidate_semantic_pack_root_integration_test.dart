@@ -777,11 +777,14 @@ void main() {
       );
       final layer0 = SemanticPackLayer0DifficultyAdapter(packManager: packMgr);
       final tier1 = SemanticPackTier1SenseResolverAdapter(packManager: packMgr);
-      final pipeline = BlindGlossPipeline(
-        packPort: packMgr,
-        difficultyPort: layer0,
-        senseResolver: tier1,
-        lemmatizer: (s, {pos}) => EnglishLemmatizer().lemmatize(s),
+      final pipeline = ScopedSemanticPackContextGlossPort(
+        packManager: packMgr,
+        delegate: BlindGlossPipeline(
+          packPort: packMgr,
+          difficultyPort: layer0,
+          senseResolver: tier1,
+          lemmatizer: (s, {pos}) => EnglishLemmatizer().lemmatize(s),
+        ),
       );
       final inProcessExecutor = _InProcessPipelineExecutor(pipeline);
 
@@ -1009,7 +1012,7 @@ void main() {
 final class _InProcessPipelineExecutor implements CueGlossBatchExecutor {
   const _InProcessPipelineExecutor(this._pipeline);
 
-  final BlindGlossPipeline _pipeline;
+  final ContextGlossPort _pipeline;
 
   @override
   Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(

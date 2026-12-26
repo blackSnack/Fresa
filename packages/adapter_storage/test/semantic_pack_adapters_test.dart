@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:crypto/crypto.dart';
-import 'package:engine_language/context_gloss_ports.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:test/test.dart';
@@ -400,6 +400,253 @@ void main() {
       expect(res.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
       expect(
         res.errorOrNull?.cause,
+        ResourceUnavailableReason.integrityCheckFailed,
+      );
+    },
+  );
+
+  test(
+    'ScopedSemanticPackContextGlossPort and runWithVerifiedPackScope reuse one full verification per job while invalidating on replace, uninstall, and tamper',
+    () async {
+      final manager = SemanticResourcePackManager(
+        packsRootDir: packsRoot,
+        maxExpandedBytes: kSemanticPackTier1MaxExpandedBytes,
+        onClearCueGlossCache: (_) async => const Ok<int, EchoError>(0),
+      );
+      final layer0 = SemanticPackLayer0DifficultyAdapter(packManager: manager);
+      final tier1 = SemanticPackTier1SenseResolverAdapter(packManager: manager);
+      final scopedGlossPort = ScopedSemanticPackContextGlossPort(
+        packManager: manager,
+        delegate: BlindGlossPipeline(
+          packPort: manager,
+          difficultyPort: layer0,
+          senseResolver: tier1,
+          lemmatizer: (surface, {pos}) => surface.toLowerCase(),
+        ),
+      );
+
+      final v1Dir = await _buildMiniV34Pack(
+        Directory(p.join(incomingDir.path, 'scope-v1')),
+      );
+      final installV1 = await manager
+          .installFromDirectory(
+            studyLanguage: StudyLibraryId.en,
+            sourceDir: v1Dir,
+          )
+          .result;
+      expect(installV1.isOk, isTrue);
+
+      final revV1 = SubtitleRevision.create(
+        studyLanguage: StudyLibraryId.en,
+        mediaId: 'm-scope',
+        primaryTrackBindingId: 'b-scope',
+        effectiveSubtitleDigest: 'd-scope',
+        glossLanguage: LanguageTag('zh-Hans'),
+        activeResourcePackVersion: '3.4.0-rc1-internal',
+      ).valueOrNull!;
+
+      final tokens = <CueTokenInput>[
+        CueTokenInput.create(
+          tokenIndex: 0,
+          occurrenceIndex: 0,
+          surface: 'electron',
+          utf16Span: Utf16Span.create(start: 0, end: 8).valueOrNull!,
+          lemma: 'electron',
+          pos: 'n',
+        ).valueOrNull!,
+        CueTokenInput.create(
+          tokenIndex: 1,
+          occurrenceIndex: 0,
+          surface: 'complexity',
+          utf16Span: Utf16Span.create(start: 9, end: 19).valueOrNull!,
+          lemma: 'complexity',
+          pos: 'n',
+        ).valueOrNull!,
+        CueTokenInput.create(
+          tokenIndex: 2,
+          occurrenceIndex: 0,
+          surface: 'exterior',
+          utf16Span: Utf16Span.create(start: 20, end: 28).valueOrNull!,
+          lemma: 'exterior',
+          pos: 'n',
+        ).valueOrNull!,
+        CueTokenInput.create(
+          tokenIndex: 3,
+          occurrenceIndex: 0,
+          surface: 'calibrate',
+          utf16Span: Utf16Span.create(start: 29, end: 38).valueOrNull!,
+          lemma: 'calibrate',
+          pos: 'v',
+        ).valueOrNull!,
+        CueTokenInput.create(
+          tokenIndex: 4,
+          occurrenceIndex: 0,
+          surface: 'abandoned',
+          utf16Span: Utf16Span.create(start: 39, end: 48).valueOrNull!,
+          lemma: 'abandoned',
+          pos: 'a',
+        ).valueOrNull!,
+      ];
+
+      // 1. Multi-token analyzeCue performs exactly 1 full pack verification
+      //    instead of re-hashing the whole pack on loadFilterData + every token.
+      final verificationsBeforeCue = manager.fullVerificationCount;
+      final cueRes = await scopedGlossPort.analyzeCue(
+        CueGlossRequest.create(
+          subtitleRevision: revV1,
+          cueId: 'cue-0',
+          cueText: 'electron complexity exterior calibrate abandoned',
+          tokens: tokens,
+          userLevel: ObjectiveCefrLevel.b1,
+          familiarityByLemma: const <String, PersonalFamiliarityState>{},
+        ).valueOrNull!,
+      );
+      expect(cueRes.isOk, isTrue, reason: '${cueRes.errorOrNull}');
+      expect(manager.fullVerificationCount - verificationsBeforeCue, 1);
+      final snap = cueRes.valueOrNull!;
+      expect(
+        snap.entries.firstWhere((e) => e.lemma == 'electron').shortGloss,
+        '电子',
+      );
+      expect(
+        snap.entries.firstWhere((e) => e.lemma == 'complexity').shortGloss,
+        '复杂性',
+      );
+      expect(
+        snap.entries.firstWhere((e) => e.lemma == 'abandoned').shortGloss,
+        isNull,
+      );
+
+      // 2. Inside a single runWithVerifiedPackScope, repeated Layer 0 + Tier-1
+      //    lookups reuse 1 verification, while replacement & uninstall
+      //    immediately invalidate the cached snapshot.
+      await manager.runWithVerifiedPackScope(() async {
+        final beforeScope = manager.fullVerificationCount;
+        expect(
+          (await layer0.lookupDifficulty(
+            studyLanguage: StudyLibraryId.en,
+            lemma: 'abandon',
+            pos: 'v',
+          ))
+              .valueOrNull
+              ?.level,
+          ObjectiveCefrLevel.b1,
+        );
+        expect(
+          (await layer0.lookupDifficulty(
+            studyLanguage: StudyLibraryId.en,
+            lemma: 'calibrate',
+            pos: 'v',
+          ))
+              .valueOrNull
+              ?.level,
+          ObjectiveCefrLevel.c2,
+        );
+        expect(
+          (await tier1.resolveSense(_query(lemma: 'electron')))
+              .valueOrNull
+              ?.shortGloss,
+          '电子',
+        );
+        expect(
+          (await tier1.resolveSense(_query(lemma: 'complexity')))
+              .valueOrNull
+              ?.shortGloss,
+          '复杂性',
+        );
+        expect(manager.fullVerificationCount - beforeScope, 1);
+
+        // Replace with v2 inside the same scope -> cache invalidated immediately.
+        final v2Dir = await _buildMiniV34Pack(
+          Directory(p.join(incomingDir.path, 'scope-v2')),
+          version: '3.4.2-rc3-internal',
+          electronGloss: '电子V2',
+        );
+        expect(
+          (await manager
+                  .installFromDirectory(
+                    studyLanguage: StudyLibraryId.en,
+                    sourceDir: v2Dir,
+                  )
+                  .result)
+              .isOk,
+          isTrue,
+        );
+        final beforeV2Lookup = manager.fullVerificationCount;
+        final electronV2 = await tier1.resolveSense(
+          _query(lemma: 'electron', version: '3.4.2-rc3-internal'),
+        );
+        expect(electronV2.valueOrNull?.shortGloss, '电子V2');
+        expect(manager.fullVerificationCount - beforeV2Lookup, 1);
+
+        // Explicit invalidation catches 1-byte tamper even within the same scope.
+        final dbFile = File(
+          p.join(
+            manager.packDirFor(StudyLibraryId.en).path,
+            kSemanticPackGlossDbRelPath,
+          ),
+        );
+        final origBytes = await dbFile.readAsBytes();
+        await dbFile.writeAsBytes(Uint8List.fromList(origBytes)..[0] ^= 0xFF);
+        manager.invalidateVerificationCache(StudyLibraryId.en);
+        final tamperedInScope = await tier1.resolveSense(
+          _query(lemma: 'electron', version: '3.4.2-rc3-internal'),
+        );
+        expect(
+          tamperedInScope.errorOrNull?.cause,
+          ResourceUnavailableReason.integrityCheckFailed,
+        );
+
+        // Restore bytes, re-verify, then uninstall inside the same scope.
+        await dbFile.writeAsBytes(origBytes);
+        expect(
+          (await tier1.resolveSense(
+            _query(lemma: 'electron', version: '3.4.2-rc3-internal'),
+          ))
+              .valueOrNull
+              ?.shortGloss,
+          '电子V2',
+        );
+        expect((await manager.uninstallPack(StudyLibraryId.en)).isOk, isTrue);
+        final uninstalledInScope = await tier1.resolveSense(
+          _query(lemma: 'electron', version: '3.4.2-rc3-internal'),
+        );
+        expect(
+          uninstalledInScope.errorOrNull?.cause,
+          ResourceUnavailableReason.packUninstalled,
+        );
+      });
+
+      // 3. Reinstall and verify post-install 1-byte tamper is caught on the
+      //    next ScopedSemanticPackContextGlossPort.analyzeCue job boundary.
+      final reinstall = await manager
+          .installFromDirectory(
+            studyLanguage: StudyLibraryId.en,
+            sourceDir: v1Dir,
+          )
+          .result;
+      expect(reinstall.isOk, isTrue);
+      final dbFile = File(
+        p.join(
+          manager.packDirFor(StudyLibraryId.en).path,
+          kSemanticPackGlossDbRelPath,
+        ),
+      );
+      final orig = await dbFile.readAsBytes();
+      await dbFile.writeAsBytes(Uint8List.fromList(orig)..[0] ^= 0x01);
+      final tamperedCue = await scopedGlossPort.analyzeCue(
+        CueGlossRequest.create(
+          subtitleRevision: revV1,
+          cueId: 'cue-1',
+          cueText: 'electron',
+          tokens: <CueTokenInput>[tokens.first],
+          userLevel: ObjectiveCefrLevel.b1,
+          familiarityByLemma: const <String, PersonalFamiliarityState>{},
+        ).valueOrNull!,
+      );
+      expect(tamperedCue.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
+      expect(
+        tamperedCue.errorOrNull?.cause,
         ResourceUnavailableReason.integrityCheckFailed,
       );
     },
