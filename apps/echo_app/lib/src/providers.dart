@@ -859,6 +859,7 @@ List<Override> buildRootProviderOverrides({
   BackgroundTaskCenterPort? backgroundTaskCenter,
   StudyLibraryId? initialActiveLibraryId,
   LanguagePackRegistry? languagePackRegistry,
+  Map<StudyLibraryId, DictionaryPort>? dictionaryAdaptersByLanguage,
   LanguageResourcePackPort? languageResourcePackPort,
   LemmaDifficultyPort? lemmaDifficultyPort,
   ContextSenseResolverPort? contextSenseResolverPort,
@@ -918,9 +919,18 @@ List<Override> buildRootProviderOverrides({
     languagePackRegistryProvider.overrideWithValue(
       languagePackRegistry ?? LanguagePackRegistry.defaults(),
     ),
-    dictionaryPortProvider.overrideWith(
-      (ref) => CoreEnDictionaryPortAdapter(ref.watch(coreEnDictionaryProvider)),
-    ),
+    dictionaryPortProvider.overrideWith((ref) {
+      final adapters = dictionaryAdaptersByLanguage ??
+          <StudyLibraryId, DictionaryPort>{
+            StudyLibraryId.en: CoreEnDictionaryPortAdapter(
+              ref.watch(coreEnDictionaryProvider),
+            ),
+          };
+      return LanguageRoutingDictionaryPort(
+        registry: ref.watch(languagePackRegistryProvider),
+        adaptersByLanguage: adapters,
+      );
+    }),
     clipTimelineStrategyProvider.overrideWithValue(effectiveClipStrategy),
     reviewSchedulerPortProvider.overrideWithValue(
       reviewScheduler ?? const FsrsReviewScheduler(),

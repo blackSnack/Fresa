@@ -136,15 +136,22 @@ void main() {
         '法语',
       );
 
-      // 4. Explicit semantic-unavailable state (manual lookup returns null, pack port unavailable).
+      // 4. Explicit semantic-unavailable state (manual lookup reports resourceUnavailable, pack port unavailable).
       final dictLookup =
           await container.read(dictionaryPortProvider).lookupWord(
                 studyLanguage: frId,
                 surfaceWord: 'bonjour',
                 glossLanguage: LanguageTag.parse('zh').valueOrNull!,
               );
-      expect(dictLookup.isOk, isTrue);
-      expect(dictLookup.valueOrNull, isNull);
+      expect(dictLookup.isErr, isTrue);
+      expect(
+        dictLookup.errorOrNull!.code,
+        EchoErrorCode.resourceUnavailable,
+      );
+      expect(
+        dictLookup.errorOrNull!.cause,
+        ResourceUnavailableReason.packMissing,
+      );
 
       final packAvail = await container
           .read(languageResourcePackPortProvider)

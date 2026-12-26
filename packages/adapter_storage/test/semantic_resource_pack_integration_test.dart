@@ -14,6 +14,13 @@ final class _SpyManualDictionary implements DictionaryPort {
   int callCount = 0;
 
   @override
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  }) =>
+      Ok<String, EchoError>(surfaceWord.trim().toLowerCase());
+
+  @override
   Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
     required StudyLibraryId studyLanguage,
     required String surfaceWord,

@@ -537,10 +537,217 @@ final coreEnDictionaryProvider = Provider<CoreEnDictionary>(
   ),
 );
 
-/// CEFR threshold + lemmatization analyzer.
+/// CEFR threshold + lemmatization analyzer (retained for out-of-scope
+/// `analyzeCue` highlighting; manual lookups route through [DictionaryPort]).
 final cefrAnalyzerProvider = Provider<CefrAnalyzer>((ref) {
   return CefrAnalyzer(dictionary: ref.watch(coreEnDictionaryProvider));
 });
+
+/// Outcome state returned by [manualWordLookupProvider] across all 4 manual
+/// dictionary entry points (desktop, phone, fullscreen, single-sentence study).
+enum ManualWordLookupStatus {
+  mismatch,
+  found,
+  notFound,
+  unavailable,
+}
+
+/// UI-safe view object shielding `feature_player/lib/src/ui/` from direct
+/// `DictEntry`, `CoreEnDictionary`, and `CefrAnalyzer` references (#217).
+@immutable
+final class ManualWordLookupView {
+  const ManualWordLookupView({
+    required this.status,
+    required this.lemma,
+    required this.studyLanguage,
+    this.pos = '',
+    this.ipaUk = '',
+    this.ipaUs = '',
+    this.meaningPrimary = '',
+    this.meaningEn = '',
+    this.examples = const <String>[],
+    this.cefrLevel,
+    this.sourceId = '',
+    this.unavailableReason,
+    this.unavailableMessage,
+  });
+
+  final ManualWordLookupStatus status;
+  final String lemma;
+  final StudyLibraryId studyLanguage;
+  final String pos;
+  final String ipaUk;
+  final String ipaUs;
+  final String meaningPrimary;
+  final String meaningEn;
+  final List<String> examples;
+  final CefrLevel? cefrLevel;
+  final String sourceId;
+  final ResourceUnavailableReason? unavailableReason;
+  final String? unavailableMessage;
+
+  bool get isMismatch => status == ManualWordLookupStatus.mismatch;
+  bool get isFound => status == ManualWordLookupStatus.found;
+  bool get isNotFound => status == ManualWordLookupStatus.notFound;
+  bool get isUnavailable => status == ManualWordLookupStatus.unavailable;
+
+  /// Converts a found or not-found lookup into legacy [DictEntry] solely at
+  /// the application boundary for [LanguageProfileService.saveWordToFlashcard].
+  DictEntry? toFlashcardDictEntry({CefrLevel? fallbackCefr}) {
+    if (isFound) {
+      return DictEntry(
+        lemma: lemma,
+        cefr: cefrLevel ?? fallbackCefr ?? CefrLevel.a1,
+        ipaUk: ipaUk,
+        ipaUs: ipaUs,
+        pos: pos,
+        meaningZh: meaningPrimary,
+        meaningEn: meaningEn,
+        example: examples.isNotEmpty ? examples.first : '',
+      );
+    }
+    if (isNotFound) {
+      return DictEntry(
+        lemma: lemma,
+        cefr: cefrLevel ?? fallbackCefr ?? CefrLevel.c1,
+        ipaUk: '',
+        ipaUs: '',
+        pos: 'word',
+        meaningZh: '离线词库暂无详释',
+        meaningEn: '',
+      );
+    }
+    return null;
+  }
+}
+
+/// Pure lemma normalizer bound to the active [StudyLibraryId] and
+/// [dictionaryPortProvider] (used for tap-to-pronounce without calling
+/// `CefrAnalyzer.lemmatize` from UI widgets).
+final manualLemmaNormalizerProvider = Provider<String Function(String)>(
+  (ref) {
+    final dictionary = ref.watch(dictionaryPortProvider);
+    final studyLanguage = ref.watch(playerActiveLibraryIdProvider);
+    return (String surfaceWord) {
+      final result = dictionary.normalizeLemma(
+        studyLanguage: studyLanguage,
+        surfaceWord: surfaceWord,
+      );
+      return result.fold(
+        onOk: (normalized) => normalized.isEmpty ? surfaceWord : normalized,
+        onErr: (_) => surfaceWord,
+      );
+    };
+  },
+);
+
+/// Shared manual word-lookup provider backed strictly by [dictionaryPortProvider],
+/// an explicit [StudyLibraryId], and [playerBlindGlossGlossLanguageProvider].
+///
+/// Short-circuits on `isMismatch == true` with zero port invocations and maps
+/// missing/unregistered adapters to [ManualWordLookupStatus.unavailable] with
+/// zero fallback to English.
+final manualWordLookupProvider = FutureProvider.autoDispose.family<
+    ManualWordLookupView,
+    ({StudyLibraryId studyLanguage, String surfaceWord, bool isMismatch})>(
+  (ref, query) async {
+    final studyLanguage = query.studyLanguage;
+    if (query.isMismatch) {
+      return ManualWordLookupView(
+        status: ManualWordLookupStatus.mismatch,
+        lemma: query.surfaceWord,
+        studyLanguage: studyLanguage,
+      );
+    }
+    final dictionary = ref.watch(dictionaryPortProvider);
+    final glossLanguage = ref.watch(playerBlindGlossGlossLanguageProvider) ??
+        LanguageTag.undetermined;
+    final result = await dictionary.lookupWord(
+      studyLanguage: studyLanguage,
+      surfaceWord: query.surfaceWord,
+      glossLanguage: glossLanguage,
+    );
+    return result.fold(
+      onOk: (detail) {
+        if (detail == null) {
+          final normalizedLemma = dictionary
+              .normalizeLemma(
+                studyLanguage: studyLanguage,
+                surfaceWord: query.surfaceWord,
+              )
+              .fold(
+                onOk: (lemma) => lemma.isEmpty ? query.surfaceWord : lemma,
+                onErr: (_) => query.surfaceWord,
+              );
+          return ManualWordLookupView(
+            status: ManualWordLookupStatus.notFound,
+            lemma: normalizedLemma,
+            studyLanguage: studyLanguage,
+            cefrLevel:
+                studyLanguage == StudyLibraryId.en ? CefrLevel.c1 : null,
+          );
+        }
+        return ManualWordLookupView(
+          status: ManualWordLookupStatus.found,
+          lemma: detail.lemma,
+          studyLanguage: studyLanguage,
+          pos: detail.pos,
+          ipaUk: detail.ipaUk,
+          ipaUs: detail.ipaUs,
+          meaningPrimary:
+              detail.meanings.isNotEmpty ? detail.meanings.first : '',
+          meaningEn: detail.meaningEn,
+          examples: detail.examples,
+          cefrLevel: detail.cefrLevel,
+          sourceId: detail.sourceId,
+        );
+      },
+      onErr: (error) => ManualWordLookupView(
+        status: ManualWordLookupStatus.unavailable,
+        lemma: query.surfaceWord,
+        studyLanguage: studyLanguage,
+        unavailableReason: error.cause is ResourceUnavailableReason
+            ? error.cause as ResourceUnavailableReason
+            : null,
+        unavailableMessage: error.message.trim().isNotEmpty
+            ? error.message.trim()
+            : '当前学习语种离线词典暂不可用',
+      ),
+    );
+  },
+);
+
+/// Application-layer helper converting [view] to legacy [DictEntry] and saving
+/// into [view.studyLanguage] (never `'und'`).
+Future<Result<String, EchoError>> saveManualWordFlashcard({
+  required LanguageProfileService profileService,
+  required ManualWordLookupView view,
+  String? contextSentence,
+  String? contextTrans,
+  required String mediaId,
+  int? timestampMs,
+  CefrLevel? fallbackCefr,
+}) {
+  final entry = view.toFlashcardDictEntry(fallbackCefr: fallbackCefr);
+  if (entry == null) {
+    return Future<Result<String, EchoError>>.value(
+      const Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '当前词条不可收入闪卡',
+        ),
+      ),
+    );
+  }
+  return profileService.saveWordToFlashcard(
+    languageCode: view.studyLanguage.value,
+    entry: entry,
+    contextSentence: contextSentence,
+    contextTrans: contextTrans,
+    mediaId: mediaId,
+    timestampMs: timestampMs,
+  );
+}
 
 /// Offline UK/US pronunciation TTS seam (override on device or with Fake in tests).
 final pronunciationSpeakerProvider = Provider<PronunciationSpeaker>(

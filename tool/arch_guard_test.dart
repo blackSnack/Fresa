@@ -23,6 +23,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-width-as-device-identity',
   'no-style-id-branch',
   'f2-dual-channel-isolation',
+  'feature-player-ui-no-legacy-lookup',
   'engine-vfs-no-sdk',
   'no-legacy-provider-gateway',
   'feature-player-no-media-kit',
@@ -45,7 +46,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F1-08', 'F1-09', 'F1-10']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F1-08', 'F1-09', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -57,7 +58,7 @@ void main() {
       );
     });
 
-    test('enables all 26 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
+    test('enables all 27 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
@@ -1845,6 +1846,68 @@ final speakerProvider = Provider<Object>((ref) => FakePronunciationSpeaker());
         all.where((v) => v.ruleId == 'feature-test-no-infra-import'),
         hasLength(2),
       );
+    });
+
+    test('rule F2-01A feature-player-ui-no-legacy-lookup allows analyzeCue/manualWordLookupProvider and blocks lookup/lemmatize/CoreEnDictionary/DictEntry', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/good_view.dart',
+        '''
+class GoodView {
+  void build(dynamic ref) {
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final tokens = analyzer.analyzeCue('hello');
+    final manual = ref.watch(manualWordLookupProvider((surfaceWord: 'hi', isMismatch: false)));
+    final cache = <String, String>{};
+    final hit = cache['hi'];
+    print(tokens);
+    print(manual);
+    print(hit);
+  }
+}
+''',
+      );
+      expect(
+        guard
+            .check(tempRoot)
+            .where((v) => v.ruleId == 'feature-player-ui-no-legacy-lookup'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/bad_view.dart',
+        '''
+class BadView {
+  final CefrAnalyzer _fieldAnalyzer;
+  BadView(this._fieldAnalyzer);
+
+  void build(dynamic ref, CefrAnalyzer injected) {
+    final analyzer = ref.watch(cefrAnalyzerProvider);
+    final alias = analyzer;
+    final a = analyzer.lookup('book');
+    final b = ref.read(cefrAnalyzerProvider).lemmatize('books');
+    final c = injected.lookup('run');
+    final d = ref.watch(coreEnDictionaryProvider);
+    final e = DictEntry(lemma: 'a');
+    CoreEnDictionary? f;
+    final g = alias..lookup('map');
+    final h = analyzer.lookup;
+    final i = this._fieldAnalyzer.lemmatize('maps');
+    print([a, b, c, d, e, f, g, h, i]);
+  }
+}
+''',
+      );
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-player-ui-no-legacy-lookup')
+          .toList();
+      expect(
+        violations.map((v) => v.line),
+        containsAll(<int>[8, 9, 10, 11, 12, 13, 14, 15, 16]),
+      );
+      expect(violations, hasLength(9));
     });
   });
 }
