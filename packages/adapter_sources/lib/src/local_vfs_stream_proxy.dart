@@ -4,18 +4,38 @@ import 'dart:math';
 
 import 'package:engine_vfs/engine_vfs.dart';
 
+/// Factory signature for binding the loopback HTTP server (injectable in tests).
+typedef LoopbackHttpServerBinder = Future<HttpServer> Function(
+  InternetAddress address,
+  int port,
+);
+
 final class _RegisteredStreamEntry {
   _RegisteredStreamEntry({
+    required this.id,
     required this.adapter,
     required this.remotePath,
     required this.fileName,
+    required String initialToken,
     this.totalSize,
-  });
+  }) : issuedTokens = <String>[initialToken];
 
+  static const int maxRetainedTokens = 8;
+
+  final String id;
   final VfsAdapter adapter;
   final String remotePath;
   final String fileName;
+  final List<String> issuedTokens;
   int? totalSize;
+
+  void recordToken(String token) {
+    if (issuedTokens.contains(token)) return;
+    issuedTokens.add(token);
+    if (issuedTokens.length > maxRetainedTokens) {
+      issuedTokens.removeAt(0);
+    }
+  }
 }
 
 /// Loopback HTTP Range streaming proxy bridging any [VfsAdapter] (SMB / WebDAV)
@@ -24,36 +44,227 @@ final class _RegisteredStreamEntry {
 /// Serves `HEAD` and `GET` requests with `Accept-Ranges: bytes` and RFC 7233
 /// `206 Partial Content` responses using a per-instance random secret token.
 final class LocalVfsStreamProxy {
-  LocalVfsStreamProxy({this.chunkSizeBytes = 2 * 1024 * 1024});
+  LocalVfsStreamProxy({
+    this.chunkSizeBytes = 2 * 1024 * 1024,
+    LoopbackHttpServerBinder? bindServer,
+    this.onRequestError,
+  }) : _bindServer = bindServer ?? HttpServer.bind;
+
+  static const String _healthSegment = '__health';
 
   final int chunkSizeBytes;
+  final LoopbackHttpServerBinder _bindServer;
+  final void Function(Object error, StackTrace stackTrace)? onRequestError;
   final Map<String, _RegisteredStreamEntry> _entries =
       <String, _RegisteredStreamEntry>{};
   final Random _rng = Random.secure();
+  final StreamController<void> _invalidatedController =
+      StreamController<void>.broadcast();
 
   HttpServer? _server;
   String? _token;
   int _nextId = 1;
-  Future<void>? _startFuture;
+  int _bindGeneration = 0;
+  bool _disposed = false;
+  Future<void> _lifecycleTail = Future<void>.value();
 
-  bool get isRunning => _server != null;
+  bool get isRunning => !_disposed && _server != null;
+
+  int get registeredCount => _entries.length;
+
+  /// Emits whenever the underlying loopback listening socket drops unexpectedly
+  /// (e.g., reclaimed by iOS while backgrounded). Intentional [rebind] and
+  /// [dispose] calls do not emit.
+  Stream<void> get onServerInvalidated => _invalidatedController.stream;
+
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final prev = _lifecycleTail;
+    _lifecycleTail = prev.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   String _generateToken() {
     final bytes = List<int>.generate(16, (_) => _rng.nextInt(256));
     return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
-  Future<void> _ensureStarted() {
-    if (_server != null) return Future<void>.value();
-    return _startFuture ??= _bind();
+  Uri _buildEntryUri(_RegisteredStreamEntry entry, HttpServer server, String token) {
+    return Uri(
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: server.port,
+      path: '/$token/${entry.id}/${Uri.encodeComponent(entry.fileName)}',
+    );
   }
 
-  Future<void> _bind() async {
+  Future<void> _ensureStartedLocked() async {
+    if (_disposed) {
+      throw StateError('LocalVfsStreamProxy disposed');
+    }
+    if (_server != null && _token != null) return;
+    await _bindLocked();
+  }
+
+  Future<void> _closeCurrentServerLocked() async {
+    _bindGeneration++;
+    final server = _server;
+    _server = null;
+    _token = null;
+    if (server != null) {
+      await server.close(force: true);
+    }
+  }
+
+  Future<void> _bindLocked() async {
+    if (_disposed) {
+      throw StateError('LocalVfsStreamProxy disposed');
+    }
+    final gen = ++_bindGeneration;
     final token = _generateToken();
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final server = await _bindServer(InternetAddress.loopbackIPv4, 0);
+    if (_disposed || gen != _bindGeneration) {
+      await server.close(force: true);
+      throw StateError('LocalVfsStreamProxy disposed');
+    }
     _token = token;
     _server = server;
-    server.listen(_handleRequest);
+    for (final entry in _entries.values) {
+      entry.recordToken(token);
+    }
+    server.listen(
+      _handleRequest,
+      onError: (Object error, StackTrace stackTrace) {
+        _reportError(error, stackTrace);
+        _handleServerDropped(server, gen);
+      },
+      onDone: () => _handleServerDropped(server, gen),
+      cancelOnError: false,
+    );
+  }
+
+  void _reportError(Object error, StackTrace stackTrace) {
+    final cb = onRequestError;
+    if (cb == null) return;
+    try {
+      cb(error, stackTrace);
+    } catch (_) {}
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  void _handleServerDropped(HttpServer server, int gen) {
+    if (_disposed || gen != _bindGeneration || !identical(_server, server)) {
+      return;
+    }
+    _bindGeneration++;
+    _server = null;
+    _token = null;
+    unawaited(server.close(force: true));
+    if (!_invalidatedController.isClosed) {
+      _invalidatedController.add(null);
+    }
+  }
+
+  /// Checks whether the loopback HTTP listener actively answers an
+  /// authenticated health probe without invoking any [VfsAdapter].
+  Future<bool> isHealthy({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final server = _server;
+    final token = _token;
+    if (_disposed || server == null || token == null) return false;
+    final client = HttpClient()
+      ..connectionTimeout = timeout
+      ..findProxy = ((_) => 'DIRECT');
+    try {
+      final probeUri = Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: server.port,
+        path: '/$token/$_healthSegment',
+      );
+      return await (() async {
+        final req = await client.headUrl(probeUri);
+        final res = await req.close();
+        await res.drain<void>();
+        return res.statusCode == HttpStatus.noContent;
+      })()
+          .timeout(timeout);
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Rebinds the loopback server when [force] is true or [isHealthy] fails.
+  ///
+  /// Existing registered entries are preserved and assigned the new server
+  /// token; callers should refresh active URLs via [resolveCurrentUri].
+  /// Returns `true` when a replacement server was bound, or `false` if already
+  /// healthy or disposed.
+  Future<bool> rebind({
+    bool force = false,
+    Duration healthTimeout = const Duration(seconds: 2),
+  }) {
+    return _serialize(() async {
+      if (_disposed) return false;
+      if (!force && await isHealthy(timeout: healthTimeout)) {
+        return false;
+      }
+      if (_disposed) return false;
+      await _closeCurrentServerLocked();
+      if (_disposed) return false;
+      try {
+        await _bindLocked();
+      } on StateError {
+        if (_disposed) return false;
+        rethrow;
+      }
+      return true;
+    });
+  }
+
+  /// Returns the current live URL for an entry previously returned by
+  /// [register], or `null` if the entry was unregistered or the proxy is down.
+  Uri? resolveCurrentUri(Uri previousUri) {
+    final server = _server;
+    final token = _token;
+    if (_disposed || server == null || token == null) return null;
+    final entry = _lookupEntryForUri(previousUri);
+    if (entry == null) return null;
+    return _buildEntryUri(entry, server, token);
+  }
+
+  _RegisteredStreamEntry? _lookupEntryForUri(Uri uri) {
+    if (uri.scheme != 'http' || uri.host != '127.0.0.1') return null;
+    final segs = uri.pathSegments;
+    if (segs.length < 2) return null;
+    final entry = _entries[segs[1]];
+    if (entry == null || !entry.issuedTokens.contains(segs[0])) return null;
+    return entry;
+  }
+
+  /// Removes the entry associated with [uri] so idle streams do not accumulate.
+  /// Accepts both the current URL and previously issued pre-[rebind] URLs.
+  bool unregister(Uri uri) {
+    final entry = _lookupEntryForUri(uri);
+    if (entry == null) return false;
+    return _entries.remove(entry.id) != null;
   }
 
   /// Registers [remotePath] on [adapter] and returns a loopback `http://127.0.0.1`
@@ -63,35 +274,48 @@ final class LocalVfsStreamProxy {
     String remotePath, {
     int? totalSize,
     String? fileName,
-  }) async {
-    await _ensureStarted();
-    final id = (_nextId++).toString();
-    final normPath = normalizeRemotePath(remotePath);
-    final segs = normPath.split('/').where((s) => s.isNotEmpty).toList();
-    final resolvedName = (fileName != null && fileName.trim().isNotEmpty)
-        ? fileName.trim()
-        : (segs.isNotEmpty ? segs.last : 'media');
+  }) {
+    return _serialize(() async {
+      await _ensureStartedLocked();
+      final server = _server!;
+      final token = _token!;
+      final id = (_nextId++).toString();
+      final normPath = normalizeRemotePath(remotePath);
+      final segs = normPath.split('/').where((s) => s.isNotEmpty).toList();
+      final resolvedName = (fileName != null && fileName.trim().isNotEmpty)
+          ? fileName.trim()
+          : (segs.isNotEmpty ? segs.last : 'media');
 
-    _entries[id] = _RegisteredStreamEntry(
-      adapter: adapter,
-      remotePath: normPath,
-      fileName: resolvedName,
-      totalSize: totalSize,
-    );
-
-    return Uri(
-      scheme: 'http',
-      host: '127.0.0.1',
-      port: _server!.port,
-      path: '/$_token/$id/${Uri.encodeComponent(resolvedName)}',
-    );
+      final entry = _RegisteredStreamEntry(
+        id: id,
+        adapter: adapter,
+        remotePath: normPath,
+        fileName: resolvedName,
+        initialToken: token,
+        totalSize: totalSize,
+      );
+      _entries[id] = entry;
+      return _buildEntryUri(entry, server, token);
+    });
   }
 
   Future<void> _handleRequest(HttpRequest req) async {
     try {
       final segs = req.uri.pathSegments;
-      if (segs.length < 2 || segs[0] != _token) {
+      final currentToken = _token;
+      if (segs.length < 2 ||
+          currentToken == null ||
+          !_constantTimeEquals(segs[0], currentToken)) {
         req.response.statusCode = HttpStatus.forbidden;
+        await req.response.close();
+        return;
+      }
+
+      if (segs.length == 2 && segs[1] == _healthSegment) {
+        req.response.statusCode =
+            (req.method == 'GET' || req.method == 'HEAD')
+                ? HttpStatus.noContent
+                : HttpStatus.methodNotAllowed;
         await req.response.close();
         return;
       }
@@ -179,6 +403,7 @@ final class LocalVfsStreamProxy {
 
       var cursor = start;
       while (cursor <= end) {
+        if (_disposed || !identical(_entries[entry.id], entry)) break;
         final remaining = end - cursor + 1;
         final toRead = remaining < chunkSizeBytes ? remaining : chunkSizeBytes;
         final sliceRes = await entry.adapter.readRange(
@@ -186,6 +411,7 @@ final class LocalVfsStreamProxy {
           offset: cursor,
           length: toRead,
         );
+        if (_disposed || !identical(_entries[entry.id], entry)) break;
         if (sliceRes.isErr) {
           break;
         }
@@ -196,7 +422,12 @@ final class LocalVfsStreamProxy {
         cursor += bytes.length;
       }
       await req.response.close();
-    } catch (_) {
+    } catch (e, st) {
+      final isClientDisconnect =
+          e is SocketException || e is HttpException;
+      if (!isClientDisconnect) {
+        _reportError(e, st);
+      }
       try {
         req.response.statusCode = HttpStatus.internalServerError;
         await req.response.close();
@@ -251,13 +482,15 @@ final class LocalVfsStreamProxy {
   }
 
   /// Shuts down the loopback HTTP server and clears all registered entries.
-  Future<void> dispose() async {
-    _entries.clear();
-    final server = _server;
-    _server = null;
-    _startFuture = null;
-    if (server != null) {
-      await server.close(force: true);
-    }
+  Future<void> dispose() {
+    _disposed = true;
+    _bindGeneration++;
+    return _serialize(() async {
+      _entries.clear();
+      await _closeCurrentServerLocked();
+      if (!_invalidatedController.isClosed) {
+        await _invalidatedController.close();
+      }
+    });
   }
 }

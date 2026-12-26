@@ -736,7 +736,12 @@ final seriesCoverLedgerReplacerProvider =
 /// Shared loopback HTTP Range proxy so `media_kit` (`libmpv`) can play and
 /// seek authenticated SMB streams identically on Windows and iOS/iPadOS.
 final localVfsStreamProxyProvider = Provider<LocalVfsStreamProxy>((ref) {
-  final proxy = LocalVfsStreamProxy();
+  final logger = ref.watch(echoLoggerProvider);
+  final proxy = LocalVfsStreamProxy(
+    onRequestError: (error, _) {
+      unawaited(logger.error('Loopback stream proxy error', error));
+    },
+  );
   ref.onDispose(() {
     unawaited(proxy.dispose());
   });

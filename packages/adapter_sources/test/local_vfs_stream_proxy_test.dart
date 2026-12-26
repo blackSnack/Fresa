@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -158,6 +159,321 @@ void main() {
       expect(fallbackCalls, 0);
     });
   });
+
+  group('LocalVfsStreamProxy lifecycle & recovery (#128)', () {
+    test('clears failed bind attempt so register can retry after bind failure',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(64, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      var attempts = 0;
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          attempts++;
+          if (attempts == 1) {
+            throw const SocketException('simulated bind failure');
+          }
+          return HttpServer.bind(address, port);
+        },
+      );
+      addTearDown(proxy.dispose);
+
+      await expectLater(
+        () => proxy.register(adapter, '/retry.mp4', fileName: 'retry.mp4'),
+        throwsA(isA<SocketException>()),
+      );
+      expect(proxy.isRunning, isFalse);
+
+      final uri =
+          await proxy.register(adapter, '/retry.mp4', fileName: 'retry.mp4');
+      expect(attempts, 2);
+      expect(proxy.isRunning, isTrue);
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final resp = await (await client.headUrl(uri)).close();
+      expect(resp.statusCode, HttpStatus.ok);
+      expect(resp.contentLength, payload.length);
+      await resp.drain<void>();
+    });
+
+    test('unregister removes only matching tokenized entry', () async {
+      final payload = Uint8List.fromList(List<int>.generate(32, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      final proxy = LocalVfsStreamProxy();
+      addTearDown(proxy.dispose);
+
+      final uri1 = await proxy.register(adapter, '/a.mp4', fileName: 'a.mp4');
+      final uri2 = await proxy.register(adapter, '/b.mp4', fileName: 'b.mp4');
+      expect(proxy.registeredCount, 2);
+
+      final badUri1 = uri1.replace(path: '/wrongtoken/1/a.mp4');
+      expect(proxy.unregister(badUri1), isFalse);
+      expect(proxy.registeredCount, 2);
+
+      expect(proxy.unregister(uri1), isTrue);
+      expect(proxy.unregister(uri1), isFalse);
+      expect(proxy.registeredCount, 1);
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final resp1 = await (await client.headUrl(uri1)).close();
+      expect(resp1.statusCode, HttpStatus.notFound);
+      await resp1.drain<void>();
+
+      final resp2 = await (await client.headUrl(uri2)).close();
+      expect(resp2.statusCode, HttpStatus.ok);
+      await resp2.drain<void>();
+    });
+
+    test('health endpoint requires valid token and skips adapter reads',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      final proxy = LocalVfsStreamProxy();
+      addTearDown(proxy.dispose);
+
+      final uri = await proxy.register(adapter, '/h.mp4', fileName: 'h.mp4');
+      expect(await proxy.isHealthy(), isTrue);
+      expect(adapter.reads, isEmpty);
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final badHealth = await (await client.headUrl(
+        uri.replace(path: '/badtoken/__health'),
+      ))
+          .close();
+      expect(badHealth.statusCode, HttpStatus.forbidden);
+      await badHealth.drain<void>();
+
+      final extraSegHealth = await (await client.headUrl(
+        uri.replace(path: '/${uri.pathSegments[0]}/__health/extra'),
+      ))
+          .close();
+      expect(extraSegHealth.statusCode, HttpStatus.notFound);
+      await extraSegHealth.drain<void>();
+      expect(adapter.reads, isEmpty);
+    });
+
+    test('healthy rebind(force: false) is a no-op keeping existing URL',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      var bindCount = 0;
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          bindCount++;
+          return HttpServer.bind(address, port);
+        },
+      );
+      addTearDown(proxy.dispose);
+
+      final uri = await proxy.register(adapter, '/ok.mp4', fileName: 'ok.mp4');
+      expect(bindCount, 1);
+      expect(await proxy.rebind(), isFalse);
+      expect(bindCount, 1);
+      expect(proxy.resolveCurrentUri(uri), uri);
+    });
+
+    test(
+        'emits onServerInvalidated on unexpected close, rebinds cleanly, and resolves new live URI',
+        () async {
+      final payload =
+          Uint8List.fromList(List<int>.generate(4096, (i) => i % 251));
+      final adapter = _RecordingSmbAdapter(payload);
+      final boundServers = <HttpServer>[];
+      final proxy = LocalVfsStreamProxy(
+        chunkSizeBytes: 512,
+        bindServer: (address, port) async {
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+      );
+      addTearDown(proxy.dispose);
+
+      var invalidations = 0;
+      final invalidatedCompleter = Completer<void>();
+      final sub = proxy.onServerInvalidated.listen((_) {
+        invalidations++;
+        if (!invalidatedCompleter.isCompleted) {
+          invalidatedCompleter.complete();
+        }
+      });
+      addTearDown(sub.cancel);
+
+      final oldUri =
+          await proxy.register(adapter, '/vod.mp4', fileName: 'vod.mp4');
+      expect(boundServers, hasLength(1));
+
+      // Simulate iOS reclaiming the loopback listening socket.
+      await boundServers.first.close(force: true);
+      await invalidatedCompleter.future.timeout(const Duration(seconds: 3));
+      expect(invalidations, 1);
+      expect(proxy.isRunning, isFalse);
+      expect(await proxy.isHealthy(), isFalse);
+
+      final rebound = await proxy.rebind();
+      expect(rebound, isTrue);
+      expect(boundServers, hasLength(2));
+      expect(proxy.isRunning, isTrue);
+      expect(await proxy.isHealthy(), isTrue);
+
+      final newUri = proxy.resolveCurrentUri(oldUri);
+      expect(newUri, isNotNull);
+      expect(newUri!.pathSegments.first, isNot(oldUri.pathSegments.first));
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.getUrl(newUri);
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=100-599');
+      final resp = await req.close();
+      expect(resp.statusCode, HttpStatus.partialContent);
+      final bytes =
+          await resp.fold<List<int>>(<int>[], (acc, c) => acc..addAll(c));
+      expect(bytes, payload.sublist(100, 600));
+
+      // Unregistering with the previous URI still cleans up the entry.
+      expect(proxy.unregister(oldUri), isTrue);
+      expect(proxy.registeredCount, 0);
+    });
+
+    test('concurrent rebind calls bind only one replacement server', () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      final boundServers = <HttpServer>[];
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+      );
+      addTearDown(proxy.dispose);
+
+      await proxy.register(adapter, '/c.mp4', fileName: 'c.mp4');
+      expect(boundServers, hasLength(1));
+
+      await boundServers.first.close(force: true);
+      final results = await Future.wait<bool>(<Future<bool>>[
+        proxy.rebind(),
+        proxy.rebind(),
+      ]);
+      expect(results, <bool>[true, false]);
+      expect(boundServers, hasLength(2));
+      expect(await proxy.isHealthy(), isTrue);
+      expect(proxy.isRunning, isTrue);
+    });
+
+    test('dispose during in-flight bind closes late server without leaking',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      final allowBind = Completer<void>();
+      HttpServer? lateServer;
+      int? latePort;
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          await allowBind.future;
+          final server = await HttpServer.bind(address, port);
+          latePort = server.port;
+          lateServer = server;
+          return server;
+        },
+      );
+
+      final regFuture = proxy.register(adapter, '/late.mp4', fileName: 'late.mp4');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final disposeFuture = proxy.dispose();
+      allowBind.complete();
+
+      await expectLater(regFuture, throwsA(isA<StateError>()));
+      await disposeFuture;
+      expect(proxy.isRunning, isFalse);
+      expect(lateServer, isNotNull);
+      expect(latePort, isNotNull);
+
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(milliseconds: 500);
+      addTearDown(() => client.close(force: true));
+      await expectLater(
+        () => client.headUrl(Uri.parse('http://127.0.0.1:$latePort/')),
+        throwsA(isA<SocketException>()),
+      );
+    });
+
+    test('client abort mid-stream does not invalidate proxy server', () async {
+      final payload =
+          Uint8List.fromList(List<int>.generate(64 * 1024, (i) => i % 251));
+      final adapter = _RecordingSmbAdapter(payload);
+      final proxy = LocalVfsStreamProxy(chunkSizeBytes: 4 * 1024);
+      addTearDown(proxy.dispose);
+
+      var invalidations = 0;
+      final sub = proxy.onServerInvalidated.listen((_) => invalidations++);
+      addTearDown(sub.cancel);
+
+      final uri =
+          await proxy.register(adapter, '/big.mp4', fileName: 'big.mp4');
+      final sock = await Socket.connect('127.0.0.1', uri.port);
+      sock.write('GET ${uri.path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      await sock.flush();
+      sock.destroy();
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(invalidations, 0);
+      expect(proxy.isRunning, isTrue);
+      expect(await proxy.isHealthy(), isTrue);
+    });
+
+    test('rebind returns false without binding a new server after dispose',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      var bindCount = 0;
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          bindCount++;
+          return HttpServer.bind(address, port);
+        },
+      );
+
+      await proxy.register(adapter, '/d.mp4', fileName: 'd.mp4');
+      expect(bindCount, 1);
+
+      await proxy.dispose();
+      expect(await proxy.rebind(force: true), isFalse);
+      expect(bindCount, 1);
+      expect(proxy.isRunning, isFalse);
+    });
+
+    test('server listen onError without onDone closes server and emits invalidation',
+        () async {
+      final payload = Uint8List.fromList(List<int>.generate(16, (i) => i));
+      final adapter = _RecordingSmbAdapter(payload);
+      final reqController = StreamController<HttpRequest>();
+      addTearDown(reqController.close);
+      final fakeServer = _ErrorInjectableHttpServer(reqController.stream);
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (_, __) async => fakeServer,
+      );
+      addTearDown(proxy.dispose);
+
+      final invalidated = Completer<void>();
+      final sub = proxy.onServerInvalidated.listen((_) {
+        if (!invalidated.isCompleted) invalidated.complete();
+      });
+      addTearDown(sub.cancel);
+
+      await proxy.register(adapter, '/err.mp4', fileName: 'err.mp4');
+      reqController.addError(const SocketException('simulated listener error'));
+      await invalidated.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(fakeServer.closeCount, 1);
+      expect(proxy.isRunning, isFalse);
+    });
+  });
 }
 
 final class _CountingFallbackTransport implements SmbTransport {
@@ -273,4 +589,42 @@ final class _RecordingSmbAdapter implements VfsAdapter {
     CancelToken? cancelToken,
   }) async =>
       Ok<Uint8List, EchoError>(Uint8List.fromList(_bytes));
+}
+
+final class _ErrorInjectableHttpServer extends Stream<HttpRequest>
+    implements HttpServer {
+  _ErrorInjectableHttpServer(this._requests);
+
+  final Stream<HttpRequest> _requests;
+  int closeCount = 0;
+
+  @override
+  int get port => 45678;
+
+  @override
+  InternetAddress get address => InternetAddress.loopbackIPv4;
+
+  @override
+  StreamSubscription<HttpRequest> listen(
+    void Function(HttpRequest event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return _requests.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  @override
+  Future<void> close({bool force = false}) async {
+    closeCount++;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('Unexpected: ${invocation.memberName}');
 }

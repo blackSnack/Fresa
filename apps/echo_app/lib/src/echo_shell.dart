@@ -49,6 +49,11 @@ class _EchoShellState extends ConsumerState<EchoShell>
   StreamSubscription<MediaLibraryChangedEvent>? _libSub;
   StreamSubscription<MediaPlaybackState>? _mediaStateSub;
   StreamSubscription<EchoError>? _audioErrorSub;
+  StreamSubscription<void>? _proxyInvalidatedSub;
+  late final _streamProxy = ref.read(localVfsStreamProxyProvider);
+  late final _logger = ref.read(echoLoggerProvider);
+  bool _recoveringStreamProxy = false;
+  bool _streamProxyRecoveryQueued = false;
   MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
   late final ActivePlaybackRegistry _playbackRegistry;
 
@@ -141,6 +146,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
       ref.read(dictationRefreshTickProvider.notifier).state++;
       ref.read(settingsRefreshTickProvider.notifier).state++;
     });
+    _logger;
+    _proxyInvalidatedSub = _streamProxy.onServerInvalidated.listen((_) {
+      unawaited(_recoverStreamProxyIfNeeded());
+    });
   }
 
   Future<void> _hydrateSavedAudioOutputRouting() async {
@@ -197,6 +206,101 @@ class _EchoShellState extends ConsumerState<EchoShell>
                 ref.read(playerBackgroundPlaybackProvider),
           ),
     );
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_recoverStreamProxyIfNeeded());
+    }
+  }
+
+  static bool _isLoopbackProxyRequest(PlayerLaunchRequest req) {
+    final uri = Uri.tryParse(req.sourceUri);
+    return req.sourceScheme == 'smb' &&
+        uri != null &&
+        uri.scheme == 'http' &&
+        uri.host == '127.0.0.1';
+  }
+
+  Future<void> _recoverStreamProxyIfNeeded() async {
+    if (!mounted) return;
+    if (_recoveringStreamProxy) {
+      _streamProxyRecoveryQueued = true;
+      return;
+    }
+
+    _recoveringStreamProxy = true;
+    try {
+      do {
+        _streamProxyRecoveryQueued = false;
+        final host = _libraryHostKey.currentState;
+        final miniReq = ref.read(echoMiniPlayerRequestProvider);
+        final hostHasProxy = host?.hasActiveProxyStream == true;
+        final miniHasProxy =
+            miniReq != null && _isLoopbackProxyRequest(miniReq);
+        if (!hostHasProxy && !miniHasProxy) return;
+
+        await _streamProxy.rebind();
+        if (!mounted) return;
+
+        final engine = ref.read(playerMediaEngineProvider);
+        final prevPlayback = engine.currentState;
+        final posMs = prevPlayback.position.inMilliseconds;
+        final liveHost = _libraryHostKey.currentState;
+        if (liveHost?.hasActiveProxyStream == true) {
+          final activeSourceUri = liveHost!.activePlayerRequest?.sourceUri;
+          final wasPlaying = prevPlayback.isPlaying &&
+              (activeSourceUri == null ||
+                  prevPlayback.sourceUri == activeSourceUri);
+          await liveHost.rebindActiveProxyStream(
+            positionMs: posMs,
+            resumePlaying: wasPlaying,
+          );
+        }
+        final currentMini = ref.read(echoMiniPlayerRequestProvider);
+        if (mounted &&
+            currentMini != null &&
+            _isLoopbackProxyRequest(currentMini)) {
+          final oldUri = Uri.tryParse(currentMini.sourceUri);
+          final newUri =
+              oldUri != null ? _streamProxy.resolveCurrentUri(oldUri) : null;
+          if (newUri != null && newUri.toString() != currentMini.sourceUri) {
+            final wasMiniPlaying = prevPlayback.isPlaying &&
+                prevPlayback.sourceUri == currentMini.sourceUri;
+            final targetPosMs =
+                posMs > 0 ? posMs : currentMini.initialPositionMs;
+            liveHost?.updateTrackedProxyUri(
+              newUri,
+              expectedPreviousUri: oldUri!,
+            );
+            final updatedMini = _copyPlayerRequestWithUri(
+              currentMini,
+              sourceUri: newUri.toString(),
+              initialPositionMs: targetPosMs,
+            );
+            ref.read(echoMiniPlayerRequestProvider.notifier).state = updatedMini;
+            final openRes = await engine.open(
+              updatedMini.playableUri,
+              initialPosition: Duration(milliseconds: targetPosMs),
+              httpHeaders: updatedMini.httpHeaders,
+            );
+            if (mounted &&
+                wasMiniPlaying &&
+                openRes.isOk &&
+                ref.read(echoMiniPlayerRequestProvider)?.sourceUri ==
+                    updatedMini.sourceUri) {
+              await engine.play();
+            }
+          }
+        }
+      } while (mounted && _streamProxyRecoveryQueued);
+    } catch (e) {
+      unawaited(_logger.error('Stream proxy recovery failed', e));
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('SMB 串流代理已断开，请重试打开媒体')),
+        );
+      }
+    } finally {
+      _recoveringStreamProxy = false;
+    }
   }
 
   @override
@@ -211,6 +315,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     unawaited(_libSub?.cancel());
     unawaited(_mediaStateSub?.cancel());
     unawaited(_audioErrorSub?.cancel());
+    unawaited(_proxyInvalidatedSub?.cancel());
     super.dispose();
   }
 
@@ -430,6 +535,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
   void _closeMiniPlayer() {
     unawaited(ref.read(playerMediaEngineProvider).pause());
     _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
+    _libraryHostKey.currentState?.releaseActiveProxyUri();
     if (!mounted) return;
     ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
   }
@@ -890,11 +996,47 @@ class _LibraryTabHost extends ConsumerStatefulWidget {
   ConsumerState<_LibraryTabHost> createState() => _LibraryTabHostState();
 }
 
+PlayerLaunchRequest _copyPlayerRequestWithUri(
+  PlayerLaunchRequest request, {
+  required String sourceUri,
+  required int initialPositionMs,
+}) {
+  return PlayerLaunchRequest(
+    mediaId: request.mediaId,
+    title: request.title,
+    sourceScheme: request.sourceScheme,
+    sourceUri: sourceUri,
+    cues: request.cues,
+    initialPositionMs: initialPositionMs,
+    primaryLanguageCode: request.primaryLanguageCode,
+    primaryTrackBindingId: request.primaryTrackBindingId,
+    effectiveSubtitleDigest: request.effectiveSubtitleDigest,
+    primarySlotLabel: request.primarySlotLabel,
+    secondarySlotLabel: request.secondarySlotLabel,
+    secondaryOffsetMs: request.secondaryOffsetMs,
+    primaryLanguageMatchStatus: request.primaryLanguageMatchStatus,
+    httpHeaders: request.httpHeaders,
+    containerId: request.containerId,
+    skipIntroMs: request.skipIntroMs,
+    skipOutroMs: request.skipOutroMs,
+    nextEpisodeId: request.nextEpisodeId,
+    autoAdvanceFromPreviousOutro: request.autoAdvanceFromPreviousOutro,
+  );
+}
+
 class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   String? _selectedContainerId;
   String? _selectedMediaId;
   PlayerLaunchRequest? _activePlayerRequest;
   BookmarkAccessHandle? _activePlaybackBookmark;
+  Uri? _activeProxyUri;
+  late final _streamProxy = ref.read(localVfsStreamProxyProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    _streamProxy;
+  }
 
   void releaseActivePlaybackBookmark() {
     final handle = _activePlaybackBookmark;
@@ -904,9 +1046,94 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
   }
 
+  void releaseActiveProxyUri() {
+    final uri = _activeProxyUri;
+    _activeProxyUri = null;
+    if (uri != null) {
+      _streamProxy.unregister(uri);
+    }
+  }
+
+  void updateTrackedProxyUri(
+    Uri uri, {
+    required Uri expectedPreviousUri,
+  }) {
+    if (_activeProxyUri == expectedPreviousUri) {
+      _activeProxyUri = uri;
+    }
+  }
+
+  bool get hasActiveProxyStream =>
+      _activeProxyUri != null && _activePlayerRequest != null;
+
+  Future<void> rebindActiveProxyStream({
+    required int positionMs,
+    bool resumePlaying = false,
+  }) async {
+    final activeReq = _activePlayerRequest;
+    final oldUri = _activeProxyUri;
+    if (!mounted || activeReq == null || oldUri == null) return;
+    final nextUri = _streamProxy.resolveCurrentUri(oldUri);
+    final targetPosMs = positionMs > 0 ? positionMs : activeReq.initialPositionMs;
+    if (nextUri != null) {
+      final nextUriStr = nextUri.toString();
+      if (nextUriStr == activeReq.sourceUri) return;
+      final engine = ref.read(playerMediaEngineProvider);
+      _activeProxyUri = nextUri;
+      setState(() {
+        _activePlayerRequest = _copyPlayerRequestWithUri(
+          activeReq,
+          sourceUri: nextUriStr,
+          initialPositionMs: targetPosMs,
+        );
+      });
+      if (resumePlaying) {
+        unawaited(_resumeAfterRebind(engine, nextUriStr));
+      }
+      return;
+    }
+    await _openMediaInPlayer(activeReq.mediaId, initialPositionMs: targetPosMs);
+    if (resumePlaying && mounted) {
+      final openedUri = _activePlayerRequest?.sourceUri;
+      if (openedUri != null) {
+        unawaited(_resumeAfterRebind(ref.read(playerMediaEngineProvider), openedUri));
+      }
+    }
+  }
+
+  Future<void> _resumeAfterRebind(
+    IMediaEngine engine,
+    String expectedSourceUri,
+  ) async {
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      // Wait past Riverpod autoDispose microtasks so the unmounted old
+      // controller's dispose()-time pause() cannot overwrite the resumed play().
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted || _activePlayerRequest?.sourceUri != expectedSourceUri) {
+        return;
+      }
+      final current = engine.currentState;
+      final ready = current.sourceUri == expectedSourceUri
+          ? current
+          : await engine.stateStream
+              .firstWhere((s) => s.sourceUri == expectedSourceUri)
+              .timeout(const Duration(seconds: 10));
+      if (!mounted ||
+          _activePlayerRequest?.sourceUri != expectedSourceUri ||
+          ready.errorMessage != null) {
+        return;
+      }
+      await engine.play();
+    } catch (_) {
+      // Timed out or engine disposed before the rebound stream opened.
+    }
+  }
+
   @override
   void dispose() {
     releaseActivePlaybackBookmark();
+    releaseActiveProxyUri();
     super.dispose();
   }
 
@@ -914,6 +1141,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
 
   void clearForLibrarySwitch() {
     releaseActivePlaybackBookmark();
+    releaseActiveProxyUri();
     if (!mounted) return;
     setState(() {
       _activePlayerRequest = null;
@@ -1307,7 +1535,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   /// Verifies that the loopback stream proxy answers a HEAD request before
   /// the URL is handed to libmpv. A failure isolates proxy/SMB problems from
   /// native decoder problems when a media never leaves 00:00.
-  Future<String?> _probeStreamProxy(Uri uri) async {
+  Future<({String? failure, bool isConnectivityError})> _probeStreamProxy(
+    Uri uri,
+  ) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 5)
       ..findProxy = ((_) => 'DIRECT');
@@ -1316,12 +1546,20 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       final res = await req.close().timeout(const Duration(seconds: 6));
       await res.drain<void>().timeout(const Duration(seconds: 6));
       if (res.statusCode != HttpStatus.ok) {
-        return 'HTTP ${res.statusCode}';
+        return (failure: 'HTTP ${res.statusCode}', isConnectivityError: false);
       }
-      if (res.contentLength <= 0) return 'length=0';
-      return null;
+      if (res.contentLength <= 0) {
+        return (failure: 'length=0', isConnectivityError: false);
+      }
+      return (failure: null, isConnectivityError: false);
+    } on SocketException catch (e) {
+      return (failure: '$e', isConnectivityError: true);
+    } on TimeoutException catch (e) {
+      return (failure: '$e', isConnectivityError: true);
+    } on HttpException catch (e) {
+      return (failure: '$e', isConnectivityError: true);
     } catch (e) {
-      return '$e';
+      return (failure: '$e', isConnectivityError: false);
     } finally {
       client.close(force: true);
     }
@@ -1352,6 +1590,20 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
 
     var effectiveUri = detail.sourceUri;
     BookmarkAccessHandle? pendingBookmarkHandle;
+    Uri? pendingProxyUri;
+    void releasePendingHandles() {
+      final bm = pendingBookmarkHandle;
+      if (bm != null) {
+        pendingBookmarkHandle = null;
+        unawaited(bm.release());
+      }
+      final uri = pendingProxyUri;
+      if (uri != null) {
+        pendingProxyUri = null;
+        _streamProxy.unregister(uri);
+      }
+    }
+    try {
     if (detail.sourceScheme == 'local' &&
         detail.sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
       final accessRes = await ref
@@ -1435,20 +1687,38 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
               .toList(growable: false);
           final proxyFileName =
               nameSegments.isNotEmpty ? nameSegments.last : detail.title;
-          final proxyUri =
-              await ref.read(localVfsStreamProxyProvider).register(
-                    adapter,
-                    normRel,
-                    fileName: proxyFileName,
-                  );
-          effectiveUri = proxyUri.toString();
-          final probeFailure = await _probeStreamProxy(proxyUri);
+          var proxyUri = await _streamProxy.register(
+            adapter,
+            normRel,
+            fileName: proxyFileName,
+          );
+          pendingProxyUri = proxyUri;
           if (!mounted) return;
-          if (probeFailure != null) {
+          effectiveUri = proxyUri.toString();
+          var probe = await _probeStreamProxy(proxyUri);
+          if (probe.isConnectivityError && mounted) {
+            try {
+              await _streamProxy.rebind();
+              final retriedUri = _streamProxy.resolveCurrentUri(proxyUri);
+              if (retriedUri != null) {
+                proxyUri = retriedUri;
+                pendingProxyUri = retriedUri;
+                effectiveUri = retriedUri.toString();
+                probe = await _probeStreamProxy(retriedUri);
+              }
+            } catch (e) {
+              probe = (
+                failure: '${probe.failure} (rebind failed: $e)',
+                isConnectivityError: true,
+              );
+            }
+          }
+          if (!mounted) return;
+          if (probe.failure != null) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 duration: const Duration(seconds: 10),
-                content: Text('SMB 串流代理自检失败：$probeFailure'),
+                content: Text('SMB 串流代理自检失败：${probe.failure}'),
               ),
             );
           }
@@ -1520,15 +1790,11 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         cefrLevel: cefrLabel,
       );
       if (!mounted) {
-        if (pendingBookmarkHandle != null) {
-          await pendingBookmarkHandle.release();
-        }
+        releasePendingHandles();
         return;
       }
       if (snapRes.isErr) {
-        if (pendingBookmarkHandle != null) {
-          await pendingBookmarkHandle.release();
-        }
+        releasePendingHandles();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(snapRes.errorOrNull!.message)),
         );
@@ -1594,7 +1860,13 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
 
     releaseActivePlaybackBookmark();
+    if (_activeProxyUri != pendingProxyUri) {
+      releaseActiveProxyUri();
+    }
     _activePlaybackBookmark = pendingBookmarkHandle;
+    _activeProxyUri = pendingProxyUri;
+    pendingBookmarkHandle = null;
+    pendingProxyUri = null;
     widget.onMiniPlayerChanged?.call(null);
     setState(() {
       _selectedMediaId = mediaId;
@@ -1620,6 +1892,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         cues: playerCues,
       );
     });
+    } finally {
+      releasePendingHandles();
+    }
   }
 
   void _handlePlayerBack() {
@@ -1635,6 +1910,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       widget.onMiniPlayerChanged?.call(null);
       unawaited(engine.pause());
       releaseActivePlaybackBookmark();
+      releaseActiveProxyUri();
     }
     setState(() => _activePlayerRequest = null);
   }
@@ -1661,6 +1937,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (_activePlayerRequest != null) {
       final activeReq = _activePlayerRequest!;
       return IntensivePlayerView(
+        key: ValueKey<String>('${activeReq.mediaId}::${activeReq.sourceUri}'),
         request: activeReq,
         onBack: _handlePlayerBack,
         onTrackUpdated: (_) =>
