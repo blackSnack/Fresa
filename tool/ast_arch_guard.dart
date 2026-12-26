@@ -374,6 +374,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkF2DualChannelIsolation,
   ),
   ArchRuleSpec(
+    catalogId: 'F2-01A',
+    id: 'feature-player-ui-no-legacy-lookup',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F2-01A',
+    description:
+        'packages/feature_player/lib/src/ui/ must not call CefrAnalyzer.lookup/lemmatize or reference coreEnDictionaryProvider/CoreEnDictionary/DictEntry (use manualWordLookupProvider / DictionaryPort; analyzeCue stays out of scope for #217).',
+    evaluator: _checkFeaturePlayerUiNoLegacyLookup,
+  ),
+  ArchRuleSpec(
     catalogId: 'F1-08',
     id: 'engine-vfs-no-sdk',
     status: ArchRuleStatus.enabled,
@@ -2345,6 +2354,216 @@ List<ArchViolation> _checkF2DualChannelIsolation(RepoSnapshot snapshot) {
     }
   }
   return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule F2-01A: feature-player-ui-no-legacy-lookup (ADR-0007, ADR-0009, #217)
+// ---------------------------------------------------------------------------
+
+const Set<String> _featurePlayerUiForbiddenLegacyLookupSymbols = <String>{
+  'coreEnDictionaryProvider',
+  'CoreEnDictionary',
+  'DictEntry',
+};
+
+const Set<String> _featurePlayerUiForbiddenAnalyzerMethods = <String>{
+  'lookup',
+  'lemmatize',
+};
+
+List<ArchViolation> _checkFeaturePlayerUiNoLegacyLookup(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib) continue;
+    if (file.packageName != 'feature_player') continue;
+    if (!file.relPath.startsWith('packages/feature_player/lib/src/ui/')) {
+      continue;
+    }
+
+    final analyzerVars = <String>{};
+    file.unit.accept(_CefrAnalyzerVarCollector(analyzerVars));
+
+    final visitor = _FeaturePlayerUiLegacyLookupVisitor(
+      file: file,
+      analyzerVars: analyzerVars,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _CefrAnalyzerVarCollector extends RecursiveAstVisitor<void> {
+  _CefrAnalyzerVarCollector(this.vars);
+
+  final Set<String> vars;
+
+  static bool _isAnalyzerType(TypeAnnotation? type) =>
+      type is NamedType && type.name.lexeme == 'CefrAnalyzer';
+
+  bool _isAnalyzerExpr(Expression? expr) {
+    if (expr == null) return false;
+    final unwrapped = expr is ParenthesizedExpression ? expr.expression : expr;
+    if (unwrapped is ThisExpression) return false;
+    if (unwrapped is SimpleIdentifier && vars.contains(unwrapped.name)) {
+      return true;
+    }
+    if (unwrapped is PropertyAccess &&
+        unwrapped.target is ThisExpression &&
+        vars.contains(unwrapped.propertyName.name)) {
+      return true;
+    }
+    return unwrapped.toSource().contains('cefrAnalyzerProvider');
+  }
+
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    final init = node.initializer;
+    final parent = node.parent;
+    final declaredType = parent is VariableDeclarationList ? parent.type : null;
+    if (_isAnalyzerType(declaredType) || _isAnalyzerExpr(init)) {
+      vars.add(node.name.lexeme);
+    }
+    super.visitVariableDeclaration(node);
+  }
+
+  @override
+  void visitFieldDeclaration(FieldDeclaration node) {
+    final declaredType = node.fields.type;
+    for (final variable in node.fields.variables) {
+      if (_isAnalyzerType(declaredType) ||
+          _isAnalyzerExpr(variable.initializer)) {
+        vars.add(variable.name.lexeme);
+      }
+    }
+    super.visitFieldDeclaration(node);
+  }
+
+  @override
+  void visitFormalParameterList(FormalParameterList node) {
+    for (final param in node.parameters) {
+      if (_isAnalyzerType(param.type)) {
+        final paramName = param.name?.lexeme;
+        if (paramName != null) vars.add(paramName);
+      }
+    }
+    super.visitFormalParameterList(node);
+  }
+}
+
+final class _FeaturePlayerUiLegacyLookupVisitor
+    extends RecursiveAstVisitor<void> {
+  _FeaturePlayerUiLegacyLookupVisitor({
+    required this.file,
+    required this.analyzerVars,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> analyzerVars;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _report(int offset, String key, String detail) {
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$key')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'feature-player-ui-no-legacy-lookup',
+        path: file.relPath,
+        line: line,
+        detail: detail,
+      ),
+    );
+  }
+
+  bool _isAnalyzerTarget(Expression? target) {
+    if (target == null) return false;
+    final unwrapped =
+        target is ParenthesizedExpression ? target.expression : target;
+    if (unwrapped.toSource().contains('cefrAnalyzerProvider')) return true;
+    if (unwrapped is SimpleIdentifier && analyzerVars.contains(unwrapped.name)) {
+      return true;
+    }
+    if (unwrapped is PropertyAccess &&
+        unwrapped.target is ThisExpression &&
+        analyzerVars.contains(unwrapped.propertyName.name)) {
+      return true;
+    }
+    if (unwrapped is PrefixedIdentifier &&
+        analyzerVars.contains(unwrapped.identifier.name)) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    final name = node.name.lexeme;
+    if (_featurePlayerUiForbiddenLegacyLookupSymbols.contains(name)) {
+      _report(
+        node.offset,
+        name,
+        'feature_player UI must not reference "$name" directly; route manual lookups through manualWordLookupProvider / DictionaryPort (#217).',
+      );
+    }
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    final name = node.name;
+    if (_featurePlayerUiForbiddenLegacyLookupSymbols.contains(name)) {
+      _report(
+        node.offset,
+        name,
+        'feature_player UI must not reference "$name" directly; route manual lookups through manualWordLookupProvider / DictionaryPort (#217).',
+      );
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final methodName = node.methodName.name;
+    if (_featurePlayerUiForbiddenAnalyzerMethods.contains(methodName)) {
+      if (_isAnalyzerTarget(node.realTarget)) {
+        _report(
+          node.offset,
+          'analyzer.$methodName',
+          'feature_player UI must not call CefrAnalyzer.$methodName(...) directly; use manualWordLookupProvider / manualLemmaNormalizerProvider (#217).',
+        );
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitPropertyAccess(PropertyAccess node) {
+    final propName = node.propertyName.name;
+    if (_featurePlayerUiForbiddenAnalyzerMethods.contains(propName) &&
+        _isAnalyzerTarget(node.realTarget)) {
+      _report(
+        node.offset,
+        'analyzer.$propName',
+        'feature_player UI must not reference CefrAnalyzer.$propName tear-off directly; use manualWordLookupProvider / manualLemmaNormalizerProvider (#217).',
+      );
+    }
+    super.visitPropertyAccess(node);
+  }
+
+  @override
+  void visitPrefixedIdentifier(PrefixedIdentifier node) {
+    final propName = node.identifier.name;
+    if (_featurePlayerUiForbiddenAnalyzerMethods.contains(propName) &&
+        _isAnalyzerTarget(node.prefix)) {
+      _report(
+        node.offset,
+        'analyzer.$propName',
+        'feature_player UI must not reference CefrAnalyzer.$propName tear-off directly; use manualWordLookupProvider / manualLemmaNormalizerProvider (#217).',
+      );
+    }
+    super.visitPrefixedIdentifier(node);
+  }
 }
 
 bool _implementsAnyType(CompilationUnit unit, Set<String> targetTypes) {

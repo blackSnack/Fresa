@@ -13,6 +13,8 @@ final class DictionaryEntryDetail {
     required List<String> meanings,
     List<String> examples = const <String>[],
     this.sourceId = '',
+    this.cefrLevel,
+    this.meaningEn = '',
   })  : meanings = List<String>.unmodifiable(meanings),
         examples = List<String>.unmodifiable(examples);
 
@@ -23,11 +25,20 @@ final class DictionaryEntryDetail {
   final List<String> meanings;
   final List<String> examples;
   final String sourceId;
+  final CefrLevel? cefrLevel;
+  final String meaningEn;
 }
 
 /// Stable manual tap-to-lookup dictionary port physically isolated from the
 /// automatic blind-gloss pipeline (`ContextGlossPort`, ADR-0009).
 abstract interface class DictionaryPort {
+  /// Returns the normalized base lemma for [surfaceWord] under [studyLanguage]
+  /// (used for unknown-word labels, pronunciation targets, and flashcard keys).
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  });
+
   Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
     required StudyLibraryId studyLanguage,
     required String surfaceWord,

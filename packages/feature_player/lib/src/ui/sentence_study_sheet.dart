@@ -79,8 +79,8 @@ class SentenceStudySheet extends ConsumerWidget {
     final analyzer = ref.watch(cefrAnalyzerProvider);
     final cefrLevel = ref.watch(activeCefrLevelProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
-    final speaker = ref.watch(pronunciationSpeakerProvider);
-    final profileService = ref.watch(languageProfileServiceProvider);
+    final StudyLibraryId originLibraryId =
+        libraryId ?? ref.watch(playerActiveLibraryIdProvider);
     final blindGlossAvailable = !isPrimaryLanguageMismatch &&
         ref.watch(playerBlindGlossPackAvailabilityProvider).isAvailable;
     final expectedCueId = formatBlindGlossCueId(cue.index);
@@ -368,195 +368,12 @@ class SentenceStudySheet extends ConsumerWidget {
                           padding: EdgeInsets.zero,
                           itemCount: studyRows.length,
                           separatorBuilder: (_, __) => const SizedBox(height: 6),
-                          itemBuilder: (ctx, index) {
-                            final row = studyRows[index];
-                            // Manual channel lookup solely for UK/US/flashcard
-                            // actions and manual-only rows (never used as
-                            // auto blind-gloss fallback when snapshotEntry != null).
-                            final entry = analyzer.lookup(row.lemma);
-                            final meaning = entry == null
-                                ? '离线基础词汇'
-                                : '${entry.pos} ${entry.meaningZh}';
-                            final lemma = row.snapshotEntry != null
-                                ? row.lemma
-                                : (entry?.lemma ?? row.lemma);
-                            final cefrLabel = row.cefrLabel;
-                            final rowStyle = OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 5,
-                              ),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              foregroundColor: tokens.textSecondary,
-                              backgroundColor: tokens.bgElevated,
-                              shape: RoundedRectangleBorder(
-                                borderRadius:
-                                    BorderRadius.circular(tokens.pillRadius),
-                                side: tokens.subtleBorderSide,
-                              ),
-                            );
-                            return Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 9,
-                              ),
-                              decoration: BoxDecoration(
-                                color: tokens.bgSurface,
-                                borderRadius:
-                                    BorderRadius.circular(tokens.cardRadius),
-                                border: Border.fromBorderSide(tokens.subtleBorderSide),
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: <Widget>[
-                                        Row(
-                                          children: <Widget>[
-                                            Text(
-                                              lemma,
-                                              style: TextStyle(
-                                                color: tokens.textPrimary,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            if (cefrLabel != null &&
-                                                cefrLabel.isNotEmpty) ...<Widget>[
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                cefrLabel,
-                                                style: TextStyle(
-                                                  color: tokens.accentAcoustic,
-                                                  fontFamily: tokens.monoFontFamily,
-                                                  fontSize: 10,
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        if (row.snapshotEntry != null) ...<Widget>[
-                                          BlindGlossHint(
-                                            key: ValueKey<String>(
-                                              'sentence_study_blind_gloss_${row.lemma}_${row.senseId ?? 'none'}',
-                                            ),
-                                            entry: row.snapshotEntry,
-                                            color: tokens.textSecondary,
-                                            fontSize: 11.5,
-                                            height: 1.2,
-                                            topGap: 2,
-                                          ),
-                                        ] else ...<Widget>[
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            meaning,
-                                            style: TextStyle(
-                                              color: tokens.textSecondary,
-                                              fontSize: 11.5,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  OutlinedButton(
-                                    onPressed: () => unawaited(
-                                      speaker.speak(
-                                        lemma,
-                                        accent: PronunciationAccent.uk,
-                                      ),
-                                    ),
-                                    style: rowStyle,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        const Text('UK'),
-                                        const SizedBox(width: 3),
-                                        EchoV6Icon(
-                                          EchoV6IconKind.vol,
-                                          size: 13,
-                                          color: tokens.textSecondary,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  OutlinedButton(
-                                    onPressed: () => unawaited(
-                                      speaker.speak(
-                                        lemma,
-                                        accent: PronunciationAccent.us,
-                                      ),
-                                    ),
-                                    style: rowStyle,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        const Text('US'),
-                                        const SizedBox(width: 3),
-                                        EchoV6Icon(
-                                          EchoV6IconKind.vol,
-                                          size: 13,
-                                          color: tokens.textSecondary,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  FilledButton(
-                                    onPressed: entry == null ||
-                                            profileService == null
-                                        ? null
-                                        : () async {
-                                            final result = await profileService
-                                                .saveWordToFlashcard(
-                                              languageCode: languageCode,
-                                              entry: entry,
-                                              contextSentence: cue.text,
-                                              contextTrans: cue.translation,
-                                              mediaId: mediaId,
-                                              timestampMs: cue.startMs,
-                                            );
-                                            if (!ctx.mounted) return;
-                                            ScaffoldMessenger.maybeOf(ctx)
-                                                ?.showSnackBar(
-                                              SnackBar(
-                                                content: Text(
-                                                  result.isOk
-                                                      ? '已收入单词闪卡：$lemma'
-                                                      : result.errorOrNull!
-                                                          .message,
-                                                ),
-                                              ),
-                                            );
-                                          },
-                                    style: FilledButton.styleFrom(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 5,
-                                      ),
-                                      minimumSize: Size.zero,
-                                      tapTargetSize:
-                                          MaterialTapTargetSize.shrinkWrap,
-                                      backgroundColor: tokens.accentPrimary,
-                                      foregroundColor: tokens.onAccentPrimary,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(
-                                          tokens.pillRadius,
-                                        ),
-                                      ),
-                                    ),
-                                    child: const Text(
-                                      '+ 闪卡',
-                                      style: TextStyle(fontSize: 10),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+                          itemBuilder: (ctx, index) => _SentenceStudyWordRowTile(
+                            row: studyRows[index],
+                            cue: cue,
+                            mediaId: mediaId,
+                            originLibraryId: originLibraryId,
+                          ),
                         ),
                         SingleChildScrollView(
                           padding: EdgeInsets.zero,
@@ -611,6 +428,236 @@ class SentenceStudySheet extends ConsumerWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SentenceStudyWordRowTile extends ConsumerWidget {
+  const _SentenceStudyWordRowTile({
+    required this.row,
+    required this.cue,
+    required this.mediaId,
+    required this.originLibraryId,
+  });
+
+  final SentenceStudyWordRow row;
+  final PlayerCueItem cue;
+  final String mediaId;
+  final StudyLibraryId originLibraryId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = EchoStyleTokens.of(context);
+    final speaker = ref.watch(pronunciationSpeakerProvider);
+    final profileService = ref.watch(languageProfileServiceProvider);
+    // Manual channel lookup solely for UK/US/flashcard actions and manual-only
+    // rows (never used as auto blind-gloss fallback when snapshotEntry != null).
+    final lookupAsync = ref.watch(
+      manualWordLookupProvider(
+        (
+          studyLanguage: originLibraryId,
+          surfaceWord: row.lemma,
+          isMismatch: false,
+        ),
+      ),
+    );
+    final ManualWordLookupView? view = lookupAsync.when(
+      data: (data) => data,
+      loading: () => null,
+      error: (_, __) => ManualWordLookupView(
+        status: ManualWordLookupStatus.unavailable,
+        lemma: row.lemma,
+        studyLanguage: originLibraryId,
+        unavailableMessage: '当前学习语种离线词典暂不可用',
+      ),
+    );
+    final isLoading = view == null;
+    final meaning = isLoading
+        ? '正在查询词典…'
+        : view.isUnavailable
+            ? (view.unavailableMessage ?? '当前学习语种离线词典暂不可用')
+            : view.isFound
+                ? (view.pos.trim().isEmpty
+                    ? view.meaningPrimary
+                    : '${view.pos.trim()} ${view.meaningPrimary}')
+                : '离线基础词汇';
+    final lemma = row.snapshotEntry != null
+        ? row.lemma
+        : (view?.isFound == true ? view!.lemma : row.lemma);
+    final cefrLabel = row.cefrLabel;
+    final canSave =
+        !isLoading && view.isFound && profileService != null;
+    final rowStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 7,
+        vertical: 5,
+      ),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: tokens.textSecondary,
+      backgroundColor: tokens.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+        side: tokens.subtleBorderSide,
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 11,
+        vertical: 9,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.bgSurface,
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        border: Border.fromBorderSide(tokens.subtleBorderSide),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(
+                      lemma,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (cefrLabel != null && cefrLabel.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 6),
+                      Text(
+                        cefrLabel,
+                        style: TextStyle(
+                          color: tokens.accentAcoustic,
+                          fontFamily: tokens.monoFontFamily,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (row.snapshotEntry != null) ...<Widget>[
+                  BlindGlossHint(
+                    key: ValueKey<String>(
+                      'sentence_study_blind_gloss_${row.lemma}_${row.senseId ?? 'none'}',
+                    ),
+                    entry: row.snapshotEntry,
+                    color: tokens.textSecondary,
+                    fontSize: 11.5,
+                    height: 1.2,
+                    topGap: 2,
+                  ),
+                ] else ...<Widget>[
+                  const SizedBox(height: 2),
+                  Text(
+                    meaning,
+                    style: TextStyle(
+                      color: tokens.textSecondary,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          OutlinedButton(
+            onPressed: () => unawaited(
+              speaker.speak(
+                lemma,
+                accent: PronunciationAccent.uk,
+              ),
+            ),
+            style: rowStyle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Text('UK'),
+                const SizedBox(width: 3),
+                EchoV6Icon(
+                  EchoV6IconKind.vol,
+                  size: 13,
+                  color: tokens.textSecondary,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          OutlinedButton(
+            onPressed: () => unawaited(
+              speaker.speak(
+                lemma,
+                accent: PronunciationAccent.us,
+              ),
+            ),
+            style: rowStyle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Text('US'),
+                const SizedBox(width: 3),
+                EchoV6Icon(
+                  EchoV6IconKind.vol,
+                  size: 13,
+                  color: tokens.textSecondary,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          FilledButton(
+            onPressed: !canSave
+                ? null
+                : () async {
+                    if (ref.read(playerActiveLibraryIdProvider) !=
+                        originLibraryId) {
+                      showEchoToast(
+                        context,
+                        '当前学习语库已切换，未将原单词收入闪卡',
+                      );
+                      return;
+                    }
+                    final result = await saveManualWordFlashcard(
+                      profileService: profileService,
+                      view: view,
+                      contextSentence: cue.text,
+                      contextTrans: cue.translation,
+                      mediaId: mediaId,
+                      timestampMs: cue.startMs,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          result.isOk
+                              ? '已收入单词闪卡：$lemma'
+                              : result.errorOrNull!.message,
+                        ),
+                      ),
+                    );
+                  },
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 5,
+              ),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              backgroundColor: tokens.accentPrimary,
+              foregroundColor: tokens.onAccentPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.pillRadius),
+              ),
+            ),
+            child: const Text(
+              '+ 闪卡',
+              style: TextStyle(fontSize: 10),
+            ),
+          ),
+        ],
       ),
     );
   }

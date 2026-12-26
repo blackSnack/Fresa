@@ -68,6 +68,16 @@ final class _SpyDictionaryPort implements DictionaryPort {
   int lookupCount = 0;
 
   @override
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  }) =>
+      _delegate.normalizeLemma(
+        studyLanguage: studyLanguage,
+        surfaceWord: surfaceWord,
+      );
+
+  @override
   Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
     required StudyLibraryId studyLanguage,
     required String surfaceWord,

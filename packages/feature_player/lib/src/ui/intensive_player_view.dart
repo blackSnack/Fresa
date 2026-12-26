@@ -132,7 +132,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       builder: (_) => SentenceStudySheet(
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
-        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
+        languageCode: originLibraryId.value,
         libraryId: originLibraryId,
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
@@ -1964,7 +1964,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                           final speakTarget = widget.uiState.launchRequest
                                   .isPrimaryLanguageMismatch
                               ? word
-                              : ref.read(cefrAnalyzerProvider).lemmatize(word);
+                              : ref.read(manualLemmaNormalizerProvider)(word);
                           unawaited(
                             speaker.speak(
                               speakTarget,
@@ -2069,8 +2069,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                   word: widget.uiState.popoverWord!,
                   onDismiss: widget.controller.clearWordPopover,
                   mediaId: widget.uiState.launchRequest.mediaId,
-                  languageCode:
-                      widget.uiState.launchRequest.primaryLanguageCode ?? 'und',
+                  languageCode: ref.watch(playerActiveLibraryIdProvider).value,
                   isPrimaryLanguageMismatch:
                       widget.uiState.launchRequest.isPrimaryLanguageMismatch,
                   cue: cue,
@@ -2471,47 +2470,71 @@ class _PhoneWordPopover extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
-    final analyzer = ref.watch(cefrAnalyzerProvider);
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
-    final entry = isPrimaryLanguageMismatch
-        ? DictEntry(
+    final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
+    final ManualWordLookupView? view = isPrimaryLanguageMismatch
+        ? ManualWordLookupView(
+            status: ManualWordLookupStatus.mismatch,
             lemma: word,
-            cefr: CefrLevel.c1,
-            ipaUk: '',
-            ipaUs: '',
-            pos: '',
-            meaningZh: '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡',
-            meaningEn: '',
+            studyLanguage: activeLibraryId,
           )
-        : (analyzer.lookup(word) ??
-            DictEntry(
-              lemma: analyzer.lemmatize(word),
-              cefr: CefrLevel.c1,
-              ipaUk: '',
-              ipaUs: '',
-              pos: '',
-              meaningZh: '离线词库暂无详释',
-              meaningEn: '',
-            ));
-    final savedFlashcard = isPrimaryLanguageMismatch
+        : ref
+            .watch(
+              manualWordLookupProvider(
+                (
+                  studyLanguage: activeLibraryId,
+                  surfaceWord: word,
+                  isMismatch: isPrimaryLanguageMismatch,
+                ),
+              ),
+            )
+            .when(
+              data: (data) => data,
+              loading: () => null,
+              error: (_, __) => ManualWordLookupView(
+                status: ManualWordLookupStatus.unavailable,
+                lemma: word,
+                studyLanguage: activeLibraryId,
+                unavailableMessage: '当前学习语种离线词典暂不可用',
+              ),
+            );
+    final isLoading = view == null;
+    final isUnavailable = view?.isUnavailable ?? false;
+    final activeLanguageCode =
+        view?.studyLanguage.value ?? activeLibraryId.value;
+    final displayLemma = view?.lemma ?? word;
+    final displayCefr =
+        (!isPrimaryLanguageMismatch && !isUnavailable) ? view?.cefrLevel : null;
+    final displayMeaning = isLoading
+        ? '正在查询词典…'
+        : view.isMismatch
+            ? '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡'
+            : view.isUnavailable
+                ? (view.unavailableMessage ?? '当前学习语种离线词典暂不可用')
+                : view.isFound
+                    ? view.meaningPrimary
+                    : '离线词库暂无详释';
+    final canSaveFlashcard =
+        !isLoading && !isPrimaryLanguageMismatch && !isUnavailable;
+    final savedFlashcard = !canSaveFlashcard
         ? false
         : (ref
                 .watch(
                   wordFlashcardSavedProvider(
-                    (languageCode: languageCode, lemma: entry.lemma),
+                    (languageCode: activeLanguageCode, lemma: displayLemma),
                   ),
                 )
                 .valueOrNull ??
             false);
     final isUltraNarrow = maxWidth < 210;
     final showIpa = maxWidth >= 235;
-    final ukIpa = entry.ipaUk.trim();
-    final usIpa = entry.ipaUs.trim();
+    final ukIpa = view?.isFound == true ? view!.ipaUk.trim() : '';
+    final usIpa = view?.isFound == true ? view!.ipaUs.trim() : '';
     final ukLabel = showIpa && ukIpa.isNotEmpty ? 'UK $ukIpa' : 'UK';
     final usLabel = showIpa && usIpa.isNotEmpty ? 'US $usIpa' : 'US';
-    final posLabel = entry.pos.trim();
-    final enGloss = entry.meaningEn.trim();
+    final posLabel = view?.isFound == true ? view!.pos.trim() : '';
+    final enGloss = view?.isFound == true ? view!.meaningEn.trim() : '';
 
     final accentChipStyle = OutlinedButton.styleFrom(
       padding: EdgeInsets.symmetric(
@@ -2561,7 +2584,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                     children: <Widget>[
                       Flexible(
                         child: Text(
-                          entry.lemma,
+                          displayLemma,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2572,7 +2595,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      if (!isPrimaryLanguageMismatch) ...<Widget>[
+                      if (displayCefr != null) ...<Widget>[
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -2585,7 +2608,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                                 BorderRadius.circular(tokens.pillRadius),
                           ),
                           child: Text(
-                            entry.cefr.label,
+                            displayCefr.label,
                             style: TextStyle(
                               color: tokens.accentAcoustic,
                               fontFamily: tokens.monoFontFamily,
@@ -2618,7 +2641,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('phone_pronounce_uk_btn'),
                   onPressed: () => unawaited(
-                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                    speaker.speak(displayLemma, accent: PronunciationAccent.uk),
                   ),
                   style: accentChipStyle,
                   icon: EchoV6Icon(
@@ -2640,7 +2663,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('phone_pronounce_us_btn'),
                   onPressed: () => unawaited(
-                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                    speaker.speak(displayLemma, accent: PronunciationAccent.us),
                   ),
                   style: accentChipStyle,
                   icon: EchoV6Icon(
@@ -2676,7 +2699,7 @@ class _PhoneWordPopover extends ConsumerWidget {
                       ),
                     ),
                   TextSpan(
-                    text: entry.meaningZh,
+                    text: displayMeaning,
                     style: TextStyle(
                       color: tokens.textPrimary,
                       fontSize: isUltraNarrow ? 12 : 13,
@@ -2708,10 +2731,10 @@ class _PhoneWordPopover extends ConsumerWidget {
               child: Tooltip(
                 message: isPrimaryLanguageMismatch
                     ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡'
-                    : '',
+                    : (isUnavailable ? (view?.unavailableMessage ?? '') : ''),
                 child: FilledButton(
                   key: const ValueKey<String>('phone_add_word_flashcard_btn'),
-                  onPressed: isPrimaryLanguageMismatch
+                  onPressed: !canSaveFlashcard
                       ? null
                       : () async {
                           if (profileService == null) {
@@ -2724,12 +2747,12 @@ class _PhoneWordPopover extends ConsumerWidget {
                           }
                           final result = savedFlashcard
                               ? await profileService.deleteWordFromFlashcard(
-                                  languageCode: languageCode,
-                                  lemma: entry.lemma,
+                                  languageCode: activeLanguageCode,
+                                  lemma: displayLemma,
                                 )
-                              : await profileService.saveWordToFlashcard(
-                                  languageCode: languageCode,
-                                  entry: entry,
+                              : await saveManualWordFlashcard(
+                                  profileService: profileService,
+                                  view: view,
                                   contextSentence: cue.text,
                                   contextTrans: cue.translation,
                                   mediaId: mediaId,
@@ -2739,7 +2762,10 @@ class _PhoneWordPopover extends ConsumerWidget {
                           if (result.isOk) {
                             ref.invalidate(
                               wordFlashcardSavedProvider(
-                                (languageCode: languageCode, lemma: entry.lemma),
+                                (
+                                  languageCode: activeLanguageCode,
+                                  lemma: displayLemma,
+                                ),
                               ),
                             );
                           }
@@ -2747,8 +2773,8 @@ class _PhoneWordPopover extends ConsumerWidget {
                             context,
                             result.isOk
                                 ? (savedFlashcard
-                                    ? '已移出闪卡：${entry.lemma}'
-                                    : '已加入闪卡：${entry.lemma}')
+                                    ? '已移出闪卡：$displayLemma'
+                                    : '已加入闪卡：$displayLemma')
                                 : result.errorOrNull!.message,
                             isError: result.isErr,
                           );
@@ -2774,7 +2800,9 @@ class _PhoneWordPopover extends ConsumerWidget {
                   child: Text(
                     isPrimaryLanguageMismatch
                         ? '已暂停加入闪卡'
-                        : (savedFlashcard ? '移出闪卡' : '+ 加入闪卡'),
+                        : isUnavailable
+                            ? '词典暂不可用'
+                            : (savedFlashcard ? '移出闪卡' : '+ 加入闪卡'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -3341,39 +3369,65 @@ class _DictionaryInspectorCard extends ConsumerWidget {
 
     final selected = uiState.selectedWord;
     final isMismatch = uiState.launchRequest.isPrimaryLanguageMismatch;
-    final analyzer = ref.watch(cefrAnalyzerProvider);
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
     final activeLevel = ref.watch(activeCefrLevelProvider);
-    final entry = selected == null
+    final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
+    final ManualWordLookupView? view = selected == null
         ? null
         : isMismatch
-            ? DictEntry(
+            ? ManualWordLookupView(
+                status: ManualWordLookupStatus.mismatch,
                 lemma: selected,
-                cefr: activeLevel,
-                ipaUk: '',
-                ipaUs: '',
-                pos: '',
-                meaningZh: '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡',
-                meaningEn: '',
+                studyLanguage: activeLibraryId,
               )
-            : (analyzer.lookup(selected) ??
-                DictEntry(
-                  lemma: analyzer.lemmatize(selected),
-                  cefr: CefrLevel.c1,
-                  ipaUk: '',
-                  ipaUs: '',
-                  pos: 'word',
-                  meaningZh: '离线词库暂无详释',
-                  meaningEn: '',
-                ));
-    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'und';
-    final savedFlashcard = (entry == null || isMismatch)
+            : ref
+                .watch(
+                  manualWordLookupProvider(
+                    (
+                      studyLanguage: activeLibraryId,
+                      surfaceWord: selected,
+                      isMismatch: isMismatch,
+                    ),
+                  ),
+                )
+                .when(
+                  data: (data) => data,
+                  loading: () => null,
+                  error: (_, __) => ManualWordLookupView(
+                    status: ManualWordLookupStatus.unavailable,
+                    lemma: selected,
+                    studyLanguage: activeLibraryId,
+                    unavailableMessage: '当前学习语种离线词典暂不可用',
+                  ),
+                );
+    final isLoading = selected != null && view == null;
+    final isUnavailable = view?.isUnavailable ?? false;
+    final languageCode = view?.studyLanguage.value ?? activeLibraryId.value;
+    final displayLemma = view?.lemma ?? selected;
+    final displayCefr = selected == null
+        ? activeLevel
+        : (!isMismatch && !isUnavailable ? view?.cefrLevel : null);
+    final displayPos = view?.isFound == true
+        ? view!.pos.trim()
+        : (view?.isNotFound == true ? 'word' : '');
+    final displayMeaning = isLoading
+        ? '正在查询词典…'
+        : view?.isMismatch == true
+            ? '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡'
+            : isUnavailable
+                ? (view?.unavailableMessage ?? '当前学习语种离线词典暂不可用')
+                : view?.isFound == true
+                    ? view!.meaningPrimary
+                    : '离线词库暂无详释';
+    final canSaveFlashcard =
+        selected != null && !isLoading && !isMismatch && !isUnavailable;
+    final savedFlashcard = (!canSaveFlashcard || displayLemma == null)
         ? false
         : (ref
                 .watch(
                   wordFlashcardSavedProvider(
-                    (languageCode: languageCode, lemma: entry.lemma),
+                    (languageCode: languageCode, lemma: displayLemma),
                   ),
                 )
                 .valueOrNull ??
@@ -3415,9 +3469,9 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                   ),
                 ),
               ),
-              if (!isMismatch)
+              if (displayCefr != null)
                 Text(
-                  entry?.cefr.label ?? activeLevel.label,
+                  displayCefr.label,
                   style: TextStyle(
                     color: tokens.accentAcoustic,
                     fontFamily: tokens.monoFontFamily,
@@ -3428,14 +3482,14 @@ class _DictionaryInspectorCard extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 9),
-          if (entry == null)
+          if (selected == null || displayLemma == null)
             Text(
               '点击字幕中的任意单词查看释义与双口音发音',
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
             )
           else ...<Widget>[
             Text(
-              entry.lemma,
+              displayLemma,
               style: TextStyle(
                 color: tokens.textPrimary,
                 fontSize: 18,
@@ -3451,7 +3505,7 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('pronounce_uk_btn'),
                   onPressed: () => unawaited(
-                    speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                    speaker.speak(displayLemma, accent: PronunciationAccent.uk),
                   ),
                   style: compactButtonStyle,
                   icon: EchoV6Icon(
@@ -3464,7 +3518,7 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                 OutlinedButton.icon(
                   key: const ValueKey<String>('pronounce_us_btn'),
                   onPressed: () => unawaited(
-                    speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                    speaker.speak(displayLemma, accent: PronunciationAccent.us),
                   ),
                   style: compactButtonStyle,
                   icon: EchoV6Icon(
@@ -3478,19 +3532,21 @@ class _DictionaryInspectorCard extends ConsumerWidget {
             ),
             const SizedBox(height: 7),
             Text(
-              entry.pos.isEmpty
-                  ? entry.meaningZh
-                  : '${entry.pos} ${entry.meaningZh}',
+              displayPos.isEmpty
+                  ? displayMeaning
+                  : '$displayPos $displayMeaning',
               style: TextStyle(color: tokens.textSecondary, fontSize: 12),
             ),
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: Tooltip(
-                message: isMismatch ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡' : '',
+                message: isMismatch
+                    ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡'
+                    : (isUnavailable ? (view?.unavailableMessage ?? '') : ''),
                 child: FilledButton(
                   key: const ValueKey<String>('add_word_flashcard_btn'),
-                  onPressed: isMismatch
+                  onPressed: !canSaveFlashcard
                       ? null
                       : () async {
                           if (profileService == null) {
@@ -3502,11 +3558,11 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                           final result = savedFlashcard
                               ? await profileService.deleteWordFromFlashcard(
                                   languageCode: languageCode,
-                                  lemma: entry.lemma,
+                                  lemma: displayLemma,
                                 )
-                              : await profileService.saveWordToFlashcard(
-                                  languageCode: languageCode,
-                                  entry: entry,
+                              : await saveManualWordFlashcard(
+                                  profileService: profileService,
+                                  view: view!,
                                   contextSentence: uiState.activeCue?.text,
                                   contextTrans: uiState.activeCue?.translation,
                                   mediaId: uiState.launchRequest.mediaId,
@@ -3516,7 +3572,10 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                           if (result.isOk) {
                             ref.invalidate(
                               wordFlashcardSavedProvider(
-                                (languageCode: languageCode, lemma: entry.lemma),
+                                (
+                                  languageCode: languageCode,
+                                  lemma: displayLemma,
+                                ),
                               ),
                             );
                           }
@@ -3525,8 +3584,8 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                               content: Text(
                                 result.isOk
                                     ? (savedFlashcard
-                                        ? '已删除单词闪卡：${entry.lemma}'
-                                        : '已收入单词闪卡：${entry.lemma}')
+                                        ? '已删除单词闪卡：$displayLemma'
+                                        : '已收入单词闪卡：$displayLemma')
                                     : result.errorOrNull!.message,
                               ),
                             ),
@@ -3547,7 +3606,9 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                   child: Text(
                     isMismatch
                         ? '已暂停收入闪卡'
-                        : (savedFlashcard ? '删除闪卡' : '+ 收入闪卡'),
+                        : isUnavailable
+                            ? '词典暂不可用'
+                            : (savedFlashcard ? '删除闪卡' : '+ 收入闪卡'),
                   ),
                 ),
               ),

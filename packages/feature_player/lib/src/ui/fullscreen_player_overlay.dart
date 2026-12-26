@@ -345,7 +345,7 @@ class _FullscreenPlayerOverlayState
       builder: (_) => SentenceStudySheet(
         cue: cue,
         mediaId: uiState.launchRequest.mediaId,
-        languageCode: uiState.launchRequest.primaryLanguageCode ?? 'und',
+        languageCode: originLibraryId.value,
         libraryId: originLibraryId,
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
@@ -1964,41 +1964,69 @@ class _FullscreenPlayerOverlayState
     final word = uiState.popoverWord!;
     final cue = uiState.activeCue!;
     final isMismatch = uiState.launchRequest.isPrimaryLanguageMismatch;
-    final analyzer = ref.watch(cefrAnalyzerProvider);
     final speaker = ref.watch(pronunciationSpeakerProvider);
     final profileService = ref.watch(languageProfileServiceProvider);
-    final entry = isMismatch
-        ? DictEntry(
+    final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
+    final ManualWordLookupView? view = isMismatch
+        ? ManualWordLookupView(
+            status: ManualWordLookupStatus.mismatch,
             lemma: word,
-            cefr: CefrLevel.c1,
-            ipaUk: '',
-            ipaUs: '',
-            pos: '',
-            meaningZh: '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡',
-            meaningEn: '',
+            studyLanguage: activeLibraryId,
           )
-        : (analyzer.lookup(word) ??
-            DictEntry(
-              lemma: analyzer.lemmatize(word),
-              cefr: CefrLevel.c1,
-              ipaUk: '',
-              ipaUs: '',
-              pos: 'word',
-              meaningZh: '离线词库暂无详释',
-              meaningEn: '',
-            ));
-    final languageCode = uiState.launchRequest.primaryLanguageCode ?? 'und';
-    final savedFlashcard = isMismatch
+        : ref
+            .watch(
+              manualWordLookupProvider(
+                (
+                  studyLanguage: activeLibraryId,
+                  surfaceWord: word,
+                  isMismatch: isMismatch,
+                ),
+              ),
+            )
+            .when(
+              data: (data) => data,
+              loading: () => null,
+              error: (_, __) => ManualWordLookupView(
+                status: ManualWordLookupStatus.unavailable,
+                lemma: word,
+                studyLanguage: activeLibraryId,
+                unavailableMessage: '当前学习语种离线词典暂不可用',
+              ),
+            );
+    final isLoading = view == null;
+    final isUnavailable = view?.isUnavailable ?? false;
+    final languageCode = view?.studyLanguage.value ?? activeLibraryId.value;
+    final displayLemma = view?.lemma ?? word;
+    final displayCefr =
+        (!isMismatch && !isUnavailable) ? view?.cefrLevel : null;
+    final displayPos = view?.isFound == true
+        ? view!.pos.trim()
+        : (view?.isNotFound == true ? 'word' : '');
+    final displayMeaning = isLoading
+        ? '正在查询词典…'
+        : view.isMismatch
+            ? '主字幕语种与当前学习语库不匹配，已暂停词汇分析与新建闪卡'
+            : view.isUnavailable
+                ? (view.unavailableMessage ?? '当前学习语种离线词典暂不可用')
+                : view.isFound
+                    ? view.meaningPrimary
+                    : '离线词库暂无详释';
+    final ipaUk = view?.isFound == true ? view!.ipaUk.trim() : '';
+    final ipaUs = view?.isFound == true ? view!.ipaUs.trim() : '';
+    final meaningEn = view?.isFound == true ? view!.meaningEn.trim() : '';
+    final canSaveFlashcard = !isLoading && !isMismatch && !isUnavailable;
+    final savedFlashcard = !canSaveFlashcard
         ? false
         : (ref
                 .watch(
                   wordFlashcardSavedProvider(
-                    (languageCode: languageCode, lemma: entry.lemma),
+                    (languageCode: languageCode, lemma: displayLemma),
                   ),
                 )
                 .valueOrNull ??
             false);
-    final palette = EchoV6Palettes.cefrLevel(entry.cefr.label);
+    final palette =
+        displayCefr != null ? EchoV6Palettes.cefrLevel(displayCefr.label) : null;
 
     final availableWidth = math.max(
       200.0,
@@ -2024,7 +2052,7 @@ class _FullscreenPlayerOverlayState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  entry.lemma,
+                  displayLemma,
                   style: TextStyle(
                     color: tokens.textPrimary,
                     fontSize: 17,
@@ -2032,7 +2060,7 @@ class _FullscreenPlayerOverlayState
                   ),
                 ),
               ),
-              if (!isMismatch)
+              if (displayCefr != null && palette != null)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
@@ -2040,7 +2068,7 @@ class _FullscreenPlayerOverlayState
                     borderRadius: BorderRadius.circular(tokens.pillRadius),
                   ),
                   child: Text(
-                    entry.cefr.label,
+                    displayCefr.label,
                     style: TextStyle(
                       color: palette.solid,
                       fontFamily: tokens.monoFontFamily,
@@ -2065,38 +2093,36 @@ class _FullscreenPlayerOverlayState
             spacing: 6,
             children: <Widget>[
               EchoPillButton(
-                label: entry.ipaUk.isEmpty ? 'UK' : 'UK ${entry.ipaUk}',
+                label: ipaUk.isEmpty ? 'UK' : 'UK $ipaUk',
                 compact: true,
                 icon: EchoV6IconKind.vol,
                 onTap: () => unawaited(
-                  speaker.speak(entry.lemma, accent: PronunciationAccent.uk),
+                  speaker.speak(displayLemma, accent: PronunciationAccent.uk),
                 ),
               ),
               EchoPillButton(
-                label: entry.ipaUs.isEmpty ? 'US' : 'US ${entry.ipaUs}',
+                label: ipaUs.isEmpty ? 'US' : 'US $ipaUs',
                 compact: true,
                 icon: EchoV6IconKind.vol,
                 onTap: () => unawaited(
-                  speaker.speak(entry.lemma, accent: PronunciationAccent.us),
+                  speaker.speak(displayLemma, accent: PronunciationAccent.us),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            entry.pos.isEmpty
-                ? entry.meaningZh
-                : '${entry.pos} ${entry.meaningZh}',
+            displayPos.isEmpty ? displayMeaning : '$displayPos $displayMeaning',
             style: TextStyle(
               color: tokens.textPrimary,
               fontSize: 13,
               height: 1.4,
             ),
           ),
-          if (entry.meaningEn.isNotEmpty) ...<Widget>[
+          if (meaningEn.isNotEmpty) ...<Widget>[
             const SizedBox(height: 3),
             Text(
-              entry.meaningEn,
+              meaningEn,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
@@ -2107,29 +2133,33 @@ class _FullscreenPlayerOverlayState
             children: <Widget>[
               Expanded(
                 child: Tooltip(
-                  message: isMismatch ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡' : '',
+                  message: isMismatch
+                      ? '主字幕语种与当前学习语库不匹配，已暂停新建闪卡'
+                      : (isUnavailable ? (view?.unavailableMessage ?? '') : ''),
                   child: EchoPillButton(
                     key: const ValueKey<String>(
                       'fullscreen_add_word_flashcard_btn',
                     ),
                     label: isMismatch
                         ? '已暂停加入闪卡'
-                        : (savedFlashcard ? '移出闪卡' : '+ 收入闪卡'),
-                    primary: !isMismatch && !savedFlashcard,
-                    destructive: !isMismatch && savedFlashcard,
+                        : isUnavailable
+                            ? '词典暂不可用'
+                            : (savedFlashcard ? '移出闪卡' : '+ 收入闪卡'),
+                    primary: canSaveFlashcard && !savedFlashcard,
+                    destructive: canSaveFlashcard && savedFlashcard,
                     expand: true,
-                    onTap: isMismatch
+                    onTap: !canSaveFlashcard
                         ? null
                         : () async {
                             if (profileService == null) return;
                             final res = savedFlashcard
                                 ? await profileService.deleteWordFromFlashcard(
                                     languageCode: languageCode,
-                                    lemma: entry.lemma,
+                                    lemma: displayLemma,
                                   )
-                                : await profileService.saveWordToFlashcard(
-                                    languageCode: languageCode,
-                                    entry: entry,
+                                : await saveManualWordFlashcard(
+                                    profileService: profileService,
+                                    view: view,
                                     contextSentence: cue.text,
                                     contextTrans: cue.translation,
                                     mediaId: uiState.launchRequest.mediaId,
@@ -2140,7 +2170,7 @@ class _FullscreenPlayerOverlayState
                                 wordFlashcardSavedProvider(
                                   (
                                     languageCode: languageCode,
-                                    lemma: entry.lemma,
+                                    lemma: displayLemma,
                                   ),
                                 ),
                               );
