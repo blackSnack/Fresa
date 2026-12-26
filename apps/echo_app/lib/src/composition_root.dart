@@ -728,6 +728,8 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   required ServiceProviderRegistry contentRegistry,
   EchoLogger? logger,
   CancelToken? cancelToken,
+  void Function()? onPartialUpdate,
+  void Function(EchoError error)? onProbeError,
 }) async {
   if (cancelToken?.isCancelled ?? false) return false;
   if (entry.isContainer && entry.mediaType == 'series') {
@@ -765,6 +767,7 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
           if (promoted) {
             hasContainerCover = true;
             changed = true;
+            onPartialUpdate?.call();
           }
         }
       }
@@ -826,6 +829,7 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
             if (ledgerRes.isOk && ledgerRes.valueOrNull != null) {
               hasContainerCover = true;
               changed = true;
+              onPartialUpdate?.call();
             }
           }
         }
@@ -833,6 +837,9 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
     }
 
     var failedCoverProbes = 0;
+    var attemptedProbes = 0;
+    var failedProbes = 0;
+    EchoError? lastProbeError;
     for (final ep in detail.episodes) {
       if (cancelToken?.isCancelled ?? false) return changed;
       final item = ep.item;
@@ -848,6 +855,7 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
           failedCoverProbes < 2;
       if (!needsDuration && !needsCover) continue;
 
+      attemptedProbes++;
       final result = await _probeWithBookmark(
         sourceUri: item.sourceUri,
         mediaType: item.mediaType,
@@ -856,6 +864,8 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
         cancelToken: cancelToken,
       );
       if (result.isErr) {
+        failedProbes++;
+        lastProbeError = result.errorOrNull;
         if (needsCover) failedCoverProbes++;
         unawaited(
           logger?.error(
@@ -920,8 +930,16 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
         );
         if (updateRes.isOk) {
           changed = true;
+          onPartialUpdate?.call();
         }
       }
+    }
+    if (!changed &&
+        attemptedProbes > 0 &&
+        failedProbes == attemptedProbes &&
+        lastProbeError != null &&
+        !(cancelToken?.isCancelled ?? false)) {
+      onProbeError?.call(lastProbeError);
     }
     return changed;
   }
@@ -959,6 +977,9 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
         result.errorOrNull!.cause,
       ),
     );
+    if (!(cancelToken?.isCancelled ?? false)) {
+      onProbeError?.call(result.errorOrNull!);
+    }
     return false;
   }
   final metadata = result.valueOrNull!;
@@ -1273,20 +1294,36 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
         libraryMetadataBackfillerProvider.overrideWith((ref) {
           final activeId = ref.watch(activeStudyLibraryIdProvider);
           final probe = ref.watch(importMediaMetadataProbeProvider);
-          return (LibraryEntry entry) => backfillSplitDbLibraryEntryMetadata(
-                libraryId: activeId,
-                mediaLibrary: ref.read(mediaLibraryPortProvider),
-                containerAndGroup: ref.read(containerAndGroupPortProvider),
-                assetLedger: ref.read(assetLedgerPortProvider),
-                serviceProviderStore: ref.read(serviceProviderStoreProvider),
-                probe: probe,
-                entry: entry,
-                bookmarkService: effectiveBookmarks,
-                scraper: ref.read(coverScraperServiceProvider),
-                scraperSettings: ref.read(coverScraperSettingsProvider),
-                contentRegistry: ref.read(contentProviderRegistryProvider),
-                logger: ref.read(echoLoggerProvider),
-              );
+          return (
+            LibraryEntry entry, {
+            CancelToken? cancelToken,
+            LibraryBackfillProgressCallback? onPartialUpdate,
+          }) async {
+            EchoError? probeError;
+            final changed = await backfillSplitDbLibraryEntryMetadata(
+              libraryId: activeId,
+              mediaLibrary: ref.read(mediaLibraryPortProvider),
+              containerAndGroup: ref.read(containerAndGroupPortProvider),
+              assetLedger: ref.read(assetLedgerPortProvider),
+              serviceProviderStore: ref.read(serviceProviderStoreProvider),
+              probe: probe,
+              entry: entry,
+              bookmarkService: effectiveBookmarks,
+              scraper: ref.read(coverScraperServiceProvider),
+              scraperSettings: ref.read(coverScraperSettingsProvider),
+              contentRegistry: ref.read(contentProviderRegistryProvider),
+              logger: ref.read(echoLoggerProvider),
+              cancelToken: cancelToken,
+              onPartialUpdate: onPartialUpdate,
+              onProbeError: (err) => probeError = err,
+            );
+            if (!changed &&
+                probeError != null &&
+                !(cancelToken?.isCancelled ?? false)) {
+              throw probeError!;
+            }
+            return changed;
+          };
         }),
         settingsActiveLanguageProvider
             .overrideWith((_) => activeLibraryId.value),

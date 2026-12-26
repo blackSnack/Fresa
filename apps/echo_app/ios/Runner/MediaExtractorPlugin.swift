@@ -12,6 +12,62 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   private static let limiterCeiling: Double = 0.95
   private static let limiterHeadroom: Double = 0.15
 
+  private let extractionLock = NSLock()
+  private var cancelledExtractionIds = Set<String>()
+  private var activeExtractions: [String: (reader: AVAssetReader?, writer: AVAssetWriter?)] = [:]
+
+  private func registerExtraction(_ id: String?) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    cancelledExtractionIds.remove(id)
+    activeExtractions[id] = (reader: nil, writer: nil)
+    extractionLock.unlock()
+  }
+
+  private func attachExtractionHandles(
+    _ id: String?,
+    reader: AVAssetReader?,
+    writer: AVAssetWriter?
+  ) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    let alreadyCancelled = cancelledExtractionIds.contains(id)
+    if !alreadyCancelled {
+      activeExtractions[id] = (reader: reader, writer: writer)
+    }
+    extractionLock.unlock()
+    if alreadyCancelled {
+      reader?.cancelReading()
+      writer?.cancelWriting()
+    }
+  }
+
+  private func finishExtraction(_ id: String?) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    activeExtractions.removeValue(forKey: id)
+    cancelledExtractionIds.remove(id)
+    extractionLock.unlock()
+  }
+
+  private func cancelExtraction(_ id: String?) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    cancelledExtractionIds.insert(id)
+    let handles = activeExtractions[id]
+    extractionLock.unlock()
+    handles?.reader?.cancelReading()
+    handles?.writer?.cancelWriting()
+  }
+
+  private func isExtractionCancelled(_ id: String?) -> Bool {
+    guard let id = id, !id.isEmpty else { return false }
+    extractionLock.lock()
+    let cancelled = cancelledExtractionIds.contains(id)
+    extractionLock.unlock()
+    return cancelled
+  }
+
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
       name: "app.echospeak/media_extractor",
@@ -81,6 +137,13 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       return
     }
 
+    if call.method == "cancelExtraction" {
+      let extractionId = args["extractionId"] as? String
+      cancelExtraction(extractionId)
+      result(nil)
+      return
+    }
+
     guard call.method == "extractClipToM4a" else {
       result(FlutterMethodNotImplemented)
       return
@@ -116,7 +179,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     )
 
+    let extractionId = args["extractionId"] as? String
     extractToM4a(
+      extractionId: extractionId,
       sourcePath: srcPath,
       outputPath: outPath,
       startMs: startMs,
@@ -385,6 +450,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   }
 
   private func extractToM4a(
+    extractionId: String?,
     sourcePath: String,
     outputPath: String,
     startMs: Int64,
@@ -399,7 +465,17 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     preventClipping: Bool,
     result: @escaping FlutterResult
   ) {
+    registerExtraction(extractionId)
     DispatchQueue.global(qos: .userInitiated).async {
+      defer {
+        self.finishExtraction(extractionId)
+      }
+      if self.isExtractionCancelled(extractionId) {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "CANCELLED", message: "音频剥离已取消", details: nil))
+        }
+        return
+      }
       let clipDurationMs = endMs - startMs
       let shiftedStartMs = startMs - delayMs
       let shiftedEndMs = endMs - delayMs
@@ -454,6 +530,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         return
       }
       writer.add(writerInput)
+      self.attachExtractionHandles(extractionId, reader: nil, writer: writer)
 
       guard writer.startWriting() else {
         DispatchQueue.main.async {
@@ -470,6 +547,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       var writeFailed = false
       func appendSamples(_ samples: [Int16]) -> Bool {
         if samples.isEmpty || cursorFrames >= maxTotalFrames { return true }
+        if self.isExtractionCancelled(extractionId) {
+          writeFailed = true
+          return false
+        }
         let maxRemainingSamples = Int(maxTotalFrames - cursorFrames) * channels
         let chunk = samples.count > maxRemainingSamples
           ? Array(samples.prefix(maxRemainingSamples))
@@ -536,8 +617,13 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           }
           return
         }
+        self.attachExtractionHandles(extractionId, reader: reader, writer: writer)
         var stoppedEarly = false
         while cursorFrames < maxTotalFrames, let sb = out.copyNextSampleBuffer() {
+          if self.isExtractionCancelled(extractionId) {
+            stoppedEarly = true
+            break
+          }
           var samples = Self.copySamples(from: sb)
           if samples.isEmpty { continue }
           Self.applyGainAndLimiter(
@@ -568,6 +654,15 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           }
           return
         }
+      }
+
+      if self.isExtractionCancelled(extractionId) {
+        writer.cancelWriting()
+        try? FileManager.default.removeItem(at: outUrl)
+        DispatchQueue.main.async {
+          result(FlutterError(code: "CANCELLED", message: "音频剥离已取消", details: nil))
+        }
+        return
       }
 
       if writeFailed || writer.status == .failed || writer.status == .cancelled {
