@@ -200,12 +200,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(IntensivePlayerView), findsOneWidget);
 
-        // 2. Verify the inline 3-action empty guide is present, then open the
-        // subtitle manager and bind an online subtitle to the primary slot.
+        // 2. Verify the empty subtitle state shows text only (no 3 shortcut
+        // buttons, #229), then open the subtitle manager and bind an online
+        // subtitle to the primary slot.
         expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-          findsOneWidget,
+          findsNothing,
         );
         await _openTrackManagerFromStage(tester);
         await tester.tap(

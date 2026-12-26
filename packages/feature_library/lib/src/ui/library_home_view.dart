@@ -964,8 +964,7 @@ class _LibraryGridCard extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              SizedBox(
-                height: 112,
+              Expanded(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: EchoV6Palettes.coverGradient(coverIndex),
@@ -1021,39 +1020,38 @@ class _LibraryGridCard extends ConsumerWidget {
                   ),
                 ),
               ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      entry.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if (entry.isHostedOnRemotePeer)
+                      const _StatusPill(text: '位于电脑端')
+                    else if (status == null)
                       Text(
-                        entry.title,
+                        '${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                          color: tokens.textSecondary,
+                          fontSize: 11,
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      if (entry.isHostedOnRemotePeer)
-                        const _StatusPill(text: '位于电脑端')
-                      else if (status == null)
-                        Text(
-                          '${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 11,
-                          ),
-                        )
-                      else
-                        _StatusPill(text: status),
-                    ],
-                  ),
+                      )
+                    else
+                      _StatusPill(text: status),
+                  ],
                 ),
               ),
             ],

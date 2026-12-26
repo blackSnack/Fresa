@@ -609,7 +609,7 @@ void main() {
     }
 
     testWidgets(
-        'unsubtitled iPad Slide Over 375x1024 keeps 3-action guide and transcript pill clear without overflow',
+        'unsubtitled iPad Slide Over 375x1024 keeps text-only empty state and transcript pill clear without overflow',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(375, 1024));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -638,14 +638,15 @@ void main() {
         label: 'unsubtitled iPad Slide Over 375x1024',
         isDesktop: false,
       );
+      final emptyCopy = find.text('当前资源尚未绑定字幕');
+      expect(emptyCopy, findsOneWidget);
+      expect(pillRect.overlaps(tester.getRect(emptyCopy)), isFalse);
       for (final key in const <String>[
         'empty_sub_local_btn',
         'empty_sub_online_btn',
         'empty_sub_ai_btn',
       ]) {
-        final btn = find.byKey(ValueKey<String>(key));
-        expect(btn, findsOneWidget);
-        expect(pillRect.overlaps(tester.getRect(btn)), isFalse);
+        expect(find.byKey(ValueKey<String>(key)), findsNothing);
       }
       expect(tester.takeException(), isNull);
     });
