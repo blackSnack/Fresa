@@ -16,6 +16,7 @@ Future<T?> showEchoModal<T>({
   double maxHeightFactor = 0.88,
   double sheetMaxHeightFactor = 0.90,
   bool barrierDismissible = true,
+  bool showDragHandle = true,
   bool useRootNavigator = false,
   EdgeInsetsGeometry? contentPadding,
   bool clipScrollContent = false,
@@ -29,6 +30,7 @@ Future<T?> showEchoModal<T>({
     return showModalBottomSheet<T>(
       context: context,
       useRootNavigator: useRootNavigator,
+      useSafeArea: true,
       isDismissible: barrierDismissible,
       enableDrag: barrierDismissible,
       isScrollControlled: true,
@@ -39,32 +41,88 @@ Future<T?> showEchoModal<T>({
         final sheetTokens = EchoStyleTokens.of(sheetContext);
         final media = MediaQuery.of(sheetContext);
         final bottomInset = media.viewInsets.bottom;
+        final safeTop = math.max(media.padding.top, media.viewPadding.top);
         final safeBottom = media.padding.bottom;
-        final maxHeight = media.size.height * sheetMaxHeightFactor;
+        final effectiveSafeBottom = bottomInset > 0 ? 0.0 : safeBottom;
+        final availableHeight = math.max(
+          120.0,
+          media.size.height - bottomInset - safeTop,
+        );
+        final maxHeight = math.min(
+          media.size.height * sheetMaxHeightFactor,
+          availableHeight,
+        );
+        final clampedMaxWidth =
+            deviceClass.orientation == ScreenOrientation.landscape
+                ? math.min(maxWidth, media.size.width)
+                : media.size.width;
 
         return Padding(
           padding: EdgeInsets.only(bottom: bottomInset),
-          child: Container(
-            width: double.infinity,
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            decoration: BoxDecoration(
-              color: backgroundColor ?? sheetTokens.bgSurface,
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(sheetTokens.sheetRadius),
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            heightFactor: 1.0,
+            child: Container(
+              key: const ValueKey<String>('echo_modal_sheet_surface'),
+              width: double.infinity,
+              constraints: BoxConstraints(
+                maxWidth: clampedMaxWidth,
+                maxHeight: maxHeight,
               ),
-              border: Border(
-                top: sheetTokens.subtleBorderSide,
-                left: sheetTokens.subtleBorderSide,
-                right: sheetTokens.subtleBorderSide,
+              decoration: BoxDecoration(
+                color: backgroundColor ?? sheetTokens.bgSurface,
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(sheetTokens.sheetRadius),
+                ),
+                border: Border(
+                  top: sheetTokens.subtleBorderSide,
+                  left: sheetTokens.subtleBorderSide,
+                  right: sheetTokens.subtleBorderSide,
+                ),
               ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Material(
-              color: Colors.transparent,
-              child: Padding(
-                padding: contentPadding ??
-                    EdgeInsets.only(bottom: clipScrollContent ? 0 : safeBottom),
-                child: builder(sheetContext),
+              clipBehavior: Clip.antiAlias,
+              child: Material(
+                color: Colors.transparent,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (showDragHandle && barrierDismissible)
+                      ExcludeSemantics(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 4),
+                          child: Center(
+                            child: Container(
+                              key: const ValueKey<String>(
+                                'echo_modal_drag_handle',
+                              ),
+                              width: 36,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: sheetTokens.textTertiary.withValues(
+                                  alpha: 0.45,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  sheetTokens.pillRadius,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Flexible(
+                      child: Padding(
+                        padding: contentPadding ??
+                            EdgeInsets.only(
+                              bottom: clipScrollContent
+                                  ? 0
+                                  : effectiveSafeBottom,
+                            ),
+                        child: builder(sheetContext),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
