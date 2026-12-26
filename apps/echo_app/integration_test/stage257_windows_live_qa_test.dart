@@ -792,15 +792,15 @@ void main() {
       expect(find.text('当前资源尚未绑定字幕'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('empty_sub_local_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_online_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('empty_sub_ai_btn')),
-        findsOneWidget,
+        findsNothing,
       );
       await _captureScreenshot(
         tester,
