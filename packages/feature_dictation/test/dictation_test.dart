@@ -61,7 +61,8 @@ void main() {
         libraryId: StudyLibraryId.en,
         learningRecords: learningRecords,
         libraryLifecycle: lifecycle,
-        dictionary: CoreEnDictionary.inMemory(),
+        dictionaryPort:
+            TestCoreEnDictionaryPortAdapter(CoreEnDictionary.inMemory()),
         snapshotPort: FakeSnapshotPort(),
       );
     });

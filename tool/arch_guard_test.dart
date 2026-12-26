@@ -24,6 +24,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'no-style-id-branch',
   'f2-dual-channel-isolation',
   'feature-player-ui-no-legacy-lookup',
+  'feature-dictation-no-legacy-lookup',
   'engine-vfs-no-sdk',
   'no-legacy-provider-gateway',
   'feature-player-no-media-kit',
@@ -46,7 +47,7 @@ void main() {
       for (var i = 1; i <= 16; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F1-08', 'F1-09', 'F1-10']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F2-01B', 'F1-08', 'F1-09', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -58,7 +59,7 @@ void main() {
       );
     });
 
-    test('enables all 27 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
+    test('enables all 28 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
@@ -1908,6 +1909,80 @@ class BadView {
         containsAll(<int>[8, 9, 10, 11, 12, 13, 14, 15, 16]),
       );
       expect(violations, hasLength(9));
+    });
+
+    test('rule F2-01B feature-dictation-no-legacy-lookup allows DictionaryPort and blocks dictationCoreDictionaryProvider/CoreEnDictionary/CefrAnalyzer/DictEntry', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_dictation/lib/src/application/good_dictation.dart',
+        '''
+class GoodDictation {
+  final DictionaryPort? port;
+  GoodDictation(this.port);
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/providers.dart',
+        '''
+void wire(dynamic ref) {
+  final core = ref.watch(coreEnDictionaryProvider);
+  final d = ref.watch(dictationDictionaryPortProvider);
+  print([core, d]);
+}
+''',
+      );
+      expect(
+        guard
+            .check(tempRoot)
+            .where((v) => v.ruleId == 'feature-dictation-no-legacy-lookup'),
+        isEmpty,
+      );
+
+      _writeFile(
+        tempRoot,
+        'packages/feature_dictation/lib/src/application/bad_dictation.dart',
+        '''
+class BadDictation {
+  CoreEnDictionary? d;
+  DictEntry? e;
+  CefrAnalyzer? a;
+  void wire(dynamic ref) {
+    final p = ref.watch(dictationCoreDictionaryProvider);
+    final c = ref.watch(coreEnDictionaryProvider);
+    final z = ref.watch(cefrAnalyzerProvider);
+    print([p, c, z]);
+  }
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/providers.dart',
+        '''
+void badWire(dynamic ref) {
+  final x = ref.watch(dictationCoreDictionaryProvider);
+  print(x);
+}
+''',
+      );
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-dictation-no-legacy-lookup')
+          .toList();
+      final dictLines = violations
+          .where((v) => v.path.endsWith('bad_dictation.dart'))
+          .map((v) => v.line)
+          .toList();
+      expect(dictLines, containsAll(<int>[2, 3, 4, 6, 7, 8]));
+      expect(dictLines, hasLength(6));
+      expect(
+        violations.where(
+          (v) => v.path.endsWith('providers.dart') && v.line == 2,
+        ),
+        hasLength(1),
+      );
     });
   });
 }

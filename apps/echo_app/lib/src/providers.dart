@@ -1127,19 +1127,14 @@ List<Override> buildRootProviderOverrides({
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)
       appStorageRootProvider.overrideWithValue(storageRoot),
-    if (coreEnDictionary != null) ...<Override>[
-      coreEnDictionaryProvider.overrideWithValue(coreEnDictionary),
-      dictationCoreDictionaryProvider.overrideWithValue(coreEnDictionary),
-    ] else ...<Override>[
+    if (coreEnDictionary != null)
+      coreEnDictionaryProvider.overrideWithValue(coreEnDictionary)
+    else
       coreEnDictionaryProvider.overrideWith((ref) {
         final dict = CoreEnDictionary.inMemory();
         ref.onDispose(dict.dispose);
         return dict;
       }),
-      dictationCoreDictionaryProvider.overrideWith(
-        (ref) => ref.watch(coreEnDictionaryProvider),
-      ),
-    ],
     if (logger != null) echoLoggerProvider.overrideWithValue(logger),
     if (assetStringLoader != null)
       assetStringLoaderProvider.overrideWithValue(assetStringLoader)
@@ -1656,6 +1651,12 @@ List<Override> buildRootProviderOverrides({
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     dictationCasAssetStoreProvider
         .overrideWith((ref) => ref.watch(echoCasAssetStoreProvider)),
+    dictationDictionaryPortProvider
+        .overrideWith((ref) => ref.watch(dictionaryPortProvider)),
+    dictationGlossLanguageProvider.overrideWith(
+      (ref) => LanguageTag.parse(ref.watch(settingsNativeLanguageProvider))
+          .valueOrNull,
+    ),
     // Tab 5: Profile & Settings
     settingsPortProvider.overrideWith(
       (ref) => SettingsRepository(
