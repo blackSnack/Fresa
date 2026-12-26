@@ -13,6 +13,7 @@ import '../application/dictation_grader.dart';
 import '../application/dictation_models.dart';
 import '../application/dictation_providers.dart';
 import '../application/dictation_scheduler.dart';
+import '../application/dictation_session_controller.dart';
 
 /// Optional audio playback hook invoked for stripped M4A clips during dictation.
 typedef DictationAudioPlayerCallback = Future<void> Function(
@@ -46,12 +47,6 @@ class DictationTabView extends ConsumerStatefulWidget {
   ConsumerState<DictationTabView> createState() => _DictationTabViewState();
 }
 
-enum _DictationStage {
-  entry,
-  zen,
-  summary,
-}
-
 enum _WordSlotStatus {
   idle,
   correct,
@@ -74,10 +69,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   final TextEditingController _sentenceController = TextEditingController();
 
-  _DictationStage _stage = _DictationStage.entry;
+  late final DictationSessionController _sessionController;
   DictationInputMode _inputMode = DictationInputMode.wordByWord;
-  List<DictationQueueItem> _batch = const <DictationQueueItem>[];
-  int _itemIndex = 0;
   List<SentenceSlot> _slots = const <SentenceSlot>[];
   int _slotIndex = 0;
   int _hintLevel = 0;
@@ -85,14 +78,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   bool _prefsOpen = false;
   bool _audioPlaying = false;
   int _audioGeneration = 0;
-  bool _isCompleting = false;
   bool? _poolEmpty;
   int _poolRefreshGeneration = 0;
-  int _sessionStartGeneration = 0;
-  int _sessionGeneration = 0;
-  int _saveMissedGeneration = 0;
-  String? _sessionLanguage;
-  StudyLibraryId? _sessionLibraryId;
   int? _errorSlotIndex;
   DateTime _sentenceStart = DateTime.now();
 
@@ -101,9 +88,6 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   List<_WordSlotStatus> _wordStatuses = <_WordSlotStatus>[];
 
   bool _currentSentenceHadError = false;
-  int _cleanFirstTryCount = 0;
-  int _completedCount = 0;
-  bool _exitedEarly = false;
   final List<String> _lastSlotTexts = <String>[];
   String _lastSentenceText = '';
   final Set<String> _missedWords = <String>{};
@@ -127,46 +111,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   ProviderSubscription<String>? _activeLanguageSub;
   ProviderSubscription<DictationScheduler>? _schedulerSub;
 
-  void _invalidateSessionGuards({
-    bool clearSession = false,
-    bool bumpSession = true,
-    bool bumpPool = false,
-  }) {
-    _sessionStartGeneration++;
-    _saveMissedGeneration++;
-    if (bumpSession) {
-      _sessionGeneration++;
-      _isCompleting = false;
-    }
-    if (bumpPool) {
-      _poolRefreshGeneration++;
-    }
-    if (clearSession) {
-      _sessionLanguage = null;
-      _sessionLibraryId = null;
-    }
-  }
-
-  bool _matchesSessionContext(
-    String? sessionLanguage,
-    StudyLibraryId? sessionLibraryId,
-  ) {
-    if (sessionLanguage == null ||
-        sessionLibraryId == null ||
-        sessionLibraryId.value != sessionLanguage) {
-      return false;
-    }
-    return ref.read(dictationActiveLanguageProvider) == sessionLanguage &&
-        ref.read(dictationSchedulerProvider).libraryId == sessionLibraryId;
-  }
-
-  bool _batchMatchesSession(String sessionLanguage) =>
-      _batch.isNotEmpty &&
-      _batch.every((item) => item.languageCode == sessionLanguage);
-
   @override
   void initState() {
     super.initState();
+    _sessionController = DictationSessionController(
+      readActiveLanguage: () => ref.read(dictationActiveLanguageProvider),
+      readScheduler: () => ref.read(dictationSchedulerProvider),
+    );
     _breathController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2800),
@@ -189,9 +140,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       dictationActiveLanguageProvider,
       (prev, next) {
         if (prev == next) return;
-        _invalidateSessionGuards(bumpSession: false);
+        _sessionController.onActiveLanguageChanged();
         _clearPoolEmptyIfEntry();
-        if (!mounted || _stage != _DictationStage.entry) return;
+        if (!mounted ||
+            _sessionController.stage != DictationSessionStage.entry) {
+          return;
+        }
         if (ref.read(dictationSchedulerProvider).libraryId.value != next) {
           return;
         }
@@ -203,10 +157,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       (prev, next) {
         if (identical(prev, next)) return;
         if (prev?.libraryId != next.libraryId) {
-          _invalidateSessionGuards(bumpSession: false);
+          _sessionController.onLibraryChanged();
           _clearPoolEmptyIfEntry();
         }
-        if (!mounted || _stage != _DictationStage.entry) return;
+        if (!mounted ||
+            _sessionController.stage != DictationSessionStage.entry) {
+          return;
+        }
         if (next.libraryId.value != ref.read(dictationActiveLanguageProvider)) {
           return;
         }
@@ -218,14 +175,18 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _clearPoolEmptyIfEntry() {
     _poolRefreshGeneration++;
-    if (!mounted || _stage != _DictationStage.entry) return;
+    if (!mounted || _sessionController.stage != DictationSessionStage.entry) {
+      return;
+    }
     if (_poolEmpty != null) {
       setState(() => _poolEmpty = null);
     }
   }
 
   void _refreshIfEntryForLanguage(String languageCode) {
-    if (!mounted || _stage != _DictationStage.entry) return;
+    if (!mounted || _sessionController.stage != DictationSessionStage.entry) {
+      return;
+    }
     if (languageCode != ref.read(dictationActiveLanguageProvider)) return;
     unawaited(_refreshPoolAvailability());
   }
@@ -239,7 +200,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       (event) => _refreshIfEntryForLanguage(event.languageCode),
     );
     _mediaDetachedSub = bus.on<MediaDetachedEvent>().listen((_) {
-      if (!mounted || _stage != _DictationStage.entry) return;
+      if (!mounted || _sessionController.stage != DictationSessionStage.entry) {
+        return;
+      }
       unawaited(_refreshPoolAvailability());
     });
     _languageChangedSub = bus.on<LanguageChangedEvent>().listen(
@@ -267,7 +230,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _syncBreathing() {
-    if (widget.animateBreathing && _stage == _DictationStage.entry) {
+    if (widget.animateBreathing &&
+        _sessionController.stage == DictationSessionStage.entry) {
       if (!_breathController.isAnimating) {
         unawaited(_breathController.repeat());
       }
@@ -277,7 +241,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _refreshPoolAvailability() async {
-    if (!mounted || _stage != _DictationStage.entry) return;
+    if (!mounted || _sessionController.stage != DictationSessionStage.entry) {
+      return;
+    }
     final generation = ++_poolRefreshGeneration;
     final language = ref.read(dictationActiveLanguageProvider);
     final scheduler = ref.read(dictationSchedulerProvider);
@@ -285,7 +251,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final result = await scheduler.scheduleBatch(language);
     if (!mounted ||
         generation != _poolRefreshGeneration ||
-        _stage != _DictationStage.entry ||
+        _sessionController.stage != DictationSessionStage.entry ||
         ref.read(dictationActiveLanguageProvider) != language ||
         ref.read(dictationSchedulerProvider).libraryId != libraryId) {
       return;
@@ -302,7 +268,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   @override
   void dispose() {
-    _invalidateSessionGuards(bumpPool: true);
+    _poolRefreshGeneration++;
+    _sessionController.dispose();
     _eventBusProviderSub?.close();
     _eventBusProviderSub = null;
     _activeLanguageSub?.close();
@@ -333,68 +300,35 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _startSession() async {
-    final startStage = _stage;
-    if (!mounted ||
-        (startStage != _DictationStage.entry &&
-            startStage != _DictationStage.summary)) {
-      return;
-    }
-    final generation = ++_sessionStartGeneration;
-    _saveMissedGeneration++;
-    final language = ref.read(dictationActiveLanguageProvider);
-    final scheduler = ref.read(dictationSchedulerProvider);
-    final libraryId = scheduler.libraryId;
-    final result = await scheduler.scheduleBatch(language);
-    if (!mounted ||
-        generation != _sessionStartGeneration ||
-        _stage != startStage ||
-        ref.read(dictationActiveLanguageProvider) != language ||
-        ref.read(dictationSchedulerProvider).libraryId != libraryId) {
-      return;
-    }
-    result.fold(
-      onOk: (items) {
-        if (items.isEmpty) {
-          _invalidateSessionGuards(clearSession: true, bumpPool: true);
-          setState(() {
-            _poolEmpty = true;
-            _stage = _DictationStage.entry;
-          });
-          _syncBreathing();
-          return;
-        }
-        _beginZenWithItems(
-          items,
-          language: language,
-          libraryId: libraryId,
+    final outcome = await _sessionController.startSession();
+    if (!mounted) return;
+    switch (outcome) {
+      case DictationStartIgnored():
+        return;
+      case DictationStartEmpty():
+        _poolRefreshGeneration++;
+        setState(() => _poolEmpty = true);
+        _syncBreathing();
+        return;
+      case DictationStartStarted():
+        _beginZenFromController();
+        return;
+      case DictationStartFailed(:final error):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message)),
         );
-      },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
-    );
+        return;
+    }
   }
 
-  void _beginZenWithItems(
-    List<DictationQueueItem> items, {
-    required String language,
-    required StudyLibraryId libraryId,
-  }) {
+  void _beginZenFromController() {
     final config = ref.read(dictationConfigProvider).valueOrNull;
     final defaultMode =
         config?.defaultInputMode ?? DictationInputMode.wordByWord;
     ref.read(dictationZenModeProvider.notifier).state = true;
-    _invalidateSessionGuards(bumpPool: true);
-    _sessionLanguage = language;
-    _sessionLibraryId = libraryId;
+    _poolRefreshGeneration++;
     setState(() {
-      _stage = _DictationStage.zen;
       _inputMode = defaultMode;
-      _batch = items;
-      _itemIndex = 0;
-      _cleanFirstTryCount = 0;
-      _completedCount = 0;
-      _exitedEarly = false;
       _missedWords.clear();
       _prefsOpen = false;
       _prepareCurrentSentence();
@@ -436,7 +370,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       value.composing.isValid && !value.composing.isCollapsed;
 
   void _prepareCurrentSentence() {
-    final item = _batch[_itemIndex];
+    final item = _sessionController.batch[_sessionController.itemIndex];
     final grader = ref.read(dictationActiveGraderProvider);
     _disposeWordFields();
     _slots = grader.tokenizeSentenceForSlots(item.sentenceText);
@@ -469,7 +403,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _sentenceStart = DateTime.now();
     _sentenceController.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _stage == _DictationStage.zen) {
+      if (mounted && _sessionController.stage == DictationSessionStage.zen) {
         _focusActiveWord();
       }
     });
@@ -509,9 +443,9 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _playCurrentSentenceAudio() async {
-    if (_itemIndex >= _batch.length) return;
+    if (_sessionController.itemIndex >= _sessionController.batch.length) return;
     final generation = ++_audioGeneration;
-    final item = _batch[_itemIndex];
+    final item = _sessionController.batch[_sessionController.itemIndex];
     final speed = _isSlowRate ? 0.75 : 1.0;
     // Cancel any previous sentence before starting the new one. This keeps
     // audio and the visible sentence index coupled even when the learner taps
@@ -814,9 +748,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _submitFullSentenceDiff() {
-    if (_itemIndex >= _batch.length) return;
+    if (_sessionController.itemIndex >= _sessionController.batch.length) return;
     if (_isImeComposing(_sentenceController.value)) return;
-    final expected = _batch[_itemIndex].sentenceText;
+    final expected =
+        _sessionController.batch[_sessionController.itemIndex].sentenceText;
     final grader = ref.read(dictationActiveGraderProvider);
     final segments = grader.diffFullSentence(
       _sentenceController.text,
@@ -841,84 +776,40 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _completeCurrentSentence({required bool wasCorrect}) async {
-    if (_isCompleting ||
-        _stage != _DictationStage.zen ||
-        _itemIndex >= _batch.length) {
-      return;
-    }
-    _isCompleting = true;
-    final sessionGen = _sessionGeneration;
-    final itemIndex = _itemIndex;
-    final item = _batch[itemIndex];
-    final sessionLanguage = _sessionLanguage;
-    final sessionLibraryId = _sessionLibraryId;
-    try {
-      await _stopCurrentAudio();
-      if (!mounted ||
-          _stage != _DictationStage.zen ||
-          sessionGen != _sessionGeneration ||
-          itemIndex != _itemIndex) {
+    final elapsedMs =
+        DateTime.now().difference(_sentenceStart).inMilliseconds;
+    final outcome = await _sessionController.completeCurrentSentence(
+      wasCorrect: wasCorrect,
+      elapsedMs: elapsedMs,
+      beforeRecord: _stopCurrentAudio,
+    );
+    if (!mounted) return;
+    switch (outcome) {
+      case DictationAttemptIgnored():
         return;
-      }
-      final scheduler = ref.read(dictationSchedulerProvider);
-      if (!_matchesSessionContext(sessionLanguage, sessionLibraryId) ||
-          item.languageCode != sessionLanguage) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前学习语库已切换，本次听写记录未写入')),
-        );
-        return;
-      }
-      final elapsedMs =
-          DateTime.now().difference(_sentenceStart).inMilliseconds;
-      final result = await scheduler.recordAttempt(
-        item: item,
-        wasCorrect: wasCorrect,
-        elapsedMs: elapsedMs < 0 ? 0 : elapsedMs,
-      );
-      if (!mounted ||
-          _stage != _DictationStage.zen ||
-          sessionGen != _sessionGeneration ||
-          itemIndex != _itemIndex ||
-          !_matchesSessionContext(sessionLanguage, sessionLibraryId)) {
-        return;
-      }
-      final error = result.errorOrNull;
-      if (error != null) {
+      case DictationAttemptFailed(:final error):
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(error.message)),
         );
         return;
-      }
-
-      if (wasCorrect) {
-        _cleanFirstTryCount++;
-      }
-      _completedCount++;
-
-      if (_itemIndex + 1 >= _batch.length) {
-        _invalidateSessionGuards();
+      case DictationAttemptAdvanced(:final enteredSummary):
+        if (enteredSummary) {
+          setState(() {});
+          _syncBreathing();
+          return;
+        }
         setState(() {
-          _exitedEarly = false;
-          _stage = _DictationStage.summary;
+          _prepareCurrentSentence();
         });
-        _syncBreathing();
-        return;
-      }
-
-      setState(() {
-        _itemIndex++;
-        _prepareCurrentSentence();
-      });
-      await _playCurrentSentenceAudio();
-    } finally {
-      if (_sessionGeneration == sessionGen) {
-        _isCompleting = false;
-      }
+        await _playCurrentSentenceAudio();
     }
   }
 
   void _skipCurrentSentence() {
-    if (_itemIndex >= _batch.length || _isCompleting) return;
+    if (_sessionController.itemIndex >= _sessionController.batch.length ||
+        _sessionController.isCompleting) {
+      return;
+    }
     for (var index = _slotIndex; index < _slots.length; index++) {
       _missedWords.add(_slots[index].word.toLowerCase());
     }
@@ -954,37 +845,36 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _exitZenMode() {
-    _invalidateSessionGuards();
     _pendingAdvanceTimer?.cancel();
     _pendingAdvanceTimer = null;
     _advancePending = false;
     unawaited(_stopCurrentAudio());
     _waveController.stop();
-    if (_stage == _DictationStage.zen && _batch.isNotEmpty) {
+    if (_sessionController.exitZenMode()) {
       ref.read(dictationZenModeProvider.notifier).state = false;
       setState(() {
-        _exitedEarly = true;
-        _stage = _DictationStage.summary;
         _prefsOpen = false;
         _audioPlaying = false;
       });
       _syncBreathing();
       return;
     }
-    _returnToEntry();
+    _syncReturnedToEntryState();
   }
 
   void _returnToEntry() {
-    _invalidateSessionGuards(clearSession: true);
     _pendingAdvanceTimer?.cancel();
     _pendingAdvanceTimer = null;
     _advancePending = false;
     unawaited(_stopCurrentAudio());
     _waveController.stop();
+    _sessionController.returnToEntry();
+    _syncReturnedToEntryState();
+  }
+
+  void _syncReturnedToEntryState() {
     ref.read(dictationZenModeProvider.notifier).state = false;
     setState(() {
-      _stage = _DictationStage.entry;
-      _exitedEarly = false;
       _prefsOpen = false;
       _poolEmpty = null;
       _audioPlaying = false;
@@ -994,43 +884,22 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _saveMissedWord(String word) async {
-    final normalized = word.trim();
-    if (normalized.isEmpty || _stage != _DictationStage.summary) return;
-    final sessionLanguage = _sessionLanguage;
-    final sessionLibraryId = _sessionLibraryId;
-    final scheduler = ref.read(dictationSchedulerProvider);
-    if (sessionLanguage == null ||
-        !_batchMatchesSession(sessionLanguage) ||
-        !_matchesSessionContext(sessionLanguage, sessionLibraryId)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前学习语库已切换，未将原会话错词收入闪卡')),
-      );
-      return;
+    final outcome = await _sessionController.saveMissedWord(word);
+    if (!mounted) return;
+    switch (outcome) {
+      case DictationSaveMissedIgnored():
+        return;
+      case DictationSaveMissedSaved(:final word):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已将 $word 收入闪卡')),
+        );
+        return;
+      case DictationSaveMissedFailed(:final error):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message)),
+        );
+        return;
     }
-    final saveGen = _saveMissedGeneration;
-    final sessionGen = _sessionGeneration;
-    final result = await scheduler.saveMissedWordsToFlashcards(
-      languageCode: sessionLanguage,
-      words: <String>[normalized],
-    );
-    if (!mounted ||
-        saveGen != _saveMissedGeneration ||
-        sessionGen != _sessionGeneration ||
-        _stage != _DictationStage.summary ||
-        _sessionLanguage != sessionLanguage ||
-        _sessionLibraryId != sessionLibraryId ||
-        !_matchesSessionContext(sessionLanguage, sessionLibraryId)) {
-      return;
-    }
-    result.fold(
-      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已将 $normalized 收入闪卡')),
-      ),
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
-    );
   }
 
   @override
@@ -1041,10 +910,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final languageLabel =
         '${languageSummary.displayNameZh} · ${cefr.label} ${cefr.descriptorZh}';
 
-    return switch (_stage) {
-      _DictationStage.entry => _buildEntryView(tokens, languageLabel),
-      _DictationStage.zen => _buildZenView(tokens),
-      _DictationStage.summary => _buildSummaryView(tokens),
+    return switch (_sessionController.stage) {
+      DictationSessionStage.entry => _buildEntryView(tokens, languageLabel),
+      DictationSessionStage.zen => _buildZenView(tokens),
+      DictationSessionStage.summary => _buildSummaryView(tokens),
     };
   }
 
@@ -1292,7 +1161,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             ),
           ),
           Text(
-            '${_itemIndex + 1} / ${_batch.length}',
+            '${_sessionController.itemIndex + 1} / ${_sessionController.batch.length}',
             style: TextStyle(
               color: tokens.textSecondary,
               fontFamily: tokens.monoFontFamily,
@@ -1841,12 +1710,15 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Widget _buildSummaryView(EchoStyleTokens tokens) {
-    final total = _batch.length;
-    final done = _exitedEarly ? _completedCount : total;
-    final denom = _exitedEarly ? done : total;
+    final total = _sessionController.batch.length;
+    final exitedEarly = _sessionController.exitedEarly;
+    final done = exitedEarly ? _sessionController.completedCount : total;
+    final denom = exitedEarly ? done : total;
     final accuracyPct = denom == 0
         ? 0
-        : ((_cleanFirstTryCount / denom) * 100).round().clamp(0, 100);
+        : ((_sessionController.cleanFirstTryCount / denom) * 100)
+            .round()
+            .clamp(0, 100);
     final missedList = _missedWords.toList(growable: false);
 
     return Container(
@@ -1870,7 +1742,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Text(
-                  _exitedEarly ? '本轮已提前结束' : '本轮听写完成',
+                  exitedEarly ? '本轮已提前结束' : '本轮听写完成',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: tokens.textPrimary,
@@ -1878,7 +1750,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                if (_exitedEarly) ...<Widget>[
+                if (exitedEarly) ...<Widget>[
                   const SizedBox(height: 6),
                   Text(
                     '已放弃本轮听写，可查看已完成进度与错词',
@@ -1895,8 +1767,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
                     Expanded(
                       child: _summaryStat(
                         tokens: tokens,
-                        label: _exitedEarly ? '已完成进度' : '完成句数',
-                        value: _exitedEarly ? '$done / $total' : '$total',
+                        label: exitedEarly ? '已完成进度' : '完成句数',
+                        value: exitedEarly ? '$done / $total' : '$total',
                       ),
                     ),
                     const SizedBox(width: 10),

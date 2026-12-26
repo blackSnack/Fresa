@@ -1261,5 +1261,265 @@ void main() {
       await Future.wait(<Future<Object?>>[pinFuture, unpinFuture]);
       expect(lifecycle.isLibraryOpen(StudyLibraryId.ko), isFalse);
     });
+
+    test(
+      'saveDictationAttemptAtomically rolls back dictation upsert on log failure and replays idempotently by reviewLog.id',
+      () async {
+        final now = DateTime.utc(2026, 12, 26, 4, 0).millisecondsSinceEpoch;
+        final mistakeBlob = (await assetLedger.putAssetBytes(
+          StudyLibraryId.en,
+          bytes: Uint8List.fromList(List<int>.generate(24, (i) => i + 9)),
+          mimeType: 'audio/mp4',
+          extension: 'm4a',
+          ownerKind: AssetOwnerKind.clip,
+          ownerId: 'clip-seed-owner',
+        ))
+            .valueOrNull!;
+
+        // 1. Failing review log FK rolls back dictation_items upsert & refs.
+        final rollbackRes = await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          dictationItem: DictationItemRecord(
+            id: 'mistake-rollback-1',
+            languageCode: 'en',
+            sourceKind: 'mistake',
+            sentenceText: 'Rollback me.',
+            audioBlobHash: mistakeBlob.sha256,
+            mistakeCount: 1,
+            lastPracticedAt: now,
+            updatedAt: now,
+          ),
+          reviewLog: ReviewLogRecord(
+            id: 'attempt-rollback-1',
+            targetKind: ReviewTargetKind.flashcard,
+            cardId: 'missing-card-id',
+            sourceModule: 'dictation',
+            rating: 1,
+            elapsedMs: 120,
+            reviewedAt: now,
+          ),
+        );
+        expect(rollbackRes.isErr, isTrue);
+        expect(
+          (await learningRecords.getDictationItem(
+            StudyLibraryId.en,
+            'mistake-rollback-1',
+          ))
+              .valueOrNull,
+          isNull,
+        );
+        expect(
+          (await learningRecords.listReviewLogs(StudyLibraryId.en)).valueOrNull,
+          isEmpty,
+        );
+        final refsAfterRollback =
+            (await assetLedger.listAssetRefs(StudyLibraryId.en, mistakeBlob.sha256))
+                .valueOrNull!;
+        expect(
+          refsAfterRollback.where((r) => r.ownerId == 'mistake-rollback-1'),
+          isEmpty,
+        );
+
+        // 2. Successful commit followed by retry with same reviewLog.id is idempotent.
+        final firstOk = await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          dictationItem: DictationItemRecord(
+            id: 'mistake-idem-1',
+            languageCode: 'en',
+            sourceKind: 'mistake',
+            sentenceText: 'Stay atomic.',
+            audioBlobHash: mistakeBlob.sha256,
+            mistakeCount: 1,
+            lastPracticedAt: now,
+            updatedAt: now,
+          ),
+          reviewLog: ReviewLogRecord(
+            id: 'attempt-idem-1',
+            targetKind: ReviewTargetKind.dictation,
+            dictationItemId: 'mistake-idem-1',
+            sourceModule: 'dictation',
+            rating: 1,
+            elapsedMs: 250,
+            reviewedAt: now,
+          ),
+        );
+        expect(firstOk.isOk, isTrue);
+
+        final replayOk = await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          dictationItem: DictationItemRecord(
+            id: 'mistake-idem-1',
+            languageCode: 'en',
+            sourceKind: 'mistake',
+            sentenceText: 'Stay atomic.',
+            audioBlobHash: mistakeBlob.sha256,
+            mistakeCount: 99,
+            lastPracticedAt: now + 1000,
+            updatedAt: now + 1000,
+          ),
+          reviewLog: ReviewLogRecord(
+            id: 'attempt-idem-1',
+            targetKind: ReviewTargetKind.dictation,
+            dictationItemId: 'mistake-idem-1',
+            sourceModule: 'dictation',
+            rating: 1,
+            elapsedMs: 250,
+            reviewedAt: now + 1000,
+          ),
+        );
+        expect(replayOk.isOk, isTrue);
+        expect(
+          (await learningRecords.getDictationItem(
+            StudyLibraryId.en,
+            'mistake-idem-1',
+          ))
+              .valueOrNull!
+              .mistakeCount,
+          1,
+        );
+        final logs = (await learningRecords.listReviewLogs(
+          StudyLibraryId.en,
+          targetKind: ReviewTargetKind.dictation,
+          targetId: 'mistake-idem-1',
+        ))
+            .valueOrNull!;
+        expect(logs, hasLength(1));
+
+        // 3. Rejects mismatched languageCode / dictationItemId before touching DB.
+        final langMismatch =
+            await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          dictationItem: DictationItemRecord(
+            id: 'mistake-ja-bad',
+            languageCode: 'ja',
+            sourceKind: 'mistake',
+            sentenceText: 'Wrong lib.',
+            mistakeCount: 1,
+            updatedAt: now,
+          ),
+          reviewLog: ReviewLogRecord(
+            id: 'attempt-bad-lang',
+            targetKind: ReviewTargetKind.dictation,
+            dictationItemId: 'mistake-ja-bad',
+            sourceModule: 'dictation',
+            rating: 1,
+            reviewedAt: now,
+          ),
+        );
+        expect(langMismatch.errorOrNull?.code, EchoErrorCode.invalidInput);
+
+        // 4. Rejects contradictory replay payload sharing the same reviewLog.id.
+        final conflictReplay =
+            await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          dictationItem: DictationItemRecord(
+            id: 'mistake-idem-1',
+            languageCode: 'en',
+            sourceKind: 'mistake',
+            sentenceText: 'Stay atomic.',
+            audioBlobHash: mistakeBlob.sha256,
+            mistakeCount: 2,
+            updatedAt: now + 2000,
+          ),
+          reviewLog: ReviewLogRecord(
+            id: 'attempt-idem-1',
+            targetKind: ReviewTargetKind.dictation,
+            dictationItemId: 'mistake-idem-1',
+            sourceModule: 'dictation',
+            rating: 4,
+            elapsedMs: 250,
+            reviewedAt: now + 2000,
+          ),
+        );
+        expect(conflictReplay.errorOrNull?.code, EchoErrorCode.invalidInput);
+
+        // 5. Real clip flashcard wrong attempt commits mistake row + flashcard log atomically and replays idempotently.
+        await learningRecords.saveFlashcard(
+          StudyLibraryId.en,
+          FlashcardRecord(
+            id: 'card-real-clip-idem',
+            languageCode: 'en',
+            cardType: 'clip',
+            frontText: 'Real clip',
+            dueAt: now,
+            updatedAt: now,
+          ),
+        );
+        final cardMistake = DictationItemRecord(
+          id: 'mistake-for-card-1',
+          languageCode: 'en',
+          sourceKind: 'mistake',
+          sentenceText: 'Real clip sentence.',
+          mistakeCount: 1,
+          updatedAt: now,
+        );
+        final cardLog = ReviewLogRecord(
+          id: 'attempt-card-idem-1',
+          targetKind: ReviewTargetKind.flashcard,
+          cardId: 'card-real-clip-idem',
+          sourceModule: 'dictation',
+          rating: 1,
+          elapsedMs: 400,
+          reviewedAt: now,
+        );
+        expect(
+          (await learningRecords.saveDictationAttemptAtomically(
+            StudyLibraryId.en,
+            dictationItem: cardMistake,
+            reviewLog: cardLog,
+          ))
+              .isOk,
+          isTrue,
+        );
+        expect(
+          (await learningRecords.saveDictationAttemptAtomically(
+            StudyLibraryId.en,
+            dictationItem: DictationItemRecord(
+              id: 'mistake-for-card-1',
+              languageCode: 'en',
+              sourceKind: 'mistake',
+              sentenceText: 'Real clip sentence.',
+              mistakeCount: 7,
+              updatedAt: now + 500,
+            ),
+            reviewLog: cardLog,
+          ))
+              .isOk,
+          isTrue,
+        );
+        expect(
+          (await learningRecords.getDictationItem(
+            StudyLibraryId.en,
+            'mistake-for-card-1',
+          ))
+              .valueOrNull!
+              .mistakeCount,
+          1,
+        );
+        expect(
+          (await learningRecords.listReviewLogs(
+            StudyLibraryId.en,
+            targetKind: ReviewTargetKind.flashcard,
+            targetId: 'card-real-clip-idem',
+          ))
+              .valueOrNull,
+          hasLength(1),
+        );
+
+        // 6. Rejects untrimmed reviewLog.id.
+        final untrimmed = await learningRecords.saveDictationAttemptAtomically(
+          StudyLibraryId.en,
+          reviewLog: ReviewLogRecord(
+            id: ' attempt-card-idem-1 ',
+            targetKind: ReviewTargetKind.flashcard,
+            cardId: 'card-real-clip-idem',
+            sourceModule: 'dictation',
+            rating: 1,
+            reviewedAt: now,
+          ),
+        );
+        expect(untrimmed.errorOrNull?.code, EchoErrorCode.invalidInput);
+      },
+    );
   });
 }

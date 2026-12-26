@@ -40,6 +40,7 @@ final class _RecordingPerLibraryLearningRecordPort
   bool holdNextSaveFlashcard = false;
   bool holdNextAppendReviewLog = false;
   EchoError? nextAppendReviewError;
+  EchoError? nextPostCommitAttemptError;
 
   List<Completer<void>> listDictationGatesFor(StudyLibraryId libraryId) =>
       _listDictationGates[libraryId] ?? const <Completer<void>>[];
@@ -228,6 +229,100 @@ final class _RecordingPerLibraryLearningRecordPort
     }
     _reviewLogs.putIfAbsent(libraryId, () => <ReviewLogRecord>[]).add(log);
     reviewWrites.add((libraryId: libraryId, record: log));
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> saveDictationAttemptAtomically(
+    StudyLibraryId libraryId, {
+    DictationItemRecord? dictationItem,
+    required ReviewLogRecord reviewLog,
+  }) async {
+    final trimmedLogId = reviewLog.id.trim();
+    if (trimmedLogId.isEmpty || reviewLog.id != trimmedLogId) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '复习日志 ID 不能为空或包含首尾空白',
+        ),
+      );
+    }
+    if (dictationItem != null &&
+        dictationItem.languageCode.trim().toLowerCase() != libraryId.value) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写条目语言与目标学习语库不一致',
+        ),
+      );
+    }
+    if (reviewLog.targetKind == ReviewTargetKind.dictation &&
+        dictationItem != null &&
+        reviewLog.dictationItemId != dictationItem.id) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写复习日志目标 ID 与听写条目不一致',
+        ),
+      );
+    }
+
+    final shouldHold = holdNextAppendReviewLog;
+    final rollbackErr = shouldHold ? null : nextAppendReviewError;
+    if (rollbackErr != null) {
+      nextAppendReviewError = null;
+      return Err<void, EchoError>(rollbackErr);
+    }
+    if (shouldHold) {
+      final errAfterGate = nextAppendReviewError;
+      holdNextAppendReviewLog = false;
+      nextAppendReviewError = null;
+      final gate = Completer<void>();
+      _appendReviewGates
+          .putIfAbsent(libraryId, () => <Completer<void>>[])
+          .add(gate);
+      await gate.future;
+      if (errAfterGate != null) {
+        return Err<void, EchoError>(errAfterGate);
+      }
+    }
+
+    final existingLogs = _reviewLogs[libraryId] ?? const <ReviewLogRecord>[];
+    for (final existingLog in existingLogs) {
+      if (existingLog.id == trimmedLogId) {
+        final matchesExisting =
+            existingLog.targetKind == reviewLog.targetKind &&
+                existingLog.cardId == reviewLog.cardId &&
+                existingLog.dictationItemId == reviewLog.dictationItemId &&
+                existingLog.sourceModule == reviewLog.sourceModule &&
+                existingLog.rating == reviewLog.rating;
+        if (!matchesExisting) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '复习日志 ID 已存在但内容不一致',
+            ),
+          );
+        }
+        return const Ok<void, EchoError>(null);
+      }
+    }
+
+    if (dictationItem != null) {
+      _dictationItems.putIfAbsent(
+        libraryId,
+        () => <String, DictationItemRecord>{},
+      )[dictationItem.id] = dictationItem;
+      dictationWrites.add((libraryId: libraryId, record: dictationItem));
+    }
+    _reviewLogs.putIfAbsent(libraryId, () => <ReviewLogRecord>[]).add(reviewLog);
+    reviewWrites.add((libraryId: libraryId, record: reviewLog));
+
+    final postCommitErr = nextPostCommitAttemptError;
+    if (postCommitErr != null) {
+      nextPostCommitAttemptError = null;
+      return Err<void, EchoError>(postCommitErr);
+    }
     return const Ok<void, EchoError>(null);
   }
 
@@ -1017,6 +1112,203 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('本轮听写完成'), findsOneWidget);
+        expect(learningRecords.reviewWritesFor(StudyLibraryId.en), hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'P2: word-by-word wrong attempt retry after appendReviewLog failure does not double-increment mistakeCount or duplicate review_logs',
+      (tester) async {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        learningRecords.seedDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'en-p2-word',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: 'Hello',
+            updatedAt: now,
+          ),
+        );
+        await tester.pumpWidget(_buildHost(container: container));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+        await tester.pumpAndSettle();
+
+        // Mark sentence wrong first, then complete it so recordAttempt(wasCorrect: false) runs.
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'wrong ',
+        );
+        await tester.pump();
+
+        learningRecords.nextAppendReviewError = const EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'review log write failed',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'Hello ',
+        );
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+
+        expect(find.text('review log write failed'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsNothing,
+        );
+
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        final mistakes = (await learningRecords.listDictationItems(
+          StudyLibraryId.en,
+          sourceKind: 'mistake',
+        ))
+            .valueOrNull!;
+        expect(mistakes, hasLength(1));
+        expect(mistakes.single.mistakeCount, 1);
+        expect(learningRecords.reviewWritesFor(StudyLibraryId.en), hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'P2: full-sentence wrong attempt retry after appendReviewLog failure does not double-increment mistakeCount or duplicate review_logs',
+      (tester) async {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        learningRecords.seedDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'en-p2-full',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: 'Stay brave.',
+            updatedAt: now,
+          ),
+        );
+        await tester.pumpWidget(_buildHost(container: container));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('整句盲打'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_full_sentence_field')),
+          'Stay quiet',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        learningRecords.nextAppendReviewError = const EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'full-sentence review log failed',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('full-sentence review log failed'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsNothing,
+        );
+
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        final mistakes = (await learningRecords.listDictationItems(
+          StudyLibraryId.en,
+          sourceKind: 'mistake',
+        ))
+            .valueOrNull!;
+        expect(mistakes, hasLength(1));
+        expect(mistakes.single.mistakeCount, 1);
+        expect(learningRecords.reviewWritesFor(StudyLibraryId.en), hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'P2: post-commit lost-ack retry reuses stable attemptId so mistakeCount and review_logs stay at 1',
+      (tester) async {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        learningRecords.seedDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'en-p2-lost-ack',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: 'Hello',
+            updatedAt: now,
+          ),
+        );
+        await tester.pumpWidget(_buildHost(container: container));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'wrong ',
+        );
+        await tester.pump();
+
+        // Simulate DB commit succeeded before the error crossed back to the UI.
+        learningRecords.nextPostCommitAttemptError = const EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'lost ack after commit',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'Hello ',
+        );
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+
+        expect(find.text('lost ack after commit'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsNothing,
+        );
+
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        final mistakes = (await learningRecords.listDictationItems(
+          StudyLibraryId.en,
+          sourceKind: 'mistake',
+        ))
+            .valueOrNull!;
+        expect(mistakes, hasLength(1));
+        expect(mistakes.single.mistakeCount, 1);
         expect(learningRecords.reviewWritesFor(StudyLibraryId.en), hasLength(1));
       },
     );
