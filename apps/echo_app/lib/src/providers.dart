@@ -31,6 +31,7 @@ import 'package:material_ui/material_ui.dart';
 import 'adapters/core_en_dictionary_port_adapter.dart';
 import 'adapters/media_kit_cas_backend.dart';
 import 'adapters/unavailable_blind_gloss_adapters.dart';
+import 'candidate_semantic_pack_worker.dart';
 import 'cas_audio_player.dart';
 import 'cover_asset_replacer.dart';
 import 'device_identity_source.dart';
@@ -405,6 +406,7 @@ LanguageResourcePackAvailability _resolveEffectiveBlindGlossAvailability({
   required AsyncValue<LanguageResourcePackAvailability> packState,
   required LemmaDifficultyPort difficultyPort,
   required ContextSenseResolverPort senseResolver,
+  required CueGlossBatchExecutor batchExecutor,
 }) {
   if (packState.hasError) {
     return LanguageResourcePackAvailability.unavailable(
@@ -428,10 +430,12 @@ LanguageResourcePackAvailability _resolveEffectiveBlindGlossAvailability({
   if (!availability.isAvailable) {
     return availability;
   }
-  // Never re-enable legacy auto blind-gloss while Layer 0 or sense resolution
-  // is still unbound (keeps UI availability consistent with ContextGlossPort).
+  // Never re-enable legacy auto blind-gloss while Layer 0, sense resolution,
+  // or the batch pre-analysis executor is still unbound (keeps UI availability
+  // strictly consistent with ContextGlossPort and BlindGlossPreAnalyzer).
   if (difficultyPort is UnavailableLemmaDifficultyPort ||
-      senseResolver is UnavailableContextSenseResolverPort) {
+      senseResolver is UnavailableContextSenseResolverPort ||
+      batchExecutor is UnavailableCueGlossBatchExecutor) {
     return LanguageResourcePackAvailability.unavailable(
       studyLanguage: activeId,
       reason: ResourceUnavailableReason.tierUnavailable,
@@ -870,6 +874,7 @@ List<Override> buildRootProviderOverrides({
   ContextSenseResolverPort? contextSenseResolverPort,
   ContextGlossPort? contextGlossPort,
   CueGlossBatchExecutor? cueGlossBatchExecutor,
+  bool enableCandidateSemanticPack = false,
   DomainEventBus? eventBus,
   Directory? storageRoot,
   CoreEnDictionary? coreEnDictionary,
@@ -919,6 +924,36 @@ List<Override> buildRootProviderOverrides({
   final hasExplicitMetadataProbe = mediaMetadataProbe != null;
   final fallbackMetadataProbe = mediaMetadataProbe ??
       const UnavailableMediaMetadataProbe();
+
+  final SemanticResourcePackManager? defaultPackManager =
+      (storageBundle != null && languageResourcePackPort == null)
+          ? SemanticResourcePackManager(
+              packsRootDir: storageBundle.paths.semanticResourcePacksDir,
+              maxExpandedBytes: enableCandidateSemanticPack
+                  ? kSemanticPackTier1MaxExpandedBytes
+                  : kSemanticPackDefaultMaxExpandedBytes,
+              isolatedDirs: <Directory>[
+                storageBundle.paths.persistentAssetsRootDir,
+                storageBundle.paths.sharedDownloadsDir,
+              ],
+              // Never pre-create unused study_<lang>.sqlite files when
+              // uninstalling an unsupported or never-opened language.
+              onClearCueGlossCache: (StudyLibraryId lang) async {
+                if (!storageBundle.lifecycle.isLibraryOpen(lang) &&
+                    !await storageBundle.paths.studyDbFile(lang).exists()) {
+                  return const Ok<int, EchoError>(0);
+                }
+                return storageBundle.cueGlossCache.deleteAllForLibrary(lang);
+              },
+            )
+          : null;
+  final LanguageResourcePackPort? effectivePackPort =
+      languageResourcePackPort ?? defaultPackManager;
+  final SemanticResourcePackManager? candidatePackManager =
+      enableCandidateSemanticPack &&
+              effectivePackPort is SemanticResourcePackManager
+          ? effectivePackPort
+          : null;
 
   return <Override>[
     languagePackRegistryProvider.overrideWithValue(
@@ -1035,35 +1070,45 @@ List<Override> buildRootProviderOverrides({
           .overrideWithValue(storageBundle.personalFamiliarity),
       cueGlossCachePortProvider.overrideWithValue(storageBundle.cueGlossCache),
     ],
-    if (storageBundle != null || languageResourcePackPort != null) ...<Override>[
-      languageResourcePackPortProvider.overrideWithValue(
-        languageResourcePackPort ??
-            SemanticResourcePackManager(
-              packsRootDir: storageBundle!.paths.semanticResourcePacksDir,
-              isolatedDirs: <Directory>[
-                storageBundle.paths.persistentAssetsRootDir,
-                storageBundle.paths.sharedDownloadsDir,
-              ],
-              // Never pre-create unused study_<lang>.sqlite files when
-              // uninstalling an unsupported or never-opened language.
-              onClearCueGlossCache: (StudyLibraryId lang) async {
-                if (!storageBundle.lifecycle.isLibraryOpen(lang) &&
-                    !await storageBundle.paths.studyDbFile(lang).exists()) {
-                  return const Ok<int, EchoError>(0);
-                }
-                return storageBundle.cueGlossCache.deleteAllForLibrary(lang);
-              },
-            ),
-      ),
+    if (effectivePackPort != null) ...<Override>[
+      languageResourcePackPortProvider.overrideWithValue(effectivePackPort),
       lemmaDifficultyPortProvider.overrideWithValue(
-        lemmaDifficultyPort ?? const UnavailableLemmaDifficultyPort(),
+        lemmaDifficultyPort ??
+            (candidatePackManager != null
+                ? SemanticPackLayer0DifficultyAdapter(
+                    packManager: candidatePackManager,
+                  )
+                : const UnavailableLemmaDifficultyPort()),
       ),
       contextSenseResolverPortProvider.overrideWithValue(
-        contextSenseResolverPort ?? const UnavailableContextSenseResolverPort(),
+        contextSenseResolverPort ??
+            (candidatePackManager != null
+                ? SemanticPackTier1SenseResolverAdapter(
+                    packManager: candidatePackManager,
+                  )
+                : const UnavailableContextSenseResolverPort()),
       ),
-      cueGlossBatchExecutorProvider.overrideWithValue(
-        cueGlossBatchExecutor ?? const UnavailableCueGlossBatchExecutor(),
-      ),
+      if (cueGlossBatchExecutor != null)
+        cueGlossBatchExecutorProvider.overrideWithValue(cueGlossBatchExecutor)
+      else if (candidatePackManager != null)
+        cueGlossBatchExecutorProvider.overrideWith((ref) {
+          final executor =
+              IsolateCueGlossExecutor<CandidateSemanticPackWorkerConfig>(
+            factory: buildCandidateSemanticPackWorker,
+            config: CandidateSemanticPackWorkerConfig(
+              packsRootPath: candidatePackManager.packsRootDir.path,
+              maxExpandedBytes: candidatePackManager.maxExpandedBytes,
+            ),
+          );
+          ref.onDispose(() {
+            unawaited(executor.dispose());
+          });
+          return executor;
+        })
+      else
+        cueGlossBatchExecutorProvider.overrideWithValue(
+          const UnavailableCueGlossBatchExecutor(),
+        ),
       contextGlossPortProvider.overrideWith(
         (ref) =>
             contextGlossPort ??
@@ -1080,6 +1125,7 @@ List<Override> buildRootProviderOverrides({
           packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
           difficultyPort: ref.watch(lemmaDifficultyPortProvider),
           senseResolver: ref.watch(contextSenseResolverPortProvider),
+          batchExecutor: ref.watch(cueGlossBatchExecutorProvider),
         ),
       ),
       playerBlindGlossGlossLanguageProvider.overrideWith(
@@ -1095,6 +1141,7 @@ List<Override> buildRootProviderOverrides({
           packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
           difficultyPort: ref.watch(lemmaDifficultyPortProvider),
           senseResolver: ref.watch(contextSenseResolverPortProvider),
+          batchExecutor: ref.watch(cueGlossBatchExecutorProvider),
         ),
       ),
     ],
