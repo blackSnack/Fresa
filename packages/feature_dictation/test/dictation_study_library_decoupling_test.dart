@@ -1,4 +1,5 @@
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_srs/engine_srs.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -139,6 +140,8 @@ void main() {
       mediaLibrary: mediaLib,
       containerAndGroup: containerPort,
       libraryLifecycle: lifecycle,
+      dictionaryPort:
+          TestCoreEnDictionaryPortAdapter(CoreEnDictionary.inMemory()),
       snapshotPort: FakeSnapshotPort(<String, EffectiveSubtitleSnapshot>{
         'ep-1': snapshot,
       }),
@@ -406,7 +409,7 @@ void main() {
       throwsA(isA<UnboundPortError>()),
     );
     expect(
-      () => container.read(dictationCoreDictionaryProvider),
+      () => container.read(dictationDictionaryPortProvider),
       throwsA(isA<UnboundPortError>()),
     );
     expect(

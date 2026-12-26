@@ -383,6 +383,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkFeaturePlayerUiNoLegacyLookup,
   ),
   ArchRuleSpec(
+    catalogId: 'F2-01B',
+    id: 'feature-dictation-no-legacy-lookup',
+    status: ArchRuleStatus.enabled,
+    targetTicket: 'F2-01B',
+    description:
+        'packages/feature_dictation/lib/ must not reference dictationCoreDictionaryProvider/CoreEnDictionary/CefrAnalyzer/cefrAnalyzerProvider/DictEntry, and apps/echo_app/lib/ must not wire dictationCoreDictionaryProvider (use DictionaryPort via dictationDictionaryPortProvider, #220).',
+    evaluator: _checkFeatureDictationNoLegacyLookup,
+  ),
+  ArchRuleSpec(
     catalogId: 'F1-08',
     id: 'engine-vfs-no-sdk',
     status: ArchRuleStatus.enabled,
@@ -2563,6 +2572,82 @@ final class _FeaturePlayerUiLegacyLookupVisitor
       );
     }
     super.visitPrefixedIdentifier(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule F2-01B: feature-dictation-no-legacy-lookup (ADR-0007, ADR-0009, #220)
+// ---------------------------------------------------------------------------
+
+const Set<String> _featureDictationForbiddenLegacyLookupSymbols = <String>{
+  'dictationCoreDictionaryProvider',
+  'coreEnDictionaryProvider',
+  'CoreEnDictionary',
+  'CefrAnalyzer',
+  'cefrAnalyzerProvider',
+  'DictEntry',
+};
+
+List<ArchViolation> _checkFeatureDictationNoLegacyLookup(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    final isDictationLib = file.scope == ArchScope.packagesLib &&
+        file.packageName == 'feature_dictation';
+    final isAppLib = file.scope == ArchScope.appsLib &&
+        file.relPath.startsWith('apps/echo_app/lib/');
+    if (!isDictationLib && !isAppLib) continue;
+
+    final forbidden = isDictationLib
+        ? _featureDictationForbiddenLegacyLookupSymbols
+        : const <String>{'dictationCoreDictionaryProvider'};
+    final visitor = _FeatureDictationLegacyLookupVisitor(
+      file: file,
+      forbidden: forbidden,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _FeatureDictationLegacyLookupVisitor
+    extends RecursiveAstVisitor<void> {
+  _FeatureDictationLegacyLookupVisitor({
+    required this.file,
+    required this.forbidden,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> forbidden;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _report(int offset, String name) {
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$name')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'feature-dictation-no-legacy-lookup',
+        path: file.relPath,
+        line: line,
+        detail:
+            'Dictation must not reference "$name"; route missed-word lookups through DictionaryPort / dictationDictionaryPortProvider (#220).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    final name = node.name.lexeme;
+    if (forbidden.contains(name)) _report(node.offset, name);
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    final name = node.name;
+    if (forbidden.contains(name)) _report(node.offset, name);
+    super.visitSimpleIdentifier(node);
   }
 }
 

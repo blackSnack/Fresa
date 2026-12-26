@@ -83,14 +83,19 @@ final dictationPronunciationProvider = Provider<PronunciationSpeaker>(
   ),
 );
 
-/// Fail-fast placeholder for compact [CoreEnDictionary] used when saving missed
-/// dictation words (ADR-0007 Rule #11).
-final dictationCoreDictionaryProvider = Provider<CoreEnDictionary>(
+/// Fail-fast placeholder for [DictionaryPort] used when looking up and
+/// normalizing missed dictation words (ADR-0007 Rule #11, ADR-0009, #220).
+final dictationDictionaryPortProvider = Provider<DictionaryPort>(
   (ref) => requirePortOverride(
-    'dictationCoreDictionaryProvider',
+    'dictationDictionaryPortProvider',
     moduleName: 'feature_dictation',
   ),
 );
+
+/// Active native/gloss language forwarded to [DictionaryPort.lookupWord] when
+/// collecting missed dictation words (`apps/echo_app` overrides from
+/// `settingsNativeLanguageProvider`).
+final dictationGlossLanguageProvider = Provider<LanguageTag?>((ref) => null);
 
 /// Fail-fast placeholder for the authoritative [SubtitleSnapshotPort] shared
 /// with player & library (ADR-0007 Rule #11).
@@ -218,7 +223,8 @@ final dictationSchedulerProvider = Provider<DictationScheduler>((ref) {
     mediaLibrary: ref.watch(dictationMediaLibraryPortProvider),
     containerAndGroup: ref.watch(dictationContainerAndGroupPortProvider),
     libraryLifecycle: ref.watch(dictationStudyLibraryLifecyclePortProvider),
-    dictionary: ref.watch(dictationCoreDictionaryProvider),
+    dictionaryPort: ref.watch(dictationDictionaryPortProvider),
+    glossLanguage: ref.watch(dictationGlossLanguageProvider),
     eventBus: ref.watch(dictationEventBusProvider),
     snapshotPort: ref.watch(dictationSubtitleSnapshotPortProvider),
     cefrLevel: ref.watch(dictationCefrLevelProvider).label,

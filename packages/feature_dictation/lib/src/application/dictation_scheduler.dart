@@ -23,11 +23,14 @@ final class DictationScheduler {
     this.mediaLibrary,
     this.containerAndGroup,
     this.libraryLifecycle,
-    this.dictionary,
+    this.dictionaryPort,
+    this.glossLanguage,
     this.eventBus,
     required SubtitleSnapshotPort snapshotPort,
     this.cefrLevel = 'B1',
   }) : _snapshotPort = snapshotPort;
+
+  static const String _defaultMissedBackMeaning = '听写错词收集';
 
   static String configKeyForLanguage(String languageCode) =>
       'dictation.config.$languageCode';
@@ -37,7 +40,8 @@ final class DictationScheduler {
   final MediaLibraryPort? mediaLibrary;
   final ContainerAndGroupPort? containerAndGroup;
   final StudyLibraryLifecyclePort? libraryLifecycle;
-  final CoreEnDictionary? dictionary;
+  final DictionaryPort? dictionaryPort;
+  final LanguageTag? glossLanguage;
   final DomainEventBus? eventBus;
   final SubtitleSnapshotPort _snapshotPort;
   final String cefrLevel;
@@ -653,7 +657,70 @@ final class DictationScheduler {
     }
     final libId = libRes.valueOrNull!;
 
+    final port = dictionaryPort;
+    if (port == null) {
+      return Err<int, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前学习语种 "${libId.value}" 离线词典暂不可用',
+          cause: ResourceUnavailableReason.packMissing,
+        ),
+      );
+    }
+
     try {
+      final effectiveGlossLanguage = glossLanguage ?? LanguageTag.undetermined;
+      final resolvedEntries =
+          <({String lemma, String backMeaning, String? cefrLevel})>[];
+
+      for (final raw in words) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty) continue;
+
+        final lookupRes = await port.lookupWord(
+          studyLanguage: libId,
+          surfaceWord: trimmed,
+          glossLanguage: effectiveGlossLanguage,
+        );
+        if (lookupRes.isErr) {
+          return Err<int, EchoError>(lookupRes.errorOrNull!);
+        }
+
+        final detail = lookupRes.valueOrNull;
+        if (detail != null) {
+          final pos = detail.pos.trim();
+          final meaning =
+              detail.meanings.isNotEmpty ? detail.meanings.first.trim() : '';
+          final backMeaning = meaning.isNotEmpty
+              ? (pos.isEmpty ? meaning : '$pos $meaning')
+              : (pos.isNotEmpty ? pos : _defaultMissedBackMeaning);
+          resolvedEntries.add((
+            lemma: detail.lemma,
+            backMeaning: backMeaning,
+            cefrLevel: detail.cefrLevel?.label,
+          ));
+        } else {
+          final normRes = port.normalizeLemma(
+            studyLanguage: libId,
+            surfaceWord: trimmed,
+          );
+          if (normRes.isErr) {
+            return Err<int, EchoError>(normRes.errorOrNull!);
+          }
+          final normalized = normRes.valueOrNull!.trim();
+          if (normalized.isEmpty) continue;
+          resolvedEntries.add((
+            lemma: normalized,
+            backMeaning: _defaultMissedBackMeaning,
+            cefrLevel: null,
+          ));
+        }
+      }
+
+      if (resolvedEntries.isEmpty) {
+        return const Ok<int, EchoError>(0);
+      }
+
       final existingRes = await learningRecords.listFlashcards(
         libId,
         status: 'active',
@@ -669,13 +736,8 @@ final class DictationScheduler {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       var insertedCount = 0;
 
-      for (final raw in words) {
-        final clean = raw.trim().toLowerCase();
-        if (clean.isEmpty) continue;
-
-        final entry = dictionary?.findExact(clean);
-        final lemma = entry?.lemma ?? clean;
-        if (!existingTerms.add(lemma)) continue;
+      for (final item in resolvedEntries) {
+        if (!existingTerms.add(item.lemma)) continue;
 
         final saveRes = await learningRecords.saveFlashcard(
           libId,
@@ -683,12 +745,10 @@ final class DictationScheduler {
             id: UuidV7.generate(),
             languageCode: libId.value,
             cardType: 'word',
-            frontText: lemma,
-            backMeaning: entry != null
-                ? '${entry.pos} ${entry.meaningZh}'
-                : '听写错词收集',
+            frontText: item.lemma,
+            backMeaning: item.backMeaning,
             contextSentence: contextSentence,
-            cefrLevel: entry?.cefr.label,
+            cefrLevel: item.cefrLevel,
             dueAt: now,
             updatedAt: now,
           ),
