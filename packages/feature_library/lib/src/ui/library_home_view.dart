@@ -5,6 +5,7 @@ import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/library_backfill_controller.dart';
 import '../application/library_providers.dart';
 import '../application/library_view_models.dart';
 
@@ -28,62 +29,23 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
-  final Set<String> _backfillAttempted = <String>{};
-  Future<void> _backfillChain = Future<void>.value();
   bool _menuOpen = false;
 
-  String _backfillKey(LibraryEntryVm entry) =>
-      entry.isContainer ? '${entry.id}:${entry.episodeCount}' : entry.id;
-
-  bool _eligibleForBackfill(LibraryEntryVm entry) {
-    if ((entry.sourceUri ?? '').isEmpty) return false;
-    if (entry.isContainer) return entry.mediaType == 'series';
-    return true;
-  }
-
-  void _maybeBackfillMetadata(List<LibraryEntryVm> entries) {
-    final actions = ref.read(libraryUiActionsProvider);
-    if (!actions.hasBackfiller) return;
-    for (final entry in entries) {
-      if (!_eligibleForBackfill(entry)) continue;
-      if (!_backfillAttempted.add(_backfillKey(entry))) continue;
-      // Run metadata/cover probes sequentially so startup never spawns
-      // multiple concurrent headless mpv/ANGLE instances.
-      _backfillChain = _backfillChain.then((_) async {
-        if (!mounted) return;
-        try {
-          final coverHash = entry.coverBlobHash;
-          final coverPresent = coverHash != null &&
-              coverHash.isNotEmpty &&
-              await actions.hasCoverBytes(coverHash);
-          if (!entry.isContainer &&
-              entry.durationMs > 0 &&
-              (entry.mediaType != 'video' || coverPresent)) {
-            return;
-          }
-          final changed = await actions.backfillEntry(entry);
-          if (changed && mounted) {
-            if (coverHash != null && coverHash.isNotEmpty) {
-              ref.invalidate(libraryCoverBytesProvider(coverHash));
-            }
-            ref.read(libraryRefreshTickProvider.notifier).state++;
-          }
-        } catch (_) {
-          // Backfill is best effort and must never break the library list.
-        }
-      });
-    }
-  }
-
-  void _scheduleBackfillIfNeeded(List<LibraryEntryVm> entries) {
-    final needsBackfill = entries.any(
-      (entry) =>
-          _eligibleForBackfill(entry) &&
-          !_backfillAttempted.contains(_backfillKey(entry)),
+  void _scheduleBackfillIfNeeded(
+    List<LibraryEntryVm> entries,
+    String activeLibraryCode,
+  ) {
+    if (!ref.read(libraryUiActionsProvider).hasBackfiller) return;
+    final hasCandidate = entries.any(
+      LibraryBackfillController.isEligibleForBackfill,
     );
-    if (!needsBackfill) return;
+    if (!hasCandidate) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _maybeBackfillMetadata(entries);
+      if (!mounted) return;
+      ref.read(libraryBackfillStateProvider.notifier).scheduleForEntries(
+            entries,
+            libraryCode: activeLibraryCode,
+          );
     });
   }
 
@@ -101,6 +63,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
     final searchQuery = ref.watch(librarySearchQueryProvider);
     final sort = ref.watch(librarySortProvider);
     final isGrid = ref.watch(libraryIsGridViewProvider);
+    final activeLangCode = ref.watch(libraryActiveLanguageCodeProvider);
     final activeLangName = ref.watch(libraryActiveLanguageNameProvider);
     final activeLevelLabel = ref.watch(libraryActiveLevelLabelProvider);
     final groupsAsync = ref.watch(libraryCustomGroupsProvider);
@@ -310,7 +273,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                   ),
                 ),
                 data: (entries) {
-                  _scheduleBackfillIfNeeded(entries);
+                  _scheduleBackfillIfNeeded(entries, activeLangCode);
                   if (entries.isEmpty) {
                     return Center(
                       child: Padding(
@@ -939,6 +902,9 @@ class _LibraryGridCard extends ConsumerWidget {
     final coverBytes = coverHash == null
         ? null
         : ref.watch(libraryCoverBytesProvider(coverHash)).valueOrNull;
+    final backfillPhase = ref.watch(
+      libraryBackfillStateProvider.select((s) => s.phaseFor(entry.id)),
+    );
     final isCollection = entry.isContainer ||
         entry.mediaType == 'series' ||
         entry.mediaType == 'podcast';
@@ -996,6 +962,16 @@ class _LibraryGridCard extends ConsumerWidget {
                             text: '${entry.episodeCount} 集',
                           ),
                         ),
+                      if (backfillPhase == LibraryBackfillPhase.processing)
+                        Positioned(
+                          left: 8,
+                          bottom: 10,
+                          child: _ScanningCoverBadge(
+                            key: ValueKey<String>(
+                              'library_card_scanning_${entry.id}',
+                            ),
+                          ),
+                        ),
                       Positioned(
                         left: 0,
                         right: 0,
@@ -1042,7 +1018,7 @@ class _LibraryGridCard extends ConsumerWidget {
                         const _StatusPill(text: '位于电脑端')
                       else if (status == null)
                         Text(
-                          '${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
+                          '${entry.sourceLabel} · ${_formatDurationOrBackfill(entry.durationMs, backfillPhase)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1108,7 +1084,7 @@ class _LibraryListView extends StatelessWidget {
   }
 }
 
-class _LibraryListTile extends StatelessWidget {
+class _LibraryListTile extends ConsumerWidget {
   const _LibraryListTile({
     required this.entry,
     required this.onTap,
@@ -1120,9 +1096,12 @@ class _LibraryListTile extends StatelessWidget {
   final VoidCallback onMore;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
     final status = _statusLabel(entry.sourceStatus);
+    final backfillPhase = ref.watch(
+      libraryBackfillStateProvider.select((s) => s.phaseFor(entry.id)),
+    );
     return Material(
       key: ValueKey<String>('library_row_${entry.id}'),
       color: tokens.bgSurface,
@@ -1151,7 +1130,7 @@ class _LibraryListTile extends StatelessWidget {
                     const SizedBox(height: 4),
                     if (status == null)
                       Text(
-                        '${_typeLabel(entry.mediaType)} · ${entry.sourceLabel} · ${_formatDuration(entry.durationMs)}',
+                        '${_typeLabel(entry.mediaType)} · ${entry.sourceLabel} · ${_formatDurationOrBackfill(entry.durationMs, backfillPhase)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1185,6 +1164,44 @@ class _LibraryListTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ScanningCoverBadge extends StatelessWidget {
+  const _ScanningCoverBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: tokens.overlayScrim,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 10,
+            height: 10,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.5,
+              color: tokens.mediaOverlayForeground,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '解析中',
+            style: TextStyle(
+              color: tokens.mediaOverlayForeground,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1255,6 +1272,18 @@ String? _statusLabel(LibrarySourceStatusVm status) => switch (status) {
       LibrarySourceStatusVm.offline => '离线',
       LibrarySourceStatusVm.sourceUnavailable => '来源不可用',
     };
+
+String _formatDurationOrBackfill(
+  int durationMs,
+  LibraryBackfillPhase phase,
+) {
+  if (durationMs > 0) return _formatDuration(durationMs);
+  return switch (phase) {
+    LibraryBackfillPhase.processing => '解析中...',
+    LibraryBackfillPhase.failed => '解析失败',
+    LibraryBackfillPhase.idle || LibraryBackfillPhase.completed => '--:--',
+  };
+}
 
 String _formatDuration(int durationMs) {
   if (durationMs <= 0) return '--:--';
