@@ -6,12 +6,23 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:riverpod/riverpod.dart';
 
+import 'library_backfill_controller.dart';
 import 'library_view_models.dart';
 import 'library_vm_mappers.dart';
 
+/// Callback fired when a background backfill task persists a real partial
+/// update (for example, a series cover or an individual episode duration) so
+/// the library UI can reflect it immediately without waiting for the entire
+/// batch to finish (#228).
+typedef LibraryBackfillProgressCallback = void Function();
+
 /// Optional hook that lazily probes duration/cover metadata for older local
 /// imports whose media row still has a zero duration or missing thumbnail.
-typedef LibraryMetadataBackfiller = Future<bool> Function(LibraryEntry entry);
+typedef LibraryMetadataBackfiller = Future<bool> Function(
+  LibraryEntry entry, {
+  CancelToken? cancelToken,
+  LibraryBackfillProgressCallback? onPartialUpdate,
+});
 
 /// UI-safe action facade isolating presentation widgets from `engine_library`
 /// ports and DTOs.
@@ -54,10 +65,18 @@ final class LibraryUiActions {
     return (await store.readBytes(hash)).valueOrNull != null;
   }
 
-  Future<bool> backfillEntry(LibraryEntryVm entry) async {
+  Future<bool> backfillEntry(
+    LibraryEntryVm entry, {
+    CancelToken? cancelToken,
+    LibraryBackfillProgressCallback? onPartialUpdate,
+  }) async {
     final backfiller = _backfiller;
     if (backfiller == null) return false;
-    return backfiller(libraryEntryFromVm(entry));
+    return backfiller(
+      libraryEntryFromVm(entry),
+      cancelToken: cancelToken,
+      onPartialUpdate: onPartialUpdate,
+    );
   }
 }
 
@@ -194,6 +213,26 @@ final libraryUiActionsProvider = Provider<LibraryUiActions>((ref) {
 /// Incrementing counter to trigger reload after mutations or domain events.
 final libraryRefreshTickProvider = StateProvider<int>((ref) => 0);
 
+/// Application-layer coordinator tracking real background metadata/cover
+/// backfill status per study library (#228).
+final libraryBackfillStateProvider =
+    StateNotifierProvider<LibraryBackfillController, LibraryBackfillState>(
+  (ref) {
+    final controller = LibraryBackfillController(
+      initialLibraryCode: ref.read(libraryActiveLanguageCodeProvider),
+      readActions: () => ref.read(libraryUiActionsProvider),
+      onInvalidateCover: (hash) => ref.invalidate(libraryCoverBytesProvider(hash)),
+      onRefreshLibrary: () =>
+          ref.read(libraryRefreshTickProvider.notifier).state++,
+    );
+    ref.listen<String>(
+      libraryActiveLanguageCodeProvider,
+      (_, next) => controller.syncActiveLibrary(next),
+    );
+    return controller;
+  },
+);
+
 final libraryCustomGroupsProvider =
     FutureProvider<List<LibraryCustomGroupVm>>((ref) async {
   ref.watch(libraryRefreshTickProvider);
@@ -208,6 +247,7 @@ final libraryCustomGroupsProvider =
 
 final libraryEntriesProvider =
     FutureProvider<List<LibraryEntryVm>>((ref) async {
+  ref.watch(libraryActiveLanguageCodeProvider);
   ref.watch(libraryRefreshTickProvider);
   if (ref.watch(seedBundledDemoProvider)) {
     final seeder = ref.watch(demoSeederProvider);

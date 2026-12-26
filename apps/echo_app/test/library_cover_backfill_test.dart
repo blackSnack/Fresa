@@ -620,4 +620,137 @@ void main() {
     expect(changed, isFalse);
     expect(probe.probedUris, isEmpty);
   });
+
+  test(
+    'series backfill emits incremental partial updates per episode, stops on CancelToken, and reports total probe failure',
+    () async {
+      final jpegBytes = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9]);
+      final series = (await bundle.containerAndGroup.createContainer(
+        StudyLibraryId.en,
+        kind: MediaContainerKind.series,
+        title: 'S01 Partial Test',
+      ))
+          .valueOrNull!;
+      for (var i = 1; i <= 3; i++) {
+        await bundle.mediaLibrary.importMediaItem(
+          StudyLibraryId.en,
+          NewMediaItemRequest(
+            mediaType: 'video',
+            title: 'S01E0$i',
+            containerId: series.id,
+            episodeOrder: i,
+            sourceScheme: MediaSourceScheme.local,
+            sourceUri: '${tempDir.path}${Platform.pathSeparator}S01E0$i.mp4',
+            durationMs: 0,
+          ),
+        );
+      }
+
+      final cancelToken = CancelToken();
+      var partialUpdates = 0;
+      EchoError? reportedError;
+      final probe = _FakeProbe((uri, _) async {
+        if (uri.endsWith('S01E02.mp4')) {
+          cancelToken.cancel('switched library');
+        }
+        return Ok<MediaMetadata, EchoError>(
+          MediaMetadata(
+            durationMs: 60000,
+            firstFrameJpeg: uri.endsWith('S01E01.mp4') ? jpegBytes : null,
+          ),
+        );
+      });
+
+      final changed = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: probe,
+        entry: LibraryEntry(
+          id: series.id,
+          isContainer: true,
+          mediaType: 'series',
+          title: series.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 0,
+          lastPositionMs: 0,
+          episodeCount: 3,
+          updatedAt: series.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: '${tempDir.path}${Platform.pathSeparator}S01E01.mp4',
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+        cancelToken: cancelToken,
+        onPartialUpdate: () => partialUpdates++,
+        onProbeError: (err) => reportedError = err,
+      );
+
+      expect(changed, isTrue);
+      expect(partialUpdates, greaterThanOrEqualTo(1));
+      expect(reportedError, isNull);
+      // Stopped before probing episode 3 after CancelToken cancelled on episode 2.
+      expect(probe.probedUris.length, 2);
+
+      // Total probe failure reports explicit EchoError via onProbeError.
+      final badPath = '${tempDir.path}${Platform.pathSeparator}corrupt.mp4';
+      final badItem = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Corrupt Clip',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: badPath,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+      EchoError? failureErr;
+      final failChanged = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: _FakeProbe(
+          (_, __) async => const Err<MediaMetadata, EchoError>(
+            EchoError(code: EchoErrorCode.storageError, message: 'probe failed'),
+          ),
+        ),
+        entry: LibraryEntry(
+          id: badItem.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: badItem.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: badItem.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: badPath,
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+        onProbeError: (err) => failureErr = err,
+      );
+      expect(failChanged, isFalse);
+      expect(failureErr?.code, EchoErrorCode.storageError);
+    },
+  );
 }

@@ -1,3 +1,4 @@
+export 'src/application/library_backfill_controller.dart';
 export 'src/application/library_providers.dart';
 export 'src/application/library_view_models.dart';
 export 'src/application/library_vm_mappers.dart';
