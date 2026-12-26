@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../application/dictation_grader.dart';
 import '../application/dictation_models.dart';
 import '../application/dictation_providers.dart';
+import '../application/dictation_scheduler.dart';
 
 /// Optional audio playback hook invoked for stripped M4A clips during dictation.
 typedef DictationAudioPlayerCallback = Future<void> Function(
@@ -86,6 +87,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   int _audioGeneration = 0;
   bool _isCompleting = false;
   bool? _poolEmpty;
+  int _poolRefreshGeneration = 0;
   int? _errorSlotIndex;
   DateTime _sentenceStart = DateTime.now();
 
@@ -112,6 +114,14 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   Timer? _pendingAdvanceTimer;
   bool _advancePending = false;
 
+  StreamSubscription<ClipCreatedEvent>? _clipCreatedSub;
+  StreamSubscription<FlashcardReviewedEvent>? _flashcardReviewedSub;
+  StreamSubscription<MediaDetachedEvent>? _mediaDetachedSub;
+  StreamSubscription<LanguageChangedEvent>? _languageChangedSub;
+  ProviderSubscription<DomainEventBus>? _eventBusProviderSub;
+  ProviderSubscription<String>? _activeLanguageSub;
+  ProviderSubscription<DictationScheduler>? _schedulerSub;
+
   @override
   void initState() {
     super.initState();
@@ -128,7 +138,80 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       duration: const Duration(milliseconds: 550),
     );
     _syncBreathing();
+    _eventBusProviderSub = ref.listenManual<DomainEventBus>(
+      dictationEventBusProvider,
+      (_, next) => _bindEventBus(next),
+      fireImmediately: true,
+    );
+    _activeLanguageSub = ref.listenManual<String>(
+      dictationActiveLanguageProvider,
+      (prev, next) {
+        if (prev == next) return;
+        _clearPoolEmptyIfEntry();
+        if (!mounted || _stage != _DictationStage.entry) return;
+        if (ref.read(dictationSchedulerProvider).libraryId.value != next) {
+          return;
+        }
+        unawaited(_refreshPoolAvailability());
+      },
+    );
+    _schedulerSub = ref.listenManual<DictationScheduler>(
+      dictationSchedulerProvider,
+      (prev, next) {
+        if (identical(prev, next)) return;
+        if (prev?.libraryId != next.libraryId) {
+          _clearPoolEmptyIfEntry();
+        }
+        if (!mounted || _stage != _DictationStage.entry) return;
+        if (next.libraryId.value != ref.read(dictationActiveLanguageProvider)) {
+          return;
+        }
+        unawaited(_refreshPoolAvailability());
+      },
+    );
     unawaited(_refreshPoolAvailability());
+  }
+
+  void _clearPoolEmptyIfEntry() {
+    _poolRefreshGeneration++;
+    if (!mounted || _stage != _DictationStage.entry) return;
+    if (_poolEmpty != null) {
+      setState(() => _poolEmpty = null);
+    }
+  }
+
+  void _refreshIfEntryForLanguage(String languageCode) {
+    if (!mounted || _stage != _DictationStage.entry) return;
+    if (languageCode != ref.read(dictationActiveLanguageProvider)) return;
+    unawaited(_refreshPoolAvailability());
+  }
+
+  void _bindEventBus(DomainEventBus bus) {
+    _cancelEventSubscriptions();
+    _clipCreatedSub = bus.on<ClipCreatedEvent>().listen(
+      (event) => _refreshIfEntryForLanguage(event.languageCode),
+    );
+    _flashcardReviewedSub = bus.on<FlashcardReviewedEvent>().listen(
+      (event) => _refreshIfEntryForLanguage(event.languageCode),
+    );
+    _mediaDetachedSub = bus.on<MediaDetachedEvent>().listen((_) {
+      if (!mounted || _stage != _DictationStage.entry) return;
+      unawaited(_refreshPoolAvailability());
+    });
+    _languageChangedSub = bus.on<LanguageChangedEvent>().listen(
+      (event) => _refreshIfEntryForLanguage(event.languageCode),
+    );
+  }
+
+  void _cancelEventSubscriptions() {
+    unawaited(_clipCreatedSub?.cancel());
+    _clipCreatedSub = null;
+    unawaited(_flashcardReviewedSub?.cancel());
+    _flashcardReviewedSub = null;
+    unawaited(_mediaDetachedSub?.cancel());
+    _mediaDetachedSub = null;
+    unawaited(_languageChangedSub?.cancel());
+    _languageChangedSub = null;
   }
 
   @override
@@ -150,18 +233,39 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   Future<void> _refreshPoolAvailability() async {
+    if (!mounted || _stage != _DictationStage.entry) return;
+    final generation = ++_poolRefreshGeneration;
     final language = ref.read(dictationActiveLanguageProvider);
-    final result =
-        await ref.read(dictationSchedulerProvider).scheduleBatch(language);
-    if (!mounted) return;
+    final scheduler = ref.read(dictationSchedulerProvider);
+    final libraryId = scheduler.libraryId;
+    final result = await scheduler.scheduleBatch(language);
+    if (!mounted ||
+        generation != _poolRefreshGeneration ||
+        _stage != _DictationStage.entry ||
+        ref.read(dictationActiveLanguageProvider) != language ||
+        ref.read(dictationSchedulerProvider).libraryId != libraryId) {
+      return;
+    }
     result.fold(
-      onOk: (items) => setState(() => _poolEmpty = items.isEmpty),
+      onOk: (items) {
+        if (_poolEmpty != items.isEmpty) {
+          setState(() => _poolEmpty = items.isEmpty);
+        }
+      },
       onErr: (_) {},
     );
   }
 
   @override
   void dispose() {
+    _poolRefreshGeneration++;
+    _eventBusProviderSub?.close();
+    _eventBusProviderSub = null;
+    _activeLanguageSub?.close();
+    _activeLanguageSub = null;
+    _schedulerSub?.close();
+    _schedulerSub = null;
+    _cancelEventSubscriptions();
     _pendingAdvanceTimer?.cancel();
     _pendingAdvanceTimer = null;
     _breathController.stop();
@@ -212,6 +316,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final defaultMode =
         config?.defaultInputMode ?? DictationInputMode.wordByWord;
     ref.read(dictationZenModeProvider.notifier).state = true;
+    _poolRefreshGeneration++;
     setState(() {
       _stage = _DictationStage.zen;
       _inputMode = defaultMode;
@@ -767,7 +872,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       _stage = _DictationStage.entry;
       _exitedEarly = false;
       _prefsOpen = false;
-      _poolEmpty = false;
+      _poolEmpty = null;
       _audioPlaying = false;
     });
     _syncBreathing();

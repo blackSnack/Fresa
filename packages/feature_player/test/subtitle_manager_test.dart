@@ -9,6 +9,7 @@ import 'package:engine_media/engine_media.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -51,6 +52,7 @@ void main() {
     LocalSubtitlePicker? picker,
     ServiceProviderRegistry? providerRegistry,
     MediaAudioEnvelopeExtractor? envelopeExtractor,
+    LanguagePackRegistry? languagePackRegistry,
     VoidCallback? onOpenLocalSubtitleImport,
     VoidCallback? onOpenOnlineSubtitleNotice,
     VoidCallback? onOpenAiSubtitleNotice,
@@ -61,8 +63,9 @@ void main() {
         ...requiredFakePlayerPortOverrides(),
         playerMediaEngineProvider.overrideWithValue(fakeEngine),
         audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
-        languagePackRegistryProvider
-            .overrideWithValue(LanguagePackRegistry.defaults()),
+        languagePackRegistryProvider.overrideWithValue(
+          languagePackRegistry ?? LanguagePackRegistry.defaults(),
+        ),
         subtitleRepositoryProvider.overrideWithValue(overrideRepo ?? repo),
         playerServiceProviderStoreProvider
             .overrideWithValue(overrideStore ?? store),
@@ -1004,6 +1007,436 @@ Welcome aboard our explorer.
         findsNothing,
       );
     });
+  });
+
+  group('Issue #208: registry-driven Track Manager language selector', () {
+    const syntheticFrenchPack = BaseLanguagePack(
+      code: 'fr',
+      displayNameZh: '法语',
+      nativeName: 'Français',
+      hasSemanticSupport: false,
+      audioTagAliases: <String>{'fr', 'fra', 'fre', 'french'},
+      subtitleTagAliases: <String>{'fr', 'fra', 'fre', 'french'},
+      dictationTokenizerMode: DictationTokenizerMode.whitespace,
+      levels: <LanguageLevelEntry>[
+        LanguageLevelEntry(
+          cefrLevel: CefrLevel.a1,
+          displayLabel: 'A1',
+          descriptorZh: '入门',
+        ),
+      ],
+      semanticUnavailableNoticeZh: '法语离线语义包暂未安装。',
+    );
+
+    const builtInLabels = <String>['英语', '西班牙语', '日语', '中文', '韩语'];
+
+    Future<ServiceProviderRegistry> registerMemoryTranslator({
+      required List<String> capturedTargetLanguages,
+    }) async {
+      await store.ensureSeededAndMigrated();
+      await store.saveInstance(
+        const ServiceProviderInstance(
+          instanceId: 'mem_tx_208',
+          domain: ServiceDomains.subtitleTranslation,
+          typeId: 'fake.translation.memory',
+          displayName: '测试翻译源',
+          enabled: true,
+          priority: 1,
+        ),
+      );
+      final registry = ServiceProviderRegistry();
+      registry.register(
+        descriptor: const ServiceProviderDescriptor(
+          typeId: 'fake.translation.memory',
+          domain: ServiceDomains.subtitleTranslation,
+          defaultDisplayName: '内存翻译源',
+          subtitle: '',
+          builtIn: false,
+        ),
+        factory: (inst) => InMemorySubtitleTranslationProvider(
+          instance: inst,
+          translateHandler: (_, targetLang, items, __) async {
+            capturedTargetLanguages.add(targetLang);
+            return Ok<GatewayTranslationResponse, EchoError>(
+              GatewayTranslationResponse(
+                translations: items
+                    .map(
+                      (i) => GatewayTranslationCue(
+                        index: i.index,
+                        text: '[$targetLang] ${i.text}',
+                      ),
+                    )
+                    .toList(growable: false),
+                cachedCount: 0,
+                translatedCount: items.length,
+              ),
+            );
+          },
+        ),
+      );
+      return registry;
+    }
+
+    testWidgets(
+        'renders all 5 built-in languages on primary & secondary slots and passes es to Smart Translation',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nHello world!\n';
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-208-es',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enSrt)),
+        fileName: 'en.srt',
+      );
+      final capturedTargets = <String>[];
+      final providerRegistry = await registerMemoryTranslator(
+        capturedTargetLanguages: capturedTargets,
+      );
+      final track = (await repo.loadAlignedTrack('m-208-es')).valueOrNull!;
+      final request = PlayerLaunchRequest(
+        mediaId: 'm-208-es',
+        title: 'Spanish Target Test',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/es_test.mp4',
+        cues: track.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideRepo: repo,
+          providerRegistry: providerRegistry,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _openTrackManagerFromSubtitleStage(tester);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in builtInLabels) {
+        expect(find.text(label), findsOneWidget);
+      }
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in builtInLabels) {
+        expect(find.text(label), findsOneWidget);
+      }
+
+      final esOption = find.text('西班牙语');
+      await tester.ensureVisible(esOption);
+      await tester.tap(esOption);
+      await tester.pumpAndSettle();
+
+      final translateBtn =
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
+      await tester.pumpAndSettle();
+
+      expect(capturedTargets, <String>['es']);
+      expect(find.text('智能翻译已完成'), findsOneWidget);
+    });
+
+    testWidgets(
+        'exposes synthetic 6th pack (fr) from registry, passes fr callback, and falls back when track language is absent',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nGood morning!\n';
+      const deSrt = '1\n00:00:01,000 --> 00:00:04,000\nGuten Morgen!\n';
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-208-fr',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enSrt)),
+        fileName: 'en.srt',
+      );
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-208-fr',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'de',
+        bytes: Uint8List.fromList(utf8.encode(deSrt)),
+        fileName: 'de.srt',
+      );
+      final capturedTargets = <String>[];
+      final providerRegistry = await registerMemoryTranslator(
+        capturedTargetLanguages: capturedTargets,
+      );
+      final extendedRegistry =
+          LanguagePackRegistry.defaults().withPack(syntheticFrenchPack);
+      final track = (await repo.loadAlignedTrack('m-208-fr')).valueOrNull!;
+      final request = PlayerLaunchRequest(
+        mediaId: 'm-208-fr',
+        title: 'Synthetic Sixth Pack Test',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/fr_test.mp4',
+        cues: track.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideRepo: repo,
+          providerRegistry: providerRegistry,
+          languagePackRegistry: extendedRegistry,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _openTrackManagerFromSubtitleStage(tester);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_primary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in <String>[...builtInLabels, '法语']) {
+        expect(find.text(label), findsOneWidget);
+      }
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_mgr_close_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in <String>[...builtInLabels, '法语']) {
+        expect(find.text(label), findsOneWidget);
+      }
+
+      // Secondary track language 'de' is not registered, so fallback prefers
+      // the secondary-slot default ('zh') when present in the registry.
+      final translateBtn =
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
+      await tester.pumpAndSettle();
+      expect(capturedTargets, <String>['zh']);
+
+      // Selecting synthetic 6th pack 'fr' passes 'fr' to translation callback.
+      final frOption = find.text('法语');
+      await tester.ensureVisible(frOption);
+      await tester.tap(frOption);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
+      await tester.pumpAndSettle();
+      expect(capturedTargets, <String>['zh', 'fr']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'normalizes region subtag and casing (es-ES / zh-Hans) without resetting to fallback',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const enSrt = '1\n00:00:01,000 --> 00:00:04,000\nHola!\n';
+      const esSrt = '1\n00:00:01,000 --> 00:00:04,000\n¡Hola!\n';
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-208-subtag',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enSrt)),
+        fileName: 'en.srt',
+      );
+      await repo.bindLocalSubtitle(
+        mediaId: 'm-208-subtag',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'es-ES',
+        bytes: Uint8List.fromList(utf8.encode(esSrt)),
+        fileName: 'es-ES.srt',
+      );
+      final capturedTargets = <String>[];
+      final providerRegistry = await registerMemoryTranslator(
+        capturedTargetLanguages: capturedTargets,
+      );
+      final track = (await repo.loadAlignedTrack('m-208-subtag')).valueOrNull!;
+      final request = PlayerLaunchRequest(
+        mediaId: 'm-208-subtag',
+        title: 'Subtag Test',
+        sourceScheme: 'local',
+        sourceUri: '/tmp/subtag.mp4',
+        cues: track.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false),
+      );
+
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          overrideRepo: repo,
+          providerRegistry: providerRegistry,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _openTrackManagerFromSubtitleStage(tester);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+      );
+      await tester.pumpAndSettle();
+
+      final translateBtn =
+          find.byKey(const ValueKey<String>('sub_smart_translate_btn'));
+      await tester.ensureVisible(translateBtn);
+      await tester.tap(translateBtn);
+      await tester.pumpAndSettle();
+      expect(capturedTargets, <String>['es']);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final preset in <({
+      String name,
+      DeviceClass deviceClass,
+      Size size,
+    })>[
+      (
+        name: 'Desktop 1280x800',
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+        size: const Size(1280, 800),
+      ),
+      (
+        name: 'iPhone 390x844 bottom sheet',
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.phone,
+          orientation: ScreenOrientation.portrait,
+        ),
+        size: const Size(390, 844),
+      ),
+      (
+        name: 'iPad Slide Over 375x1024',
+        deviceClass: const DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.portrait,
+        ),
+        size: const Size(375, 1024),
+      ),
+    ]) {
+      testWidgets(
+          'renders 5+1 packs without overflow or truncation (${preset.name})',
+          (tester) async {
+        await tester.binding.setSurfaceSize(preset.size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final extendedRegistry =
+            LanguagePackRegistry.defaults().withPack(syntheticFrenchPack);
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              languagePackRegistryProvider.overrideWithValue(extendedRegistry),
+              subtitleRepositoryProvider.overrideWithValue(repo),
+              playerServiceProviderStoreProvider.overrideWithValue(store),
+              playerServiceProviderRegistryProvider.overrideWithValue(
+                ServiceProviderRegistry(),
+              ),
+              playerSubtitleSearchAggregatorProvider.overrideWithValue(
+                SubtitleSearchAggregator(),
+              ),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: preset.deviceClass,
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: Scaffold(
+                  body: Builder(
+                    builder: (context) => ElevatedButton(
+                      key: const ValueKey<String>('open_208_sheet_btn'),
+                      onPressed: () => showEchoModal<void>(
+                        context: context,
+                        maxWidth: 520,
+                        maxHeightFactor: 0.9,
+                        builder: (_) => SubtitleTrackManagerSheet(
+                          mediaId: 'm-208-layout',
+                          repository: PlayerSubtitleTrackFacade(repo),
+                          pickLocalSubtitle: () async => null,
+                          onTrackUpdated: (_) {},
+                        ),
+                      ),
+                      child: const Text('open'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('open_208_sheet_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        );
+        await tester.pumpAndSettle();
+
+        for (final label in <String>[...builtInLabels, '法语']) {
+          final optionFinder = find.text(label);
+          await tester.ensureVisible(optionFinder);
+          await tester.pumpAndSettle();
+          expect(optionFinder, findsOneWidget);
+          final paragraph = tester.renderObject<RenderParagraph>(optionFinder);
+          expect(
+            paragraph.didExceedMaxLines,
+            isFalse,
+            reason: 'Label "$label" should not truncate on ${preset.name}',
+          );
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 }
 
