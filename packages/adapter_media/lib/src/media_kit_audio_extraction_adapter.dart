@@ -61,13 +61,13 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
 
-  Directory _resolveTempDir() {
+  Future<Directory> _resolveTempDirAsync() async {
     final base = _tempDirectory ??
         Directory(
           '${Directory.systemTemp.path}${Platform.pathSeparator}echo_clip_tmp',
         );
-    if (!base.existsSync()) {
-      base.createSync(recursive: true);
+    if (!await base.exists()) {
+      await base.create(recursive: true);
     }
     return base;
   }
@@ -117,7 +117,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         const TaskProgress(completed: 1, total: 3, message: '正在准备媒体源'),
       );
 
-      final tmpDir = _resolveTempDir();
+      final tmpDir = await _resolveTempDirAsync();
       final sourceUri = request.source.uri;
       var effectivePath = sourceUri;
 
@@ -134,7 +134,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           '${tmpDir.path}${Platform.pathSeparator}'
           'clip_src_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.$ext',
         );
-        tempSourceFile.writeAsBytesSync(assetBytes, flush: true);
+        await tempSourceFile.writeAsBytes(assetBytes, flush: true);
         effectivePath = tempSourceFile.path;
       } else if (sourceUri.startsWith(bookmarkSchemePrefix) &&
           _bookmarkResolver != null) {
@@ -147,7 +147,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         effectivePath = access.resolvedPath;
       } else if (!sourceUri.startsWith('http://') &&
           !sourceUri.startsWith('https://')) {
-        if (!File(sourceUri).existsSync()) {
+        if (!await File(sourceUri).exists()) {
           return Err<ExtractedAudioClip, EchoError>(
             EchoError(
               code: EchoErrorCode.fileMoved,
@@ -167,16 +167,20 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         const TaskProgress(completed: 2, total: 3, message: '正在编码 M4A 切片'),
       );
 
+      final seqId = _seq++;
+      final extractionId =
+          'clip_extract_${DateTime.now().microsecondsSinceEpoch}_$seqId';
       tempOutputFile = File(
         '${tmpDir.path}${Platform.pathSeparator}'
-        'clip_out_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.m4a',
+        'clip_out_${DateTime.now().microsecondsSinceEpoch}_$seqId.m4a',
       );
 
       final safeTrackId =
           MpvAudioFilterBuilder.sanitizeAudioTrackId(request.audioTrackId);
-      final raw = await _channel.invokeMapMethod<String, Object?>(
-        'extractClipToM4a',
-        <String, Object?>{
+      final raw = await _invokeExtractClipWithCancel(
+        extractionId: extractionId,
+        arguments: <String, Object?>{
+          'extractionId': extractionId,
           'sourcePath': effectivePath,
           'startMs': request.startMs,
           'endMs': request.endMs,
@@ -191,7 +195,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           'sampleRateHz': request.sampleRateHz,
           'channels': request.channels,
         },
-      ).timeout(channelTimeout);
+        cancelToken: cancelToken,
+      );
 
       if (cancelToken?.isCancelled ?? false) {
         return const Err<ExtractedAudioClip, EchoError>(
@@ -199,7 +204,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      if (!tempOutputFile.existsSync()) {
+      if (!await tempOutputFile.exists()) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
             code: EchoErrorCode.storageError,
@@ -208,7 +213,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      final bytes = tempOutputFile.readAsBytesSync();
+      final bytes = await tempOutputFile.readAsBytes();
       if (!Mp4ContainerHeader.isValidFtypHeader(bytes)) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
@@ -238,6 +243,10 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           peakLimited: peakLimited,
         ),
       );
+    } on _ExtractionCancelledException {
+      return const Err<ExtractedAudioClip, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '音频剥离已取消'),
+      );
     } on TimeoutException catch (e) {
       return Err<ExtractedAudioClip, EchoError>(
         EchoError(
@@ -256,6 +265,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       );
     } on PlatformException catch (e) {
       final localized = switch (e.code) {
+        'CANCELLED' => '音频剥离已取消',
         'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' => '无法打开源媒体文件进行音频剥离',
         'NO_AUDIO_STREAM' => '源媒体文件不包含有效音轨',
         'EMPTY_SEGMENT' || 'EMPTY_PCM' => '所选时间区间未提取到有效音频帧',
@@ -265,7 +275,9 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       };
       return Err<ExtractedAudioClip, EchoError>(
         EchoError(
-          code: EchoErrorCode.storageError,
+          code: e.code == 'CANCELLED'
+              ? EchoErrorCode.cancelled
+              : EchoErrorCode.storageError,
           message: localized,
           cause: e,
         ),
@@ -283,15 +295,73 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         await releaseBookmark();
       }
       try {
-        if (tempSourceFile != null && tempSourceFile.existsSync()) {
-          tempSourceFile.deleteSync();
+        if (tempSourceFile != null && await tempSourceFile.exists()) {
+          await tempSourceFile.delete();
         }
       } catch (_) {}
       try {
-        if (tempOutputFile != null && tempOutputFile.existsSync()) {
-          tempOutputFile.deleteSync();
+        if (tempOutputFile != null && await tempOutputFile.exists()) {
+          await tempOutputFile.delete();
         }
       } catch (_) {}
+    }
+  }
+
+  void _notifyNativeCancel(String extractionId) {
+    unawaited(
+      _channel
+          .invokeMethod<void>(
+            'cancelExtraction',
+            <String, Object?>{'extractionId': extractionId},
+          )
+          .catchError((_) {}),
+    );
+  }
+
+  Future<Map<String, Object?>?> _invokeExtractClipWithCancel({
+    required String extractionId,
+    required Map<String, Object?> arguments,
+    CancelToken? cancelToken,
+  }) async {
+    final raceCompleter = Completer<Map<String, Object?>?>();
+    void onCancelled() {
+      _notifyNativeCancel(extractionId);
+      if (!raceCompleter.isCompleted) {
+        raceCompleter.completeError(const _ExtractionCancelledException());
+      }
+    }
+
+    cancelToken?.addListener(onCancelled);
+    if (cancelToken?.isCancelled ?? false) {
+      cancelToken?.removeListener(onCancelled);
+      throw const _ExtractionCancelledException();
+    }
+
+    unawaited(
+      _channel
+          .invokeMapMethod<String, Object?>('extractClipToM4a', arguments)
+          .timeout(channelTimeout)
+          .then(
+        (value) {
+          if (!raceCompleter.isCompleted) {
+            raceCompleter.complete(value);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (error is TimeoutException) {
+            _notifyNativeCancel(extractionId);
+          }
+          if (!raceCompleter.isCompleted) {
+            raceCompleter.completeError(error, stackTrace);
+          }
+        },
+      ),
+    );
+
+    try {
+      return await raceCompleter.future;
+    } finally {
+      cancelToken?.removeListener(onCancelled);
     }
   }
 
@@ -417,6 +487,10 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       }
     }
   }
+}
+
+final class _ExtractionCancelledException implements Exception {
+  const _ExtractionCancelledException();
 }
 
 /// Bridges [AudioExtractionPort] to the legacy [AudioExtractor] interface used
