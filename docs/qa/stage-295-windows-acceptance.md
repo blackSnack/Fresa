@@ -7,9 +7,9 @@
   - PR [#203](https://github.com/blackSnack/Fresa/pull/203) (`#145` P0 split-DB persistence fix) -> merged `d1a84afa00bf55426a9b6a80fec624d148bb6ac4` (Round 2)
   - PR [#204](https://github.com/blackSnack/Fresa/pull/204) (`#143` P1 `showEchoModal` incl. `apps/echo_app/lib/src/series_cover_scraper_dialog.dart:30`) -> merged `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (Round 2)
   - PR [#206](https://github.com/blackSnack/Fresa/pull/206) (`#152` P2 #11 libmpv gain filter & P2 #12 cross-media track leak) -> merged `90191b25fd6ccba031d92ebb7a625be3c1043d77` (Round 3)
-  - PR [#207](https://github.com/blackSnack/Fresa/pull/207) (`#205` P2 #3 narrow `字幕流` pill overlap & P2 #4 unsubtitled 3-action guide) -> merged `ec8614065db6d56960f033c605b2c2e6248de4cb981b` (Round 3)
+  - PR [#207](https://github.com/blackSnack/Fresa/pull/207) (`#205` P2 #3 narrow `字幕流` pill overlap & P2 #4 unsubtitled 3-action guide) -> merged `ec8614065db6d56960f033c605b1248de4cb981b` (Round 3)
 - **Production Code Modified by This PR**: **NONE** (docs and screenshot evidence only; temporary `main_qa_isolated.dart` entrypoint used solely during isolated Windows runs and deleted before commit)
-- **Round 3 Tested Commit SHA (Current)**: `ec8614065db6d56960f033c605b2c2e6248de4cb981b` (`origin/master`, master CI run [`51859827568`](https://github.com/blackSnack/Fresa/actions/runs/51859827568) — 4/4 `success`)
+- **Round 3 & 4 Tested Commit SHA (Current)**: `ec8614065db6d56960f033c605b1248de4cb981b` (`origin/master`, master CI run [`51859827568`](https://github.com/blackSnack/Fresa/actions/runs/51859827568) — 4/4 `success`)
 - **Historical Round 2 Tested Commit SHA**: `c17f7d0efb1eaab71d8dfe405b2c2e62e3a88671` (master CI run [`51840928521`](https://github.com/blackSnack/Fresa/actions/runs/51840928521) — 4/4 `success`)
 - **Historical Round 1 Tested Commit SHA**: `715a8d3c` (master CI run `51816163331`)
 - **Follow-Up Fix Issues**:
@@ -59,7 +59,7 @@
 
 ---
 
-## Summary Comparison Matrix (Round 1 `715a8d3c` vs Round 2 `c17f7d0e` vs Round 3 `ec861406`)
+## Summary Comparison Matrix (Round 1 `715a8d3c` vs Round 2 `c17f7d0e` vs Round 3/4 `ec861406`)
 
 | Layer / Ticket | Item | Round 1 (`715a8d3c`) | Round 2 (`c17f7d0e`) | Round 3 (`ec861406`) | Evidence / Note |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -165,7 +165,7 @@ Local check on clean rebased `ec861406` matched CI `51859827568`: `0 violations 
 
 ---
 
-## 2. Layer 2 — Round 2 Live Windows Verification (`c17f7d0e`)
+## 2. Layer 2 — Windows Live Verification (Rounds 2–4)
 
 ### 2.1 Release Cold-Restart Persistence Proof (`#145` / PR #203 — **FIXED / PASS**)
 
@@ -216,7 +216,7 @@ Debug stdout/stderr logs (`debug_stdout.log`, `debug_stderr.log`, `dd_stdout.log
 | `iPad Slide Over 375×1024` | `windows · tablet · portrait` | Bottom 5-Tab preserved (**PASS**; note P2 #3 pill visible in `d29`) | Centered Dialog | 0 | `d28`–`d29` |
 | `桌面` (`1280×800` / `760×720`) | `windows · desktop · landscape` | Left Sidebar -> Icon Rail (**PASS**; P2 #3 overlap still reproduces at `760×720`) | Centered Dialog (**PASS**) | 0 | `r1_06f`, `r2_01` |
 
-### 2.4 Supplemental Local Isolated Windows QA (`c17f7d0e`) & Remaining `NOT_RUN_GUI`
+### 2.4 Supplemental Local Isolated Windows QA (`c17f7d0e`) — Closed / Remaining Matrix
 
 **Completed locally in supplemental isolated Windows run (`s02d`–`s06`)**:
 - **`clip_test_flac.mkv` (FLAC) → `libmpv → MF` AAC clip extraction**: **PASS** (`s02d_flac_clipper_zoomed.png`, `s02e_flac_clip_committed.png`) — extracted `33,672 B` `PersistentAssets/en/f7/f75414362de6b1a949a84e528a9ada108cdc902353c6ecbebea5c32d61cea59e.m4a` with exact SHA-256 disk match and all 3 independent `asset_blob_refs` (`clip`, `flashcard`, `dictation`). Clipper zoom `-`/`+` slider adjusted cleanly (`s02d`).
@@ -228,10 +228,10 @@ Debug stdout/stderr logs (`debug_stdout.log`, `debug_stderr.log`, `dd_stdout.log
   - **`postponeCard`**: API/repository-only (`adapter_storage` unit tests green); no UI caller exists in `feature_flashcards` (consistent with V7's 3-button bottom bar).
   - **`字幕` card type creation**: blocked in UI solely by pre-existing known stub [#137](https://github.com/blackSnack/Fresa/issues/137) (`sentence_study_sheet.dart` fake toast; bookmark button toggles favorite cue).
 
-**Remaining unrun / non-GUI items after Round 4 closure** *(updated in §2.6)*:
-- **Dictation pure `en-US` OS keyboard layout (`00000409`)**: host only has `zh-Hans-CN` Microsoft Pinyin installed. Round 4 verified live Zen Mode physical `VK_SPACE` (`0x20`) slot-advance + case/comma/missing-apostrophe loose grading (`nights` == `night's`) via Microsoft Pinyin **`Shift` → English mode** (§2.6).
+**Remaining unrun / non-GUI items after Round 4 closure** *(details & source citations in §2.6)*:
+- **Dictation pure `en-US` OS keyboard layout (`00000409`)**: host only has `zh-Hans-CN` Microsoft Pinyin installed; Round 4 verified live Zen Mode physical `VK_SPACE` + apostrophe-stripping grading (`nights == night's`, same rule as `dont == don't`) via Microsoft Pinyin **`Shift` → English mode**.
 - **RSS live subscription vs single-episode import**: loopback `127.0.0.1` is SSRF-blocked by default in production GUI (verified live `r1_13b`/`r1_13d`); subscription dedupe/delete verified by L1 `live_rss_and_stream_e2e_test.dart`.
-- **Shared-download cross-library preservation (GUI)**: **no UI entry exists today** — `git grep` confirms `upsertSharedDownloadWithRef` / `sharedDownloadRefs` appear only in `packages/adapter_storage/`, `packages/engine_library/`, and tests (zero callers in `apps/`, `packages/feature_*/`, or `packages/adapter_sources/`). Covered at storage-port level by `packages/adapter_storage/test/storage_integration_test.dart:658`.
+- **Shared-download cross-library preservation (GUI)**: not GUI-reachable today (storage-API-only; see §2.6).
 - **Acoustic hardware self-test**: live mic/speaker voice quality & 6-SFX ear audition remain `ENV_BLOCKED`.
 
 ---
@@ -276,13 +276,13 @@ Copied cleanly closed `retest_v3\isolated_data` -> `retest_v3\isolated_data_dbg`
 
 ### 2.6 Round 4 Local Gap Closure (`ec861406`) — 3 iPad Presets, `640×480`, Magnetic Snap & Loose Dictation
 
-Isolated Debug `echo_app.exe` built from `ec8614065db6d56960f033c605b2c2e6248de4cb981b` targeting a fresh copy of `retest_v2\isolated_data` -> `retest_v4\isolated_data` (real `%APPDATA%\app.echospeak\echo_app` untouched; verified verbatim post-exit; `ZERO_OVERFLOW_OR_ERROR` across `dbg_run1.out.log` / `dbg_run1.err.log`; `NO_STRAY_CHECK=0`).
+Isolated Debug `echo_app.exe` built from `ec8614065db6d56960f033c605b1248de4cb981b` targeting a fresh copy of `retest_v2\isolated_data` -> `retest_v4\isolated_data` (real `%APPDATA%\app.echospeak\echo_app` untouched; verified verbatim post-exit; `ZERO_OVERFLOW_OR_ERROR` across `dbg_run1.out.log` / `dbg_run1.err.log`; `NO_STRAY_CHECK=0`).
 
 | Check | Result | Evidence |
 | :--- | :---: | :--- |
-| Desktop min **`640×480`** (`ec861406`) | **PASS** — 2-column grid + icon rail (`A1`), `京都纸墨` skin, `0` overflow logs | `r4_01_desk_640x480_lib.png` |
-| **Magnetic clipper drag & snap** (`dialogue_short`) | **PASS** — real mouse drag on Out handle (`314->376px`) snapped cleanly to exact cue end **`00:03.800`** showing white vertical snap guide & **`已吸附句尾`** badge (`00:00.800 — 00:03.800`, `3.00s`); saved `I did, but the river moved after last night's rain.` (`4200–7600ms`, SQLite verified) | `r4_03`, `r4_04`, `r4_05`, `r4_05c` |
-| **Dictation Zen physical `Space` & loose grading** | **PASS (via Pinyin `Shift`-EN)** — host only has `zh-Hans-CN` Microsoft Pinyin installed (no `00000409` `en-US` layout). Toggling Pinyin **`Shift` → English mode** allowed physical `VK_SPACE` (`0x20`) to advance slots cleanly across comma `,`, matched lowercase **`i`** (`'I'`), matched missing apostrophe **`nights`** (`night's`), completed on `rain`+`Enter` (`2 / 10`), and summary reported **`1 / 10`，`一次拼对率 100%`** (`Shift` toggled back afterward) | `r4_06`, `r4_07b`, `r4_08`, `r4_08b`, `r4_10` |
+| Desktop min **`640×480`** (`ec861406`, Debug Library) | **PASS** — 2-column grid + icon rail (`A1`), `京都纸墨` skin, `0` overflow logs *(Release `640×480` stays historical R1 `rel_44`)* | `r4_01_desk_640x480_lib.png` |
+| **Magnetic clipper drag & snap** (`dialogue_short`) | **PASS (cue-edge snap)** — real mouse drag on Out handle (`314->376px`) snapped cleanly to exact cue end **`00:03.800`** showing white vertical snap guide & **`已吸附句尾`** badge (`r4_04`), staying locked post-release (`r4_05`, `00:00.800 — 00:03.800`, `3.00s`); separately opened & saved cue `I did, but the river moved after last night's rain.` (`4200–7600ms`, `r4_05c`, SQLite verified). *(Note: `magnetic_clipper_panel.dart` has **no** `±150ms` stepper UI; `150` is only `MagneticSnapMath.defaultToleranceMs`, and exact `±150ms` boundary tolerance is covered by unit tests, not measured by mouse pixels.)* | `r4_03`, `r4_04`, `r4_05`, `r4_05c` |
+| **Dictation Zen physical `Space` & loose grading** | **PASS (via Pinyin `Shift`-EN)** — host only has `zh-Hans-CN` Microsoft Pinyin installed (no `00000409` `en-US` layout). Toggling Pinyin **`Shift` → English mode** allowed physical `VK_SPACE` (`0x20`) to advance slots cleanly across comma `,`, matched lowercase **`i`** (`'I'`), matched missing apostrophe **`nights`** (`night's` — same apostrophe-stripping rule as `dont == don't`, though literal `dont` was not in fixtures), completed on `rain`+`Enter` (`2 / 10`), and summary reported **`1 / 10`，`一次拼对率 100%`** (`Shift` toggled back afterward) | `r4_06`, `r4_07b`, `r4_08`, `r4_08b`, `r4_10` |
 | **`iPad 竖 768×1024` complete 5-Tab + modal + fullscreen** | **PASS** — R2 `d21` (`资料库`), `d22` (`导入`), `d23` (`闪卡`) + R3 `r3_dbg_10`/`11` (player + modal) + R4 **`r4_10`/`r4_10b` (`听写` summary & clean entry)**, **`r4_11` (`我的`)**, **`r4_12_ipad_p_fullscreen_cropped.png` (cropped `776×1032` fullscreen)**; `0` overflow logs | `r4_10`, `r4_10b`, `r4_11`, `r4_12_ipad_p_fullscreen_cropped.png` |
 | **`iPad 横 1024×768` complete 5-Tab + modal + fullscreen** | **PASS** — R2 `d25` (`资料库`), `d26` (`导入`), `d27` (centered dialog) + R3 `r3_dbg_13` (player) + R4 **`r4_13` (`听写`)**, **`r4_14` (`闪卡`)**, **`r4_15` (`我的`)**, **`r4_16_ipad_l_fullscreen_cropped.png` (cropped `1032×776` fullscreen)**; `0` overflow logs | `r4_13`, `r4_14`, `r4_15`, `r4_16_ipad_l_fullscreen_cropped.png` |
 | **`iPad Slide Over 375×1024` complete 5-Tab + modal + fullscreen** | **PASS w/ P3 #17 note** — R2 `d29` (`资料库`) + R3 `r3_dbg_15`/`16` (player + modal) + R4 **`r4_17` (`听写`)**, **`r4_18` (`闪卡`)**, **`r4_19` (`导入`)**, **`r4_20` (`我的`)**, **`r4_21_so_fullscreen_cropped.png` (cropped `382×1032` fullscreen)**; `0` overflow logs *(bottom bar scrolls horizontally when `<540px` per `fullscreen_player_overlay.dart:1839-1845`; top-left `< 退出全屏` remains visible)* | `r4_17`–`r4_20`, `r4_21_so_fullscreen_cropped.png` |
@@ -312,7 +312,7 @@ Isolated Debug `echo_app.exe` built from `ec8614065db6d56960f033c605b2c2e6248de4
 | **P3 #8** | Out of scope (Stage 3) | **Known Static Placeholder** (`我的` / Relay modal `Alex` / `iPhone 16 Pro` / `iPad Pro` / `842 916`, live sync is Stage 3 `#4`) | Not a regression |
 | **P3 #9** | By design | **Matches Written Rulings** (`echo-speak-v7-design.md:57` & `stage-295-ui-rulings.md:29` enable keyless `TVmaze`/`iTunes`; `stage-295-decoupling-and-behavior-boundaries.md` freezes `FlashcardSettingsSheet` 4 sidebar toggles) | **Not a defect** |
 | **P3 #10** | Out of scope (F2-07/F3) | **Legacy Dictionary Asset** (`en_core_dict.sqlite` tags `don't` as `B2 n.`) | Handled by F2-07/F3 |
-| **P3 #13** | **[#209](https://github.com/blackSnack/Fresa/issues/209)** | **Confirmed Functional Defect** (`dictation_view.dart:131-161, 870-883` stays mounted in `IndexedStack`, calls `_refreshPoolAvailability()` only in `initState()`, never listens to `dictationEventBusProvider` or `dictationActiveLanguageProvider`, leaving stale `暂无可用听写素材` hint) | **Minimal independent bug issue `#209` created** (`bug`, `ready-for-agent`; zero overlap with `#208`/`#137`) |
+| **P3 #13** | **[#209](https://github.com/blackSnack/Fresa/issues/209)** | **Confirmed Functional Defect** (`dictation_view.dart:131-161, 774, 870-883` stays mounted in `IndexedStack`, calls `_refreshPoolAvailability()` only in `initState()` and `_returnToEntry()`, never listens to `dictationEventBusProvider` or `dictationActiveLanguageProvider`, leaving stale `暂无可用听写素材` hint) | **Minimal independent bug issue `#209` created** (`bug`, `ready-for-agent`; zero overlap with `#208`/`#137`) |
 | **P3 #14** | Deferred / non-blocking | **Minor UI Polish** (`自动匹配结果` banner lingers across `en → zh` switch; import-time summary prints `未检测到语种元数据` while player detects `eng`/`jpn`) | Non-blocking observation |
 | **P3 #15** | Deferred / non-blocking | **Minor Label Observation** (detached `clip` badge reads `待复习·新卡` after `忘记` because `reps=0` even though `lapses=1`) | Non-blocking observation |
 | **P3 #16** | Deferred / non-blocking | **Minor Visual Polish** (`_EmptySubtitleGuide` inline buttons render at `~15px` visual pill height on `1280×800` due to `minimumSize: Size.zero` + `MaterialTapTargetSize.shrinkWrap`; clickable & readable) | Non-blocking observation |
@@ -376,7 +376,7 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 
 ## 6. Archived Screenshots Manifest
 
-### 6.0a Round 4 (`ec861406`) — 22 Files, SHA-256
+### 6.1 Round 4 (`ec861406`) — 22 Files, SHA-256
 
 | File | Bytes | SHA-256 |
 | :--- | ---: | :--- |
@@ -403,7 +403,7 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 | `docs/qa/assets/stage-295-windows-acceptance/round4_ec86140/r4_20_so_profile.png` | `18342` | `50e08e64a04edb7b874b9e31dac1a557d8eb930a676fe804eb4641fb60ff6368` |
 | `docs/qa/assets/stage-295-windows-acceptance/round4_ec86140/r4_21_so_fullscreen_cropped.png` | `25823` | `c96771daaf7aed658f4eb64062867e682f64c4d90cc76660fe5234ef45367b47` |
 
-### 6.0 Round 3 (`ec861406`) — 23 Files, SHA-256
+### 6.2 Round 3 (`ec861406`) — 23 Files, SHA-256
 
 | File | Bytes | SHA-256 |
 | :--- | ---: | :--- |
@@ -431,7 +431,7 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 | `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_15_play_plus2.png` | `164380` | `f424511fab6d115b97afcec0a414ee18afd6839bc8275b014e8c9e4c0b4eb265` |
 | `docs/qa/assets/stage-295-windows-acceptance/round3_ec86140/r3_rel_16_switch_ep1.png` | `88337` | `1d431a061224564efaaca675f31892209c9432c7f15afce6e83fa9017a29d26b` |
 
-### 6.1 Round 2 (`c17f7d0e`) — 83 Files, SHA-256
+### 6.3 Round 2 (`c17f7d0e`) — 83 Files, SHA-256
 
 *(Note: 3 pairs share identical SHA-256 digests due to deterministic software rendering of unchanged state — `r1_17a == r2_03` (`bb94bb23…`), `r1_16l == r2_06` (`df6e624d…`), and `round2_c17f7d0/r1_01_onboarding.png == rel_01_onboarding_step1.png` (`79a6fad4…`). `s06_iphone_fullscreen_framed.png` is cropped strictly to the centered `422×876` viewport box to omit an unrelated OS notification popup outside the app window.)*
 
@@ -521,7 +521,7 @@ Out-of-scope known bug: [#137](https://github.com/blackSnack/Fresa/issues/137) (
 | `docs/qa/assets/stage-295-windows-acceptance/round2_c17f7d0/s05e_after_replay_onboarding.png` | `24264` | `46615243410e287480c060b97a61979cc4ba44be555d5bc6abf6ba6b48affb87` |
 | `docs/qa/assets/stage-295-windows-acceptance/round2_c17f7d0/s06_iphone_fullscreen_framed.png` | `35281` | `2c5d078be69170dc9b33fa1903f88eedaf5fe154f0a30a77b082650de9ac2ed1` |
 
-### 6.2 Round 1 (`715a8d3c`, Historical HOLD Baseline) — 58 Files, SHA-256
+### 6.4 Round 1 (`715a8d3c`, Historical HOLD Baseline) — 58 Files, SHA-256
 
 | File | Bytes | SHA-256 |
 | :--- | ---: | :--- |
