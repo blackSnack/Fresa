@@ -1606,6 +1606,7 @@ List<Override> buildRootProviderOverrides({
       sentenceFlashcardUseCaseProvider.overrideWith(
         (ref) => SentenceFlashcardUseCase(
           learningRecords: ref.watch(learningRecordPortProvider),
+          eventBus: ref.watch(domainEventBusProvider),
         ),
       ),
     ],

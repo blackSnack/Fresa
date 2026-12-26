@@ -22,10 +22,12 @@ final class SentenceFlashcardSaveResult {
 final class SentenceFlashcardUseCase {
   const SentenceFlashcardUseCase({
     required this.learningRecords,
+    this.eventBus,
     this.nowMs,
   });
 
   final LearningRecordPort learningRecords;
+  final DomainEventBus? eventBus;
   final int Function()? nowMs;
 
   Future<Result<SentenceFlashcardSaveResult, EchoError>> saveCueToFlashcard({
@@ -101,6 +103,13 @@ final class SentenceFlashcardUseCase {
     if (saveRes.isErr) {
       return Err<SentenceFlashcardSaveResult, EchoError>(saveRes.errorOrNull!);
     }
+    eventBus?.emit(
+      FlashcardSavedEvent(
+        cardId: card.id,
+        libraryId: libraryId,
+        cardType: card.cardType,
+      ),
+    );
     return Ok<SentenceFlashcardSaveResult, EchoError>(
       SentenceFlashcardSaveResult(card: card, alreadyExists: false),
     );

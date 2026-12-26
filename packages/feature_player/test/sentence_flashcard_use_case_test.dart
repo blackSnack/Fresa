@@ -65,8 +65,16 @@ void main() {
   test('#137 saves subtitle flashcard into explicit libraryId and deduplicates repeats',
       () async {
     final records = _InMemoryFlashcardRecords();
+    final eventBus = DomainEventBus();
+    final savedEvents = <FlashcardSavedEvent>[];
+    final sub = eventBus.on<FlashcardSavedEvent>().listen(savedEvents.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await eventBus.dispose();
+    });
     final useCase = SentenceFlashcardUseCase(
       learningRecords: records,
+      eventBus: eventBus,
       nowMs: () => 1700000000000,
     );
 
@@ -76,6 +84,7 @@ void main() {
       cue: cue,
       isPrimaryLanguageMismatch: false,
     );
+    await Future<void>.delayed(Duration.zero);
     expect(first.isOk, isTrue);
     expect(first.valueOrNull!.alreadyExists, isFalse);
     expect(records.lastLibraryId, StudyLibraryId.en);
@@ -88,6 +97,10 @@ void main() {
     expect(saved.contextTrans, '等一下，门开着。');
     expect(saved.mediaId, 'm-1');
     expect(saved.timestampMs, 4200);
+    expect(savedEvents, hasLength(1));
+    expect(savedEvents.single.cardId, saved.id);
+    expect(savedEvents.single.libraryId, StudyLibraryId.en);
+    expect(savedEvents.single.cardType, 'subtitle');
 
     final dup = await useCase.saveCueToFlashcard(
       libraryId: StudyLibraryId.en,
@@ -95,15 +108,27 @@ void main() {
       cue: cue,
       isPrimaryLanguageMismatch: false,
     );
+    await Future<void>.delayed(Duration.zero);
     expect(dup.isOk, isTrue);
     expect(dup.valueOrNull!.alreadyExists, isTrue);
     expect(records.cards, hasLength(1));
+    expect(savedEvents, hasLength(1));
   });
 
   test('#137 rejects mismatched subtitle language and surfaces storage errors',
       () async {
     final records = _InMemoryFlashcardRecords();
-    final useCase = SentenceFlashcardUseCase(learningRecords: records);
+    final eventBus = DomainEventBus();
+    final savedEvents = <FlashcardSavedEvent>[];
+    final sub = eventBus.on<FlashcardSavedEvent>().listen(savedEvents.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await eventBus.dispose();
+    });
+    final useCase = SentenceFlashcardUseCase(
+      learningRecords: records,
+      eventBus: eventBus,
+    );
 
     final mismatch = await useCase.saveCueToFlashcard(
       libraryId: StudyLibraryId.ja,
@@ -111,9 +136,11 @@ void main() {
       cue: cue,
       isPrimaryLanguageMismatch: true,
     );
+    await Future<void>.delayed(Duration.zero);
     expect(mismatch.isErr, isTrue);
     expect(mismatch.errorOrNull!.message, contains('不匹配'));
     expect(records.cards, isEmpty);
+    expect(savedEvents, isEmpty);
 
     records.failSave = true;
     final saveFail = await useCase.saveCueToFlashcard(
@@ -122,8 +149,10 @@ void main() {
       cue: cue,
       isPrimaryLanguageMismatch: false,
     );
+    await Future<void>.delayed(Duration.zero);
     expect(saveFail.isErr, isTrue);
     expect(saveFail.errorOrNull!.message, '写入闪卡失败');
     expect(records.cards, isEmpty);
+    expect(savedEvents, isEmpty);
   });
 }
