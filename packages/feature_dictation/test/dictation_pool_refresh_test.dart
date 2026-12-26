@@ -151,6 +151,18 @@ final class _PerLibraryLearningRecordPort implements LearningRecordPort {
       const Ok<void, EchoError>(null);
 
   @override
+  Future<Result<void, EchoError>> saveDictationAttemptAtomically(
+    StudyLibraryId libraryId, {
+    DictationItemRecord? dictationItem,
+    required ReviewLogRecord reviewLog,
+  }) async {
+    if (dictationItem != null) {
+      await saveDictationItem(libraryId, dictationItem);
+    }
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
   Future<Result<List<ReviewLogRecord>, EchoError>> listReviewLogs(
     StudyLibraryId libraryId, {
     ReviewTargetKind? targetKind,

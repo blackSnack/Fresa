@@ -472,6 +472,19 @@ abstract interface class LearningRecordPort {
     ReviewLogRecord log,
   );
 
+  /// Atomically persists an optional [dictationItem] upsert (intensive or
+  /// mistake row) together with its paired [reviewLog] inside a single storage
+  /// transaction.
+  ///
+  /// Idempotent by `reviewLog.id`: replaying the same review log ID skips both
+  /// mutations so retries never double-increment `mistakeCount` or duplicate
+  /// `review_logs`.
+  Future<Result<void, EchoError>> saveDictationAttemptAtomically(
+    StudyLibraryId libraryId, {
+    DictationItemRecord? dictationItem,
+    required ReviewLogRecord reviewLog,
+  });
+
   Future<Result<List<ReviewLogRecord>, EchoError>> listReviewLogs(
     StudyLibraryId libraryId, {
     ReviewTargetKind? targetKind,

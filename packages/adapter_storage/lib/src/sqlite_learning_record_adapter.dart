@@ -622,13 +622,11 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     }
   }
 
-  @override
-  Future<Result<void, EchoError>> saveDictationItem(
-    StudyLibraryId libraryId,
+  static DictationItemRecord _normalizeDictationItem(
     DictationItemRecord item,
-  ) async {
-    final normalizedAudio = AssetLedgerTx.normalizeSha(item.audioBlobHash);
-    final normalized = DictationItemRecord(
+    String? normalizedAudio,
+  ) {
+    return DictationItemRecord(
       id: item.id,
       languageCode: item.languageCode,
       sourceKind: item.sourceKind,
@@ -642,6 +640,15 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
       lastPracticedAt: item.lastPracticedAt,
       updatedAt: item.updatedAt,
     );
+  }
+
+  @override
+  Future<Result<void, EchoError>> saveDictationItem(
+    StudyLibraryId libraryId,
+    DictationItemRecord item,
+  ) async {
+    final normalizedAudio = AssetLedgerTx.normalizeSha(item.audioBlobHash);
+    final normalized = _normalizeDictationItem(item, normalizedAudio);
     try {
       final relPaths = await pool.withLibraryDb(
         libraryId,
@@ -745,6 +752,111 @@ final class SqliteLearningRecordAdapter implements LearningRecordPort {
     } catch (e) {
       return Err<void, EchoError>(
         mapStorageError(e, fallbackMessage: '写入复习日志失败'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, EchoError>> saveDictationAttemptAtomically(
+    StudyLibraryId libraryId, {
+    DictationItemRecord? dictationItem,
+    required ReviewLogRecord reviewLog,
+  }) async {
+    final trimmedLogId = reviewLog.id.trim();
+    if (trimmedLogId.isEmpty || reviewLog.id != trimmedLogId) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '复习日志 ID 不能为空或包含首尾空白',
+        ),
+      );
+    }
+    if (dictationItem != null &&
+        dictationItem.languageCode.trim().toLowerCase() != libraryId.value) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写条目语言与目标学习语库不一致',
+        ),
+      );
+    }
+    if (reviewLog.targetKind == ReviewTargetKind.dictation &&
+        dictationItem != null &&
+        reviewLog.dictationItemId != dictationItem.id) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写复习日志目标 ID 与听写条目不一致',
+        ),
+      );
+    }
+    final normalizedAudio = dictationItem == null
+        ? null
+        : AssetLedgerTx.normalizeSha(dictationItem.audioBlobHash);
+    final normalized = dictationItem == null
+        ? null
+        : _normalizeDictationItem(dictationItem, normalizedAudio);
+    try {
+      final txOutcome = await pool.withLibraryDb(
+        libraryId,
+        (StudyLibraryDatabase db) => db.transaction(() async {
+          final existingLog = await (db.select(db.studyReviewLogs)
+                ..where((t) => t.id.equals(trimmedLogId)))
+              .getSingleOrNull();
+          if (existingLog != null) {
+            final matchesExisting =
+                existingLog.targetKind == reviewLog.targetKind.dbValue &&
+                    existingLog.cardId == reviewLog.cardId &&
+                    existingLog.dictationItemId == reviewLog.dictationItemId &&
+                    existingLog.sourceModule == reviewLog.sourceModule &&
+                    existingLog.rating == reviewLog.rating;
+            return (
+              conflict: !matchesExisting,
+              reclaimed: const <String>[],
+            );
+          }
+          var reclaimed = const <String>[];
+          if (normalized != null) {
+            final prev = await (db.select(db.studyDictationItems)
+                  ..where((t) => t.id.equals(normalized.id)))
+                .getSingleOrNull();
+            await db.into(db.studyDictationItems).insertOnConflictUpdate(
+                  StorageMappers.dictationItemToCompanion(normalized),
+                );
+            reclaimed = await _replaceOwnerRefsTx(
+              db,
+              ownerKind: AssetOwnerKind.dictation,
+              ownerId: normalized.id,
+              previousHashes: prev == null
+                  ? const <String?>[]
+                  : <String?>[prev.audioBlobHash],
+              nextHashes: <String?>[normalizedAudio],
+            );
+          }
+          await db
+              .into(db.studyReviewLogs)
+              .insert(StorageMappers.reviewLogToCompanion(reviewLog));
+          return (conflict: false, reclaimed: reclaimed);
+        }),
+      );
+      if (txOutcome.conflict) {
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '复习日志 ID 已存在但内容不一致',
+          ),
+        );
+      }
+      await AssetLedgerTx.deleteUnreferencedFilesAsync(
+        pool,
+        libraryId,
+        txOutcome.reclaimed,
+        persistFiles: persistFiles,
+      );
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
+      return Err<void, EchoError>(
+        mapStorageError(e, fallbackMessage: '原子保存听写练习记录失败'),
       );
     }
   }
