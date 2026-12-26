@@ -1,0 +1,337 @@
+{
+  "schema_version": "1.0",
+  "phase": "F3 Phase B-3 (Issue #164 / Spec #140 / 2026-12-26 20:31 ruling)",
+  "generated_at_utc": "2026-12-26T13:03:24Z",
+  "pack_id": "echo-en-zh-layer0-tier1-internal-v3.4",
+  "pack_version": "3.4.0-rc1-internal",
+  "source_candidate_sha256": "70556726addc77b2a8ceb7806de3145ee1563e6ff819f8ea3c0a0ac9b189129f",
+  "pack_verification": {
+    "passed": true,
+    "pack_dir": "build/f3_eval/packs/en-zh-v3.4-rc1-internal",
+    "manifest_sha256": "5d6e3c8f0ee03acaa21512d446ba29138f0831d858a64464c5087bcc945c8811",
+    "notice_sha256": "f4749b6f0394cf3cdcd12681577f0e858865b721c735122484bb6651dfdb7b84",
+    "manifest_bytes": 840,
+    "expanded_bytes_excl_manifest": 3307813,
+    "total_raw_bytes_incl_manifest": 3308653,
+    "cluster_aligned_4k_bytes_incl_manifest": 3321856,
+    "max_allowed_bytes": 26214400,
+    "headroom_raw_bytes": 22905747,
+    "headroom_cluster_bytes": 22892544,
+    "file_count_total": 7,
+    "file_sha256s": {
+      "filter_data.json": "a58a166b98aa00b4fbf4cdcf88fde3d173144240d9a793cfde57780db30d1f15",
+      "gloss_db.sqlite": "a975c9316f193768a02ccecc02a96735c97a2c0a4a640a8370034ed1b3bf62b4",
+      "isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv": "18c33a407f2f89f7b8de9671c6d45fe3ea0bce45e7d2d7dcaab48d73e0f7b380",
+      "layer0/cefrj-vocabulary-profile-1.5.csv": "b0dd3c635f1c9a4fdf1490c7e5b7c48e8bbe55b652ad0c9860a95f98e10ae498",
+      "pack_metadata.json": "3692f6f6e05eacc45cc5e9ed8744ac926d50ba5b3be144976c27f4436d9cd821"
+    },
+    "sqlite_audit": {
+      "integrity_check": "ok",
+      "foreign_key_errors": 0,
+      "coarse_sense_rows": 3530,
+      "synset_entry_rows": 3717,
+      "non_null_objective_level": 0,
+      "signed_or_shipping_rows": 0,
+      "forbidden_columns": []
+    }
+  },
+  "pack_counts": {
+    "coarse_sense_rows": 3530,
+    "display_policy_counts": {
+      "WITHHOLD": 15,
+      "context_required_only": 598,
+      "split_required_partial_withhold": 3,
+      "split_required_per_synset": 89,
+      "standard_keep": 2801,
+      "withheld_pending_human_context_gate": 24
+    },
+    "hidden_rows": 39,
+    "tier1_eligibility_reasons": {
+      "eligible_strict_complete_monosemy": 309,
+      "multiple_pack_rows_for_lemma": 2405,
+      "policy_context_required_only": 598,
+      "policy_split_required_partial_withhold": 3,
+      "policy_split_required_per_synset": 89,
+      "row_hidden": 39,
+      "uncovered_pwn30_synsets": 87
+    },
+    "tier1_eligible_rows": 309,
+    "unique_lemma_pos": 1401,
+    "unique_lemmas": 1116,
+    "visible_rows": 3491
+  },
+  "sqlite_stats": {
+    "coarse_sense_rows": 3530,
+    "expected_synset_rows": 3717,
+    "foreign_key_errors": 0,
+    "integrity_check": "ok",
+    "non_null_objective_level": 0,
+    "page_count": 736,
+    "page_size": 4096,
+    "sqlite_bytes": 3014656,
+    "sqlite_version": "3.49.1",
+    "synset_entry_rows": 3717
+  },
+  "layer0_runtime_summary": {
+    "loaded_from_separate_files": [
+      "layer0/cefrj-vocabulary-profile-1.5.csv",
+      "isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv"
+    ],
+    "raw_rows_by_source": {
+      "cefrj-1.5": 7799,
+      "octanove-1.0-cc-by-sa": 2135
+    },
+    "unique_lemmas": 8845,
+    "never_written_to_gloss_db": true
+  },
+  "license_audit": {
+    "passed": true,
+    "finding_count": 0,
+    "upstream_bytes_verified": true,
+    "preexisting_legacy_assets_untouched": [
+      "assets/dict/en_core_dict.sqlite"
+    ]
+  },
+  "sealed_golden_evaluation": {
+    "golden_set_sha256": "a59f09a10076bf571d6ff3062fb72401c444b8b8ab5cfa1de444d40803c93efc",
+    "seal_verified": true,
+    "occurrence_count": 360,
+    "gold_label_status": "PENDING_F3_04_HUMAN_REVIEW",
+    "human_signed_target_sense_labels_present": false,
+    "must_reject_checks": {
+      "total": 105,
+      "leaked_count": 0,
+      "leak_rate": 0.0,
+      "leaked_ids": [],
+      "by_category": {
+        "must_reject_abbreviation": {
+          "total": 30,
+          "leaked": 0
+        },
+        "must_reject_filler": {
+          "total": 35,
+          "leaked": 0
+        },
+        "must_reject_proper_noun": {
+          "total": 40,
+          "leaked": 0
+        }
+      },
+      "note": "Hard negative leak check only (filler/proper_noun/abbreviation); does NOT substitute for human-signed semantic precision."
+    },
+    "show_gloss_targets": {
+      "total": 255,
+      "emitted_count": 6,
+      "abstained_count": 249,
+      "emission_rate": 0.023529,
+      "emitted_matching_candidate_synset_ids": 6,
+      "emitted_mismatched_candidate_synset_ids": 0,
+      "note": "Candidate synset overlap catches wrong-lemma/lemmatization drift ONLY; cannot confirm within-lemma sense accuracy without human-signed target sense labels."
+    },
+    "invariants": {
+      "all_caps_show_gloss_leaks": 0,
+      "non_null_objective_level_leaks": 0
+    },
+    "by_category": {
+      "homograph": {
+        "abstain": 65
+      },
+      "inflected": {
+        "abstain": 53,
+        "show_gloss": 2
+      },
+      "must_reject_abbreviation": {
+        "abstain": 30
+      },
+      "must_reject_filler": {
+        "abstain": 35
+      },
+      "must_reject_proper_noun": {
+        "abstain": 40
+      },
+      "polysemous": {
+        "abstain": 75
+      },
+      "regular": {
+        "abstain": 56,
+        "show_gloss": 4
+      }
+    },
+    "top_reasons": {
+      "absent_from_pack_gloss_db": 222,
+      "filtered_mid_sentence_capitalized": 38,
+      "filtered_filler": 35,
+      "multiple_coarse_senses_for_lemma": 23,
+      "filtered_uppercase_acronym": 21,
+      "filtered_dotted_abbreviation": 11,
+      "tier1_strict_complete_monosemy": 6,
+      "tier1_ineligible_uncovered_pwn30_synsets": 3,
+      "tier1_ineligible_policy_split_required_per_synset": 1
+    }
+  },
+  "dev_corpus_diagnostics_do_not_conflate_with_golden": {
+    "tuning_corpus": {
+      "corpus_label": "phase_b_tuning_corpus",
+      "status": "DEV_CORPUS_DIAGNOSTIC_NOT_UNSEEN_BLIND_CORPUS",
+      "corpus_path": "tool/f3_eval/corpus/phase_b_tuning_corpus.jsonl",
+      "corpus_sha256": "d5a2be45b4aabebbb6b777b46668c18439a583e17e5e75b52095daeee56d6ef4",
+      "cue_count": 2460,
+      "raw_tokens_scanned": 20953,
+      "filtered_tokens": 11884,
+      "content_tokens_evaluated": 9069,
+      "proper_noun_lemmas_detected": 77,
+      "by_user_cefr_threshold": {
+        "A2": {
+          "unknown_content_occurrences": 2542,
+          "tier1_emitted_occurrences": 293,
+          "tier1_effective_coverage_rate": 0.115264,
+          "unsafe_pack_only_diag_occurrences_not_used": 385,
+          "unsafe_pack_only_diag_rate_not_used": 0.151456
+        },
+        "B1": {
+          "unknown_content_occurrences": 1327,
+          "tier1_emitted_occurrences": 199,
+          "tier1_effective_coverage_rate": 0.149962,
+          "unsafe_pack_only_diag_occurrences_not_used": 247,
+          "unsafe_pack_only_diag_rate_not_used": 0.186134
+        },
+        "B2": {
+          "unknown_content_occurrences": 787,
+          "tier1_emitted_occurrences": 141,
+          "tier1_effective_coverage_rate": 0.179161,
+          "unsafe_pack_only_diag_occurrences_not_used": 163,
+          "unsafe_pack_only_diag_rate_not_used": 0.207116
+        },
+        "C1": {
+          "unknown_content_occurrences": 734,
+          "tier1_emitted_occurrences": 137,
+          "tier1_effective_coverage_rate": 0.186649,
+          "unsafe_pack_only_diag_occurrences_not_used": 155,
+          "unsafe_pack_only_diag_rate_not_used": 0.211172
+        }
+      },
+      "top_reasons": {
+        "filtered_pack_filterword": 9766,
+        "absent_from_pack_gloss_db": 7273,
+        "multiple_coarse_senses_for_lemma": 1385,
+        "filtered_contraction_or_nonword": 772,
+        "filtered_layer0_function_pos": 555,
+        "filtered_mid_sentence_capitalized": 422,
+        "tier1_strict_complete_monosemy": 293,
+        "filtered_uppercase_acronym": 161,
+        "filtered_filler": 101,
+        "filtered_corpus_proper_noun": 91,
+        "tier1_ineligible_uncovered_pwn30_synsets": 89,
+        "tier1_ineligible_policy_context_required_only": 15
+      }
+    },
+    "phase_a_corpus": {
+      "corpus_label": "phase_a_corpus",
+      "status": "DEV_CORPUS_DIAGNOSTIC_NOT_UNSEEN_BLIND_CORPUS",
+      "corpus_path": "tool/f3_eval/corpus/phase_a_corpus.jsonl",
+      "corpus_sha256": "883656ca74e2740febd4cee851c434d365740b26df6a47040786f913fcdc8aab",
+      "cue_count": 3811,
+      "raw_tokens_scanned": 38977,
+      "filtered_tokens": 21914,
+      "content_tokens_evaluated": 17063,
+      "proper_noun_lemmas_detected": 116,
+      "by_user_cefr_threshold": {
+        "A2": {
+          "unknown_content_occurrences": 5161,
+          "tier1_emitted_occurrences": 671,
+          "tier1_effective_coverage_rate": 0.130014,
+          "unsafe_pack_only_diag_occurrences_not_used": 831,
+          "unsafe_pack_only_diag_rate_not_used": 0.161015
+        },
+        "B1": {
+          "unknown_content_occurrences": 2712,
+          "tier1_emitted_occurrences": 473,
+          "tier1_effective_coverage_rate": 0.17441,
+          "unsafe_pack_only_diag_occurrences_not_used": 568,
+          "unsafe_pack_only_diag_rate_not_used": 0.20944
+        },
+        "B2": {
+          "unknown_content_occurrences": 1617,
+          "tier1_emitted_occurrences": 305,
+          "tier1_effective_coverage_rate": 0.188621,
+          "unsafe_pack_only_diag_occurrences_not_used": 367,
+          "unsafe_pack_only_diag_rate_not_used": 0.226964
+        },
+        "C1": {
+          "unknown_content_occurrences": 1488,
+          "tier1_emitted_occurrences": 292,
+          "tier1_effective_coverage_rate": 0.196237,
+          "unsafe_pack_only_diag_occurrences_not_used": 350,
+          "unsafe_pack_only_diag_rate_not_used": 0.235215
+        }
+      },
+      "top_reasons": {
+        "filtered_pack_filterword": 17965,
+        "absent_from_pack_gloss_db": 13103,
+        "multiple_coarse_senses_for_lemma": 3033,
+        "filtered_contraction_or_nonword": 1336,
+        "filtered_layer0_function_pos": 1083,
+        "filtered_mid_sentence_capitalized": 779,
+        "tier1_strict_complete_monosemy": 671,
+        "filtered_filler": 299,
+        "filtered_corpus_proper_noun": 202,
+        "filtered_uppercase_acronym": 142,
+        "tier1_ineligible_uncovered_pwn30_synsets": 113,
+        "filtered_dotted_abbreviation": 107
+      }
+    }
+  },
+  "missing_local_artifact_disclosure": {
+    "golden_raw_pool_7929_cues": "Not present locally under build/f3_eval/raw_corpus/ (pinned URLs/revids remain in tool/f3_eval/config/phase_b_golden_sources.json). Dev corpora are reported separately as diagnostic proxies only.",
+    "issue_232_independent_blind_audit": "FAILED fixed 200-item independent quality acceptance (reported externally by user at 2026-12-26 21:00). Private sample mappings untouched and unread by this harness; production release remains blocked."
+  },
+  "gates": {
+    "pack_manifest_sha_notice_isolation": {
+      "threshold": "manifest v1 + SHA + NOTICE + isolated Octanove + 0 license findings",
+      "actual": "findings=0, upstream_verified=True",
+      "status": "PASS"
+    },
+    "expanded_size_le_25mib": {
+      "threshold": "<= 26214400 B (raw total AND 4KiB cluster-aligned)",
+      "actual_raw_bytes_incl_manifest": 3308653,
+      "actual_cluster_4k_bytes_incl_manifest": 3321856,
+      "status": "PASS"
+    },
+    "layer0_no_sense_objective_level_writeback": {
+      "threshold": "0 non-null objective_level rows (live SQLite audit)",
+      "actual": "db_non_null=0, runtime_non_null=0",
+      "status": "PASS"
+    },
+    "golden_must_reject_negative_leaks": {
+      "threshold": "0 / 105 (diagnostic negative check only; NOT precision proof)",
+      "actual": "0 / 105",
+      "status": "PASS_NEGATIVE_ONLY"
+    },
+    "tier1_semantic_precision_ge_95pct": {
+      "threshold": ">= 95% on human-signed sealed golden set",
+      "actual": null,
+      "status": "NOT_PASSED_ISSUE_232_FAILED_AND_HUMAN_GOLDEN_LABELS_PENDING"
+    },
+    "tier1_severe_cross_sense_misleading_le_1pct": {
+      "threshold": "<= 1% on human-signed sealed golden set",
+      "actual": null,
+      "status": "NOT_PASSED_ISSUE_232_FAILED_AND_HUMAN_GOLDEN_LABELS_PENDING"
+    },
+    "tier1_unseen_blind_oov_coverage_ge_40pct": {
+      "threshold": ">= 40% unseen blind-listening unknown content occurrences",
+      "actual_unseen_blind_pool": null,
+      "dev_corpus_proxy_tuning_a2": 0.115264,
+      "dev_corpus_proxy_tuning_b1": 0.149962,
+      "status": "UNVERIFIED_RAW_POOL_ABSENT_AND_DEV_PROXY_BELOW_40PCT"
+    }
+  },
+  "decision": {
+    "production_release_and_f2_05_default_enable": "NO-GO",
+    "internal_candidate_load_test_172_173": "GO",
+    "default_enabled": false,
+    "public_distribution_allowed": false,
+    "legacy_en_core_dict_removed": false,
+    "base_app_bundle_delta_bytes": 0,
+    "optional_phase_c_issue_165_recommendation": "EVALUATE_SEPARATELY_AFTER_232_AND_HUMAN_GOLDEN_LABELS: strict fail-closed Tier-1 dev-corpus proxy is far below 40% (see dev_corpus_diagnostics), so Phase C (Tier-2 on-device disambiguator) is technically warranted to evaluate once #232/human gates clear; do NOT auto-start #165 without explicit authorization."
+  }
+}
