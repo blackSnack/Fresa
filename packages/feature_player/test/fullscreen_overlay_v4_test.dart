@@ -536,4 +536,292 @@ void main() {
       );
     }
   });
+
+  group('#133 fullscreen bottom control bar geometry across iOS and desktop', () {
+    const req = PlayerLaunchRequest(
+      mediaId: 'fs-133-geom',
+      title: 'Fullscreen Geometry',
+      sourceScheme: 'asset',
+      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: 0,
+          endMs: 5000,
+          text: 'Hello cartographer world.',
+          translation: '你好制图师世界。',
+        ),
+      ],
+    );
+
+    Widget buildPaddedOverlay({
+      required Size size,
+      required EdgeInsets safePadding,
+      required TargetPlatform platform,
+      required DeviceClass deviceClass,
+      required bool desktop,
+    }) {
+      final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+      final baseTheme = buildEchoTheme(tokens, Brightness.light).copyWith(
+        platform: platform,
+      );
+      return ProviderScope(
+        overrides: <Override>[
+          ...requiredFakePlayerPortOverrides(),
+          playerMediaEngineProvider.overrideWithValue(fakeEngine),
+          audioSessionBridgeProvider
+              .overrideWithValue(FakeAudioSessionBridge()),
+        ],
+        child: MediaQuery(
+          data: MediaQueryData(
+            size: size,
+            padding: safePadding,
+            viewPadding: safePadding,
+          ),
+          child: EchoDeviceClassScope(
+            deviceClass: deviceClass,
+            child: MaterialApp(
+              theme: baseTheme,
+              home: FullscreenPlayerOverlay(
+                request: req,
+                desktop: desktop,
+                onExitFullscreen: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    for (final tc in const <({
+      String name,
+      Size size,
+      EdgeInsets safePadding,
+      TargetPlatform platform,
+      DeviceClass deviceClass,
+      bool desktop,
+    })>[
+      (
+        name: 'iPhone portrait (390x844, safeBottom=34)',
+        size: Size(390, 844),
+        safePadding: EdgeInsets.only(top: 59, bottom: 34),
+        platform: TargetPlatform.iOS,
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.phone,
+          orientation: ScreenOrientation.portrait,
+        ),
+        desktop: false,
+      ),
+      (
+        name: 'iPhone landscape (844x390, safeBottom=21)',
+        size: Size(844, 390),
+        safePadding: EdgeInsets.only(left: 59, right: 59, bottom: 21),
+        platform: TargetPlatform.iOS,
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.phone,
+          orientation: ScreenOrientation.landscape,
+        ),
+        desktop: false,
+      ),
+      (
+        name: 'iPad landscape (1024x768, safeBottom=20)',
+        size: Size(1024, 768),
+        safePadding: EdgeInsets.only(bottom: 20),
+        platform: TargetPlatform.iOS,
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.ios,
+          formFactor: DeviceFormFactor.tablet,
+          orientation: ScreenOrientation.landscape,
+        ),
+        desktop: false,
+      ),
+      (
+        name: 'Windows desktop (1280x800, safeBottom=0)',
+        size: Size(1280, 800),
+        safePadding: EdgeInsets.zero,
+        platform: TargetPlatform.windows,
+        deviceClass: DeviceClass(
+          os: HostOperatingSystem.windows,
+          formFactor: DeviceFormFactor.desktop,
+          orientation: ScreenOrientation.landscape,
+        ),
+        desktop: true,
+      ),
+    ]) {
+      testWidgets(
+        'keeps bottom bar compact, snug to safe area, and aligned with subtitle & mic on ${tc.name}',
+        (tester) async {
+          await tester.binding.setSurfaceSize(tc.size);
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          await tester.pumpWidget(
+            buildPaddedOverlay(
+              size: tc.size,
+              safePadding: tc.safePadding,
+              platform: tc.platform,
+              deviceClass: tc.deviceClass,
+              desktop: tc.desktop,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final barRect = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
+          );
+          final sliderRect = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_scrubber_slider')),
+          );
+          final exitRect = tester.getRect(
+            find.byKey(const ValueKey<String>('player_fullscreen_exit_btn')),
+          );
+          final subtitleRect = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+          );
+          final micRect = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+          );
+
+          // Bar must be anchored flush to bottom of screen.
+          expect(barRect.bottom, closeTo(tc.size.height, 0.5), reason: tc.name);
+
+          // Content height above SafeArea.bottom stays compact (<= 86 logical px).
+          final contentHeightAboveSafe =
+              barRect.height - tc.safePadding.bottom;
+          expect(
+            contentHeightAboveSafe,
+            lessThanOrEqualTo(86.0),
+            reason: '${tc.name}: barHeight=${barRect.height}',
+          );
+
+          // Compact scrubber & compact button row even under iOS padded tap targets,
+          // while preserving >= 24px vertical slider touch target.
+          expect(
+            sliderRect.height,
+            inInclusiveRange(24.0, 32.0),
+            reason: '${tc.name}: sliderHeight=${sliderRect.height}',
+          );
+          expect(
+            exitRect.height,
+            lessThanOrEqualTo(36.0),
+            reason: '${tc.name}: exitHeight=${exitRect.height}',
+          );
+
+          // Respect horizontal safe-area insets (e.g., iPhone landscape notch).
+          if (tc.safePadding.left > 0) {
+            expect(
+              sliderRect.left,
+              greaterThanOrEqualTo(tc.safePadding.left),
+              reason: tc.name,
+            );
+          }
+          if (tc.safePadding.right > 0) {
+            expect(
+              exitRect.right,
+              lessThanOrEqualTo(tc.size.width - tc.safePadding.right),
+              reason: tc.name,
+            );
+          }
+
+          // Snug vertical spacing between scrubber center and button row center.
+          expect(
+            exitRect.center.dy - sliderRect.center.dy,
+            lessThanOrEqualTo(40.0),
+            reason: tc.name,
+          );
+
+          // Subtitle and fixed shadow mic sit cleanly above the measured bar
+          // with zero overlap and no excessive floating gap.
+          final subtitleGap = barRect.top - subtitleRect.bottom;
+          expect(
+            subtitleGap,
+            inInclusiveRange(6.0, 24.0),
+            reason: '${tc.name}: subtitleGap=$subtitleGap',
+          );
+          final micGap = barRect.top - micRect.bottom;
+          expect(
+            micGap,
+            inInclusiveRange(4.0, 20.0),
+            reason: '${tc.name}: micGap=$micGap',
+          );
+          expect(tester.takeException(), isNull, reason: tc.name);
+        },
+      );
+    }
+
+    testWidgets(
+      're-measures bottom bar cleanly on live iPhone portrait -> landscape rotation and supports slider drag seek',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          buildPaddedOverlay(
+            size: const Size(390, 844),
+            safePadding: const EdgeInsets.only(top: 59, bottom: 34),
+            platform: TargetPlatform.iOS,
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.portrait,
+            ),
+            desktop: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final portraitBar = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
+        );
+        expect(portraitBar.height, closeTo(114.0, 2.0));
+
+        // Dragging the compact 28px slider still seeks cleanly.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('fullscreen_scrubber_slider')),
+          const Offset(80, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(fakeEngine.currentState.position, greaterThan(Duration.zero));
+
+        // Rotate same mounted widget to iPhone landscape (safeBottom 34 -> 21).
+        await tester.binding.setSurfaceSize(const Size(844, 390));
+        await tester.pumpWidget(
+          buildPaddedOverlay(
+            size: const Size(844, 390),
+            safePadding: const EdgeInsets.only(left: 59, right: 59, bottom: 21),
+            platform: TargetPlatform.iOS,
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.landscape,
+            ),
+            desktop: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final landscapeBar = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
+        );
+        final landscapeSubtitle = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+        );
+        final landscapeMic = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+        );
+
+        expect(landscapeBar.height, closeTo(101.0, 2.0));
+        expect(
+          landscapeBar.top - landscapeSubtitle.bottom,
+          inInclusiveRange(6.0, 24.0),
+        );
+        expect(
+          landscapeBar.top - landscapeMic.bottom,
+          inInclusiveRange(4.0, 20.0),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 }
