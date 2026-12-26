@@ -380,6 +380,7 @@ final class PlatformAudioEnvelopeExtractor
               isWindows: Platform.isWindows,
               sampleRate: 16000,
               frameMs: frameMs,
+              cancelToken: cancelToken,
             );
             if (cancelToken?.isCancelled ?? false) {
               return const Err(

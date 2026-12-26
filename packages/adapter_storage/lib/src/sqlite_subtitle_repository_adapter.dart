@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -401,15 +402,19 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
     int maxShiftMs = 120000,
     CancelToken? cancelToken,
   }) async {
+    const cancelledErr = EchoError(
+      code: EchoErrorCode.cancelled,
+      message: '自动对齐已取消',
+    );
     if (cancelToken?.isCancelled ?? false) {
-      return const Err(
-        EchoError(code: EchoErrorCode.cancelled, message: '自动对齐已取消'),
-      );
+      return const Err(cancelledErr);
     }
     try {
-      final result = await pool.withLibraryDb(
+      // Phase 1: Read current binding & cues without holding a write lock
+      // during CPU-intensive FFT + ALASS DP alignment.
+      final snapshot = await pool.withLibraryDb(
         libraryId,
-        (StudyLibraryDatabase db) => db.transaction(() async {
+        (StudyLibraryDatabase db) async {
           final binding = await (db.select(db.studySubtitleBindings)
                 ..where(
                   (t) =>
@@ -424,17 +429,61 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
                   : '当前尚未开启副轨字幕',
             );
           }
-
           final cues = await _readCuePayloadTx(db, binding.fileBlobHash);
-          final res = AudioSubtitleAligner.alignTimeline(
-            envelope: envelope,
+          return (
+            bindingId: binding.id,
+            fileBlobHash: binding.fileBlobHash,
+            updatedAt: binding.updatedAt,
             cues: cues,
-            maxShiftMs: maxShiftMs,
           );
-          if (!res.isReliable) {
+        },
+      );
+
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(cancelledErr);
+      }
+
+      // Phase 2: Offload FFT + ALASS DP alignment off the UI isolate so
+      // playback controls and sheet animations stay responsive.
+      final res = await _alignTimelineInBackground(
+        envelope: envelope,
+        cues: snapshot.cues,
+        maxShiftMs: maxShiftMs,
+      );
+
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err(cancelledErr);
+      }
+      if (!res.isReliable) {
+        return const Err(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '音频特征不足以自动对齐，请手动微调',
+          ),
+        );
+      }
+
+      // Phase 3: Guarded writeback — re-verify cancellation and that neither
+      // the binding nor its manual offset/timeline changed during Phase 2.
+      final result = await pool.withLibraryDb(
+        libraryId,
+        (StudyLibraryDatabase db) => db.transaction(() async {
+          if (cancelToken?.isCancelled ?? false) {
+            throw cancelledErr;
+          }
+          final currentBinding = await (db.select(db.studySubtitleBindings)
+                ..where(
+                  (t) =>
+                      t.mediaId.equals(mediaId) & t.slot.equals(slot.dbValue),
+                ))
+              .getSingleOrNull();
+          if (currentBinding == null ||
+              currentBinding.id != snapshot.bindingId ||
+              currentBinding.fileBlobHash != snapshot.fileBlobHash ||
+              currentBinding.updatedAt != snapshot.updatedAt) {
             throw const EchoError(
-              code: EchoErrorCode.invalidInput,
-              message: '音频特征不足以自动对齐，请手动微调',
+              code: EchoErrorCode.cancelled,
+              message: '字幕轨道或延迟已变更，已取消过期对齐结果写回',
             );
           }
 
@@ -445,7 +494,7 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
           final timelineJson =
               isSimpleShift ? null : jsonEncode(res.timelineMap.toJson());
           await (db.update(db.studySubtitleBindings)
-                ..where((t) => t.id.equals(binding.id)))
+                ..where((t) => t.id.equals(currentBinding.id)))
               .write(
             StudySubtitleBindingsCompanion(
               offsetMs: Value(persistedOffsetMs),
@@ -453,7 +502,23 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
               updatedAt: Value(now),
             ),
           );
-          await _rebuildFtsTx(db, mediaId);
+
+          // FTS5 indexes (cue_index, language_code, cue_text, cue_trans) without
+          // timestamps. Rebuilding FTS is only needed when a complementary track
+          // is bound so dual-track cue->translation alignment can change.
+          final otherSlot = slot == SubtitleSlot.primaryTarget
+              ? SubtitleSlot.secondaryNative
+              : SubtitleSlot.primaryTarget;
+          final otherBinding = await (db.select(db.studySubtitleBindings)
+                ..where(
+                  (t) =>
+                      t.mediaId.equals(mediaId) &
+                      t.slot.equals(otherSlot.dbValue),
+                ))
+              .getSingleOrNull();
+          if (otherBinding != null) {
+            await _rebuildFtsTx(db, mediaId);
+          }
           return (
             appliedOffsetMs: isSimpleShift
                 ? res.timelineMap.primaryOffsetMs
@@ -1228,23 +1293,25 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
         ? snapshot.secondaryLanguageCode?.trim() ?? ''
         : snapshot.primaryLanguageCode?.trim() ?? '';
     final languageCode = rawLang.isEmpty ? 'und' : rawLang;
-    await db.customStatement(
-      'DELETE FROM subtitle_fts WHERE media_id = ?;',
-      <Object?>[mediaId],
-    );
-    for (final cue in snapshot.alignedCues) {
-      await db.customInsert(
-        'INSERT INTO subtitle_fts(media_id, cue_index, language_code, cue_text, cue_trans) '
-        'VALUES (?, ?, ?, ?, ?);',
-        variables: <Variable<Object>>[
-          Variable.withString(mediaId),
-          Variable.withInt(cue.index),
-          Variable.withString(languageCode),
-          Variable.withString(cue.text),
-          Variable.withString(cue.translation),
-        ],
+    await db.batch((batch) {
+      batch.customStatement(
+        'DELETE FROM subtitle_fts WHERE media_id = ?;',
+        <Object?>[mediaId],
       );
-    }
+      for (final cue in snapshot.alignedCues) {
+        batch.customStatement(
+          'INSERT INTO subtitle_fts(media_id, cue_index, language_code, cue_text, cue_trans) '
+          'VALUES (?, ?, ?, ?, ?);',
+          <Object?>[
+            mediaId,
+            cue.index,
+            languageCode,
+            cue.text,
+            cue.translation,
+          ],
+        );
+      }
+    });
   }
 
   static String _cleanCandidateLabel(
@@ -1266,6 +1333,20 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
       SubtitleOriginType.aiAsr => 'AI 生成字幕 ($languageCode)',
       SubtitleOriginType.aiTranslate => '智能翻译 ($languageCode)',
     };
+  }
+
+  static Future<AudioTimelineAlignResult> _alignTimelineInBackground({
+    required AudioSpeechEnvelope envelope,
+    required List<ParsedSubtitleCue> cues,
+    required int maxShiftMs,
+  }) {
+    return Isolate.run<AudioTimelineAlignResult>(
+      () => AudioSubtitleAligner.alignTimeline(
+        envelope: envelope,
+        cues: cues,
+        maxShiftMs: maxShiftMs,
+      ),
+    );
   }
 
   static String _payloadHash(List<ParsedSubtitleCue> cues) {
