@@ -61,13 +61,13 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
 
-  Future<Directory> _resolveTempDirAsync() async {
+  Directory _resolveTempDir() {
     final base = _tempDirectory ??
         Directory(
           '${Directory.systemTemp.path}${Platform.pathSeparator}echo_clip_tmp',
         );
-    if (!await base.exists()) {
-      await base.create(recursive: true);
+    if (!base.existsSync()) {
+      base.createSync(recursive: true);
     }
     return base;
   }
@@ -117,7 +117,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         const TaskProgress(completed: 1, total: 3, message: '正在准备媒体源'),
       );
 
-      final tmpDir = await _resolveTempDirAsync();
+      final tmpDir = _resolveTempDir();
       final sourceUri = request.source.uri;
       var effectivePath = sourceUri;
 
@@ -134,7 +134,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           '${tmpDir.path}${Platform.pathSeparator}'
           'clip_src_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.$ext',
         );
-        await tempSourceFile.writeAsBytes(assetBytes, flush: true);
+        tempSourceFile.writeAsBytesSync(assetBytes, flush: true);
         effectivePath = tempSourceFile.path;
       } else if (sourceUri.startsWith(bookmarkSchemePrefix) &&
           _bookmarkResolver != null) {
@@ -147,7 +147,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         effectivePath = access.resolvedPath;
       } else if (!sourceUri.startsWith('http://') &&
           !sourceUri.startsWith('https://')) {
-        if (!await File(sourceUri).exists()) {
+        if (!File(sourceUri).existsSync()) {
           return Err<ExtractedAudioClip, EchoError>(
             EchoError(
               code: EchoErrorCode.fileMoved,
@@ -204,7 +204,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      if (!await tempOutputFile.exists()) {
+      if (!tempOutputFile.existsSync()) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
             code: EchoErrorCode.storageError,
@@ -213,7 +213,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      final bytes = await tempOutputFile.readAsBytes();
+      final bytes = tempOutputFile.readAsBytesSync();
       if (!Mp4ContainerHeader.isValidFtypHeader(bytes)) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
@@ -295,13 +295,13 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         await releaseBookmark();
       }
       try {
-        if (tempSourceFile != null && await tempSourceFile.exists()) {
-          await tempSourceFile.delete();
+        if (tempSourceFile != null && tempSourceFile.existsSync()) {
+          tempSourceFile.deleteSync();
         }
       } catch (_) {}
       try {
-        if (tempOutputFile != null && await tempOutputFile.exists()) {
-          await tempOutputFile.delete();
+        if (tempOutputFile != null && tempOutputFile.existsSync()) {
+          tempOutputFile.deleteSync();
         }
       } catch (_) {}
     }
