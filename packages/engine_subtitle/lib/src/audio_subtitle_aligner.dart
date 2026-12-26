@@ -251,6 +251,13 @@ abstract interface class MediaAudioEnvelopeExtractor {
   });
 }
 
+typedef _PrecomputedAudioFft = ({
+  int n,
+  int fftSize,
+  Float64List re,
+  Float64List im,
+});
+
 /// Pure-Dart Voice-Activity & Radix-2 FFT + ALASS dynamic-programming aligner.
 ///
 /// Works language-agnostically across constant offsets, framerate drift
@@ -402,8 +409,10 @@ final class AudioSubtitleAligner {
     }
 
     // Phase 1: FFT global lag search for scale=1.0, then optional common fps ratios.
+    // Precompute forward FFT(audio) once and reuse across all candidate scales.
+    final precomputedAudioFft = _precomputeAudioFft(audio);
     final baseSearch = _searchScaleWithFft(
-      audio: audio,
+      audioFft: precomputedAudioFft,
       cues: cues,
       frameMs: frameMs,
       maxLag: maxLag,
@@ -415,7 +424,7 @@ final class AudioSubtitleAligner {
     if (allowFramerateScaling && n * frameMs >= 180000 && cues.length >= 20) {
       for (final scale in _commonFramerateScales) {
         final cand = _searchScaleWithFft(
-          audio: audio,
+          audioFft: precomputedAudioFft,
           cues: cues,
           frameMs: frameMs,
           maxLag: maxLag,
@@ -643,6 +652,22 @@ final class AudioSubtitleAligner {
     return prefix;
   }
 
+  static _PrecomputedAudioFft _precomputeAudioFft(Float64List audio) {
+    final n = audio.length;
+    var fftSize = 1;
+    final minSize = n + n;
+    while (fftSize < minSize) {
+      fftSize <<= 1;
+    }
+    final re = Float64List(fftSize);
+    final im = Float64List(fftSize);
+    for (var i = 0; i < n; i++) {
+      re[i] = audio[i];
+    }
+    _fftInPlace(re, im, false);
+    return (n: n, fftSize: fftSize, re: re, im: im);
+  }
+
   static ({
     int bestLag,
     double bestScore,
@@ -650,13 +675,13 @@ final class AudioSubtitleAligner {
     double bgStdDev,
     double zScore,
   })? _searchScaleWithFft({
-    required Float64List audio,
+    required _PrecomputedAudioFft audioFft,
     required List<ParsedSubtitleCue> cues,
     required int frameMs,
     required int maxLag,
     required double scale,
   }) {
-    final n = audio.length;
+    final n = audioFft.n;
     final sub = _rasterizeNormalizedCues(
       cues: cues,
       n: n,
@@ -665,7 +690,7 @@ final class AudioSubtitleAligner {
     );
     if (sub == null) return null;
 
-    final scores = _fftCrossCorrelate(audio, sub, maxLag);
+    final scores = _fftCrossCorrelatePrecomputed(audioFft, sub, maxLag);
     final lagCount = scores.length;
     var bestLag = 0;
     var bestScore = -double.infinity;
@@ -768,47 +793,42 @@ final class AudioSubtitleAligner {
   }
 
   /// Computes `R(lag) = (1/n) * sum_t audio[t + lag] * sub[t]` for
-  /// `lag in [-maxLag, +maxLag]` in `O(N log N)` via Radix-2 FFT.
-  static Float64List _fftCrossCorrelate(
-    Float64List audio,
+  /// `lag in [-maxLag, +maxLag]` in `O(N log N)` using a precomputed forward
+  /// `FFT(audio)`.
+  static Float64List _fftCrossCorrelatePrecomputed(
+    _PrecomputedAudioFft audioFft,
     Float64List sub,
     int maxLag,
   ) {
-    final n = audio.length;
-    var fftSize = 1;
-    final minSize = n + n;
-    while (fftSize < minSize) {
-      fftSize <<= 1;
-    }
-    final aRe = Float64List(fftSize);
-    final aIm = Float64List(fftSize);
+    final n = audioFft.n;
+    final fftSize = audioFft.fftSize;
+    final aRe = audioFft.re;
+    final aIm = audioFft.im;
     final bRe = Float64List(fftSize);
     final bIm = Float64List(fftSize);
     for (var i = 0; i < n; i++) {
-      aRe[i] = audio[i];
       bRe[i] = sub[i];
     }
 
-    _fftInPlace(aRe, aIm, false);
     _fftInPlace(bRe, bIm, false);
 
-    // Multiply A * conj(B)
+    // Multiply A * conj(B) in-place into (bRe, bIm) to avoid extra allocations.
     for (var i = 0; i < fftSize; i++) {
       final ar = aRe[i];
       final ai = aIm[i];
       final br = bRe[i];
       final bi = -bIm[i];
-      aRe[i] = ar * br - ai * bi;
-      aIm[i] = ar * bi + ai * br;
+      bRe[i] = ar * br - ai * bi;
+      bIm[i] = ar * bi + ai * br;
     }
 
-    _fftInPlace(aRe, aIm, true);
+    _fftInPlace(bRe, bIm, true);
 
     final out = Float64List(maxLag * 2 + 1);
     for (var idx = 0; idx < out.length; idx++) {
       final lag = idx - maxLag;
       final fftIdx = lag >= 0 ? lag : (fftSize + lag);
-      out[idx] = aRe[fftIdx] / n;
+      out[idx] = bRe[fftIdx] / n;
     }
     return out;
   }
@@ -896,11 +916,20 @@ final class AudioSubtitleAligner {
     final backPtr = Uint16List(m * stateCount);
     final prevBestState = Int32List(m);
 
-    double cueScore(int cueIdx, int stateIdx) {
-      final c = cues[cueIdx];
+    final cueStartFrames = Int32List(m);
+    final cueEndFrames = Int32List(m);
+    for (var i = 0; i < m; i++) {
+      final c = cues[i];
       final sf = ((c.startMs * scale) / frameMs).floor();
       final rawEf = ((c.endMs * scale) / frameMs).ceil();
-      final ef = math.min<int>(math.max<int>(sf + 1, rawEf), sf + _maxCueDpFrames);
+      cueStartFrames[i] = sf;
+      cueEndFrames[i] =
+          math.min<int>(math.max<int>(sf + 1, rawEf), sf + _maxCueDpFrames);
+    }
+
+    double cueScore(int cueIdx, int stateIdx) {
+      final sf = cueStartFrames[cueIdx];
+      final ef = cueEndFrames[cueIdx];
       final dur = ef - sf;
       final shift = stateShiftFrames[stateIdx];
       final aStart = sf + shift;
@@ -908,8 +937,8 @@ final class AudioSubtitleAligner {
       if (aEnd <= 0 || aStart >= n) {
         return -_silencePenaltyWeight * dur;
       }
-      final cs = aStart.clamp(0, n);
-      final ce = aEnd.clamp(0, n);
+      final cs = aStart < 0 ? 0 : (aStart > n ? n : aStart);
+      final ce = aEnd < 0 ? 0 : (aEnd > n ? n : aEnd);
       final outside = dur - (ce - cs);
       return (dpPrefix[ce] - dpPrefix[cs]) - _silencePenaltyWeight * outside;
     }
