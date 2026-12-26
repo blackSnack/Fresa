@@ -37,6 +37,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     MediaAssetBytesLoader? assetBytesLoader,
     MediaBookmarkAccessResolver? bookmarkResolver,
     required bool supportsNative,
+    this.channelTimeout = const Duration(seconds: 60),
   })  : _channel =
             channel ?? const MethodChannel('app.echospeak/media_extractor'),
         _tempDirectory = tempDirectory,
@@ -51,6 +52,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
   final MediaAssetBytesLoader _assetBytesLoader;
   final MediaBookmarkAccessResolver? _bookmarkResolver;
   final bool _supportsNative;
+  final Duration channelTimeout;
 
   static int _seq = 0;
 
@@ -189,7 +191,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           'sampleRateHz': request.sampleRateHz,
           'channels': request.channels,
         },
-      );
+      ).timeout(channelTimeout);
 
       if (cancelToken?.isCancelled ?? false) {
         return const Err<ExtractedAudioClip, EchoError>(
@@ -234,6 +236,14 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           m4aBytes: bytes,
           durationMs: durMs,
           peakLimited: peakLimited,
+        ),
+      );
+    } on TimeoutException catch (e) {
+      return Err<ExtractedAudioClip, EchoError>(
+        EchoError(
+          code: EchoErrorCode.storageError,
+          message: '音频切片导出超时，请重试',
+          cause: e,
         ),
       );
     } on MissingPluginException catch (e) {

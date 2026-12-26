@@ -1595,7 +1595,7 @@ List<Override> buildRootProviderOverrides({
     ),
     playerActiveLibraryIdProvider
         .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
-    if (storageBundle != null)
+    if (storageBundle != null) ...<Override>[
       clipUseCaseProvider.overrideWith(
         (ref) => ClipUseCase(
           audioExtractionPort: ref.watch(audioExtractionPortProvider),
@@ -1603,6 +1603,12 @@ List<Override> buildRootProviderOverrides({
           eventBus: ref.watch(domainEventBusProvider),
         ),
       ),
+      sentenceFlashcardUseCaseProvider.overrideWith(
+        (ref) => SentenceFlashcardUseCase(
+          learningRecords: ref.watch(learningRecordPortProvider),
+        ),
+      ),
+    ],
     playerEventBusProvider
         .overrideWith((ref) => ref.watch(domainEventBusProvider)),
     casAssetStoreProvider

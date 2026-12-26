@@ -19,8 +19,10 @@ class SentenceStudySheet extends ConsumerWidget {
     required this.cue,
     required this.mediaId,
     required this.languageCode,
+    this.libraryId,
     this.isPrimaryLanguageMismatch = false,
     this.subtitleRevision,
+    this.onPlayCue,
     this.onToggleShadowRecording,
     this.onPlayOriginal,
     this.onPlaySelfRecording,
@@ -30,8 +32,10 @@ class SentenceStudySheet extends ConsumerWidget {
   final PlayerCueItem cue;
   final String mediaId;
   final String languageCode;
+  final StudyLibraryId? libraryId;
   final bool isPrimaryLanguageMismatch;
   final SubtitleRevision? subtitleRevision;
+  final Future<void> Function()? onPlayCue;
   final Future<void> Function()? onToggleShadowRecording;
   final Future<void> Function()? onPlayOriginal;
   final Future<void> Function()? onPlaySelfRecording;
@@ -39,6 +43,34 @@ class SentenceStudySheet extends ConsumerWidget {
 
   void _showMessage(BuildContext context, String message) {
     showEchoToast(context, message);
+  }
+
+  Future<void> _saveCueToFlashcard(BuildContext context, WidgetRef ref) async {
+    final useCase = ref.read(sentenceFlashcardUseCaseProvider);
+    if (useCase == null) {
+      _showMessage(context, '当前环境未挂载闪卡存储，无法添加到闪卡');
+      return;
+    }
+    final activeLibraryId = ref.read(playerActiveLibraryIdProvider);
+    final originLibraryId = libraryId ?? activeLibraryId;
+    if (activeLibraryId != originLibraryId) {
+      _showMessage(context, '当前学习语库已切换，未将原句子收入闪卡');
+      return;
+    }
+    final result = await useCase.saveCueToFlashcard(
+      libraryId: originLibraryId,
+      mediaId: mediaId,
+      cue: cue,
+      isPrimaryLanguageMismatch: isPrimaryLanguageMismatch,
+    );
+    if (!context.mounted) return;
+    result.fold(
+      onOk: (saved) => _showMessage(
+        context,
+        saved.alreadyExists ? '该句已在闪卡中' : '已添加到闪卡',
+      ),
+      onErr: (error) => _showMessage(context, error.message),
+    );
   }
 
   @override
@@ -169,7 +201,7 @@ class SentenceStudySheet extends ConsumerWidget {
                                   );
                                   _showMessage(context, '已复制分享内容');
                                 case 'flashcard':
-                                  _showMessage(context, '已添加到闪卡');
+                                  unawaited(_saveCueToFlashcard(context, ref));
                               }
                             },
                             itemBuilder: (_) => const <PopupMenuEntry<String>>[
@@ -244,11 +276,19 @@ class SentenceStudySheet extends ConsumerWidget {
                         _SheetCircleButton(
                           key: const ValueKey<String>('sentence_cue_play_btn'),
                           background: tokens.accentPrimary,
-                          onPressed: () => unawaited(
-                            ref
-                                .read(playerMediaEngineProvider)
-                                .seek(Duration(milliseconds: cue.startMs)),
-                          ),
+                          onPressed: () {
+                            final playCallback = onPlayCue;
+                            if (playCallback != null) {
+                              unawaited(playCallback());
+                              return;
+                            }
+                            final engine = ref.read(playerMediaEngineProvider);
+                            unawaited(() async {
+                              await engine
+                                  .seek(Duration(milliseconds: cue.startMs));
+                              await engine.play();
+                            }());
+                          },
                           child: EchoV6Icon(
                             EchoV6IconKind.play,
                             size: 15,

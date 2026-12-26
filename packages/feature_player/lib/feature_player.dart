@@ -5,6 +5,7 @@ export 'src/application/player_models.dart';
 export 'src/application/player_providers.dart';
 export 'src/application/player_subtitle_facades.dart';
 export 'src/application/player_subtitle_ops.dart';
+export 'src/application/sentence_flashcard_use_case.dart';
 export 'src/application/subtitle_track_models.dart';
 export 'src/application/track_and_skip_models.dart';
 export 'src/ui/audio_track_detail_page.dart';

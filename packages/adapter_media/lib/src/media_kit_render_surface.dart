@@ -134,6 +134,18 @@ class _MediaKitVideoSurfaceWidgetState
   final GlobalKey _videoKey = GlobalKey();
   final Object _mountToken = Object();
 
+  bool _exitingFullscreen = false;
+
+  Future<void> _exitFullscreenSafely(VideoState? state) async {
+    if (state == null || _exitingFullscreen) return;
+    _exitingFullscreen = true;
+    try {
+      await state.exitFullscreen();
+    } finally {
+      _exitingFullscreen = false;
+    }
+  }
+
   void _attach() {
     widget.surface._attachMount(
       token: _mountToken,
@@ -146,7 +158,7 @@ class _MediaKitVideoSurfaceWidgetState
       onExitFullscreen: () async {
         final state = _videoKey.currentState;
         if (state is VideoState) {
-          await state.exitFullscreen();
+          await _exitFullscreenSafely(state);
         }
       },
       readIsFullscreen: () {
@@ -178,10 +190,24 @@ class _MediaKitVideoSurfaceWidgetState
   }
 
   Widget _buildControls(VideoState state) {
-    if (!state.isFullscreen()) return const SizedBox.shrink();
-    return widget.fullscreenOverlayBuilder(
-      context,
-      () => unawaited(state.exitFullscreen()),
+    // Scope overlay mounting strictly to the route wrapped in
+    // FullscreenInheritedWidget so rebuilding the inline Video after pop can
+    // never leave a second FullscreenPlayerOverlay stacked on top (#135).
+    return Builder(
+      builder: (controlsContext) {
+        if (FullscreenInheritedWidget.maybeOf(controlsContext) == null) {
+          return const SizedBox.shrink();
+        }
+        return KeyedSubtree(
+          key: ValueKey<String>(
+            'fullscreen_controls_${widget.surface.surfaceId}',
+          ),
+          child: widget.fullscreenOverlayBuilder(
+            controlsContext,
+            () => unawaited(_exitFullscreenSafely(state)),
+          ),
+        );
+      },
     );
   }
 
