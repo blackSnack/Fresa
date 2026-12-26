@@ -240,14 +240,19 @@ class _EchoShellState extends ConsumerState<EchoShell>
         await _streamProxy.rebind();
         if (!mounted) return;
 
-        final posMs = ref
-            .read(playerMediaEngineProvider)
-            .currentState
-            .position
-            .inMilliseconds;
+        final engine = ref.read(playerMediaEngineProvider);
+        final prevPlayback = engine.currentState;
+        final posMs = prevPlayback.position.inMilliseconds;
         final liveHost = _libraryHostKey.currentState;
         if (liveHost?.hasActiveProxyStream == true) {
-          await liveHost!.rebindActiveProxyStream(positionMs: posMs);
+          final activeSourceUri = liveHost!.activePlayerRequest?.sourceUri;
+          final wasPlaying = prevPlayback.isPlaying &&
+              (activeSourceUri == null ||
+                  prevPlayback.sourceUri == activeSourceUri);
+          await liveHost.rebindActiveProxyStream(
+            positionMs: posMs,
+            resumePlaying: wasPlaying,
+          );
         }
         final currentMini = ref.read(echoMiniPlayerRequestProvider);
         if (mounted &&
@@ -257,6 +262,8 @@ class _EchoShellState extends ConsumerState<EchoShell>
           final newUri =
               oldUri != null ? _streamProxy.resolveCurrentUri(oldUri) : null;
           if (newUri != null && newUri.toString() != currentMini.sourceUri) {
+            final wasMiniPlaying = prevPlayback.isPlaying &&
+                prevPlayback.sourceUri == currentMini.sourceUri;
             final targetPosMs =
                 posMs > 0 ? posMs : currentMini.initialPositionMs;
             liveHost?.updateTrackedProxyUri(
@@ -269,13 +276,18 @@ class _EchoShellState extends ConsumerState<EchoShell>
               initialPositionMs: targetPosMs,
             );
             ref.read(echoMiniPlayerRequestProvider.notifier).state = updatedMini;
-            unawaited(
-              ref.read(playerMediaEngineProvider).open(
-                    updatedMini.playableUri,
-                    initialPosition: Duration(milliseconds: targetPosMs),
-                    httpHeaders: updatedMini.httpHeaders,
-                  ),
+            final openRes = await engine.open(
+              updatedMini.playableUri,
+              initialPosition: Duration(milliseconds: targetPosMs),
+              httpHeaders: updatedMini.httpHeaders,
             );
+            if (mounted &&
+                wasMiniPlaying &&
+                openRes.isOk &&
+                ref.read(echoMiniPlayerRequestProvider)?.sourceUri ==
+                    updatedMini.sourceUri) {
+              await engine.play();
+            }
           }
         }
       } while (mounted && _streamProxyRecoveryQueued);
@@ -1054,25 +1066,68 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   bool get hasActiveProxyStream =>
       _activeProxyUri != null && _activePlayerRequest != null;
 
-  Future<void> rebindActiveProxyStream({required int positionMs}) async {
+  Future<void> rebindActiveProxyStream({
+    required int positionMs,
+    bool resumePlaying = false,
+  }) async {
     final activeReq = _activePlayerRequest;
     final oldUri = _activeProxyUri;
     if (!mounted || activeReq == null || oldUri == null) return;
     final nextUri = _streamProxy.resolveCurrentUri(oldUri);
     final targetPosMs = positionMs > 0 ? positionMs : activeReq.initialPositionMs;
     if (nextUri != null) {
-      if (nextUri.toString() == activeReq.sourceUri) return;
+      final nextUriStr = nextUri.toString();
+      if (nextUriStr == activeReq.sourceUri) return;
+      final engine = ref.read(playerMediaEngineProvider);
       _activeProxyUri = nextUri;
       setState(() {
         _activePlayerRequest = _copyPlayerRequestWithUri(
           activeReq,
-          sourceUri: nextUri.toString(),
+          sourceUri: nextUriStr,
           initialPositionMs: targetPosMs,
         );
       });
+      if (resumePlaying) {
+        unawaited(_resumeAfterRebind(engine, nextUriStr));
+      }
       return;
     }
     await _openMediaInPlayer(activeReq.mediaId, initialPositionMs: targetPosMs);
+    if (resumePlaying && mounted) {
+      final openedUri = _activePlayerRequest?.sourceUri;
+      if (openedUri != null) {
+        unawaited(_resumeAfterRebind(ref.read(playerMediaEngineProvider), openedUri));
+      }
+    }
+  }
+
+  Future<void> _resumeAfterRebind(
+    IMediaEngine engine,
+    String expectedSourceUri,
+  ) async {
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      // Wait past Riverpod autoDispose microtasks so the unmounted old
+      // controller's dispose()-time pause() cannot overwrite the resumed play().
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted || _activePlayerRequest?.sourceUri != expectedSourceUri) {
+        return;
+      }
+      final current = engine.currentState;
+      final ready = current.sourceUri == expectedSourceUri
+          ? current
+          : await engine.stateStream
+              .firstWhere((s) => s.sourceUri == expectedSourceUri)
+              .timeout(const Duration(seconds: 10));
+      if (!mounted ||
+          _activePlayerRequest?.sourceUri != expectedSourceUri ||
+          ready.errorMessage != null) {
+        return;
+      }
+      await engine.play();
+    } catch (_) {
+      // Timed out or engine disposed before the rebound stream opened.
+    }
   }
 
   @override

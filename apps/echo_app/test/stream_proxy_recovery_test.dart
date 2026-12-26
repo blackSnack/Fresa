@@ -210,7 +210,9 @@ void main() {
         expect(oldUri.host, '127.0.0.1');
 
         await engine.seek(const Duration(seconds: 5));
+        await engine.play();
         await tester.pump();
+        expect(engine.currentState.isPlaying, isTrue);
 
         // Trigger solely via unexpected socket drop (onServerInvalidated).
         await tester.runAsync(() async {
@@ -237,6 +239,7 @@ void main() {
         expect(newUri.pathSegments.first, isNot(oldUri.pathSegments.first));
         expect(playerWidget.request.initialPositionMs, 5000);
         expect(engine.currentState.sourceUri, newUri.toString());
+        expect(engine.currentState.isPlaying, isTrue);
         expect(proxy.registeredCount, 1);
 
         await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
@@ -349,6 +352,7 @@ void main() {
         final newUri = Uri.parse(miniReq.sourceUri);
         expect(newUri.pathSegments.first, isNot(oldUri.pathSegments.first));
         expect(engine.currentState.sourceUri, newUri.toString());
+        expect(engine.currentState.isPlaying, isTrue);
         expect(miniReq.initialPositionMs, 3000);
         expect(proxy.registeredCount, 1);
       } finally {
