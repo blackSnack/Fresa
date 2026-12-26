@@ -14,10 +14,12 @@ final class MediaMetadata {
   const MediaMetadata({
     required this.durationMs,
     this.firstFrameJpeg,
+    this.thumbnailFailureReason,
   });
 
   final int durationMs;
   final Uint8List? firstFrameJpeg;
+  final String? thumbnailFailureReason;
 
   /// Alias used by callers that treat the frame as a card thumbnail.
   Uint8List? get thumbnailBytes => firstFrameJpeg;
