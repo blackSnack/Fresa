@@ -759,7 +759,7 @@ class _SubtitleTrackManagerSheetState
             ],
           );
 
-    if (widget.embeddedInDrawer) {
+    if (widget.embeddedInDrawer || !widget.showOuterHeader) {
       return inner;
     }
 

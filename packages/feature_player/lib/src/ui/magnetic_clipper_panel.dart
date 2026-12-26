@@ -1511,6 +1511,7 @@ class TrimSaveModal extends StatefulWidget {
     required this.initialName,
     required this.onSave,
     this.onSaveWithCancel,
+    this.saveTimeout = const Duration(seconds: 70),
   });
 
   final String initialName;
@@ -1520,6 +1521,7 @@ class TrimSaveModal extends StatefulWidget {
     CancelToken cancelToken,
     void Function(TaskProgress) onProgress,
   )? onSaveWithCancel;
+  final Duration saveTimeout;
 
   @override
   State<TrimSaveModal> createState() => _TrimSaveModalState();
@@ -1547,6 +1549,16 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
     }
   }
 
+  void _resetSaveError(String message) {
+    if (!mounted) return;
+    setState(() {
+      _cancelToken = null;
+      _saving = false;
+      _progress = null;
+      _error = message;
+    });
+  }
+
   Future<void> _save() async {
     if (_saving) return;
     // Stop EditableText's cursor activity while persistence and the sheet
@@ -1560,28 +1572,36 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
       _error = null;
     });
     final saveWithCancel = widget.onSaveWithCancel;
-    final error = saveWithCancel != null
-        ? await saveWithCancel(
-            _controller.text,
-            token,
-            (progress) {
-              if (!mounted || token.isCancelled || progress.total <= 0) return;
-              final ratio = (progress.completed / progress.total).clamp(0.0, 1.0);
-              setState(() => _progress = ratio);
-            },
-          )
-        : await widget.onSave(_controller.text);
+    String? error;
+    try {
+      final future = saveWithCancel != null
+          ? saveWithCancel(
+              _controller.text,
+              token,
+              (progress) {
+                if (!mounted || token.isCancelled || progress.total <= 0) return;
+                final ratio =
+                    (progress.completed / progress.total).clamp(0.0, 1.0);
+                setState(() => _progress = ratio);
+              },
+            )
+          : widget.onSave(_controller.text);
+      error = await future.timeout(widget.saveTimeout);
+    } on TimeoutException {
+      token.cancel('save_timeout');
+      _resetSaveError('保存切片超时，请重试');
+      return;
+    } catch (_) {
+      if (token.isCancelled) return;
+      _resetSaveError('保存切片失败，请重试');
+      return;
+    }
     if (!mounted || token.isCancelled) return;
     if (error == null) {
       Navigator.of(context).pop();
       return;
     }
-    setState(() {
-      _cancelToken = null;
-      _saving = false;
-      _progress = null;
-      _error = error;
-    });
+    _resetSaveError(error);
   }
 
   @override

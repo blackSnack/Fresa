@@ -1,0 +1,319 @@
+import 'dart:async';
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:riverpod/riverpod.dart';
+
+import 'library_providers.dart';
+import 'library_view_models.dart';
+
+/// Lifecycle phase of background metadata/cover backfill for a library entry.
+enum LibraryBackfillPhase {
+  /// Not queued or already has complete metadata.
+  idle,
+
+  /// Queued or actively probing media duration and/or cover frame.
+  processing,
+
+  /// Background probe finished (metadata updated or confirmed unavailable).
+  completed,
+
+  /// Background probe failed with an error; clearly distinct from [processing].
+  failed,
+}
+
+/// Immutable UI-facing backfill status snapshot scoped to the active study
+/// library.
+final class LibraryBackfillState {
+  const LibraryBackfillState({
+    required this.libraryCode,
+    this.phasesByEntryId = const <String, LibraryBackfillPhase>{},
+  });
+
+  final String libraryCode;
+  final Map<String, LibraryBackfillPhase> phasesByEntryId;
+
+  LibraryBackfillPhase phaseFor(String entryId) =>
+      phasesByEntryId[entryId] ?? LibraryBackfillPhase.idle;
+
+  LibraryBackfillState withEntryPhase(
+    String entryId,
+    LibraryBackfillPhase phase,
+  ) {
+    final current = phasesByEntryId[entryId] ?? LibraryBackfillPhase.idle;
+    if (current == phase) return this;
+    final next = Map<String, LibraryBackfillPhase>.of(phasesByEntryId);
+    if (phase == LibraryBackfillPhase.idle) {
+      next.remove(entryId);
+    } else {
+      next[entryId] = phase;
+    }
+    return LibraryBackfillState(
+      libraryCode: libraryCode,
+      phasesByEntryId: Map<String, LibraryBackfillPhase>.unmodifiable(next),
+    );
+  }
+}
+
+/// Pure-Dart application coordinator that serializes background metadata/cover
+/// backfill for the active study library while isolating state across library
+/// switches and view lifecycle transitions (#228).
+///
+/// Reuses [LibraryUiActions.backfillEntry] (backed by
+/// `libraryMetadataBackfillerProvider`) without introducing a parallel task
+/// manager or synthetic progress timers.
+final class LibraryBackfillController
+    extends StateNotifier<LibraryBackfillState> {
+  LibraryBackfillController({
+    required String initialLibraryCode,
+    required LibraryUiActions Function() readActions,
+    required void Function(String coverHash) onInvalidateCover,
+    required void Function() onRefreshLibrary,
+  })  : _readActions = readActions,
+        _onInvalidateCover = onInvalidateCover,
+        _onRefreshLibrary = onRefreshLibrary,
+        _activeLibraryCode = initialLibraryCode,
+        super(LibraryBackfillState(libraryCode: initialLibraryCode));
+
+  final LibraryUiActions Function() _readActions;
+  final void Function(String coverHash) _onInvalidateCover;
+  final void Function() _onRefreshLibrary;
+
+  final Map<String, Set<String>> _attemptedKeysByLibrary =
+      <String, Set<String>>{};
+  final Map<String, Map<String, LibraryBackfillPhase>> _phasesByLibrary =
+      <String, Map<String, LibraryBackfillPhase>>{};
+
+  String _activeLibraryCode;
+  int _generation = 0;
+  CancelToken _activeCancelToken = CancelToken();
+  Future<void> _chain = Future<void>.value();
+  bool _disposed = false;
+
+  static String backfillKey(LibraryEntryVm entry) =>
+      entry.isContainer ? '${entry.id}:${entry.episodeCount}' : entry.id;
+
+  static bool isEligibleForBackfill(LibraryEntryVm entry) {
+    if (entry.isHostedOnRemotePeer) return false;
+    if (entry.sourceStatus != LibrarySourceStatusVm.available) return false;
+    if ((entry.sourceUri ?? '').isEmpty) return false;
+    if (entry.isContainer) return entry.mediaType == 'series';
+    return true;
+  }
+
+  /// Whether [entry] visibly lacks metadata (cover or duration) so the card
+  /// should surface a lightweight "解析中" indicator while probing.
+  static bool needsVisibleProgress(LibraryEntryVm entry) {
+    if (entry.durationMs <= 0) return true;
+    final hasCoverHash = (entry.coverBlobHash ?? '').trim().isNotEmpty;
+    if ((entry.mediaType == 'video' || entry.mediaType == 'series') &&
+        !hasCoverHash) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Switches the active study library, immediately cancelling any in-flight
+  /// probe for the previous library so stale callbacks can never mutate the
+  /// newly active library.
+  void syncActiveLibrary(String libraryCode) {
+    if (_disposed || libraryCode == _activeLibraryCode) return;
+    _cancelActiveWork('Switched active study library to $libraryCode');
+    _activeLibraryCode = libraryCode;
+    final saved = _phasesByLibrary[libraryCode];
+    state = LibraryBackfillState(
+      libraryCode: libraryCode,
+      phasesByEntryId: saved == null
+          ? const <String, LibraryBackfillPhase>{}
+          : Map<String, LibraryBackfillPhase>.unmodifiable(saved),
+    );
+  }
+
+  /// Schedules serial background metadata/cover backfill for any eligible
+  /// entries in [entries] that have not yet been attempted in the active
+  /// study library.
+  void scheduleForEntries(
+    List<LibraryEntryVm> entries, {
+    String? libraryCode,
+  }) {
+    if (_disposed) return;
+    final targetLibrary = libraryCode ?? _activeLibraryCode;
+    if (targetLibrary != _activeLibraryCode) {
+      syncActiveLibrary(targetLibrary);
+    }
+
+    final actions = _readActions();
+    if (!actions.hasBackfiller) return;
+
+    final attempted = _attemptedKeysByLibrary.putIfAbsent(
+      targetLibrary,
+      () => <String>{},
+    );
+    final generation = _generation;
+    final cancelToken = _activeCancelToken;
+
+    for (final entry in entries) {
+      if (!isEligibleForBackfill(entry)) continue;
+      final key = backfillKey(entry);
+      if (!attempted.add(key)) continue;
+
+      final showProcessing = needsVisibleProgress(entry);
+      if (showProcessing) {
+        _setPhase(
+          libraryCode: targetLibrary,
+          generation: generation,
+          entryId: entry.id,
+          phase: LibraryBackfillPhase.processing,
+        );
+      }
+
+      // Run metadata/cover probes sequentially so startup never spawns
+      // multiple concurrent headless mpv/ANGLE instances.
+      _chain = _chain.then((_) async {
+        if (_isStale(generation, targetLibrary, cancelToken)) {
+          attempted.remove(key);
+          return;
+        }
+        try {
+          final coverHash = entry.coverBlobHash;
+          final coverPresent = coverHash != null &&
+              coverHash.isNotEmpty &&
+              await actions.hasCoverBytes(coverHash);
+          if (_isStale(generation, targetLibrary, cancelToken)) {
+            attempted.remove(key);
+            return;
+          }
+
+          if (!entry.isContainer &&
+              entry.durationMs > 0 &&
+              (entry.mediaType != 'video' || coverPresent)) {
+            _setPhase(
+              libraryCode: targetLibrary,
+              generation: generation,
+              entryId: entry.id,
+              phase: LibraryBackfillPhase.completed,
+            );
+            return;
+          }
+
+          // If an existing cover hash was dangling (missing CAS bytes), surface
+          // processing now while re-extracting.
+          if (!showProcessing &&
+              (entry.mediaType == 'video' || entry.mediaType == 'series') &&
+              !coverPresent) {
+            _setPhase(
+              libraryCode: targetLibrary,
+              generation: generation,
+              entryId: entry.id,
+              phase: LibraryBackfillPhase.processing,
+            );
+          }
+
+          var refreshedByPartial = false;
+          final changed = await actions.backfillEntry(
+            entry,
+            cancelToken: cancelToken,
+            onPartialUpdate: () {
+              if (_isStale(generation, targetLibrary, cancelToken)) return;
+              refreshedByPartial = true;
+              if (coverHash != null && coverHash.isNotEmpty) {
+                _onInvalidateCover(coverHash);
+              }
+              _onRefreshLibrary();
+            },
+          );
+
+          if (_isStale(generation, targetLibrary, cancelToken)) {
+            attempted.remove(key);
+            return;
+          }
+
+          if (changed) {
+            if (coverHash != null && coverHash.isNotEmpty) {
+              _onInvalidateCover(coverHash);
+            }
+            _onRefreshLibrary();
+          } else if (refreshedByPartial) {
+            // Partial updates already triggered refresh; no extra tick needed.
+          }
+
+          _setPhase(
+            libraryCode: targetLibrary,
+            generation: generation,
+            entryId: entry.id,
+            phase: LibraryBackfillPhase.completed,
+          );
+        } catch (_) {
+          if (_isStale(generation, targetLibrary, cancelToken)) {
+            attempted.remove(key);
+            return;
+          }
+          _setPhase(
+            libraryCode: targetLibrary,
+            generation: generation,
+            entryId: entry.id,
+            phase: LibraryBackfillPhase.failed,
+          );
+        }
+      });
+    }
+  }
+
+  bool _isStale(int generation, String libraryCode, CancelToken token) =>
+      _disposed ||
+      generation != _generation ||
+      libraryCode != _activeLibraryCode ||
+      token.isCancelled;
+
+  void _setPhase({
+    required String libraryCode,
+    required int generation,
+    required String entryId,
+    required LibraryBackfillPhase phase,
+  }) {
+    if (_disposed ||
+        generation != _generation ||
+        libraryCode != _activeLibraryCode) {
+      return;
+    }
+    final map = _phasesByLibrary.putIfAbsent(
+      libraryCode,
+      () => <String, LibraryBackfillPhase>{},
+    );
+    if (phase == LibraryBackfillPhase.idle) {
+      map.remove(entryId);
+    } else {
+      map[entryId] = phase;
+    }
+    state = state.withEntryPhase(entryId, phase);
+  }
+
+  void _cancelActiveWork(String reason) {
+    _generation++;
+    _activeCancelToken.cancel(reason);
+    _activeCancelToken = CancelToken();
+
+    // Any entries still marked processing in the previous library did not
+    // finish; clear them back to idle so returning to that library can resume
+    // cleanly without being stuck in loading.
+    final prevMap = _phasesByLibrary[_activeLibraryCode];
+    final prevAttempted = _attemptedKeysByLibrary[_activeLibraryCode];
+    if (prevMap != null) {
+      final stuckIds = prevMap.entries
+          .where((e) => e.value == LibraryBackfillPhase.processing)
+          .map((e) => e.key)
+          .toList(growable: false);
+      for (final id in stuckIds) {
+        prevMap.remove(id);
+        prevAttempted?.removeWhere((k) => k == id || k.startsWith('$id:'));
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _generation++;
+    _activeCancelToken.cancel('LibraryBackfillController disposed');
+    super.dispose();
+  }
+}

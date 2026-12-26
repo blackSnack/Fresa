@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -1183,6 +1184,54 @@ void main() {
 
         expect(sawStartUnsnapped, isTrue);
         expect(sawStartResnapped, isTrue);
+      },
+    );
+
+    testWidgets(
+      '#131 TrimSaveModal recovers from saveTimeout, cancels token, and keeps cancel enabled while saving',
+      (tester) async {
+        final hangCompleter = Completer<String?>();
+        CancelToken? capturedToken;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildEchoTheme(
+              EchoStyleRegistry.resolve(brightness: Brightness.light),
+              Brightness.light,
+            ),
+            home: Scaffold(
+              body: TrimSaveModal(
+                initialName: 'Test Clip',
+                saveTimeout: const Duration(milliseconds: 50),
+                onSave: (_) => hangCompleter.future,
+                onSaveWithCancel: (_, token, __) {
+                  capturedToken = token;
+                  return hangCompleter.future;
+                },
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
+        await tester.pump();
+
+        expect(find.textContaining('保存中...'), findsOneWidget);
+        final cancelBtn = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey<String>('trim_cancel_btn')),
+        );
+        expect(cancelBtn.onPressed, isNotNull);
+
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pumpAndSettle();
+
+        expect(capturedToken?.isCancelled, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('clipper_status_text')),
+          findsOneWidget,
+        );
+        expect(find.text('保存切片超时，请重试'), findsOneWidget);
+        expect(find.text('保存'), findsOneWidget);
       },
     );
   });
