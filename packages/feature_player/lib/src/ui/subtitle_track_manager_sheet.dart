@@ -654,6 +654,32 @@ class _SubtitleTrackManagerSheetState
     };
   }
 
+  static String _resolveAiLanguageCode(
+    List<EchoSegmentOption<String>> options,
+    String selected, {
+    required String preferredFallback,
+  }) {
+    if (options.isEmpty) return '';
+    String normalize(String code) =>
+        code.trim().toLowerCase().replaceAll('_', '-');
+
+    final normalized = normalize(selected);
+    if (normalized.isNotEmpty) {
+      for (final option in options) {
+        if (normalize(option.value) == normalized) return option.value;
+      }
+      final base = normalized.split('-').first;
+      for (final option in options) {
+        if (normalize(option.value) == base) return option.value;
+      }
+    }
+    final fallbackNormalized = normalize(preferredFallback);
+    for (final option in options) {
+      if (normalize(option.value) == fallbackNormalized) return option.value;
+    }
+    return options.first.value;
+  }
+
   String _langLabel(String code) {
     final normalized = code.trim().toLowerCase();
     if (normalized.isEmpty || normalized == 'und' || normalized == 'unknown') {
@@ -841,6 +867,21 @@ class _SubtitleTrackManagerSheetState
         aiSourceOptions.any((o) => o.value == _selectedAiProviderId)
             ? _selectedAiProviderId
             : aiSourceOptions.first.value;
+    final languageOptions = ref
+        .watch(playerLanguagePackSummariesProvider)
+        .map(
+          (pack) => EchoSegmentOption<String>(
+            key: ValueKey<String>('sub_ai_lang_option_${pack.code}'),
+            value: pack.code,
+            label: pack.displayNameZh,
+          ),
+        )
+        .toList(growable: false);
+    final effectiveAiLang = _resolveAiLanguageCode(
+      languageOptions,
+      _selectedAiLang,
+      preferredFallback: isSecondary ? 'zh' : 'en',
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1051,15 +1092,10 @@ class _SubtitleTrackManagerSheetState
                 }),
               ),
               const SizedBox(height: 10),
-              EchoSegmentedControl<String>(
+              _AiLanguageSelector(
                 label: '语言',
-                value: _selectedAiLang,
-                options: const <EchoSegmentOption<String>>[
-                  EchoSegmentOption(value: 'en', label: '英语'),
-                  EchoSegmentOption(value: 'zh', label: '中文'),
-                  EchoSegmentOption(value: 'ja', label: '日语'),
-                  EchoSegmentOption(value: 'ko', label: '韩语'),
-                ],
+                value: effectiveAiLang,
+                options: languageOptions,
                 onChanged: (v) => setState(() => _selectedAiLang = v),
               ),
               const SizedBox(height: 12),
@@ -1080,10 +1116,10 @@ class _SubtitleTrackManagerSheetState
                     Expanded(
                       child: OutlinedButton(
                         key: const ValueKey<String>('sub_smart_translate_btn'),
-                        onPressed: _translating
+                        onPressed: (_translating || languageOptions.isEmpty)
                             ? null
                             : () => _runSmartTranslation(
-                                  targetLanguage: _selectedAiLang,
+                                  targetLanguage: effectiveAiLang,
                                   providerInstanceId: effectiveAiSource,
                                 ),
                         child: Text(_translating ? '翻译中...' : '智能翻译'),
@@ -1109,6 +1145,89 @@ class _SubtitleTrackManagerSheetState
                   style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
                 ),
               ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AiLanguageSelector extends StatelessWidget {
+  const _AiLanguageSelector({
+    required this.label,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final List<EchoSegmentOption<String>> options;
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final innerRadius = (tokens.controlRadius - 3).clamp(4.0, 20.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(left: 2, bottom: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: tokens.bgElevated,
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            border: Border.fromBorderSide(tokens.subtleBorderSide),
+          ),
+          child: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: <Widget>[
+              for (final option in options)
+                Material(
+                  key: option.key,
+                  color: option.value == value
+                      ? tokens.accentPrimary
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(innerRadius),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => onChanged(option.value),
+                    borderRadius: BorderRadius.circular(innerRadius),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      child: Text(
+                        option.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: option.value == value
+                              ? tokens.onAccentPrimary
+                              : tokens.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
