@@ -59,6 +59,7 @@ class TrackManagerShell extends StatefulWidget {
 }
 
 class _TrackManagerShellState extends State<TrackManagerShell> {
+  final ScrollController _scrollController = ScrollController();
   late TrackManagerTab _activeTab;
   String? _editingAudioTrackId;
 
@@ -66,6 +67,27 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
   void initState() {
     super.initState();
     _activeTab = widget.initialTab;
+  }
+
+  @override
+  void didUpdateWidget(covariant TrackManagerShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.subtitleHeaderTitleOverride !=
+        widget.subtitleHeaderTitleOverride) {
+      _resetScrollToTop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _resetScrollToTop() {
+    if (_scrollController.hasClients && _scrollController.offset != 0) {
+      _scrollController.jumpTo(0);
+    }
   }
 
   AudioTrackDescriptor? _findTrack(
@@ -173,7 +195,13 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
               ),
             Flexible(
               child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(pad.left, 0, pad.right, pad.bottom),
+                controller: _scrollController,
+                padding: EdgeInsets.fromLTRB(
+                  pad.left,
+                  showingSubtitleDetail ? 4 : 0,
+                  pad.right,
+                  pad.bottom,
+                ),
                 child: switch ((_activeTab, editingTrack)) {
                   (TrackManagerTab.subtitle, _) =>
                     widget.subtitleTabBuilder(context),
