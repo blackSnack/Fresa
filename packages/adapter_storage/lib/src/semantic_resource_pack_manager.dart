@@ -66,6 +66,12 @@ final class _VerifiedPackPayload {
   final LanguageFilterPackData filterData;
 }
 
+final class _VerifiedPackScope {
+  final Map<StudyLibraryId, ({int generation, _VerifiedPackPayload payload})>
+      verifiedByLanguage =
+      <StudyLibraryId, ({int generation, _VerifiedPackPayload payload})>{};
+}
+
 /// Concrete filesystem adapter implementing [LanguageResourcePackPort] in a
 /// rebuildable directory physically isolated from `study_<lang>.sqlite` and CAS
 /// asset pools (ADR-0007, ADR-0009 §5).
@@ -85,6 +91,52 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
     'persistentassets',
     'shareddownloads',
   };
+
+  final Object _verifiedScopeZoneKey = Object();
+  int _generation = 0;
+  int _fullVerificationCount = 0;
+
+  /// Number of full on-disk directory scans + SHA-256 verifications performed
+  /// by this manager instance. Exposed for verification and regression testing.
+  int get fullVerificationCount => _fullVerificationCount;
+
+  /// Explicitly invalidates any in-flight verified pack snapshot cached inside
+  /// [runWithVerifiedPackScope], forcing the next lookup to re-verify on disk.
+  void invalidateVerificationCache([StudyLibraryId? studyLanguage]) {
+    _generation++;
+    final scope = _currentVerifiedScope;
+    if (scope == null) return;
+    if (studyLanguage == null) {
+      scope.verifiedByLanguage.clear();
+    } else {
+      scope.verifiedByLanguage.remove(studyLanguage);
+    }
+  }
+
+  /// Runs [action] inside a verification-reuse scope bound to this manager.
+  ///
+  /// The first [inspectPack] or [loadFilterData] call for a language inside the
+  /// scope performs full on-disk directory scanning, `NOTICE`, and streaming
+  /// SHA-256 verification. Subsequent calls for the same language within the
+  /// same scope and pack generation reuse that verified snapshot without
+  /// re-hashing payloads. Any install, replacement, uninstall, verification
+  /// failure, or [invalidateVerificationCache] immediately invalidates the
+  /// snapshot and forces re-verification.
+  Future<T> runWithVerifiedPackScope<T>(Future<T> Function() action) {
+    if (_currentVerifiedScope != null) {
+      return action();
+    }
+    final scope = _VerifiedPackScope();
+    return runZoned<Future<T>>(
+      action,
+      zoneValues: <Object?, Object?>{_verifiedScopeZoneKey: scope},
+    );
+  }
+
+  _VerifiedPackScope? get _currentVerifiedScope {
+    final value = Zone.current[_verifiedScopeZoneKey];
+    return value is _VerifiedPackScope ? value : null;
+  }
 
   final Directory packsRootDir;
 
@@ -221,8 +273,11 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
           mustBeInside: packsRootDir,
         );
         if (removeErr != null) {
+          invalidateVerificationCache(studyLanguage);
           return Err<void, EchoError>(removeErr);
         }
+
+        invalidateVerificationCache(studyLanguage);
 
         if (supportedLanguages.contains(studyLanguage)) {
           try {
@@ -287,6 +342,16 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
   Future<Result<_VerifiedPackPayload, EchoError>> _loadVerifiedPack(
     StudyLibraryId studyLanguage,
   ) async {
+    final scope = _currentVerifiedScope;
+    if (scope != null) {
+      final cached = scope.verifiedByLanguage[studyLanguage];
+      if (cached != null && cached.generation == _generation) {
+        return Ok<_VerifiedPackPayload, EchoError>(cached.payload);
+      }
+      scope.verifiedByLanguage.remove(studyLanguage);
+    }
+
+    final generationAtStart = _generation;
     if (!supportedLanguages.contains(studyLanguage)) {
       return Err<_VerifiedPackPayload, EchoError>(
         _unavailable(
@@ -331,7 +396,19 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
         ),
       );
     }
-    return _verifyPackDirectory(packDir: packDir, studyLanguage: studyLanguage);
+    final verified = await _verifyPackDirectory(
+      packDir: packDir,
+      studyLanguage: studyLanguage,
+    );
+    if (verified.isOk && scope != null && _generation == generationAtStart) {
+      scope.verifiedByLanguage[studyLanguage] = (
+        generation: generationAtStart,
+        payload: verified.valueOrNull!,
+      );
+    } else if (verified.isErr) {
+      scope?.verifiedByLanguage.remove(studyLanguage);
+    }
+    return verified;
   }
 
   Future<Result<LanguageResourcePackManifest, EchoError>> _runInstall({
@@ -460,6 +537,7 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
         }
 
         await StoragePaths.deleteFileAsync(_uninstalledMarkerFile(studyLanguage));
+        invalidateVerificationCache(studyLanguage);
         final manifest = verified.valueOrNull!.manifest;
         emit(
           TaskProgress(
@@ -623,6 +701,7 @@ final class SemanticResourcePackManager implements LanguageResourcePackPort {
     CancelToken? cancelToken,
     void Function(TaskProgress progress)? onProgress,
   }) async {
+    _fullVerificationCount++;
     final scanRes = await _scanPackEntries(packDir, cancelToken: cancelToken);
     if (scanRes.isErr) {
       return Err<_VerifiedPackPayload, EchoError>(scanRes.errorOrNull!);
