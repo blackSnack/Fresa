@@ -51,6 +51,18 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
   bool _multiSelect = false;
   final Set<String> _selectedPaths = <String>{};
   String? _loadError;
+  VoidCallback? _dismissRemoteToast;
+
+  void _clearRemoteToast() {
+    final dismiss = _dismissRemoteToast;
+    _dismissRemoteToast = null;
+    dismiss?.call();
+  }
+
+  void _notify(String message, {bool isError = false}) {
+    if (!mounted) return;
+    _dismissRemoteToast = showEchoToast(context, message, isError: isError);
+  }
 
   bool get _isPickMode => widget.onEpisodesPicked != null;
 
@@ -74,11 +86,18 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
   void didUpdateWidget(covariant RemoteBrowserView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.connection.id != widget.connection.id) {
+      _clearRemoteToast();
       _session = null;
       _currentDir =
           normalizeBrowserPath(widget.connection.lastBrowseDir ?? '/');
       unawaited(_initAndLoad(_currentDir, persistLastDir: false));
     }
+  }
+
+  @override
+  void dispose() {
+    _clearRemoteToast();
+    super.dispose();
   }
 
   RemoteBrowserSession _ensureSession() {
@@ -134,7 +153,7 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
   Future<void> _importSingleRemoteFile(VfsEntry entry) async {
     final mediaType = MediaPathClassifier.classifyMediaType(entry.name);
     if (mediaType == null) {
-      showEchoToast(context, '不支持作为独立音频/视频导入的文件类型', isError: true);
+      _notify('不支持作为独立音频/视频导入的文件类型', isError: true);
       return;
     }
 
@@ -151,10 +170,10 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
           final subNote = result.subtitleFileName != null
               ? '（已绑定 ${result.subtitleFileName}）'
               : '';
-          showEchoToast(context, '已导入「${entry.name}」$subNote');
+          _notify('已导入「${entry.name}」$subNote');
           widget.onSingleImported?.call(result.mediaId);
         },
-        onErr: (err) => showEchoToast(context, err.message, isError: true),
+        onErr: (err) => _notify(err.message, isError: true),
       );
     } finally {
       if (mounted) {
@@ -175,7 +194,7 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
   Future<void> _handleFolderSeriesImport() async {
     final mediaEntries = _mediaEntriesInDir();
     if (mediaEntries.isEmpty) {
-      showEchoToast(context, '当前目录没有可导入的音视频文件', isError: true);
+      _notify('当前目录没有可导入的音视频文件', isError: true);
       return;
     }
 
@@ -266,7 +285,10 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
               children: <Widget>[
                 EchoNavButton.back(
                   key: const ValueKey<String>('remote_browser_back_btn'),
-                  onPressed: widget.onBack,
+                  onPressed: () {
+                    _clearRemoteToast();
+                    widget.onBack();
+                  },
                 ),
                 const SizedBox(width: 10),
                 Expanded(

@@ -29,11 +29,8 @@ class ImportCenterView extends ConsumerStatefulWidget {
 }
 
 class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
-  String? _statusMessage;
-  bool _isError = false;
   bool _busy = false;
-  List<ImportTrackMatchPreviewVm> _lastMatchPreviews =
-      const <ImportTrackMatchPreviewVm>[];
+  VoidCallback? _dismissImportToast;
 
   String? _pendingSeriesTitle;
   String? _pendingSeriesDir;
@@ -43,21 +40,37 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   VfsConnectionConfig? _browsingConnection;
   bool _showingRssView = false;
 
-  void _showStatus(String msg, {bool isError = false}) {
+  void _dismissToast() {
+    final dismiss = _dismissImportToast;
+    _dismissImportToast = null;
+    dismiss?.call();
+  }
+
+  void _showToast(
+    String msg, {
+    EchoToastTone tone = EchoToastTone.success,
+  }) {
     if (!mounted) return;
-    setState(() {
-      _statusMessage = msg;
-      _isError = isError;
-    });
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.clearSnackBars();
-    messenger?.showSnackBar(SnackBar(content: Text(msg)));
+    _dismissImportToast = showEchoToast(context, msg, tone: tone);
+  }
+
+  void _showErrorToast(String rawMessage) {
+    final message =
+        rawMessage.startsWith('导入失败') ? rawMessage : '导入失败：$rawMessage';
+    _showToast(message, tone: EchoToastTone.error);
+  }
+
+  @override
+  void dispose() {
+    _dismissToast();
+    super.dispose();
   }
 
   Future<void> _handleDesktopOrDirectPick({
     required String mediaType,
   }) async {
     if (_busy) return;
+    _dismissToast();
     setState(() => _busy = true);
     try {
       await _ingestPickedFiles(mediaType: mediaType);
@@ -72,6 +85,8 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       return;
     }
 
+    _dismissToast();
+    final targetLang = ref.read(importActiveLanguageCodeProvider);
     final choice = await showEchoModal<String>(
       context: context,
       maxWidth: 420,
@@ -113,7 +128,11 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
         );
       },
     );
-    if (!mounted || choice == null) return;
+    if (!mounted ||
+        choice == null ||
+        ref.read(importActiveLanguageCodeProvider) != targetLang) {
+      return;
+    }
     if (choice == 'files') {
       await _handleDesktopOrDirectPick(mediaType: 'video');
     } else if (choice == 'gallery') {
@@ -122,11 +141,13 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   }
 
   Future<void> _handleSeriesTap() async {
+    _dismissToast();
     if (widget.onOpenSeriesImport != null) {
       widget.onOpenSeriesImport!();
       return;
     }
 
+    final targetLang = ref.read(importActiveLanguageCodeProvider);
     final choice = await showEchoModal<String>(
       context: context,
       maxWidth: 420,
@@ -168,15 +189,23 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
         );
       },
     );
-    if (!mounted || choice == null) return;
+    if (!mounted ||
+        choice == null ||
+        ref.read(importActiveLanguageCodeProvider) != targetLang) {
+      return;
+    }
 
     final localActions = ref.read(importLocalActionsProvider);
     final selection = choice == 'folder'
         ? await localActions.pickSeriesFromFolder()
         : await localActions.pickSeriesFromFiles();
-    if (!mounted || selection.isCancelled) return;
+    if (!mounted ||
+        selection.isCancelled ||
+        ref.read(importActiveLanguageCodeProvider) != targetLang) {
+      return;
+    }
     if (selection.errorMessage != null) {
-      _showStatus(selection.errorMessage!, isError: true);
+      _showErrorToast(selection.errorMessage!);
       return;
     }
     setState(() {
@@ -187,61 +216,65 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   }
 
   Future<void> _openStreamUrlDialog() async {
+    _dismissToast();
+    final targetLang = ref.read(importActiveLanguageCodeProvider);
     final importedId = await showEchoModal<String>(
       context: context,
       maxWidth: 420,
       builder: (_) => const StreamUrlImportDialog(),
     );
-    if (!mounted || importedId == null) return;
-    _showStatus('已成功校验并导入在线流媒体链接');
+    if (!mounted ||
+        importedId == null ||
+        ref.read(importActiveLanguageCodeProvider) != targetLang) {
+      return;
+    }
+    _showToast('已成功校验并导入在线流媒体链接');
   }
 
   Future<void> _ingestPickedFiles({
     required String mediaType,
     bool useGallery = false,
   }) async {
+    final targetLang = ref.read(importActiveLanguageCodeProvider);
     final res = await ref.read(importLocalActionsProvider).pickAndIngestFiles(
           mediaType: mediaType,
           useGallery: useGallery,
         );
-    if (!mounted) return;
+    if (!mounted || ref.read(importActiveLanguageCodeProvider) != targetLang) {
+      return;
+    }
     res.fold(
       onOk: (summary) {
         if (summary == null) return;
-        setState(() => _lastMatchPreviews = summary.matchPreviews);
-        if (summary.importedMediaIds.isNotEmpty) {
-          final subNote = summary.autoBoundSubtitleCount > 0
-              ? '，并自动匹配绑定 ${summary.autoBoundSubtitleCount} 条同名外挂字幕'
-              : '';
-          final dupNote = summary.duplicatePaths.isNotEmpty
-              ? '（跳过 ${summary.duplicatePaths.length} 个已存在条目）'
-              : '';
-          _showStatus(
-            '已成功导入 ${summary.importedMediaIds.length} 个媒体$subNote$dupNote',
-          );
-        } else if (summary.duplicatePaths.isNotEmpty) {
-          _showStatus('资料库中已存在相同路径媒体', isError: true);
-        } else {
-          _showStatus('未识别到受支持的媒体文件格式', isError: true);
-        }
+        final toast = buildBatchImportToast(summary);
+        _showToast(toast.message, tone: toast.tone);
       },
-      onErr: (err) => _showStatus(err.message, isError: true),
+      onErr: (err) => _showErrorToast(err.message),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(importActiveLanguageCodeProvider, (previous, next) {
+      if (previous != next) {
+        _dismissToast();
+      }
+    });
+
     final pendingEpisodes = _pendingSeriesEpisodes;
     if (pendingEpisodes != null) {
       return NewSeriesConfirmView(
         initialTitle: _pendingSeriesTitle ?? '新建虚拟剧集',
         initialEpisodes: pendingEpisodes,
         browseDirectory: _pendingSeriesDir,
-        onCancel: () => setState(() {
-          _pendingSeriesEpisodes = null;
-          _pendingSeriesTitle = null;
-          _pendingSeriesDir = null;
-        }),
+        onCancel: () {
+          _dismissToast();
+          setState(() {
+            _pendingSeriesEpisodes = null;
+            _pendingSeriesTitle = null;
+            _pendingSeriesDir = null;
+          });
+        },
         onCreated: (_) {
           final count = pendingEpisodes.length;
           final title = _pendingSeriesTitle ?? '虚拟剧集';
@@ -252,7 +285,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
             _browsingConnection = null;
             _activeRemoteManagerProtocol = null;
           });
-          _showStatus('已创建剧集「$title」（共 $count 集）');
+          _showToast('已创建剧集「$title」（共 $count 集）');
         },
         onAppended: (_, title, result) {
           setState(() {
@@ -262,23 +295,28 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
             _browsingConnection = null;
             _activeRemoteManagerProtocol = null;
           });
-          _showStatus(
-            '已向「$title」新增 ${result.addedCount} 集，去重跳过 ${result.skippedDuplicateCount} 集',
+          final toast = buildAppendEpisodesToast(
+            title: title,
+            result: result,
           );
+          _showToast(toast.message, tone: toast.tone);
         },
       );
     }
 
     if (_showingRssView) {
       return RssPodcastImportView(
-        onBack: () => setState(() => _showingRssView = false),
+        onBack: () {
+          _dismissToast();
+          setState(() => _showingRssView = false);
+        },
         onSubscribed: (_) {
           setState(() => _showingRssView = false);
-          _showStatus('已成功订阅播客至资料库');
+          _showToast('已成功订阅播客至资料库');
         },
         onImportedSingles: (ids) {
           setState(() => _showingRssView = false);
-          _showStatus('已导入 ${ids.length} 个播客单集');
+          _showToast('已导入 ${ids.length} 个播客单集');
         },
       );
     }
@@ -287,7 +325,10 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     if (browsingConn != null) {
       return RemoteBrowserView(
         connection: browsingConn,
-        onBack: () => setState(() => _browsingConnection = null),
+        onBack: () {
+          _dismissToast();
+          setState(() => _browsingConnection = null);
+        },
         onSwitchConnection: (nextConn) async {
           final fresh = (await ref
                       .read(importRemoteActionsProvider)
@@ -295,14 +336,16 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                   .valueOrNull ??
               nextConn;
           if (!mounted) return;
+          _dismissToast();
           setState(() => _browsingConnection = fresh);
         },
-        onSingleImported: (_) => _showStatus('已从远程目录导入媒体至资料库'),
+        // RemoteBrowserView already emits a single filename-specific toast.
         onCreateSeries: ({
           required suggestedTitle,
           required episodes,
           required browseDir,
         }) {
+          _dismissToast();
           setState(() {
             _pendingSeriesTitle = suggestedTitle;
             _pendingSeriesEpisodes = episodes;
@@ -316,7 +359,10 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
     if (managerProtocol != null) {
       return RemoteConnectionsView(
         protocol: managerProtocol,
-        onBack: () => setState(() => _activeRemoteManagerProtocol = null),
+        onBack: () {
+          _dismissToast();
+          setState(() => _activeRemoteManagerProtocol = null);
+        },
         onSelectConnection: (conn) async {
           final fresh = (await ref
                       .read(importRemoteActionsProvider)
@@ -324,6 +370,7 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                   .valueOrNull ??
               conn;
           if (!mounted) return;
+          _dismissToast();
           setState(() => _browsingConnection = fresh);
         },
       );
@@ -418,92 +465,6 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                       fontSize: 12,
                     ),
                   ),
-                  if (_statusMessage != null) ...<Widget>[
-                    const SizedBox(height: 12),
-                    Container(
-                      key: const ValueKey<String>('import_status_banner'),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: tokens.bgSurface,
-                        borderRadius:
-                            BorderRadius.circular(tokens.cardRadius),
-                        border: Border.fromBorderSide(
-                          _isError
-                              ? BorderSide(color: tokens.danger)
-                              : tokens.subtleBorderSide,
-                        ),
-                      ),
-                      child: Text(
-                        _statusMessage!,
-                        style: TextStyle(
-                          color: _isError ? tokens.danger : tokens.textPrimary,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (_lastMatchPreviews.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 10),
-                    Container(
-                      key: const ValueKey<String>('import_match_preview_card'),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: tokens.bgSurface,
-                        borderRadius:
-                            BorderRadius.circular(tokens.cardRadius),
-                        border: Border.fromBorderSide(tokens.subtleBorderSide),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Text(
-                            '自动匹配结果',
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          for (final preview in _lastMatchPreviews) ...<Widget>[
-                            Text(
-                              preview.mediaTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: tokens.textPrimary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '音轨：${preview.selectedAudioLabel}',
-                              style: TextStyle(
-                                color: tokens.textSecondary,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                            Text(
-                              preview.primarySubtitleMatched &&
-                                      preview.primarySubtitleLabel != null
-                                  ? '主字幕：${preview.primarySubtitleLabel}（${preview.primarySubtitleLanguageCode ?? '已匹配'}）'
-                                  : (preview.primarySubtitleLabel != null
-                                      ? '外挂字幕：${preview.primarySubtitleLabel}（语种未匹配，稍后可在字幕管理确认）'
-                                      : '主字幕：未匹配（稍后可添加）'),
-                              style: TextStyle(
-                                color: preview.primarySubtitleMatched
-                                    ? tokens.accentAcoustic
-                                    : tokens.textSecondary,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 20),
                   Text(
                     '本地导入',
@@ -563,9 +524,12 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                         connectionCountKey: const ValueKey<String>(
                           'import_smb_conn_count',
                         ),
-                        onTap: () => setState(
-                          () => _activeRemoteManagerProtocol = VfsProtocol.smb,
-                        ),
+                        onTap: () {
+                          _dismissToast();
+                          setState(
+                            () => _activeRemoteManagerProtocol = VfsProtocol.smb,
+                          );
+                        },
                       ),
                       _ImportActionCard(
                         key: const ValueKey<String>('import_webdav_card'),
@@ -575,16 +539,22 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                         connectionCountKey: const ValueKey<String>(
                           'import_webdav_conn_count',
                         ),
-                        onTap: () => setState(
-                          () =>
-                              _activeRemoteManagerProtocol = VfsProtocol.webdav,
-                        ),
+                        onTap: () {
+                          _dismissToast();
+                          setState(
+                            () => _activeRemoteManagerProtocol =
+                                VfsProtocol.webdav,
+                          );
+                        },
                       ),
                       _ImportActionCard(
                         key: const ValueKey<String>('import_rss_card'),
                         kind: EchoImportTileKind.rss,
                         title: 'RSS 播客',
-                        onTap: () => setState(() => _showingRssView = true),
+                        onTap: () {
+                          _dismissToast();
+                          setState(() => _showingRssView = true);
+                        },
                       ),
                       _ImportActionCard(
                         key: const ValueKey<String>('import_url_card'),
@@ -602,6 +572,114 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       },
     );
   }
+}
+
+/// Maps a local batch import summary into a single concise top-toast payload.
+///
+/// Only reports facts present in [summary] (duplicates and unmatched sidecar
+/// subtitles); non-duplicate partial failure counts are not exposed by
+/// `SingleBatchImportResult`.
+@visibleForTesting
+({String message, EchoToastTone tone}) buildBatchImportToast(
+  BatchImportSummaryVm summary,
+) {
+  final importedCount = summary.importedMediaIds.length;
+  final duplicateCount = summary.duplicatePaths.length;
+
+  if (importedCount == 0 && duplicateCount > 0) {
+    return (
+      message: '已跳过 $duplicateCount 个重复文件，未导入新内容',
+      tone: EchoToastTone.warning,
+    );
+  }
+  if (importedCount == 0) {
+    return (
+      message: '导入失败：未识别到受支持的媒体文件格式',
+      tone: EchoToastTone.error,
+    );
+  }
+
+  if (importedCount == 1 && duplicateCount == 0) {
+    final preview =
+        summary.matchPreviews.length == 1 ? summary.matchPreviews.first : null;
+    if (preview != null && preview.primarySubtitleLabel != null) {
+      if (preview.primarySubtitleMatched) {
+        final lang = preview.primarySubtitleLanguageCode;
+        final langNote = lang != null && lang.isNotEmpty ? '（$lang）' : '';
+        return (
+          message:
+              '已导入「${preview.mediaTitle}」· 主字幕：${preview.primarySubtitleLabel}$langNote',
+          tone: EchoToastTone.success,
+        );
+      }
+      return (
+        message: '已导入「${preview.mediaTitle}」· 外挂字幕语种未匹配，可在字幕管理确认',
+        tone: EchoToastTone.warning,
+      );
+    }
+    if (preview == null && summary.autoBoundSubtitleCount > 0) {
+      return (
+        message: '已导入 1 个媒体 · 自动绑定 ${summary.autoBoundSubtitleCount} 条字幕',
+        tone: EchoToastTone.success,
+      );
+    }
+    final target = preview != null ? '「${preview.mediaTitle}」' : ' 1 个媒体';
+    return (
+      message: '已导入$target · 暂未匹配字幕，稍后可添加',
+      tone: EchoToastTone.success,
+    );
+  }
+
+  final unmatchedCount = summary.matchPreviews
+      .where((p) => p.primarySubtitleLabel != null && !p.primarySubtitleMatched)
+      .length;
+  final buffer = StringBuffer('已导入 $importedCount 个媒体');
+  if (summary.autoBoundSubtitleCount > 0) {
+    buffer.write('，自动绑定 ${summary.autoBoundSubtitleCount} 条字幕');
+  }
+  if (duplicateCount > 0) {
+    buffer.write('（跳过 $duplicateCount 个重复）');
+  }
+  if (unmatchedCount > 0) {
+    buffer.write('，$unmatchedCount 条字幕语种未匹配');
+  }
+  return (
+    message: buffer.toString(),
+    tone: (duplicateCount > 0 || unmatchedCount > 0)
+        ? EchoToastTone.warning
+        : EchoToastTone.success,
+  );
+}
+
+/// Maps a series append result into a single concise top-toast payload.
+@visibleForTesting
+({String message, EchoToastTone tone}) buildAppendEpisodesToast({
+  required String title,
+  required AppendEpisodesResultVm result,
+}) {
+  if (result.addedCount == 0 && result.skippedDuplicateCount > 0) {
+    return (
+      message: '「$title」未新增分集，跳过 ${result.skippedDuplicateCount} 个已存在分集',
+      tone: EchoToastTone.warning,
+    );
+  }
+  if (result.addedCount > 0 && result.skippedDuplicateCount > 0) {
+    return (
+      message:
+          '已向「$title」新增 ${result.addedCount} 集（跳过 ${result.skippedDuplicateCount} 个重复）',
+      tone: EchoToastTone.warning,
+    );
+  }
+  if (result.addedCount > 0) {
+    return (
+      message: '已向「$title」新增 ${result.addedCount} 集',
+      tone: EchoToastTone.success,
+    );
+  }
+  return (
+    message: '「$title」未新增分集',
+    tone: EchoToastTone.warning,
+  );
 }
 
 class _ImportActionCard extends StatelessWidget {
