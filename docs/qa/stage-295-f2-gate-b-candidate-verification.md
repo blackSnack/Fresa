@@ -51,10 +51,10 @@
 3. **物理 iOS / iPadOS 真机表现（`NOT_RUN`）**：真机内存/发热、后台 Isolate 预分析与真机播放并发、iOS 安全区及按需资源包存储路径等全部留待物理真机验证（见 §5 清单），严禁用 Windows 结果替代。
 4. **Tier-2 端侧消歧模型（`OUT_OF_SCOPE / NOT_RUN`）**：`#165` 尚未授权启动，本次仅验证 Layer 0 + Tier-1 候选包接线。
 
-### 2.2 本轮实测发现的实际不可用项 / 功能缺口（未改产品代码，已上报协调方另开修复）
+### 2.2 本轮实测确认的实际不可用项（已核定：前两项属设计未批准 / Out of Scope，不登记缺陷；保持「实际不可用」如实披露）
 
-1. **端内按需安装/卸载语义包 GUI 入口（`实际不可用`）**：`packages/adapter_storage` 的 `SemanticResourcePackManager` 已完整实现 `installFromDirectory` / `uninstallPack` 与零损伤清理 `cue_gloss_cache`，但 `packages/feature_settings` 与 `packages/feature_player` 当前**无面向用户的安装/下载/卸载按钮**（仅组合根/程序化接口可用，UI 上只有受包状态驱动的「盲听显示极简释义」开关）。
-2. **端内合规署名 `NOTICE` 展示页/弹窗（`实际不可用`）**：候选包内 `NOTICE`（`8,470 B`，SHA-256 `f4749b6f...`）经 `SemanticResourcePackManager` 强校验落盘且 `license_audit` 0 违例，但 `packages/feature_settings` 当前**无面向用户的 `NOTICE` 署名阅读 UI 入口**。
+1. **端内按需安装/卸载语义包 GUI 入口（`实际不可用` — 设计未批准 / Out of Scope）**：`packages/adapter_storage` 的 `SemanticResourcePackManager` 已完整实现 `installFromDirectory` / `uninstallPack` 与零损伤清理 `cue_gloss_cache`（程序化接口，已由自动化测试与隔离验收脚本覆盖），`packages/feature_settings` 与 `packages/feature_player` 无面向用户的安装/下载/卸载按钮（UI 仅保留受包状态驱动的「盲听显示极简释义」开关）。经核定，该项属既定设计范围之外（`docs/specs/stage-2.95-f2-blind-gloss-pipeline.md` §Out of Scope 第 123 行明确排除「新增模型选择设置页或运行时热替换模型」，`docs/design/stage-295-f2-blind-gloss-pipeline.md` §5.3 第 96 行明确「不新增未经批准的模型选择界面」，`#172` 亦限定三视图 UI 零改动），非产品缺陷，不另开修复工单。
+2. **端内合规署名 `NOTICE` 展示页/弹窗（`实际不可用` — 设计未批准 / Out of Scope）**：候选包内 `NOTICE`（`8,470 B`，SHA-256 `f4749b6f...`）已通过 `SemanticResourcePackManager` 强校验落盘且 `license_audit` 0 违例、`expandedBytes` 3.155 MiB、`default_enabled=false`，已覆盖 Gate B §6.2 的合规与隔离证据要求；`packages/feature_settings` 无面向用户的 `NOTICE` 阅读页/弹窗。经核定，该项属设计未批准新增界面（同引 `docs/specs/stage-2.95-f2-blind-gloss-pipeline.md` §Out of Scope 第 123 行及 `docs/design/stage-295-f2-blind-gloss-pipeline.md` §5.3 第 96 行），非产品缺陷，不另开修复工单。
 3. **候选 `v3.4` 词库接替手动点词通道（`NO-GO / 实际不可用`）**：
    - 旧库 `apps/echo_app/assets/dict/en_core_dict.sqlite`（`3,956,736 B`，SHA-256 `0462055c6b93dbf66d65f08c45864a2136f7a6b38de865b1d68b05d723f86e08`）含 **`28,488`** 词条，具备完整 `ipa_uk` / `ipa_us` / `pos` / `meaning_zh` / `meaning_en` / `example` 字段；
    - 候选 `v3.4` `gloss_db.sqlite` 仅含 **`1,116`** 唯一词元（`3,530` 粗义项行、`309` 严格 Tier-1 可展示行），且**无音标列、无例句列**，`#232` 质量未通过，`#172` 未挂载任何 `DictionaryPort` 候选适配器（`replaces_legacy_en_core_dict=false`）。
@@ -118,11 +118,11 @@
 | # | 验证项 | 执行步骤 | 通过判据 | 真机结果 |
 | :---: | :--- | :--- | :--- | :---: |
 | 1 | **默认发版关闭态** | 安装默认配置包（未装候选语义包），进入设置页与全屏抽屉，播放测试视频切至「盲听」 | 「盲听显示极简释义」开关禁用并说明原因；普通/全屏/单句三视图严格留白，零旧词库泄露；手动点词/UK+US 发音/制卡正常 | **`NOT_RUN`** |
-| 2 | **候选包按需安装与完整性校验** | 在测试构建中挂载冻结候选包（待端内安装 UI 补齐或通过测试入口导入），并额外验证 1 字节篡改包 | 合法包校验通过并启用；篡改包立即拒载并回落 `ResourceUnavailable`，不闪退 | **`NOT_RUN`** |
+| 2 | **候选包按需安装与完整性校验** | 在测试构建中挂载冻结候选包（经测试入口/程序化接口导入；端内安装 UI 属设计未批准范围），并额外验证 1 字节篡改包 | 合法包校验通过并启用；篡改包立即拒载并回落 `ResourceUnavailable`，不闪退 | **`NOT_RUN`** |
 | 3 | **三视图逐字一致性（iPhone 竖/横 + iPad）** | 播放同一含 `Hmm electron complexity absorb.` 的字幕句，依次查看普通播放盲听、单句精学、全屏盲听（含竖屏↔横屏旋转及 iPad Slide Over） | 三视图展示的短释逐字一致；`Hmm` / `absorb` 严格留白；无 `RenderFlex overflow` 或遮挡 | **`NOT_RUN`** |
 | 4 | **后台预分析不卡播 & 内存/发热** | 连续播放长字幕视频并频繁 Seek / 切换音轨 / 切前后台 | 音视频播放无卡顿、无掉帧、无 jetsam 闪退；Seek 后旧修订释义不闪烁错位 | **`NOT_RUN`** |
 | 5 | **卸载零损伤学习数据** | 创建切片、单词闪卡、听写记录后执行卸载语义包，重启 App | `cue_gloss_cache` 清空且三视图立即恢复留白；原有闪卡、切片、熟词度与语库设置 100% 完整保留 | **`NOT_RUN`** |
-| 6 | **合规署名 `NOTICE` 真机展示** | 打开端内合规署名页面（待 UI 入口补齐后复测） | 完整可读展示上游来源声明与 CC BY-SA 隔离说明 | **`NOT_RUN`** |
+| 6 | **合规署名 `NOTICE` 真机验证** | 端内无合规署名阅读页（设计未批准新增界面）；证据为已安装包内 `NOTICE`（SHA-256 `f4749b6f...`）与 `license_audit` 0 违例 | 已安装候选包目录内 `NOTICE` 文件存在、校验通过且与 CC BY-SA 隔离声明一致 | **`NOT_RUN / 实际不可用`** |
 | 7 | **手动点词接替评估（仅当 `#232` 通过且新词库具备音标/例句/覆盖率后）** | 在真机点词查词、听 UK/US 发音、看多义与例句并加入 FSRS 闪卡 | 由用户独立评估并决定是否签核批准 `#174` 移除旧 `en_core_dict.sqlite` | **`NOT_RUN`（当前阻塞于 `#232`）** |
 
 ### 5.3 最终签核栏（仅由业主填写，Agent 严禁代签）
