@@ -16,7 +16,6 @@ import '../application/player_subtitle_ops.dart';
 import 'blind_gloss_hint.dart';
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
-import 'online_subtitle_search_dialog.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
 import 'track_manager_shell.dart';
@@ -60,9 +59,6 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     required this.request,
     required this.onBack,
     this.onOpenTrackManager,
-    this.onOpenLocalSubtitleImport,
-    this.onOpenOnlineSubtitleNotice,
-    this.onOpenAiSubtitleNotice,
     this.onTrackUpdated,
     this.onTapWord,
     this.customWordLookupBuilder,
@@ -72,9 +68,6 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
   final PlayerLaunchRequest request;
   final VoidCallback onBack;
   final VoidCallback? onOpenTrackManager;
-  final VoidCallback? onOpenLocalSubtitleImport;
-  final VoidCallback? onOpenOnlineSubtitleNotice;
-  final VoidCallback? onOpenAiSubtitleNotice;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
   final ValueChanged<String>? onTapWord;
   final Widget Function(
@@ -265,33 +258,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     widget.onTrackUpdated?.call(aligned);
   }
 
-  Future<void> _openDefaultOnlineSearch(
-    IntensivePlayerController controller,
-    PlayerLaunchRequest currentRequest,
-  ) async {
-    final repo = ref.read(playerSubtitleTrackFacadeProvider);
-    if (repo == null) {
-      _showSnack('当前环境未挂载字幕仓库');
-      return;
-    }
-    await showEchoModal<AlignedSubtitleTrack>(
-      context: context,
-      maxWidth: 760,
-      maxHeightFactor: 0.90,
-      builder: (_) => OnlineSubtitleSearchDialog(
-        mediaId: currentRequest.mediaId,
-        repository: repo,
-        initialQuery: currentRequest.title,
-        sourceScheme: currentRequest.sourceScheme,
-        sourceUri: currentRequest.sourceUri,
-        onRequestAiSubtitles: () => _showSnack('AI 生成字幕：未安装 / 本阶段不提供'),
-        onBound: (aligned) => unawaited(
-          _applyAlignedTrack(controller, currentRequest, aligned),
-        ),
-      ),
-    );
-  }
-
   Future<void> _openDefaultTrackManager(
     IntensivePlayerController controller,
     PlayerLaunchRequest currentRequest,
@@ -383,15 +349,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
             ? null
             : () =>
                 _openDefaultTrackManager(controller, uiState.launchRequest));
-    final effectiveLocalSubImport =
-        widget.onOpenLocalSubtitleImport ?? effectiveTrackManager;
-    final effectiveOnlineSubNotice = widget.onOpenOnlineSubtitleNotice ??
-        (subtitleRepo == null
-            ? () => _showSnack('当前环境未挂载字幕仓库')
-            : () =>
-                _openDefaultOnlineSearch(controller, uiState.launchRequest));
-    final effectiveAiSubNotice = widget.onOpenAiSubtitleNotice ??
-        () => _showSnack('AI 生成字幕：未安装 / 本阶段不提供');
 
     return Shortcuts(
       shortcuts: const <ShortcutActivator, Intent>{
@@ -487,9 +444,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         player: widget,
                         clipperPanel: _clipperPanelHost,
                         onOpenTrackManager: effectiveTrackManager,
-                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
-                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
-                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
                         onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
@@ -500,9 +454,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         player: widget,
                         clipperPanel: _clipperPanelHost,
                         onOpenTrackManager: effectiveTrackManager,
-                        onOpenLocalSubtitleImport: effectiveLocalSubImport,
-                        onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
-                        onOpenAiSubtitleNotice: effectiveAiSubNotice,
                         onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
@@ -513,9 +464,6 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                       clipperPanel: _clipperPanelHost,
                       desktop: isDesktopDevice,
                       onOpenTrackManager: effectiveTrackManager,
-                      onOpenLocalSubtitleImport: effectiveLocalSubImport,
-                      onOpenOnlineSubtitleNotice: effectiveOnlineSubNotice,
-                      onOpenAiSubtitleNotice: effectiveAiSubNotice,
                       onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                     );
                   },
@@ -673,9 +621,6 @@ class _DesktopPlayerLayout extends StatelessWidget {
     required this.player,
     required this.clipperPanel,
     this.onOpenTrackManager,
-    this.onOpenLocalSubtitleImport,
-    this.onOpenOnlineSubtitleNotice,
-    this.onOpenAiSubtitleNotice,
     this.onOpenSentenceStudy,
   });
 
@@ -684,9 +629,6 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final IntensivePlayerView player;
   final Widget clipperPanel;
   final VoidCallback? onOpenTrackManager;
-  final VoidCallback? onOpenLocalSubtitleImport;
-  final VoidCallback? onOpenOnlineSubtitleNotice;
-  final VoidCallback? onOpenAiSubtitleNotice;
   final VoidCallback? onOpenSentenceStudy;
 
   Widget _bottomOrClipper() {
@@ -729,9 +671,6 @@ class _DesktopPlayerLayout extends StatelessWidget {
           controller: controller,
           player: player,
           isPhone: false,
-          onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-          onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-          onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
           onOpenTrackManager: onOpenTrackManager,
         ),
         const SizedBox(height: 10),
@@ -788,9 +727,6 @@ class _TabletPortraitLayout extends StatelessWidget {
     required this.clipperPanel,
     this.desktop = false,
     this.onOpenTrackManager,
-    this.onOpenLocalSubtitleImport,
-    this.onOpenOnlineSubtitleNotice,
-    this.onOpenAiSubtitleNotice,
     this.onOpenSentenceStudy,
   });
 
@@ -800,9 +736,6 @@ class _TabletPortraitLayout extends StatelessWidget {
   final Widget clipperPanel;
   final bool desktop;
   final VoidCallback? onOpenTrackManager;
-  final VoidCallback? onOpenLocalSubtitleImport;
-  final VoidCallback? onOpenOnlineSubtitleNotice;
-  final VoidCallback? onOpenAiSubtitleNotice;
   final VoidCallback? onOpenSentenceStudy;
 
   @override
@@ -838,9 +771,6 @@ class _TabletPortraitLayout extends StatelessWidget {
                       controller: controller,
                       player: player,
                       isPhone: false,
-                      onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-                      onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-                      onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
                       onOpenTrackManager: onOpenTrackManager,
                     ),
                   ),
@@ -981,9 +911,6 @@ class _PhonePortraitLayout extends StatelessWidget {
     required this.player,
     required this.clipperPanel,
     this.onOpenTrackManager,
-    this.onOpenLocalSubtitleImport,
-    this.onOpenOnlineSubtitleNotice,
-    this.onOpenAiSubtitleNotice,
     this.onOpenSentenceStudy,
   });
 
@@ -992,9 +919,6 @@ class _PhonePortraitLayout extends StatelessWidget {
   final IntensivePlayerView player;
   final Widget clipperPanel;
   final VoidCallback? onOpenTrackManager;
-  final VoidCallback? onOpenLocalSubtitleImport;
-  final VoidCallback? onOpenOnlineSubtitleNotice;
-  final VoidCallback? onOpenAiSubtitleNotice;
   final VoidCallback? onOpenSentenceStudy;
 
   @override
@@ -1052,9 +976,6 @@ class _PhonePortraitLayout extends StatelessWidget {
               controller: controller,
               player: player,
               isPhone: true,
-              onOpenLocalSubtitleImport: onOpenLocalSubtitleImport,
-              onOpenOnlineSubtitleNotice: onOpenOnlineSubtitleNotice,
-              onOpenAiSubtitleNotice: onOpenAiSubtitleNotice,
               onOpenTrackManager: onOpenTrackManager,
             ),
             const SizedBox(height: 10),
@@ -1859,9 +1780,6 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
     required this.controller,
     required this.player,
     required this.isPhone,
-    this.onOpenLocalSubtitleImport,
-    this.onOpenOnlineSubtitleNotice,
-    this.onOpenAiSubtitleNotice,
     this.onOpenTrackManager,
   });
 
@@ -1869,12 +1787,9 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
   final IntensivePlayerController controller;
   final IntensivePlayerView player;
   final bool isPhone;
-  final VoidCallback? onOpenLocalSubtitleImport;
-  final VoidCallback? onOpenOnlineSubtitleNotice;
-  final VoidCallback? onOpenAiSubtitleNotice;
 
-  /// Track manager has no dedicated header button anymore; a double-tap (or
-  /// tapping the empty-state guide) opens it without cluttering the header.
+  /// Track manager has no dedicated header button anymore; tapping the empty
+  /// subtitle stage or secondary-tapping it opens the track manager.
   final VoidCallback? onOpenTrackManager;
 
   @override
@@ -1903,11 +1818,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         final stageHeight =
             widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0;
         final content = cuesEmpty
-            ? _EmptySubtitleGuide(
-                onLocal: widget.onOpenLocalSubtitleImport,
-                onOnline: widget.onOpenOnlineSubtitleNotice,
-                onAi: widget.onOpenAiSubtitleNotice,
-              )
+            ? const _EmptySubtitleGuide()
             : widget.uiState.isSubtitleHidden
                 ? Text(
                     '字幕已隐藏',
@@ -2071,78 +1982,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
 }
 
 class _EmptySubtitleGuide extends StatelessWidget {
-  const _EmptySubtitleGuide({
-    required this.onLocal,
-    required this.onOnline,
-    required this.onAi,
-  });
-
-  final VoidCallback? onLocal;
-  final VoidCallback? onOnline;
-  final VoidCallback? onAi;
+  const _EmptySubtitleGuide();
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final pillShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(tokens.pillRadius),
-      side: tokens.subtleBorderSide,
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          '当前资源尚未绑定字幕',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: tokens.textTertiary, fontSize: 13),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          alignment: WrapAlignment.center,
-          children: <Widget>[
-            OutlinedButton(
-              key: const ValueKey<String>('empty_sub_local_btn'),
-              onPressed: onLocal,
-              style: OutlinedButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: pillShape,
-              ),
-              child: const Text('本地外挂字幕'),
-            ),
-            OutlinedButton(
-              key: const ValueKey<String>('empty_sub_online_btn'),
-              onPressed: onOnline,
-              style: OutlinedButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                shape: pillShape,
-              ),
-              child: const Text('在线检索字幕'),
-            ),
-            FilledButton(
-              key: const ValueKey<String>('empty_sub_ai_btn'),
-              onPressed: onAi,
-              style: FilledButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: tokens.accentPrimary,
-                foregroundColor: tokens.onAccentPrimary,
-                shape: pillShape,
-              ),
-              child: const Text('AI 生成字幕'),
-            ),
-          ],
-        ),
-      ],
+    return Text(
+      '当前资源尚未绑定字幕',
+      textAlign: TextAlign.center,
+      style: TextStyle(color: tokens.textTertiary, fontSize: 13),
     );
   }
 }
