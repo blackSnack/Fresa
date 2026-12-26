@@ -188,11 +188,13 @@ final class MediaProbeResult {
     required this.durationMs,
     this.firstFrameJpeg,
     this.audioTracks = const <PlaybackAudioTrack>[],
+    this.thumbnailFailureReason,
   });
 
   final int durationMs;
   final Uint8List? firstFrameJpeg;
   final List<PlaybackAudioTrack> audioTracks;
+  final String? thumbnailFailureReason;
 }
 
 /// Request payload for extracting a stripped ~80KB/10s AAC-LC M4A clip segment.
