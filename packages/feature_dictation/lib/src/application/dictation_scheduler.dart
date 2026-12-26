@@ -435,10 +435,16 @@ final class DictationScheduler {
   /// Logs a dictation sentence outcome into `review_logs`
   /// (`source_module = 'dictation'`) and upserts the mistake pool when
   /// [wasCorrect] is `false`.
+  ///
+  /// Persists the dictation item update (or mistake row) and `review_logs` row
+  /// atomically via [LearningRecordPort.saveDictationAttemptAtomically]. When
+  /// [attemptId] is supplied, it is used as the stable `reviewLog.id` so
+  /// retries of the same attempt are strictly idempotent.
   Future<Result<void, EchoError>> recordAttempt({
     required DictationQueueItem item,
     required bool wasCorrect,
     int? elapsedMs,
+    String? attemptId,
   }) async {
     final libRes = _requireMatchingLibrary(item.languageCode);
     if (libRes.isErr) {
@@ -452,6 +458,16 @@ final class DictationScheduler {
         ),
       );
     }
+    if (attemptId != null && attemptId.trim().isEmpty) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'attemptId must not be empty',
+        ),
+      );
+    }
+    final resolvedAttemptId =
+        attemptId != null ? attemptId.trim() : UuidV7.generate();
     final libId = libRes.valueOrNull!;
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final rating = wasCorrect ? ReviewRating.easy : ReviewRating.forgot;
@@ -482,7 +498,7 @@ final class DictationScheduler {
         }
       }
 
-      String? mistakeItemId;
+      DictationItemRecord? pendingDictationItem;
       if (!wasCorrect) {
         final existingRes = await learningRecords.listDictationItems(
           libId,
@@ -499,7 +515,7 @@ final class DictationScheduler {
             break;
           }
         }
-        final nextMistake = existingMistake != null
+        pendingDictationItem = existingMistake != null
             ? _copyDictationItemForAttempt(
                 existingMistake,
                 item,
@@ -519,18 +535,12 @@ final class DictationScheduler {
                 lastPracticedAt: now,
                 updatedAt: now,
               );
-        final saveMistakeRes =
-            await learningRecords.saveDictationItem(libId, nextMistake);
-        if (saveMistakeRes.isErr) {
-          return Err<void, EchoError>(saveMistakeRes.errorOrNull!);
-        }
-        mistakeItemId = nextMistake.id;
       }
 
       final Result<ReviewLogRecord, EchoError> logRes;
       if (realCardId != null) {
         logRes = ReviewLogRecord.create(
-          id: UuidV7.generate(),
+          id: resolvedAttemptId,
           targetKind: ReviewTargetKind.flashcard,
           cardId: realCardId,
           sourceModule: 'dictation',
@@ -539,24 +549,21 @@ final class DictationScheduler {
           reviewedAt: now,
         );
       } else {
-        final String targetDictationId;
-        if (mistakeItemId != null) {
-          targetDictationId = mistakeItemId;
-        } else {
-          final ensuredRes = await _ensureDictationItemId(
+        if (pendingDictationItem == null) {
+          final preparedRes = await _prepareDictationItemForAttempt(
             libraryId: libId,
             item: item,
             nowMs: now,
           );
-          if (ensuredRes.isErr) {
-            return Err<void, EchoError>(ensuredRes.errorOrNull!);
+          if (preparedRes.isErr) {
+            return Err<void, EchoError>(preparedRes.errorOrNull!);
           }
-          targetDictationId = ensuredRes.valueOrNull!;
+          pendingDictationItem = preparedRes.valueOrNull!;
         }
         logRes = ReviewLogRecord.create(
-          id: UuidV7.generate(),
+          id: resolvedAttemptId,
           targetKind: ReviewTargetKind.dictation,
-          dictationItemId: targetDictationId,
+          dictationItemId: pendingDictationItem.id,
           sourceModule: 'dictation',
           rating: rating.value,
           elapsedMs: elapsedMs,
@@ -566,7 +573,11 @@ final class DictationScheduler {
       if (logRes.isErr) {
         return Err<void, EchoError>(logRes.errorOrNull!);
       }
-      return await learningRecords.appendReviewLog(libId, logRes.valueOrNull!);
+      return await learningRecords.saveDictationAttemptAtomically(
+        libId,
+        dictationItem: pendingDictationItem,
+        reviewLog: logRes.valueOrNull!,
+      );
     } catch (e) {
       return Err<void, EchoError>(
         EchoError(
@@ -578,7 +589,7 @@ final class DictationScheduler {
     }
   }
 
-  Future<Result<String, EchoError>> _ensureDictationItemId({
+  Future<Result<DictationItemRecord, EchoError>> _prepareDictationItemForAttempt({
     required StudyLibraryId libraryId,
     required DictationQueueItem item,
     required int nowMs,
@@ -586,15 +597,13 @@ final class DictationScheduler {
     final existingByIdRes =
         await learningRecords.getDictationItem(libraryId, item.id);
     if (existingByIdRes.isErr) {
-      return Err<String, EchoError>(existingByIdRes.errorOrNull!);
+      return Err<DictationItemRecord, EchoError>(existingByIdRes.errorOrNull!);
     }
     final existingById = existingByIdRes.valueOrNull;
     if (existingById != null) {
-      final updated = _copyDictationItemForAttempt(existingById, item, nowMs);
-      final saveRes =
-          await learningRecords.saveDictationItem(libraryId, updated);
-      if (saveRes.isErr) return Err<String, EchoError>(saveRes.errorOrNull!);
-      return Ok<String, EchoError>(updated.id);
+      return Ok<DictationItemRecord, EchoError>(
+        _copyDictationItemForAttempt(existingById, item, nowMs),
+      );
     }
 
     final intensiveRes = await learningRecords.listDictationItems(
@@ -602,36 +611,33 @@ final class DictationScheduler {
       sourceKind: 'intensive',
     );
     if (intensiveRes.isErr) {
-      return Err<String, EchoError>(intensiveRes.errorOrNull!);
+      return Err<DictationItemRecord, EchoError>(intensiveRes.errorOrNull!);
     }
     for (final row in intensiveRes.valueOrNull!) {
       if (row.languageCode == libraryId.value &&
           row.mediaId == item.mediaId &&
           row.sentenceText == item.sentenceText) {
-        final updated = _copyDictationItemForAttempt(row, item, nowMs);
-        final saveRes =
-            await learningRecords.saveDictationItem(libraryId, updated);
-        if (saveRes.isErr) return Err<String, EchoError>(saveRes.errorOrNull!);
-        return Ok<String, EchoError>(updated.id);
+        return Ok<DictationItemRecord, EchoError>(
+          _copyDictationItemForAttempt(row, item, nowMs),
+        );
       }
     }
 
-    final created = DictationItemRecord(
-      id: UuidV7.generate(),
-      languageCode: libraryId.value,
-      sourceKind: 'intensive',
-      mediaId: item.mediaId,
-      clipId: item.clipId,
-      sentenceText: item.sentenceText,
-      translationText: item.translationText,
-      audioBlobHash: item.audioBlobHash,
-      mistakeCount: 0,
-      lastPracticedAt: nowMs,
-      updatedAt: nowMs,
+    return Ok<DictationItemRecord, EchoError>(
+      DictationItemRecord(
+        id: UuidV7.generate(),
+        languageCode: libraryId.value,
+        sourceKind: 'intensive',
+        mediaId: item.mediaId,
+        clipId: item.clipId,
+        sentenceText: item.sentenceText,
+        translationText: item.translationText,
+        audioBlobHash: item.audioBlobHash,
+        mistakeCount: 0,
+        lastPracticedAt: nowMs,
+        updatedAt: nowMs,
+      ),
     );
-    final saveRes = await learningRecords.saveDictationItem(libraryId, created);
-    if (saveRes.isErr) return Err<String, EchoError>(saveRes.errorOrNull!);
-    return Ok<String, EchoError>(created.id);
   }
 
   /// Adds missed words from dictation summary into `flashcards` (`word`)

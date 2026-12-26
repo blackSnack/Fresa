@@ -210,6 +210,78 @@ final class InMemoryLearningRecordPort implements LearningRecordPort {
   }
 
   @override
+  Future<Result<void, EchoError>> saveDictationAttemptAtomically(
+    StudyLibraryId libraryId, {
+    DictationItemRecord? dictationItem,
+    required ReviewLogRecord reviewLog,
+  }) async {
+    final trimmedLogId = reviewLog.id.trim();
+    if (trimmedLogId.isEmpty || reviewLog.id != trimmedLogId) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '复习日志 ID 不能为空或包含首尾空白',
+        ),
+      );
+    }
+    if (dictationItem != null &&
+        dictationItem.languageCode.trim().toLowerCase() != libraryId.value) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写条目语言与目标学习语库不一致',
+        ),
+      );
+    }
+    if (reviewLog.targetKind == ReviewTargetKind.dictation &&
+        dictationItem != null &&
+        reviewLog.dictationItemId != dictationItem.id) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '听写复习日志目标 ID 与听写条目不一致',
+        ),
+      );
+    }
+    for (final existingLog in reviewLogs) {
+      if (existingLog.id == trimmedLogId) {
+        final matchesExisting =
+            existingLog.targetKind == reviewLog.targetKind &&
+                existingLog.cardId == reviewLog.cardId &&
+                existingLog.dictationItemId == reviewLog.dictationItemId &&
+                existingLog.sourceModule == reviewLog.sourceModule &&
+                existingLog.rating == reviewLog.rating;
+        if (!matchesExisting) {
+          return const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: '复习日志 ID 已存在但内容不一致',
+            ),
+          );
+        }
+        return const Ok<void, EchoError>(null);
+      }
+    }
+    final prevItem =
+        dictationItem == null ? null : dictationItems[dictationItem.id];
+    if (dictationItem != null) {
+      dictationItems[dictationItem.id] = dictationItem;
+    }
+    final appendRes = await appendReviewLog(libraryId, reviewLog);
+    if (appendRes.isErr) {
+      if (dictationItem != null) {
+        if (prevItem == null) {
+          dictationItems.remove(dictationItem.id);
+        } else {
+          dictationItems[dictationItem.id] = prevItem;
+        }
+      }
+      return appendRes;
+    }
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
   Future<Result<List<ReviewLogRecord>, EchoError>> listReviewLogs(
     StudyLibraryId libraryId, {
     ReviewTargetKind? targetKind,
