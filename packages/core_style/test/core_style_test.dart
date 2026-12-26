@@ -890,6 +890,201 @@ void main() {
     });
 
     testWidgets(
+        '#134 showEchoModal phone sheet renders drag handle, respects maxWidth, and stays compact above keyboard',
+        (tester) async {
+      Widget buildPhoneHarness({
+        required Size size,
+        required ScreenOrientation orientation,
+        EdgeInsets viewInsets = EdgeInsets.zero,
+        EdgeInsets padding = EdgeInsets.zero,
+        double maxWidth = 420,
+        bool barrierDismissible = true,
+        bool showDragHandle = true,
+        required Widget child,
+      }) {
+        return MediaQuery(
+          data: MediaQueryData(
+            size: size,
+            viewInsets: viewInsets,
+            padding: padding,
+            viewPadding: padding,
+          ),
+          child: EchoDeviceClassScope(
+            deviceClass: DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: orientation,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    key: const ValueKey<String>('open_134_modal'),
+                    onPressed: () => showEchoModal<void>(
+                      context: context,
+                      maxWidth: maxWidth,
+                      barrierDismissible: barrierDismissible,
+                      showDragHandle: showDragHandle,
+                      builder: (_) => child,
+                    ),
+                    child: const Text('打开'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // 1) Portrait iPhone (390x844) with keyboard (300) + safeBottom (34):
+      // compact height, drag handle visible, no extra safeBottom gap above keyboard.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(390, 844),
+          orientation: ScreenOrientation.portrait,
+          viewInsets: const EdgeInsets.only(bottom: 300),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          child: const SizedBox(
+            key: ValueKey<String>('sheet_body_134'),
+            height: 140,
+            child: Center(child: Text('保存切片表单')),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey<String>('echo_modal_drag_handle')), findsOneWidget);
+      final sheetRect = tester.getRect(find.byKey(const ValueKey<String>('echo_modal_sheet_surface')));
+      final bodyRect = tester.getRect(find.byKey(const ValueKey<String>('sheet_body_134')));
+      expect(sheetRect.width, closeTo(390.0, 0.5));
+      // Bottom sits snugly on top of keyboard (844 - 300 = 544) without extra 34px safeBottom gap.
+      expect(sheetRect.bottom, closeTo(544.0, 1.0));
+      expect(bodyRect.bottom, closeTo(544.0, 1.0));
+      // Compact height: body (140) + drag handle (~16) + 1px border <= 170.
+      expect(sheetRect.height, lessThanOrEqualTo(170.0));
+      Navigator.of(tester.element(find.text('保存切片表单'))).pop();
+      await tester.pumpAndSettle();
+
+      // 2) Tall content with keyboard open must stay below top safe area (status bar).
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(390, 844),
+          orientation: ScreenOrientation.portrait,
+          viewInsets: const EdgeInsets.only(bottom: 300),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          child: const SizedBox(
+            height: 700,
+            child: Center(child: Text('超高内容')),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+      final tallSheetRect =
+          tester.getRect(find.byKey(const ValueKey<String>('echo_modal_sheet_surface')));
+      expect(
+        tallSheetRect.top,
+        greaterThanOrEqualTo(59.0 - 0.5),
+        reason: 'tallSheetRect=$tallSheetRect',
+      );
+      expect(tallSheetRect.bottom, closeTo(544.0, 1.0));
+      Navigator.of(tester.element(find.text('超高内容'))).pop();
+      await tester.pumpAndSettle();
+
+      // 2b) Closed keyboard (viewInsets=0, safeBottom=34) preserves safeBottom padding.
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(390, 844),
+          orientation: ScreenOrientation.portrait,
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          child: const SizedBox(
+            key: ValueKey<String>('sheet_body_no_kb'),
+            height: 140,
+            child: Center(child: Text('无键盘表单')),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+      final noKbSheetRect =
+          tester.getRect(find.byKey(const ValueKey<String>('echo_modal_sheet_surface')));
+      final noKbBodyRect =
+          tester.getRect(find.byKey(const ValueKey<String>('sheet_body_no_kb')));
+      expect(noKbSheetRect.bottom, closeTo(844.0, 1.0));
+      expect(noKbBodyRect.bottom, closeTo(844.0 - 34.0, 1.0));
+      Navigator.of(tester.element(find.text('无键盘表单'))).pop();
+      await tester.pumpAndSettle();
+
+      // 3) Landscape iPhone (844x390) respects maxWidth (420) and centers horizontally.
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(844, 390),
+          orientation: ScreenOrientation.landscape,
+          padding: const EdgeInsets.only(bottom: 21),
+          maxWidth: 420,
+          child: const SizedBox(
+            height: 120,
+            child: Center(child: Text('横屏表单')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+      final landscapeRect =
+          tester.getRect(find.byKey(const ValueKey<String>('echo_modal_sheet_surface')));
+      expect(landscapeRect.width, closeTo(420.0, 0.5));
+      expect(landscapeRect.center.dx, closeTo(422.0, 1.0));
+      Navigator.of(tester.element(find.text('横屏表单'))).pop();
+      await tester.pumpAndSettle();
+
+      // 4) Non-dismissible phone sheet hides drag handle.
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(844, 390),
+          orientation: ScreenOrientation.landscape,
+          barrierDismissible: false,
+          child: const SizedBox(
+            height: 100,
+            child: Center(child: Text('不可关闭表单')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('echo_modal_drag_handle')), findsNothing);
+      Navigator.of(tester.element(find.text('不可关闭表单'))).pop();
+      await tester.pumpAndSettle();
+
+      // 5) Explicit showDragHandle: false hides drag handle even when dismissible.
+      await tester.pumpWidget(
+        buildPhoneHarness(
+          size: const Size(844, 390),
+          orientation: ScreenOrientation.landscape,
+          showDragHandle: false,
+          child: const SizedBox(
+            height: 100,
+            child: Center(child: Text('无拖柄表单')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('open_134_modal')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('echo_modal_drag_handle')), findsNothing);
+      Navigator.of(tester.element(find.text('无拖柄表单'))).pop();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
         'EchoCefrLadderCard displays language aliases and selects levels across presets',
         (tester) async {
       var selected = 'B1';
