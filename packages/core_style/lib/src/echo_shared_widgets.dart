@@ -458,20 +458,64 @@ class _StepperBtn extends StatelessWidget {
   }
 }
 
+/// Visual tone for [showEchoToast].
+enum EchoToastTone {
+  success,
+  warning,
+  error,
+}
+
 OverlayEntry? _activeEchoToastEntry;
+
+({Color bg, Color fg, Color iconColor, BorderSide? borderSide, IconData icon})
+    _resolveEchoToastStyle(EchoStyleTokens tokens, EchoToastTone tone) {
+  return switch (tone) {
+    EchoToastTone.error => (
+        bg: tokens.danger,
+        fg: tokens.onAccentPrimary,
+        iconColor: tokens.onAccentPrimary,
+        borderSide: null,
+        icon: Icons.error_outline_rounded,
+      ),
+    EchoToastTone.warning => (
+        bg: tokens.bgSurface,
+        fg: tokens.textPrimary,
+        iconColor: tokens.danger,
+        borderSide: BorderSide(
+          color: tokens.danger.withValues(alpha: 0.45),
+          width: tokens.borderWidth,
+        ),
+        icon: Icons.warning_amber_rounded,
+      ),
+    EchoToastTone.success => (
+        bg: tokens.bgSurface,
+        fg: tokens.textPrimary,
+        iconColor: tokens.accentAcoustic,
+        borderSide: tokens.subtleBorderSide,
+        icon: Icons.check_circle_outline_rounded,
+      ),
+  };
+}
 
 /// Shows a lightweight, non-blocking floating toast mounted on the root
 /// [Overlay] so it stays visible above modal bottom sheets and dialogs.
 ///
 /// Falls back to [ScaffoldMessenger] when no [Overlay] ancestor exists.
-void showEchoToast(
+/// When both [tone] and [isError] are passed, [tone] takes precedence.
+/// Returns a safe dismiss callback that only removes the toast it created.
+VoidCallback? showEchoToast(
   BuildContext context,
   String message, {
   bool isError = false,
+  EchoToastTone? tone,
   Duration? duration,
 }) {
-  final effectiveDuration =
-      duration ?? (isError ? const Duration(seconds: 5) : const Duration(seconds: 4));
+  final effectiveTone =
+      tone ?? (isError ? EchoToastTone.error : EchoToastTone.success);
+  final effectiveDuration = duration ??
+      (effectiveTone == EchoToastTone.success
+          ? const Duration(seconds: 4)
+          : const Duration(seconds: 5));
   final tokens = EchoStyleTokens.of(context);
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay != null) {
@@ -485,53 +529,76 @@ void showEchoToast(
       builder: (_) => _EchoOverlayToast(
         entry: entry,
         message: message,
-        isError: isError,
+        tone: effectiveTone,
         duration: effectiveDuration,
         tokens: tokens,
       ),
     );
     _activeEchoToastEntry = entry;
     overlay.insert(entry);
-    return;
+    return () {
+      if (identical(_activeEchoToastEntry, entry)) {
+        _activeEchoToastEntry = null;
+      }
+      if (entry.mounted) {
+        entry.remove();
+      }
+    };
   }
 
+  final prev = _activeEchoToastEntry;
+  if (prev != null) {
+    _activeEchoToastEntry = null;
+    if (prev.mounted) prev.remove();
+  }
   final messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) return;
+  if (messenger == null) return null;
+  final style = _resolveEchoToastStyle(tokens, effectiveTone);
   messenger.hideCurrentSnackBar();
-  messenger.showSnackBar(
+  final controller = messenger.showSnackBar(
     SnackBar(
       behavior: SnackBarBehavior.floating,
       duration: effectiveDuration,
-      backgroundColor: isError ? tokens.danger : tokens.bgSurface,
+      backgroundColor: style.bg,
       elevation: 2,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.controlRadius),
-        side: isError ? BorderSide.none : tokens.subtleBorderSide,
+        side: style.borderSide ?? BorderSide.none,
       ),
-      content: Text(
-        message,
-        style: TextStyle(
-          color: isError ? tokens.onAccentPrimary : tokens.textPrimary,
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
+      content: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(style.icon, size: 18, color: style.iconColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: style.fg,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
       ),
     ),
   );
+  return controller.close;
 }
 
 class _EchoOverlayToast extends StatefulWidget {
   const _EchoOverlayToast({
     required this.entry,
     required this.message,
-    required this.isError,
+    required this.tone,
     required this.duration,
     required this.tokens,
   });
 
   final OverlayEntry entry;
   final String message;
-  final bool isError;
+  final EchoToastTone tone;
   final Duration duration;
   final EchoStyleTokens tokens;
 
@@ -572,8 +639,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
   @override
   Widget build(BuildContext context) {
     final tokens = widget.tokens;
-    final fg = widget.isError ? tokens.onAccentPrimary : tokens.textPrimary;
-    final bg = widget.isError ? tokens.danger : tokens.bgSurface;
+    final style = _resolveEchoToastStyle(tokens, widget.tone);
     final topInset = MediaQuery.paddingOf(context).top + 14;
 
     return Positioned(
@@ -589,11 +655,11 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
               key: const ValueKey<String>('echo_overlay_toast'),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: bg,
+                color: style.bg,
                 borderRadius: BorderRadius.circular(tokens.controlRadius),
-                border: widget.isError
+                border: style.borderSide == null
                     ? null
-                    : Border.fromBorderSide(tokens.subtleBorderSide),
+                    : Border.fromBorderSide(style.borderSide!),
                 boxShadow: <BoxShadow>[
                   ...tokens.cardShadows,
                   BoxShadow(
@@ -607,11 +673,9 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Icon(
-                    widget.isError
-                        ? Icons.error_outline_rounded
-                        : Icons.check_circle_outline_rounded,
+                    style.icon,
                     size: 18,
-                    color: widget.isError ? fg : tokens.accentAcoustic,
+                    color: style.iconColor,
                   ),
                   const SizedBox(width: 8),
                   Flexible(
@@ -620,7 +684,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: fg,
+                        color: style.fg,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
                         height: 1.35,
@@ -637,7 +701,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
                       child: Icon(
                         Icons.close_rounded,
                         size: 16,
-                        color: fg.withValues(alpha: 0.8),
+                        color: style.fg.withValues(alpha: 0.8),
                       ),
                     ),
                   ),
