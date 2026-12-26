@@ -59,6 +59,10 @@ class FullscreenPlayerOverlay extends ConsumerStatefulWidget {
 class _FullscreenPlayerOverlayState
     extends ConsumerState<FullscreenPlayerOverlay> {
   final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_overlay');
+  final GlobalKey _bottomControlsKey = GlobalKey(
+    debugLabel: 'fullscreen_bottom_controls',
+  );
+  double? _measuredBottomControlsHeight;
   Timer? _hideTimer;
   Timer? _recordTickTimer;
   Timer? _exitResetTimer;
@@ -72,6 +76,8 @@ class _FullscreenPlayerOverlayState
   int _subtitleSettingsTab = 0;
   bool _isTempSlowActive = false;
   int _snapshotLoadGeneration = 0;
+
+  static const double _bottomControlsFallbackContentHeight = 80.0;
 
   static const List<double> _speedPresets = <double>[
     0.5,
@@ -113,6 +119,17 @@ class _FullscreenPlayerOverlayState
         uiState.popoverWord != null ||
         uiState.shadowingState.isRecording ||
         _showRecordingExitConfirm;
+  }
+
+  void _syncBottomControlsHeight() {
+    final box = _bottomControlsKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final measured = box.size.height;
+    if (measured <= 0) return;
+    final prev = _measuredBottomControlsHeight;
+    if (prev == null || (measured - prev).abs() > 0.5) {
+      setState(() => _measuredBottomControlsHeight = measured);
+    }
   }
 
   void _restartHideTimer() {
@@ -530,7 +547,9 @@ class _FullscreenPlayerOverlayState
     final isRecording = uiState.shadowingState.isRecording;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncRecordTimer(isRecording);
+      if (!mounted) return;
+      _syncRecordTimer(isRecording);
+      _syncBottomControlsHeight();
     });
 
     final size = MediaQuery.sizeOf(context);
@@ -543,15 +562,17 @@ class _FullscreenPlayerOverlayState
         _activePanel == FullscreenOverlayPanel.subtitleSettings &&
             size.width >= 1024;
     final rightDrawerWidth = dockRightDrawer ? 348.0 : 0.0;
+    final bottomControlsHeight = _measuredBottomControlsHeight ??
+        (safePadding.bottom + _bottomControlsFallbackContentHeight);
     final contentBottomOffset = switch (prefs.verticalPosition) {
       SubtitleVerticalPosition.bottom => _controlsVisible
-          ? (isPhonePortrait ? 132.0 : 94.0)
+          ? (bottomControlsHeight + 12.0)
           : (safePadding.bottom + 20.0),
       SubtitleVerticalPosition.middle => _controlsVisible
-          ? (isPhonePortrait ? 168.0 : 128.0)
+          ? (bottomControlsHeight + 48.0)
           : (safePadding.bottom + 56.0),
       SubtitleVerticalPosition.high => _controlsVisible
-          ? (isPhonePortrait ? 204.0 : 164.0)
+          ? (bottomControlsHeight + 84.0)
           : (safePadding.bottom + 94.0),
     };
 
@@ -887,6 +908,7 @@ class _FullscreenPlayerOverlayState
                       controller: controller,
                       hasCues: hasCues,
                       isPhonePortrait: isPhonePortrait,
+                      dockRightDrawer: dockRightDrawer,
                     ),
                   ),
                 ),
@@ -899,9 +921,7 @@ class _FullscreenPlayerOverlayState
                 Positioned(
                   right: math.max(20.0, safePadding.right + 16.0) +
                       rightDrawerWidth,
-                  bottom: isPhonePortrait
-                      ? math.max(132.0, safePadding.bottom + 124.0)
-                      : math.max(88.0, safePadding.bottom + 78.0),
+                  bottom: bottomControlsHeight + 8.0,
                   child: _buildFixedShadowMicButton(
                     tokens: tokens,
                     uiState: uiState,
@@ -1547,6 +1567,7 @@ class _FullscreenPlayerOverlayState
     required IntensivePlayerController controller,
     required bool hasCues,
     required bool isPhonePortrait,
+    required bool dockRightDrawer,
   }) {
     final durMs = math.max(1, uiState.playback.duration.inMilliseconds);
     final posMs = uiState.playback.position.inMilliseconds.clamp(0, durMs);
@@ -1563,51 +1584,61 @@ class _FullscreenPlayerOverlayState
       PlayerCueLoopMode.infinite => '∞',
     };
 
-    final scrubberRow = Row(
-      children: <Widget>[
-        Text(
-          _fmtDuration(uiState.playback.position),
-          style: TextStyle(
-            color: tokens.mediaOverlayForeground,
-            fontFamily: tokens.monoFontFamily,
-            fontSize: 11,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-              activeTrackColor: tokens.accentPrimary,
-              inactiveTrackColor: tokens.mediaOverlayTrack,
-              thumbColor: tokens.mediaOverlayForeground,
-            ),
-            child: Slider(
-              key: const ValueKey<String>('fullscreen_scrubber_slider'),
-              value: posMs / durMs,
-              onChanged: (fraction) {
-                _revealControls();
-                unawaited(
-                  controller.seekToPosition(
-                    Duration(milliseconds: (fraction * durMs).round()),
-                  ),
-                );
-              },
+    final compactIconStyle = IconButton.styleFrom(
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(32, 32),
+      fixedSize: const Size(32, 32),
+    );
+
+    final scrubberRow = SizedBox(
+      height: 28,
+      child: Row(
+        children: <Widget>[
+          Text(
+            _fmtDuration(uiState.playback.position),
+            style: TextStyle(
+              color: tokens.mediaOverlayForeground,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 11,
             ),
           ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          _fmtDuration(uiState.playback.duration),
-          style: TextStyle(
-            color: tokens.mediaOverlayForeground,
-            fontFamily: tokens.monoFontFamily,
-            fontSize: 11,
+          const SizedBox(width: 8),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                activeTrackColor: tokens.accentPrimary,
+                inactiveTrackColor: tokens.mediaOverlayTrack,
+                thumbColor: tokens.mediaOverlayForeground,
+              ),
+              child: Slider(
+                key: const ValueKey<String>('fullscreen_scrubber_slider'),
+                value: posMs / durMs,
+                onChanged: (fraction) {
+                  _revealControls();
+                  unawaited(
+                    controller.seekToPosition(
+                      Duration(milliseconds: (fraction * durMs).round()),
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          Text(
+            _fmtDuration(uiState.playback.duration),
+            style: TextStyle(
+              color: tokens.mediaOverlayForeground,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 11,
+            ),
+          ),
+        ],
+      ),
     );
 
     final speedButton = InkWell(
@@ -1682,6 +1713,7 @@ class _FullscreenPlayerOverlayState
     final exitBtn = IconButton(
       key: const ValueKey<String>('player_fullscreen_exit_btn'),
       tooltip: '退出全屏',
+      style: compactIconStyle,
       onPressed: _requestExit,
       icon: Icon(
         Icons.fullscreen_exit_rounded,
@@ -1690,238 +1722,269 @@ class _FullscreenPlayerOverlayState
       ),
     );
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          colors: <Color>[
-            tokens.overlayScrim,
-            tokens.overlayScrim.withValues(alpha: 0),
-          ],
+    return KeyedSubtree(
+      key: const ValueKey<String>('fullscreen_bottom_controls'),
+      child: DecoratedBox(
+        key: _bottomControlsKey,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            colors: <Color>[
+              tokens.overlayScrim,
+              tokens.overlayScrim.withValues(alpha: 0),
+            ],
+          ),
         ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
-          child: Listener(
-            onPointerDown: (_) => _revealControls(),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                scrubberRow,
-                const SizedBox(height: 2),
-                if (isPhonePortrait)
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: <Widget>[
-                      IconButton(
-                        onPressed: hasCues
-                            ? () => unawaited(controller.stepCue(-1))
-                            : null,
-                        icon: Icon(
-                          Icons.skip_previous_rounded,
-                          size: 20,
-                          color: hasCues
-                              ? tokens.mediaOverlayForeground
-                              : tokens.mediaOverlayTrack,
-                        ),
-                      ),
-                      playIcon,
-                      IconButton(
-                        onPressed: hasCues
-                            ? () => unawaited(controller.stepCue(1))
-                            : null,
-                        icon: Icon(
-                          Icons.skip_next_rounded,
-                          size: 20,
-                          color: hasCues
-                              ? tokens.mediaOverlayForeground
-                              : tokens.mediaOverlayTrack,
-                        ),
-                      ),
-                      if (hasCues)
-                        InkWell(
-                          onTap: () {
-                            controller.cycleDisplayMode();
-                            _revealControls();
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              modeLabel,
-                              style: TextStyle(
-                                color: tokens.mediaOverlayForeground,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
+        child: Theme(
+          data: Theme.of(context).copyWith(
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: SafeArea(
+            top: false,
+            right: !dockRightDrawer,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              child: Listener(
+                onPointerDown: (_) => _revealControls(),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    scrubberRow,
+                    const SizedBox(height: 6),
+                    if (isPhonePortrait)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: <Widget>[
+                          IconButton(
+                            tooltip: '上一句',
+                            style: compactIconStyle,
+                            onPressed: hasCues
+                                ? () => unawaited(controller.stepCue(-1))
+                                : null,
+                            icon: Icon(
+                              Icons.skip_previous_rounded,
+                              size: 20,
+                              color: hasCues
+                                  ? tokens.mediaOverlayForeground
+                                  : tokens.mediaOverlayTrack,
                             ),
                           ),
-                        ),
-                      speedButton,
-                      ccButton,
-                      exitBtn,
-                    ],
-                  )
-                else
-                  LayoutBuilder(
-                    builder: (context, rowConstraints) {
-                      final controls = <Widget>[
-                        playIcon,
-                        IconButton(
-                          tooltip: '上一句',
-                          onPressed: hasCues
-                              ? () => unawaited(controller.stepCue(-1))
-                              : null,
-                          icon: Icon(
-                            Icons.skip_previous_rounded,
-                            size: 18,
-                            color: hasCues
-                                ? tokens.mediaOverlayForeground
-                                : tokens.mediaOverlayTrack,
+                          playIcon,
+                          IconButton(
+                            tooltip: '下一句',
+                            style: compactIconStyle,
+                            onPressed: hasCues
+                                ? () => unawaited(controller.stepCue(1))
+                                : null,
+                            icon: Icon(
+                              Icons.skip_next_rounded,
+                              size: 20,
+                              color: hasCues
+                                  ? tokens.mediaOverlayForeground
+                                  : tokens.mediaOverlayTrack,
+                            ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: '下一句',
-                          onPressed: hasCues
-                              ? () => unawaited(controller.stepCue(1))
-                              : null,
-                          icon: Icon(
-                            Icons.skip_next_rounded,
-                            size: 18,
-                            color: hasCues
-                                ? tokens.mediaOverlayForeground
-                                : tokens.mediaOverlayTrack,
-                          ),
-                        ),
-                        if (hasCues) ...<Widget>[
-                          InkWell(
-                            borderRadius: BorderRadius.circular(tokens.pillRadius),
-                            onTap: () {
-                              unawaited(controller.toggleSingleCueLoop());
-                              _revealControls();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 5,
+                          if (hasCues)
+                            InkWell(
+                              key: const ValueKey<String>(
+                                'fullscreen_sub_mode_btn',
                               ),
-                              child: Text(
-                                loopBadge.isEmpty ? '循环' : '循环 $loopBadge',
-                                style: TextStyle(
-                                  color: uiState.cueLoopMode ==
-                                          PlayerCueLoopMode.off
-                                      ? tokens.mediaOverlayForeground
-                                      : tokens.accentAcoustic,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                              borderRadius:
+                                  BorderRadius.circular(tokens.pillRadius),
+                              onTap: () {
+                                controller.cycleDisplayMode();
+                                _revealControls();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  modeLabel,
+                                  style: TextStyle(
+                                    color: tokens.mediaOverlayForeground,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          IconButton(
-                            key: const ValueKey<String>(
-                              'fullscreen_sub_hide_btn',
-                            ),
-                            tooltip: uiState.isSubtitleHidden ? '显示字幕' : '隐藏字幕',
-                            onPressed: () {
-                              controller.toggleSubtitleHidden();
-                              _revealControls();
-                            },
-                            icon: EchoV6Icon(
-                              uiState.isSubtitleHidden
-                                  ? EchoV6IconKind.eyeOff
-                                  : EchoV6IconKind.eye,
-                              size: 16,
-                              color: tokens.mediaOverlayForeground,
-                            ),
-                          ),
-                          InkWell(
-                            key: const ValueKey<String>(
-                              'fullscreen_sub_mode_btn',
-                            ),
-                            borderRadius: BorderRadius.circular(tokens.pillRadius),
-                            onTap: () {
-                              controller.cycleDisplayMode();
-                              _revealControls();
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 5,
-                              ),
-                              child: Text(
-                                modeLabel,
-                                style: TextStyle(
-                                  color: tokens.mediaOverlayForeground,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            key: const ValueKey<String>(
-                              'fullscreen_bookmark_btn',
-                            ),
-                            tooltip: '收藏本句',
-                            onPressed: controller.toggleCurrentCueBookmark,
-                            icon: EchoV6Icon(
-                              uiState.isCurrentCueBookmarked
-                                  ? EchoV6IconKind.bookmarkOn
-                                  : EchoV6IconKind.bookmark,
-                              size: 16,
-                              color: uiState.isCurrentCueBookmarked
-                                  ? tokens.accentPrimary
-                                  : tokens.mediaOverlayForeground,
-                            ),
-                          ),
-                          IconButton(
-                            key: const ValueKey<String>('fullscreen_info_btn'),
-                            tooltip: '单句精学',
-                            onPressed: () =>
-                                unawaited(_openSentenceStudySheet(uiState)),
-                            icon: EchoV6Icon(
-                              EchoV6IconKind.info,
-                              size: 16,
-                              color: tokens.mediaOverlayForeground,
-                            ),
-                          ),
+                          speedButton,
+                          ccButton,
+                          exitBtn,
                         ],
-                      ];
-                      final trailing = <Widget>[
-                        ccButton,
-                        const SizedBox(width: 4),
-                        speedButton,
-                        exitBtn,
-                      ];
-                      if (rowConstraints.maxWidth < 540) {
-                        return SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
+                      )
+                    else
+                      LayoutBuilder(
+                        builder: (context, rowConstraints) {
+                          final controls = <Widget>[
+                            playIcon,
+                            IconButton(
+                              tooltip: '上一句',
+                              style: compactIconStyle,
+                              onPressed: hasCues
+                                  ? () => unawaited(controller.stepCue(-1))
+                                  : null,
+                              icon: Icon(
+                                Icons.skip_previous_rounded,
+                                size: 18,
+                                color: hasCues
+                                    ? tokens.mediaOverlayForeground
+                                    : tokens.mediaOverlayTrack,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '下一句',
+                              style: compactIconStyle,
+                              onPressed: hasCues
+                                  ? () => unawaited(controller.stepCue(1))
+                                  : null,
+                              icon: Icon(
+                                Icons.skip_next_rounded,
+                                size: 18,
+                                color: hasCues
+                                    ? tokens.mediaOverlayForeground
+                                    : tokens.mediaOverlayTrack,
+                              ),
+                            ),
+                            if (hasCues) ...<Widget>[
+                              InkWell(
+                                borderRadius:
+                                    BorderRadius.circular(tokens.pillRadius),
+                                onTap: () {
+                                  unawaited(controller.toggleSingleCueLoop());
+                                  _revealControls();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 5,
+                                  ),
+                                  child: Text(
+                                    loopBadge.isEmpty
+                                        ? '循环'
+                                        : '循环 $loopBadge',
+                                    style: TextStyle(
+                                      color: uiState.cueLoopMode ==
+                                              PlayerCueLoopMode.off
+                                          ? tokens.mediaOverlayForeground
+                                          : tokens.accentAcoustic,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              IconButton(
+                                key: const ValueKey<String>(
+                                  'fullscreen_sub_hide_btn',
+                                ),
+                                tooltip:
+                                    uiState.isSubtitleHidden ? '显示字幕' : '隐藏字幕',
+                                style: compactIconStyle,
+                                onPressed: () {
+                                  controller.toggleSubtitleHidden();
+                                  _revealControls();
+                                },
+                                icon: EchoV6Icon(
+                                  uiState.isSubtitleHidden
+                                      ? EchoV6IconKind.eyeOff
+                                      : EchoV6IconKind.eye,
+                                  size: 16,
+                                  color: tokens.mediaOverlayForeground,
+                                ),
+                              ),
+                              InkWell(
+                                key: const ValueKey<String>(
+                                  'fullscreen_sub_mode_btn',
+                                ),
+                                borderRadius:
+                                    BorderRadius.circular(tokens.pillRadius),
+                                onTap: () {
+                                  controller.cycleDisplayMode();
+                                  _revealControls();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  child: Text(
+                                    modeLabel,
+                                    style: TextStyle(
+                                      color: tokens.mediaOverlayForeground,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                key: const ValueKey<String>(
+                                  'fullscreen_bookmark_btn',
+                                ),
+                                tooltip: '收藏本句',
+                                style: compactIconStyle,
+                                onPressed: controller.toggleCurrentCueBookmark,
+                                icon: EchoV6Icon(
+                                  uiState.isCurrentCueBookmarked
+                                      ? EchoV6IconKind.bookmarkOn
+                                      : EchoV6IconKind.bookmark,
+                                  size: 16,
+                                  color: uiState.isCurrentCueBookmarked
+                                      ? tokens.accentPrimary
+                                      : tokens.mediaOverlayForeground,
+                                ),
+                              ),
+                              IconButton(
+                                key: const ValueKey<String>(
+                                  'fullscreen_info_btn',
+                                ),
+                                tooltip: '单句精学',
+                                style: compactIconStyle,
+                                onPressed: () =>
+                                    unawaited(_openSentenceStudySheet(uiState)),
+                                icon: EchoV6Icon(
+                                  EchoV6IconKind.info,
+                                  size: 16,
+                                  color: tokens.mediaOverlayForeground,
+                                ),
+                              ),
+                            ],
+                          ];
+                          final trailing = <Widget>[
+                            ccButton,
+                            const SizedBox(width: 4),
+                            speedButton,
+                            exitBtn,
+                          ];
+                          if (rowConstraints.maxWidth < 540) {
+                            return SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: <Widget>[
+                                  ...controls,
+                                  const SizedBox(width: 8),
+                                  ...trailing,
+                                ],
+                              ),
+                            );
+                          }
+                          return Row(
                             children: <Widget>[
                               ...controls,
-                              const SizedBox(width: 8),
+                              const Spacer(),
                               ...trailing,
                             ],
-                          ),
-                        );
-                      }
-                      return Row(
-                        children: <Widget>[
-                          ...controls,
-                          const Spacer(),
-                          ...trailing,
-                        ],
-                      );
-                    },
-                  ),
-              ],
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
