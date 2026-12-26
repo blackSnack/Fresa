@@ -81,8 +81,23 @@ final class DictationSaveMissedFailed extends DictationSaveMissedOutcome {
   final EchoError error;
 }
 
+final class _PendingDictationAttempt {
+  const _PendingDictationAttempt({
+    required this.attemptId,
+    required this.item,
+    required this.wasCorrect,
+    required this.elapsedMs,
+  });
+
+  final String attemptId;
+  final DictationQueueItem item;
+  final bool wasCorrect;
+  final int elapsedMs;
+}
+
 /// Pure-Dart application controller owning dictation session cancellation,
-/// late-write ownership, stable per-attempt IDs, and cross-library guards.
+/// late-write ownership, stable immutable pending attempts, and cross-library
+/// guards.
 final class DictationSessionController {
   DictationSessionController({
     required this.readActiveLanguage,
@@ -109,7 +124,7 @@ final class DictationSessionController {
   int _saveMissedGeneration = 0;
   String? _sessionLanguage;
   StudyLibraryId? _sessionLibraryId;
-  String? _activeAttemptId;
+  _PendingDictationAttempt? _pendingAttempt;
 
   DictationSessionStage get stage => _stage;
   List<DictationQueueItem> get batch => _batch;
@@ -118,6 +133,7 @@ final class DictationSessionController {
   int get completedCount => _completedCount;
   bool get exitedEarly => _exitedEarly;
   bool get isCompleting => _isCompleting;
+  bool get hasPendingAttempt => _pendingAttempt != null;
   String? get sessionLanguage => _sessionLanguage;
   StudyLibraryId? get sessionLibraryId => _sessionLibraryId;
 
@@ -131,7 +147,7 @@ final class DictationSessionController {
     if (bumpSession) {
       _sessionGeneration++;
       _isCompleting = false;
-      _activeAttemptId = null;
+      _pendingAttempt = null;
     }
     if (clearSession) {
       _sessionLanguage = null;
@@ -240,8 +256,9 @@ final class DictationSessionController {
         return const DictationAttemptIgnored();
       }
       final scheduler = readScheduler();
+      final pendingCheckItem = _pendingAttempt?.item ?? item;
       if (!_matchesSessionContext(sessionLanguage, sessionLibraryId) ||
-          item.languageCode != sessionLanguage) {
+          pendingCheckItem.languageCode != sessionLanguage) {
         return const DictationAttemptFailed(
           EchoError(
             code: EchoErrorCode.invalidInput,
@@ -249,12 +266,17 @@ final class DictationSessionController {
           ),
         );
       }
-      final attemptId = _activeAttemptId ??= _nextAttemptId();
-      final result = await scheduler.recordAttempt(
+      final pending = _pendingAttempt ??= _PendingDictationAttempt(
+        attemptId: _nextAttemptId(),
         item: item,
         wasCorrect: wasCorrect,
         elapsedMs: elapsedMs < 0 ? 0 : elapsedMs,
-        attemptId: attemptId,
+      );
+      final result = await scheduler.recordAttempt(
+        item: pending.item,
+        wasCorrect: pending.wasCorrect,
+        elapsedMs: pending.elapsedMs,
+        attemptId: pending.attemptId,
       );
       if (_disposed ||
           _stage != DictationSessionStage.zen ||
@@ -269,8 +291,8 @@ final class DictationSessionController {
         return DictationAttemptFailed(error);
       }
 
-      _activeAttemptId = null;
-      if (wasCorrect) {
+      _pendingAttempt = null;
+      if (pending.wasCorrect) {
         _cleanFirstTryCount++;
       }
       _completedCount++;

@@ -1309,7 +1309,172 @@ void main() {
             .valueOrNull!;
         expect(mistakes, hasLength(1));
         expect(mistakes.single.mistakeCount, 1);
-        expect(learningRecords.reviewWritesFor(StudyLibraryId.en), hasLength(1));
+        expect(find.text('0%'), findsOneWidget);
+        final logs = learningRecords.reviewWritesFor(StudyLibraryId.en);
+        expect(logs, hasLength(1));
+        expect(logs.single.record.rating, ReviewRating.forgot.value);
+      },
+    );
+
+    testWidgets(
+      'P2: full-sentence lost-ack retry after editing answer to correct replays original wrong attempt without conflict',
+      (tester) async {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        learningRecords.seedDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'en-p2-full-regrade',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: 'Stay brave.',
+            updatedAt: now,
+          ),
+        );
+        await tester.pumpWidget(_buildHost(container: container));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('整句盲打'));
+        await tester.pumpAndSettle();
+
+        // First grade wrong ('Stay quiet') and commit with lost ack.
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_full_sentence_field')),
+          'Stay quiet',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        learningRecords.nextPostCommitAttemptError = const EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'lost ack after full commit',
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('lost ack after full commit'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dictation_pending_retry_hint')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsNothing,
+        );
+
+        // User edits answer to the correct sentence and presses Enter to regrade.
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_full_sentence_field')),
+          'Stay brave.',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        // Retry Next: must replay the original wrong attempt (rating=forgot),
+        // advance without conflict, preserve 0% accuracy & missed word 'brave'.
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        expect(find.text('0%'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dictation_save_missed_btn_brave')),
+          findsOneWidget,
+        );
+        final mistakes = (await learningRecords.listDictationItems(
+          StudyLibraryId.en,
+          sourceKind: 'mistake',
+        ))
+            .valueOrNull!;
+        expect(mistakes, hasLength(1));
+        expect(mistakes.single.mistakeCount, 1);
+        final logs = learningRecords.reviewWritesFor(StudyLibraryId.en);
+        expect(logs, hasLength(1));
+        expect(logs.single.record.rating, ReviewRating.forgot.value);
+      },
+    );
+
+    testWidgets(
+      'P2: switching to full-sentence mode while an attempt is pending does not deadlock Next retry',
+      (tester) async {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        learningRecords.seedDictationItem(
+          StudyLibraryId.en,
+          DictationItemRecord(
+            id: 'en-p2-toggle-retry',
+            languageCode: 'en',
+            sourceKind: 'intensive',
+            sentenceText: 'Hello',
+            updatedAt: now,
+          ),
+        );
+        await tester.pumpWidget(_buildHost(container: container));
+        await tester.pumpAndSettle();
+
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'wrong ',
+        );
+        await tester.pump();
+
+        learningRecords.nextPostCommitAttemptError = const EchoError(
+          code: EchoErrorCode.storageError,
+          message: 'lost ack before mode toggle',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('dictation_word_input_field')),
+          'Hello ',
+        );
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+        expect(find.text('lost ack before mode toggle'), findsOneWidget);
+
+        // Wait for SnackBar to dismiss, then switch to full-sentence mode (clears _fullDiffSegments).
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        await tester
+            .tap(find.byKey(const ValueKey<String>('dictation_zen_more_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('整句盲打'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_pending_retry_hint')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('dictation_tb_next')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('dictation_summary_view')),
+          findsOneWidget,
+        );
+        expect(find.text('0%'), findsOneWidget);
+        final mistakes = (await learningRecords.listDictationItems(
+          StudyLibraryId.en,
+          sourceKind: 'mistake',
+        ))
+            .valueOrNull!;
+        expect(mistakes, hasLength(1));
+        expect(mistakes.single.mistakeCount, 1);
+        final logs = learningRecords.reviewWritesFor(StudyLibraryId.en);
+        expect(logs, hasLength(1));
+        expect(logs.single.record.rating, ReviewRating.forgot.value);
       },
     );
   });

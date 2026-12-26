@@ -749,6 +749,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
 
   void _submitFullSentenceDiff() {
     if (_sessionController.itemIndex >= _sessionController.batch.length) return;
+    if (_sessionController.hasPendingAttempt) return;
     if (_isImeComposing(_sentenceController.value)) return;
     final expected =
         _sessionController.batch[_sessionController.itemIndex].sentenceText;
@@ -786,8 +787,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     if (!mounted) return;
     switch (outcome) {
       case DictationAttemptIgnored():
+        if (_sessionController.hasPendingAttempt) {
+          setState(() {});
+        }
         return;
       case DictationAttemptFailed(:final error):
+        setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(error.message)),
         );
@@ -817,6 +822,12 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
   }
 
   void _nextSentence() {
+    if (_sessionController.hasPendingAttempt) {
+      unawaited(
+        _completeCurrentSentence(wasCorrect: !_currentSentenceHadError),
+      );
+      return;
+    }
     if (_inputMode == DictationInputMode.fullSentence) {
       if (_fullDiffSegments == null) {
         _submitFullSentenceDiff();
@@ -1600,6 +1611,18 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
             onChanged: _onSentenceInputChanged,
             onSubmitted: (_) => _submitFullSentenceDiff(),
           ),
+          if (_sessionController.hasPendingAttempt) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              '上次提交待确认，请点击「下一句 →」重放原记录',
+              key: const ValueKey<String>('dictation_pending_retry_hint'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+          ],
           if (_fullDiffSegments != null) ...<Widget>[
             const SizedBox(height: 18),
             _buildFullSentenceDiff(tokens),
