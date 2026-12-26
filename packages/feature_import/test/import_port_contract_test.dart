@@ -75,7 +75,7 @@ void main() {
   });
 
   testWidgets(
-      'ImportCenterView displays target library header, shared-source notice, zero language badges/NAS, and D10/D12 match preview without Drift',
+      'ImportCenterView displays target library header, shared-source notice, zero language badges/NAS, and single top toast without Drift or persistent report card',
       (tester) async {
     final port = FakeImportDataPort()
       ..nextBatchResult = const SingleBatchImportResult(
@@ -140,20 +140,31 @@ void main() {
     }
 
     await tester.tap(find.byKey(const ValueKey<String>('import_video_card')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(port.lastTargetLanguageCode, 'es');
     expect(
       find.byKey(const ValueKey<String>('import_match_preview_card')),
-      findsOneWidget,
+      findsNothing,
     );
-    expect(find.text('音轨：Español (默认匹配)'), findsOneWidget);
-    expect(find.text('主字幕：Madrid.es.srt（es）'), findsOneWidget);
     expect(
-      find.text('外挂字幕：SidecarUnd.srt（语种未匹配，稍后可在字幕管理确认）'),
+      find.byKey(const ValueKey<String>('import_status_banner')),
+      findsNothing,
+    );
+    expect(find.byType(SnackBar), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('echo_overlay_toast')),
       findsOneWidget,
     );
-    expect(find.text('主字幕：未匹配（稍后可添加）'), findsOneWidget);
+    expect(find.text('已导入 2 个媒体，自动绑定 1 条字幕，1 条字幕语种未匹配'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    expect(
+      find.byKey(const ValueKey<String>('echo_overlay_toast')),
+      findsNothing,
+    );
   });
 
   testWidgets(

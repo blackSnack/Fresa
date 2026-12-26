@@ -658,6 +658,78 @@ void main() {
     });
 
     testWidgets(
+        'showEchoToast supports warning tone precedence and identity-guarded dismiss handle',
+        (tester) async {
+      VoidCallback? firstDismiss;
+      VoidCallback? secondDismiss;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: <Widget>[
+                  ElevatedButton(
+                    key: const ValueKey<String>('show_warning_btn'),
+                    onPressed: () {
+                      firstDismiss = showEchoToast(
+                        ctx,
+                        '部分成功提示',
+                        isError: false,
+                        tone: EchoToastTone.warning,
+                      );
+                    },
+                    child: const Text('警告'),
+                  ),
+                  ElevatedButton(
+                    key: const ValueKey<String>('show_success_btn'),
+                    onPressed: () {
+                      secondDismiss = showEchoToast(
+                        ctx,
+                        '新的成功提示',
+                        tone: EchoToastTone.success,
+                      );
+                    },
+                    child: const Text('成功'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('show_warning_btn')));
+      await tester.pump();
+      expect(find.text('部分成功提示'), findsOneWidget);
+      expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsNothing);
+      expect(find.byIcon(Icons.check_circle_outline_rounded), findsNothing);
+
+      // Warning stays visible at 4s and auto-dismisses at 5s.
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.text('部分成功提示'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
+
+      // Stale dismiss handle must never remove a newer toast.
+      await tester.tap(find.byKey(const ValueKey<String>('show_warning_btn')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey<String>('show_success_btn')));
+      await tester.pump();
+      expect(find.text('新的成功提示'), findsOneWidget);
+
+      firstDismiss?.call();
+      await tester.pump();
+      expect(find.text('新的成功提示'), findsOneWidget);
+
+      secondDismiss?.call();
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
+    });
+
+    testWidgets(
         'showEchoModal uses DeviceClass rather than window width for sheet vs dialog',
         (tester) async {
       Widget buildModalHarness(DeviceClass deviceClass) {

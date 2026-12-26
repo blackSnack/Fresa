@@ -34,6 +34,24 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
   bool _loading = true;
   String? _testingId;
   String? _errorMessage;
+  VoidCallback? _dismissRemoteToast;
+
+  void _clearRemoteToast() {
+    final dismiss = _dismissRemoteToast;
+    _dismissRemoteToast = null;
+    dismiss?.call();
+  }
+
+  void _notify(String message, {bool isError = false}) {
+    if (!mounted) return;
+    _dismissRemoteToast = showEchoToast(context, message, isError: isError);
+  }
+
+  @override
+  void dispose() {
+    _clearRemoteToast();
+    super.dispose();
+  }
 
   String get _protocolLabel => switch (widget.protocol) {
         VfsProtocol.webdav => 'WebDAV',
@@ -88,8 +106,7 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
       ref.invalidate(remoteConnectionsProvider(widget.protocol));
       await _loadConnections();
       if (!mounted) return;
-      showEchoToast(
-        context,
+      _notify(
         existing == null ? '已添加 $_protocolLabel 连接' : '已更新连接设置',
       );
     }
@@ -183,9 +200,9 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
       ref.invalidate(remoteConnectionsProvider(widget.protocol));
       await _loadConnections();
       if (!mounted) return;
-      showEchoToast(context, '已删除连接「${conn.name}」');
+      _notify('已删除连接「${conn.name}」');
     } else {
-      showEchoToast(context, res.errorOrNull!.message, isError: true);
+      _notify(res.errorOrNull!.message, isError: true);
     }
   }
 
@@ -203,7 +220,10 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
               children: <Widget>[
                 EchoNavButton.back(
                   key: const ValueKey<String>('remote_conn_back_btn'),
-                  onPressed: widget.onBack,
+                  onPressed: () {
+                    _clearRemoteToast();
+                    widget.onBack();
+                  },
                 ),
                 const SizedBox(width: 10),
                 Expanded(
