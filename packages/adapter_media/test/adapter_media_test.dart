@@ -11,12 +11,17 @@ final class _FakeHeadlessWorker implements HeadlessMediaWorkerBackend {
   _FakeHeadlessWorker({
     required this.onOpen,
     required this.onScreenshot,
+    this.duration = const Duration(seconds: 15),
+    this.errorMessage,
   });
 
   final void Function(MediaSourceHandle source) onOpen;
   final Uint8List? Function(Duration position, MediaSourceHandle source)
       onScreenshot;
-  final Duration duration = const Duration(seconds: 15);
+  final Duration duration;
+  final String? errorMessage;
+  final List<Duration> seekHistory = <Duration>[];
+  final List<bool> openPreciseSeekCalls = <bool>[];
   final List<PlaybackAudioTrack> tracks = const <PlaybackAudioTrack>[
     PlaybackAudioTrack(id: '1', title: 'Track 1', languageCode: 'en'),
     PlaybackAudioTrack(id: '2', title: 'Track 2', languageCode: 'ja'),
@@ -27,8 +32,15 @@ final class _FakeHeadlessWorker implements HeadlessMediaWorkerBackend {
   bool disposed = false;
 
   @override
-  Future<void> open(MediaSourceHandle source) async {
+  String? get lastError => errorMessage;
+
+  @override
+  Future<void> open(
+    MediaSourceHandle source, {
+    bool preciseSeek = false,
+  }) async {
     _source = source;
+    openPreciseSeekCalls.add(preciseSeek);
     onOpen(source);
   }
 
@@ -38,10 +50,14 @@ final class _FakeHeadlessWorker implements HeadlessMediaWorkerBackend {
   @override
   Future<void> seek(Duration position) async {
     _position = position;
+    seekHistory.add(position);
   }
 
   @override
-  Future<Uint8List?> screenshotJpeg() async =>
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) async =>
       onScreenshot(_position, _source!);
 
   @override
@@ -60,7 +76,14 @@ final class _DelayedFakeWorker implements HeadlessMediaWorkerBackend {
   bool disposed = false;
 
   @override
-  Future<void> open(MediaSourceHandle source) => openGate;
+  String? get lastError => null;
+
+  @override
+  Future<void> open(
+    MediaSourceHandle source, {
+    bool preciseSeek = false,
+  }) =>
+      openGate;
 
   @override
   Future<Duration> waitForDuration(Duration timeout) async =>
@@ -70,7 +93,10 @@ final class _DelayedFakeWorker implements HeadlessMediaWorkerBackend {
   Future<void> seek(Duration position) async {}
 
   @override
-  Future<Uint8List?> screenshotJpeg() async =>
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) async =>
       Uint8List.fromList(const <int>[0xFF, 0xD8, 0xFF, 0xD9]);
 
   @override
@@ -271,6 +297,169 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(workers.first.disposed, isTrue);
       expect(workers.last.disposed, isFalse);
+    });
+
+    test('probeMedia uses preciseSeek, skips solid-black candidate frames, and returns diagnostic reason on failure', () async {
+      final blackJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x00]);
+      final realJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x77]);
+      final workers = <_FakeHeadlessWorker>[];
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        blankFrameDetector: (bytes) async => bytes[4] == 0x00,
+        workerFactory: ({required int maxWidth}) {
+          final w = _FakeHeadlessWorker(
+            duration: const Duration(minutes: 53, seconds: 5),
+            onOpen: (_) {},
+            onScreenshot: (pos, _) {
+              // Simulate black fade-in at 3s, real scene at 10% (~318.5s).
+              if (pos.inMilliseconds < 10000) return blackJpeg;
+              return realJpeg;
+            },
+          );
+          workers.add(w);
+          return w;
+        },
+      );
+      addTearDown(adapter.dispose);
+
+      final src = MediaSourceHandle(
+        uri: r'C:\Videos\Understand FAST English in 2027 [480p].mp4',
+        scheme: MediaSourceScheme.local,
+      );
+      final okRes = await adapter.probeMedia(src, mediaType: 'video');
+      expect(okRes.isOk, isTrue);
+      expect(workers.single.openPreciseSeekCalls, <bool>[true]);
+      expect(workers.single.seekHistory.first, const Duration(seconds: 3));
+      expect(workers.single.seekHistory.length, greaterThanOrEqualTo(2));
+      expect(okRes.valueOrNull!.firstFrameJpeg, equals(realJpeg));
+      expect(okRes.valueOrNull!.thumbnailFailureReason, isNull);
+
+      // captureThumbnail keeps fast non-precise seek for timeline scrubbing.
+      final thumbRes = await adapter.captureThumbnail(
+        FrameThumbnailRequest(source: src, position: const Duration(seconds: 2)),
+      );
+      expect(thumbRes.isOk, isTrue);
+      expect(workers.last.openPreciseSeekCalls, <bool>[false]);
+
+      // All-black video falls back to first decoded valid JPEG rather than dropping cover.
+      final allBlackAdapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        blankFrameDetector: (_) async => true,
+        workerFactory: ({required int maxWidth}) => _FakeHeadlessWorker(
+          duration: const Duration(seconds: 12),
+          onOpen: (_) {},
+          onScreenshot: (_, __) => blackJpeg,
+        ),
+      );
+      addTearDown(allBlackAdapter.dispose);
+      final darkRes = await allBlackAdapter.probeMedia(src, mediaType: 'video');
+      expect(darkRes.isOk, isTrue);
+      expect(darkRes.valueOrNull!.firstFrameJpeg, equals(blackJpeg));
+      expect(darkRes.valueOrNull!.thumbnailFailureReason, isNull);
+
+      // Failure to capture any valid JPEG yields explicit diagnosable reason.
+      final failAdapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        workerFactory: ({required int maxWidth}) => _FakeHeadlessWorker(
+          duration: const Duration(seconds: 12),
+          errorMessage: 'decoder failed',
+          onOpen: (_) {},
+          onScreenshot: (_, __) => null,
+        ),
+      );
+      addTearDown(failAdapter.dispose);
+      final failRes = await failAdapter.probeMedia(src, mediaType: 'video');
+      expect(failRes.isOk, isTrue);
+      expect(failRes.valueOrNull!.firstFrameJpeg, isNull);
+      expect(
+        failRes.valueOrNull!.thumbnailFailureReason,
+        contains('decoder failed'),
+      );
+    });
+
+    test('captureThumbnail rejects non-JPEG bytes and FrameThumbnailMetadataProbe forwards cancelToken and diagnostic reason', () async {
+      final invalidAdapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        workerFactory: ({required int maxWidth}) => _FakeHeadlessWorker(
+          onOpen: (_) {},
+          onScreenshot: (_, __) => Uint8List.fromList(<int>[1, 2, 3, 4]),
+        ),
+      );
+      addTearDown(invalidAdapter.dispose);
+
+      final src = MediaSourceHandle(
+        uri: r'C:\Videos\bad_frame.mp4',
+        scheme: MediaSourceScheme.local,
+      );
+      final thumbRes = await invalidAdapter.captureThumbnail(
+        FrameThumbnailRequest(source: src, position: const Duration(seconds: 1)),
+      );
+      expect(thumbRes.isErr, isTrue);
+
+      final token = CancelToken();
+      final cancelWorker = _FakeHeadlessWorker(
+        onOpen: (_) {},
+        onScreenshot: (_, __) {
+          token.cancel('user switched library');
+          return Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x00]);
+        },
+      );
+      final cancelAdapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        blankFrameDetector: (_) async => true,
+        workerFactory: ({required int maxWidth}) => cancelWorker,
+      );
+      addTearDown(cancelAdapter.dispose);
+
+      final probe = FrameThumbnailMetadataProbe(thumbnailPort: cancelAdapter);
+      final cancelRes = await probe.probe(
+        src.uri,
+        mediaType: 'video',
+        cancelToken: token,
+      );
+      expect(cancelRes.isErr, isTrue);
+      expect(cancelRes.errorOrNull!.code, EchoErrorCode.cancelled);
+      expect(cancelWorker.disposed, isTrue);
+
+      final diagProbe = FrameThumbnailMetadataProbe(thumbnailPort: invalidAdapter);
+      final diagRes = await diagProbe.probe(src.uri, mediaType: 'video');
+      expect(diagRes.isOk, isTrue);
+      expect(diagRes.valueOrNull!.firstFrameJpeg, isNull);
+      expect(diagRes.valueOrNull!.thumbnailFailureReason, isNotNull);
+    });
+
+    test('retryScreenshotWithBackoff retries delayed null frames and restores pause state', () async {
+      var plays = 0;
+      var pauses = 0;
+      var attempts = 0;
+      var playing = false;
+      final validJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xD9, 0x11]);
+      final bytes = await captureJpegWithRetry(
+        isPlaying: () => playing,
+        play: () async {
+          plays++;
+          playing = true;
+        },
+        pause: () async {
+          pauses++;
+          playing = false;
+        },
+        takeScreenshot: () async {
+          attempts++;
+          return attempts < 4 ? null : validJpeg;
+        },
+        delays: const <Duration>[
+          Duration.zero,
+          Duration.zero,
+          Duration.zero,
+          Duration.zero,
+        ],
+      );
+      expect(bytes, equals(validJpeg));
+      expect(attempts, 4);
+      expect(plays, 1);
+      expect(pauses, 1);
+      expect(playing, isFalse);
     });
   });
 
