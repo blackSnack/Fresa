@@ -319,6 +319,7 @@ class _SubtitleTrackManagerSheetState
         mediaId: widget.mediaId,
         slot: slot,
         envelope: envRes.valueOrNull!,
+        cancelToken: token,
       );
       if (!mounted || token.isCancelled) return;
       if (alignRes.isErr) {
