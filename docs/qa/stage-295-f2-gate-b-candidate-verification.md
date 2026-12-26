@@ -95,11 +95,11 @@
 
 | 截图 | 字节数 | SHA-256 | 验证内容 |
 | :--- | ---: | :--- | :--- |
-| `gate_b_01_candidate_normal_blind.png` | `272,057` | `38181EAC0012384F2BC7F8D22291D2DE7A3DA3FE29A78184D5203E5DE530682E` | 真实 `v3.4` 包：普通播放盲听显示 `electron`→`电子`、`complexity`→`复杂性`，`Hmm`/`absorb` 严格留白 |
-| `gate_b_02_candidate_sentence_study.png` | `128,541` | `4B1EA7F99C96BC4A23E70EB6C0E34E64979344FD67141F2E238E9C70FB861FA0` | 真实 `v3.4` 包：单句精学面板与普通播放逐字一致 |
-| `gate_b_03_candidate_fullscreen_blind.png` | `27,947` | `2D2752186FD2BEBAADF31411112CAF844DD29D594F334D7B7E18C78B2C3BFDE0` | 真实 `v3.4` 包：全屏盲听与普通播放逐字一致 |
-| `gate_b_04_manual_lookup_legacy_dict.png` | `273,212` | `473836F2644DA33648BF18B6469622A63CA7719B74AD34B53A43265C03C9E05B` | 真实 `en_core_dict.sqlite` 手动点词 `electron`（音标/释义/制卡正常，双通道物理隔离） |
-| `gate_b_05_post_uninstall_unavailable.png` | `272,670` | `5C74A7AF752F324CB79BF68DBB5C33146562FA7BF2EFFB44E7FD9D6C8437007B` | 调用 `uninstallPack(StudyLibraryId.en)` 后立即恢复严格留白（`0` 个 `BlindGlossHint`） |
+| `gate_b_01_candidate_normal_blind.png` | `291,400` | `99EF5A3454A8E5D2C7C49B7E7A716292BBFFAB89341BFD78C2B7CAA873364E4A` | 真实 `v3.4` 包：普通播放盲听显示 `electron`→`电子`、`complexity`→`复杂性`，`Hmm`/`absorb` 严格留白 |
+| `gate_b_02_candidate_sentence_study.png` | `164,766` | `CB9C3B033611B141C6A11F899A69BD103027634148CF0FB326A95CADFA1C3DA1` | 真实 `v3.4` 包：单句精学面板与普通播放逐字一致 |
+| `gate_b_03_candidate_fullscreen_blind.png` | `48,532` | `31FADBAD782B505E90868486303FE329B166C0D855310B4B298F5C30AF846C22` | 真实 `v3.4` 包：全屏盲听与普通播放逐字一致 |
+| `gate_b_04_manual_lookup_legacy_dict.png` | `295,743` | `9D6CF9D20804D30F419B05676FA8CA532D42B33AB88A7186422B747F383EBBA2` | 真实 `en_core_dict.sqlite` 手动点词 `electron`（音标/释义/制卡正常，双通道物理隔离） |
+| `gate_b_05_post_uninstall_unavailable.png` | `290,015` | `D6779AEEC8CAC0F037C5B788585EEED933F41AC2BDEE9049A68D94457076F7E3` | 调用 `uninstallPack(StudyLibraryId.en)` 后立即恢复严格留白（`0` 个 `BlindGlossHint`） |
 
 ---
 
