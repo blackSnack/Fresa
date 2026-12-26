@@ -598,38 +598,60 @@ List<AnalyzedToken> _rawCueTokensWithoutAnalysis(
   BaseLanguagePack? pack,
   bool forceWhitespace = false,
 }) {
-  if (!forceWhitespace && pack != null) {
-    final tokenized = pack.tokenizeSentence(text);
-    if (tokenized.isNotEmpty) {
-      return List<AnalyzedToken>.unmodifiable(
-        tokenized.map((t) {
-          final surface =
-              '${t.leadingPunctuation}${t.word}${t.trailingPunctuation}';
-          final normalized = t.word.trim().toLowerCase();
-          return AnalyzedToken(
-            surface: surface,
-            normalized: normalized,
-            lemma: normalized,
-            isWord: normalized.isNotEmpty,
+  final chunks =
+      text.split(_cueWhitespaceSplit).where((s) => s.isNotEmpty);
+  final result = <AnalyzedToken>[];
+  for (final raw in chunks) {
+    if (!forceWhitespace && pack != null) {
+      final tokenized = pack.tokenizeSentence(raw);
+      if (tokenized.isNotEmpty) {
+        final joined = tokenized
+            .map((t) => '${t.leadingPunctuation}${t.word}${t.trailingPunctuation}')
+            .join();
+        if (joined == raw) {
+          for (final t in tokenized) {
+            final surface =
+                '${t.leadingPunctuation}${t.word}${t.trailingPunctuation}';
+            final normalized = t.word.trim().toLowerCase();
+            result.add(
+              AnalyzedToken(
+                surface: surface,
+                normalized: normalized,
+                lemma: normalized,
+                isWord: normalized.isNotEmpty,
+                isUnfamiliar: false,
+              ),
+            );
+          }
+          continue;
+        }
+      } else {
+        // Standalone punctuation / musical symbols / emoji carry no word runes;
+        // preserve them verbatim so playback subtitles never drop display spans.
+        result.add(
+          AnalyzedToken(
+            surface: raw,
+            normalized: '',
+            lemma: '',
+            isWord: false,
             isUnfamiliar: false,
-          );
-        }),
-      );
+          ),
+        );
+        continue;
+      }
     }
-  }
-  return List<AnalyzedToken>.unmodifiable(
-    text.split(_cueWhitespaceSplit).where((s) => s.isNotEmpty).map((surface) {
-      final cleaned =
-          surface.replaceAll(_cueUnicodeEdgePunct, '').toLowerCase();
-      return AnalyzedToken(
-        surface: surface,
+    final cleaned = raw.replaceAll(_cueUnicodeEdgePunct, '').toLowerCase();
+    result.add(
+      AnalyzedToken(
+        surface: raw,
         normalized: cleaned,
         lemma: cleaned,
         isWord: cleaned.isNotEmpty,
         isUnfamiliar: false,
-      );
-    }),
-  );
+      ),
+    );
+  }
+  return List<AnalyzedToken>.unmodifiable(result);
 }
 
 /// Single capability-gated cue analysis provider for all 3 player views (#222).

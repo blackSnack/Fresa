@@ -251,11 +251,11 @@ void main() {
 
         final esReq = makeRequest(
           mediaId: 'm-es',
-          text: 'pain hablando',
+          text: '♪ pain — hablando 😊',
           primaryLanguageCode: 'es',
         );
 
-        // 1. Desktop IntensivePlayerView (ES)
+        // 1. Desktop IntensivePlayerView (ES) preserves standalone punctuation/symbols/emoji
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         await tester.pumpWidget(
@@ -274,8 +274,12 @@ void main() {
         expect(coreEnDictReadCount, 0);
         expect(find.text('C2'), findsNothing);
         expect(find.text('C1'), findsNothing);
+        expect(find.text('♪'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget);
+        expect(find.text('😊'), findsOneWidget);
 
-        // Switch to Blind Mode: non-EN without semantic pack masks words cleanly (no fake English reveals).
+        // Switch to Blind Mode: non-EN without semantic pack masks words cleanly (no fake English reveals),
+        // while keeping standalone punctuation/symbols visible.
         await tester
             .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
         await tester.pump();
@@ -284,6 +288,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(coreEnDictReadCount, 0);
         expect(find.text('hablando'), findsNothing);
+        expect(find.text('♪'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget);
+        expect(find.text('😊'), findsOneWidget);
 
         // 2. FullscreenPlayerOverlay (ES)
         await tester.pumpWidget(
@@ -303,6 +310,9 @@ void main() {
         expect(coreEnDictReadCount, 0);
         expect(find.text('C2'), findsNothing);
         expect(find.text('C1'), findsNothing);
+        expect(find.text('♪'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget);
+        expect(find.text('😊'), findsOneWidget);
 
         // 3. SentenceStudySheet (ES, JA, synthetic FR, unregistered XX)
         await tester.pumpWidget(
