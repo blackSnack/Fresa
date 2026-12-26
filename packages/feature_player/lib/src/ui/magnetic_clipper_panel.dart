@@ -73,7 +73,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   PlayerClipSelection? _dragOriginSelection;
   int _dragAccumulatedMs = 0;
   int? _snapLineMs;
-  String? _snapLabel;
   StreamSubscription<PlayerEngineSnapshot>? _auditionSub;
   Timer? _auditionTimer;
   Completer<void>? _auditionDone;
@@ -874,10 +873,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _dragMode = _DragHandleMode.none;
     _dragOriginSelection = null;
     _dragAccumulatedMs = 0;
-    if (_snapLineMs != null || _snapLabel != null) {
+    if (_snapLineMs != null) {
       setState(() {
         _snapLineMs = null;
-        _snapLabel = null;
       });
     }
     if (hadDrag && mounted) {
@@ -987,18 +985,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (!changed && _dragMode == _DragHandleMode.none) return;
     if (changed) _selectionEdited = true;
     int? detectedSnapMs;
-    String? detectedSnapLabel;
     if (_dragMode == _DragHandleMode.start || _dragMode == _DragHandleMode.end) {
       final edgeMs = _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
       for (final cue in _cueSpans) {
         if ((edgeMs - cue.startMs).abs() <= 2) {
           detectedSnapMs = cue.startMs;
-          detectedSnapLabel = '已吸附句首';
           break;
         }
         if ((edgeMs - cue.endMs).abs() <= 2) {
           detectedSnapMs = cue.endMs;
-          detectedSnapLabel = '已吸附句尾';
           break;
         }
       }
@@ -1006,7 +1001,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     setState(() {
       _selection = next;
       _snapLineMs = detectedSnapMs;
-      _snapLabel = detectedSnapLabel;
       if (!suppressAutoPan) {
         _autoPanForPointer(pointerX, viewportWidth, deltaX);
       }
@@ -1454,46 +1448,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
             },
           ),
           const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  '时长 ${(_selection.durationMs / 1000).toStringAsFixed(2)}s · 可拖动手柄或整体平移选区',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: tokens.textTertiary,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 11,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (_snapLabel != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: tokens.accentAcousticSoft,
-                    borderRadius: BorderRadius.circular(tokens.pillRadius),
-                  ),
-                  child: Text(
-                    _snapLabel!,
-                    style: TextStyle(
-                      color: tokens.accentAcoustic,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                )
-              else
-                Text(
-                  '靠近字幕边界自动磁吸',
-                  style: TextStyle(
-                    color: tokens.textTertiary,
-                    fontSize: 11,
-                  ),
-                ),
-            ],
+          Text(
+            '时长 ${(_selection.durationMs / 1000).toStringAsFixed(2)}s · 可拖动手柄或整体平移选区',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: tokens.textTertiary,
+              fontFamily: tokens.monoFontFamily,
+              fontSize: 11,
+            ),
           ),
           const SizedBox(height: 8),
           Row(

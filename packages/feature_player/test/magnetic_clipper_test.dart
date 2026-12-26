@@ -1025,5 +1025,165 @@ void main() {
         expect(find.byType(Image), findsWidgets);
       },
     );
+
+    testWidgets(
+      '#225 magnetic snap removes dynamic status copy/placeholder and keeps panel, timeline, and buttons geometrically fixed across snap/unsnap cycles',
+      (tester) async {
+        const cues = <PlayerCueItem>[
+          PlayerCueItem(
+            index: 0,
+            startMs: 5000,
+            endMs: 9000,
+            text: 'First sentence boundary.',
+          ),
+          PlayerCueItem(
+            index: 1,
+            startMs: 11000,
+            endMs: 15000,
+            text: 'Second sentence boundary.',
+          ),
+        ];
+        const request = PlayerLaunchRequest(
+          mediaId: 'm-clip-225',
+          title: 'Magnetic Snap Stability Video',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: cues,
+        );
+
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          buildPanelHarness(
+            engine: fakeEngine,
+            request: request,
+            activeCue: cues.first,
+            totalDurationMs: 30000,
+            onClose: () {},
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final panelFinder =
+            find.byKey(const ValueKey<String>('magnetic_clipper_panel'));
+        final timelineFinder =
+            find.byKey(const ValueKey<String>('clipper_timeline'));
+        final auditionFinder =
+            find.byKey(const ValueKey<String>('clipper_audition_btn'));
+        final cancelFinder =
+            find.byKey(const ValueKey<String>('clipper_cancel_btn'));
+        final saveFinder =
+            find.byKey(const ValueKey<String>('clipper_save_btn'));
+        final startHandleFinder =
+            find.byKey(const ValueKey<String>('clipper_start_handle'));
+        final endHandleFinder =
+            find.byKey(const ValueKey<String>('clipper_end_handle'));
+
+        final panelRect0 = tester.getRect(panelFinder);
+        final timelineRect0 = tester.getRect(timelineFinder);
+        final auditionRect0 = tester.getRect(auditionFinder);
+        final cancelRect0 = tester.getRect(cancelFinder);
+        final saveRect0 = tester.getRect(saveFinder);
+
+        void expectNoSnapTextAndStableGeometry(String phase) {
+          expect(find.text('靠近字幕边界自动磁吸'), findsNothing, reason: phase);
+          expect(find.text('已吸附句首'), findsNothing, reason: phase);
+          expect(find.text('已吸附句尾'), findsNothing, reason: phase);
+          expect(find.byType(SnackBar), findsNothing, reason: phase);
+          expect(
+            find.byKey(const ValueKey<String>('echo_overlay_toast')),
+            findsNothing,
+            reason: phase,
+          );
+          expect(tester.getRect(panelFinder), panelRect0, reason: phase);
+          expect(tester.getRect(timelineFinder), timelineRect0, reason: phase);
+          expect(tester.getRect(auditionFinder), auditionRect0, reason: phase);
+          expect(tester.getRect(cancelFinder), cancelRect0, reason: phase);
+          expect(tester.getRect(saveFinder), saveRect0, reason: phase);
+        }
+
+        // Initial idle state: zero snap hint copy/placeholder.
+        expectNoSnapTextAndStableGeometry('idle');
+
+        final timelineWidth = timelineRect0.width;
+        // Total duration is 30_000ms and base viewport span is 30_000ms.
+        // Drag end handle from 9000ms toward 15000ms (+6000ms), passing through
+        // unsnapped zone (e.g. ~10000ms), cue[1].start (11000ms), unsnapped (~13000ms),
+        // and cue[1].end (15000ms).
+        final endDrag =
+            await tester.startGesture(tester.getCenter(endHandleFinder));
+        final pxPerSec = timelineWidth / 30.0;
+        var sawSnappedCueStart = false;
+        var sawUnsnapped = false;
+        var sawSnappedCueEnd = false;
+
+        String readRangeText() {
+          return find
+              .descendant(of: panelFinder, matching: find.byType(Text))
+              .evaluate()
+              .map((e) => (e.widget as Text).data ?? '')
+              .firstWhere((t) => t.contains(' — '));
+        }
+
+        // Move in small increments to hit unsnapped -> cue[1].start (00:11.000)
+        // -> unsnapped -> cue[1].end (00:15.000).
+        const stepPx = 6.0;
+        final totalPx = pxPerSec * 6.5;
+        final steps = (totalPx / stepPx).ceil();
+        for (var i = 0; i < steps; i++) {
+          await endDrag.moveBy(const Offset(stepPx, 0));
+          await tester.pump();
+          final range = readRangeText();
+          if (range.endsWith('00:11.000')) {
+            sawSnappedCueStart = true;
+          } else if (range.endsWith('00:15.000')) {
+            sawSnappedCueEnd = true;
+          } else if (!range.endsWith('00:09.000')) {
+            sawUnsnapped = true;
+          }
+          expectNoSnapTextAndStableGeometry('end-drag step $i ($range)');
+        }
+        await endDrag.up();
+        await tester.pump();
+        expectNoSnapTextAndStableGeometry('after end-drag release');
+
+        // Magnetic snap behavior itself must remain active and unchanged.
+        expect(sawSnappedCueStart, isTrue);
+        expect(sawUnsnapped, isTrue);
+        expect(sawSnappedCueEnd, isTrue);
+
+        // Now drag start handle left out of cue[0].start (5000ms) and back into it.
+        final startDrag =
+            await tester.startGesture(tester.getCenter(startHandleFinder));
+        final startDragSteps = (pxPerSec * 2.5 / stepPx).ceil();
+        var sawStartUnsnapped = false;
+        var sawStartResnapped = false;
+        for (var i = 0; i < startDragSteps; i++) {
+          await startDrag.moveBy(const Offset(-stepPx, 0));
+          await tester.pump();
+          final range = readRangeText();
+          if (!range.startsWith('00:05.000')) {
+            sawStartUnsnapped = true;
+          }
+          expectNoSnapTextAndStableGeometry('start-drag left $i ($range)');
+        }
+        for (var i = 0; i < startDragSteps; i++) {
+          await startDrag.moveBy(const Offset(stepPx, 0));
+          await tester.pump();
+          final range = readRangeText();
+          if (range.startsWith('00:05.000')) {
+            sawStartResnapped = true;
+          }
+          expectNoSnapTextAndStableGeometry('start-drag right $i ($range)');
+        }
+        await startDrag.up();
+        await tester.pump();
+        expectNoSnapTextAndStableGeometry('after start-drag release');
+
+        expect(sawStartUnsnapped, isTrue);
+        expect(sawStartResnapped, isTrue);
+      },
+    );
   });
 }
