@@ -952,8 +952,16 @@ List<Override> buildRootProviderOverrides({
       playbackTransportPortProvider.overrideWithValue(playbackTransport)
     else if (mediaEngine == null)
       playbackTransportPortProvider.overrideWith((ref) {
+        final logger = ref.watch(echoLoggerProvider);
         final adapter = MediaKitEngineAdapter(
           thumbnailPort: ref.watch(frameThumbnailPortProvider),
+          onRecoverableLog: (log) {
+            unawaited(
+              logger.warn(
+                'mpv recoverable [${log.prefix.trim()}]: ${log.text.trim()}',
+              ),
+            );
+          },
         );
         ref.onDispose(() {
           unawaited(adapter.dispose());

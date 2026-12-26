@@ -19,8 +19,11 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     VideoController? videoController,
     FrameThumbnailPort? thumbnailPort,
     Duration throttleInterval = const Duration(milliseconds: 30),
+    Duration loadWatchdogDelay = const Duration(seconds: 10),
+    this.onRecoverableLog,
   })  : _player = player ?? Player(),
         _throttler = PositionThrottler(interval: throttleInterval),
+        _loadWatchdogDelay = loadWatchdogDelay,
         _ownsThumbnailPort = thumbnailPort == null,
         _thumbnailPort = thumbnailPort ?? MediaKitFrameThumbnailAdapter() {
     _renderSurface = MediaKitVideoRenderSurface(
@@ -71,6 +74,8 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   final Player _player;
   late final MediaKitVideoRenderSurface _renderSurface;
   final PositionThrottler _throttler;
+  final Duration _loadWatchdogDelay;
+  final void Function(PlayerLog log)? onRecoverableLog;
   final AbLoopController _loopController = AbLoopController();
   final bool _ownsThumbnailPort;
   final FrameThumbnailPort _thumbnailPort;
@@ -86,6 +91,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   bool _isRewindingLoop = false;
   bool _isOpening = false;
   bool _openFailed = false;
+  bool _disposed = false;
   int _openGeneration = 0;
   String? _lastErrorText;
   Timer? _loadWatchdog;
@@ -116,7 +122,15 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         .toList(growable: false);
   }
 
-  static const Duration _loadWatchdogDelay = Duration(seconds: 10);
+  /// Returns `true` only for known non-fatal libmpv disk-cache fallback logs
+  /// (e.g. `Failed to create file cache.` on iOS sandbox when mpv falls back
+  /// to its in-memory demuxer cache). Real playback, network, codec, file, and
+  /// audio-device errors always return `false`.
+  static bool isRecoverableMpvErrorLog(PlayerLog log) {
+    final normalized = log.text.trim().toLowerCase();
+    return normalized == 'failed to create file cache' ||
+        normalized == 'failed to create file cache.';
+  }
 
   @override
   MediaKitVideoRenderSurface get renderSurface => _renderSurface;
@@ -132,10 +146,21 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   @override
   Stream<Duration> get positionStream => _positionController.stream;
 
-  /// Surfaces libmpv errors (tcp/file/demuxer/decoder/video-output) to the UI.
+  /// Surfaces libmpv errors (tcp/file/demuxer/decoder/video-output) to the UI,
+  /// routing known recoverable disk-cache fallback warnings to diagnostics
+  /// instead of sticking an error banner or cancelling the load watchdog (#129).
   void _onPlayerLog(PlayerLog log) {
     if (_isOpening) return;
     if (log.level != 'error') return;
+    if (isRecoverableMpvErrorLog(log)) {
+      final cb = onRecoverableLog;
+      if (cb != null) {
+        try {
+          cb(log);
+        } catch (_) {}
+      }
+      return;
+    }
     _reportError(log.text.trim());
   }
 
@@ -148,6 +173,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   }
 
   Future<void> _setMpvProperty(String name, String value) async {
+    if (_disposed) return;
     try {
       await (_player.platform as dynamic).setProperty(name, value);
     } catch (_) {
@@ -661,6 +687,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     ++_openGeneration;
     _isOpening = false;
     _loadWatchdog?.cancel();
