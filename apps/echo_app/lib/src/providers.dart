@@ -1556,7 +1556,12 @@ List<Override> buildRootProviderOverrides({
                     thumbnailPort: ref.watch(frameThumbnailPortProvider),
                   )
                 : fallbackMetadataProbe);
-        return (LibraryEntry entry) => _backfillLibraryEntryMetadata(
+        return (
+          LibraryEntry entry, {
+          CancelToken? cancelToken,
+          LibraryBackfillProgressCallback? onPartialUpdate,
+        }) =>
+            _backfillLibraryEntryMetadata(
               db: db,
               probe: probe,
               casStore: casStore,
