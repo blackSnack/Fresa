@@ -434,13 +434,24 @@ final class SqliteFlashcardRepositoryAdapter implements FlashcardRepository {
             final detached = row.mediaId == null ||
                 media == null ||
                 (clip != null && clip.isSourceDetached);
+            final cardRecord = StorageMappers.flashcardFromRow(row);
+            final clipSegments = row.cardType == 'clip'
+                ? ClipTranscriptCodec.decodeSegments(
+                    clip?.transcriptJson,
+                    fallbackText: cardRecord.contextSentence,
+                    fallbackTranslation: cardRecord.contextTrans,
+                    fallbackStartMs: clip?.startMs ?? 0,
+                    fallbackEndMs: clip?.endMs ?? 0,
+                  )
+                : const <ClipTranscriptSegment>[];
             return FlashcardViewItem(
-              card: StorageMappers.flashcardFromRow(row),
+              card: cardRecord,
               isSourceDetached: detached,
               scheduleDisplay: _scheduler.describeState(_stateFromRow(row)),
               sourceTitle: media?.title,
               clipStartMs: clip?.startMs,
               clipEndMs: clip?.endMs,
+              clipSegments: clipSegments,
             );
           }).toList(growable: false);
         },

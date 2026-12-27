@@ -99,6 +99,7 @@ final class FlashcardViewItem {
     this.sourceTitle,
     this.clipStartMs,
     this.clipEndMs,
+    this.clipSegments = const <ClipTranscriptSegment>[],
   });
 
   final FlashcardRecord card;
@@ -107,6 +108,7 @@ final class FlashcardViewItem {
   final String? sourceTitle;
   final int? clipStartMs;
   final int? clipEndMs;
+  final List<ClipTranscriptSegment> clipSegments;
 }
 
 /// Pure-Dart port managing spaced-repetition flashcard scheduling, language

@@ -763,6 +763,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
   ) {
     final meaning = item.card.backMeaning?.trim();
     final contextSentence = item.card.contextSentence?.trim();
+    final isClipCard = item.card.cardType == 'clip';
+    final clipSegments = item.clipSegments;
     return Column(
       key: const ValueKey<String>('flashcard_back_meaning'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -781,6 +783,8 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                   Text(
                     item.card.frontText,
                     textAlign: TextAlign.center,
+                    maxLines: isClipCard ? 2 : null,
+                    overflow: isClipCard ? TextOverflow.ellipsis : null,
                     style: TextStyle(
                       color: tokens.textPrimary,
                       fontSize: 20,
@@ -798,39 +802,75 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Text(
-                    meaning?.isNotEmpty == true ? meaning! : '（暂无释义）',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      height: 1.55,
+                  if (isClipCard && clipSegments.isNotEmpty)
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        for (var i = 0; i < clipSegments.length; i++) ...<Widget>[
+                          if (i > 0) const SizedBox(height: 10),
+                          if (clipSegments[i].text.isNotEmpty)
+                            Text(
+                              clipSegments[i].text,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                                height: 1.5,
+                              ),
+                            ),
+                          if (clipSegments[i].translation.isNotEmpty) ...<Widget>[
+                            if (clipSegments[i].text.isNotEmpty)
+                              const SizedBox(height: 3),
+                            Text(
+                              clipSegments[i].translation,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontSize: 13,
+                                height: 1.45,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    )
+                  else ...<Widget>[
+                    Text(
+                      meaning?.isNotEmpty == true ? meaning! : '（暂无释义）',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        height: 1.55,
+                      ),
                     ),
-                  ),
-                  if (settings.showContextSentence &&
-                      contextSentence != null &&
-                      contextSentence.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tokens.bgElevated,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        contextSentence,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 12.5,
-                          height: 1.5,
+                    if (settings.showContextSentence &&
+                        contextSentence != null &&
+                        contextSentence.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.bgElevated,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          contextSentence,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: tokens.textSecondary,
+                            fontSize: 12.5,
+                            height: 1.5,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ],
               ),
