@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adapter_storage/adapter_storage.dart';
+import 'package:adapter_storage/src/database_connection_pool.dart';
+import 'package:adapter_storage/src/sqlite_media_library_adapter.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
@@ -231,9 +234,43 @@ void main() {
     });
 
     test('cancelling mid-flight aborts without writing stale offset to SQLite', () async {
+      final pool = StorageDatabasePool(rootDir: tempDir);
+      addTearDown(pool.closeAll);
       final enLib = StudyLibraryId('en');
-      final mediaId = await createMedia(enLib, 'cancel_ep1');
-      final repo = bundle.subtitleRepositoryFor(enLib);
+      final mediaLib = SqliteMediaLibraryAdapter(pool: pool);
+      final f = File('${tempDir.path}${Platform.pathSeparator}cancel_ep1.mp4')
+        ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+      final mediaRes = await mediaLib.importMediaItem(
+        enLib,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'cancel_ep1',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: f.path,
+        ),
+      );
+      expect(mediaRes.isOk, isTrue);
+      final mediaId = mediaRes.valueOrNull!.id;
+
+      final phase2Entered = Completer<void>();
+      final releasePhase2 = Completer<void>();
+      final repo = SqliteSubtitleRepositoryAdapter(
+        pool: pool,
+        libraryId: enLib,
+        alignTimelineRunner: ({
+          required AudioSpeechEnvelope envelope,
+          required List<ParsedSubtitleCue> cues,
+          required int maxShiftMs,
+        }) async {
+          phase2Entered.complete();
+          await releasePhase2.future;
+          return AudioSubtitleAligner.alignTimeline(
+            envelope: envelope,
+            cues: cues,
+            maxShiftMs: maxShiftMs,
+          );
+        },
+      );
 
       final fixture = _buildAlignFixture(
         durationMs: 30 * 60 * 1000,
@@ -259,8 +296,12 @@ void main() {
         envelope: fixture.env,
         cancelToken: token,
       );
-      // Cancel immediately while compute isolate is in flight.
+      // Deterministically wait until Phase 1 snapshot has completed and
+      // Phase 2 is in flight before cancelling.
+      await phase2Entered.future;
       token.cancel('user cancelled');
+      releasePhase2.complete();
+
       final res = await fut;
       expect(res.isErr, isTrue);
       expect(res.errorOrNull!.code, EchoErrorCode.cancelled);
@@ -270,9 +311,49 @@ void main() {
     });
 
     test('aborts stale writeback if manual offset changes mid-flight, and recovers cleanly on retry', () async {
+      final pool = StorageDatabasePool(rootDir: tempDir);
+      addTearDown(pool.closeAll);
       final enLib = StudyLibraryId('en');
-      final mediaId = await createMedia(enLib, 'retry_stale_ep1');
-      final repo = bundle.subtitleRepositoryFor(enLib);
+      final mediaLib = SqliteMediaLibraryAdapter(pool: pool);
+      final f = File('${tempDir.path}${Platform.pathSeparator}retry_stale_ep1.mp4')
+        ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+      final mediaRes = await mediaLib.importMediaItem(
+        enLib,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'retry_stale_ep1',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: f.path,
+        ),
+      );
+      expect(mediaRes.isOk, isTrue);
+      final mediaId = mediaRes.valueOrNull!.id;
+
+      Completer<void>? phase2Entered;
+      Completer<void>? releasePhase2;
+      final repo = SqliteSubtitleRepositoryAdapter(
+        pool: pool,
+        libraryId: enLib,
+        alignTimelineRunner: ({
+          required AudioSpeechEnvelope envelope,
+          required List<ParsedSubtitleCue> cues,
+          required int maxShiftMs,
+        }) async {
+          final entered = phase2Entered;
+          if (entered != null && !entered.isCompleted) {
+            entered.complete();
+          }
+          final release = releasePhase2;
+          if (release != null) {
+            await release.future;
+          }
+          return AudioSubtitleAligner.alignTimeline(
+            envelope: envelope,
+            cues: cues,
+            maxShiftMs: maxShiftMs,
+          );
+        },
+      );
 
       final fixture = _buildAlignFixture(
         durationMs: 30 * 60 * 1000,
@@ -299,20 +380,23 @@ void main() {
       );
       expect(badRes.isErr, isTrue);
 
-      // Concurrent manual offset update while auto-align computes in Phase 2
-      // must not be overwritten by the stale auto-align result.
+      // Concurrent manual offset update deterministically triggered AFTER
+      // Phase 1 snapshot and BEFORE Phase 3 writeback must not be overwritten.
+      phase2Entered = Completer<void>();
+      releasePhase2 = Completer<void>();
       final inflight = repo.autoAlignTrackWithAudio(
         mediaId: mediaId,
         slot: SubtitleSlot.primaryTarget,
         envelope: fixture.env,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await phase2Entered.future;
       final manualRes = await repo.updateTrackOffset(
         mediaId: mediaId,
         slot: SubtitleSlot.primaryTarget,
         offsetMs: -750,
       );
       expect(manualRes.isOk, isTrue);
+      releasePhase2.complete();
 
       final staleRes = await inflight;
       expect(staleRes.isErr, isTrue);
@@ -322,6 +406,8 @@ void main() {
       expect(afterStale.primaryOffsetMs, -750);
 
       // Retry after error/cancellation succeeds and persists aligned offset.
+      phase2Entered = null;
+      releasePhase2 = null;
       final retryRes = await repo.autoAlignTrackWithAudio(
         mediaId: mediaId,
         slot: SubtitleSlot.primaryTarget,
@@ -329,6 +415,88 @@ void main() {
       );
       expect(retryRes.isOk, isTrue, reason: '${retryRes.errorOrNull}');
       expect(retryRes.valueOrNull!.appliedOffsetMs, closeTo(3200, 150));
+    });
+
+    test('detects same-millisecond manual offset change as stale writeback (updatedAt collision)', () async {
+      final pool = StorageDatabasePool(rootDir: tempDir);
+      addTearDown(pool.closeAll);
+      final enLib = StudyLibraryId('en');
+      final mediaLib = SqliteMediaLibraryAdapter(pool: pool);
+      final f = File('${tempDir.path}${Platform.pathSeparator}same_ms_ep1.mp4')
+        ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+      final mediaRes = await mediaLib.importMediaItem(
+        enLib,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'same_ms_ep1',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: f.path,
+        ),
+      );
+      expect(mediaRes.isOk, isTrue);
+      final mediaId = mediaRes.valueOrNull!.id;
+
+      // Freeze clock at a single millisecond so bindLocalSubtitle and
+      // updateTrackOffset produce the exact same updatedAt timestamp.
+      const frozenMs = 1700000000000;
+      final phase2Entered = Completer<void>();
+      final releasePhase2 = Completer<void>();
+      final repo = SqliteSubtitleRepositoryAdapter(
+        pool: pool,
+        libraryId: enLib,
+        nowMs: () => frozenMs,
+        alignTimelineRunner: ({
+          required AudioSpeechEnvelope envelope,
+          required List<ParsedSubtitleCue> cues,
+          required int maxShiftMs,
+        }) async {
+          phase2Entered.complete();
+          await releasePhase2.future;
+          return AudioSubtitleAligner.alignTimeline(
+            envelope: envelope,
+            cues: cues,
+            maxShiftMs: maxShiftMs,
+          );
+        },
+      );
+
+      final fixture = _buildAlignFixture(
+        durationMs: 10 * 60 * 1000,
+        cueCount: 120,
+        shiftMs: 2400,
+      );
+      expect(
+        (await repo.bindLocalSubtitle(
+          mediaId: mediaId,
+          slot: SubtitleSlot.primaryTarget,
+          languageCode: 'en',
+          bytes: Uint8List.fromList(utf8.encode(fixture.srt)),
+          fileName: 'same_ms.srt',
+        ))
+            .isOk,
+        isTrue,
+      );
+
+      final inflight = repo.autoAlignTrackWithAudio(
+        mediaId: mediaId,
+        slot: SubtitleSlot.primaryTarget,
+        envelope: fixture.env,
+      );
+      await phase2Entered.future;
+      final manualRes = await repo.updateTrackOffset(
+        mediaId: mediaId,
+        slot: SubtitleSlot.primaryTarget,
+        offsetMs: -600,
+      );
+      expect(manualRes.isOk, isTrue);
+      releasePhase2.complete();
+
+      final staleRes = await inflight;
+      expect(staleRes.isErr, isTrue);
+      expect(staleRes.errorOrNull!.code, EchoErrorCode.cancelled);
+
+      final track = (await repo.loadAlignedTrack(mediaId)).valueOrNull!;
+      expect(track.primaryOffsetMs, -600);
     });
   });
 }
