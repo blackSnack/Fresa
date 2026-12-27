@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -172,9 +173,9 @@ final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
         .map(
           (hw) => DictEntry(
             lemma: hw.lemma,
-            // For legacy CefrAnalyzer compatibility only; DictionaryPort always
-            // reads the honest nullable `hw.cefr`.
+            // Preserve unrated status honestly via `hasAuthoritativeCefr`.
             cefr: hw.cefr ?? CefrLevel.c1,
+            hasAuthoritativeCefr: hw.cefr != null,
             ipaUk: hw.ipaUk,
             ipaUs: hw.ipaUs,
             pos: hw.pos,
@@ -236,3 +237,115 @@ SqliteBaseEnLexiconBackend openBaseEnLexiconFile(
       filePath,
       isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
     );
+
+/// `adapter_storage`-owned implementation of [DictionaryPort] backed by the
+/// standalone permissive Base English Lexicon pack (`en_base_lexicon.sqlite`).
+///
+/// Placed inside `adapter_storage` so `apps/echo_app/lib/src/adapters/` never
+/// imports another `adapter_*` package (AGENTS.md §2.1, ADR-0007, ADR-0009).
+final class BaseEnLexiconPortAdapter implements DictionaryPort {
+  BaseEnLexiconPortAdapter(this._lexicon)
+      : _lemmatizer = EnglishLemmatizer(hasHeadword: _lexicon.containsLemma);
+
+  static final RegExp _edgePunct = RegExp(r'^[^\w\x27]+|[^\w\x27]+$');
+
+  final SqliteBaseEnLexiconBackend _lexicon;
+  final EnglishLemmatizer _lemmatizer;
+
+  static String _normalizeSurface(String raw) {
+    var clean = raw.trim().toLowerCase().replaceAll(_edgePunct, '');
+    if (clean.endsWith("'s") && clean.length > 2) {
+      clean = clean.substring(0, clean.length - 2);
+    }
+    return clean;
+  }
+
+  @override
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  }) {
+    if (studyLanguage != StudyLibraryId.en) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前学习语种 "${studyLanguage.value}" 离线词典暂不可用',
+          cause: ResourceUnavailableReason.packMissing,
+        ),
+      );
+    }
+    final normalized = _normalizeSurface(surfaceWord);
+    if (normalized.isEmpty) return const Ok<String, EchoError>('');
+    return Ok<String, EchoError>(_lemmatizer.lemmatize(normalized));
+  }
+
+  @override
+  Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+    required LanguageTag glossLanguage,
+  }) async {
+    if (studyLanguage != StudyLibraryId.en) {
+      return Err<DictionaryEntryDetail?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前学习语种 "${studyLanguage.value}" 离线词典暂不可用',
+          cause: ResourceUnavailableReason.packMissing,
+        ),
+      );
+    }
+    final normalized = _normalizeSurface(surfaceWord);
+    if (normalized.isEmpty) {
+      return const Ok<DictionaryEntryDetail?, EchoError>(null);
+    }
+    final direct = _lexicon.findHeadword(normalized);
+    final lemma = direct != null ? normalized : _lemmatizer.lemmatize(normalized);
+    final headword = direct ?? _lexicon.findHeadword(lemma);
+    if (headword == null) {
+      return const Ok<DictionaryEntryDetail?, EchoError>(null);
+    }
+
+    final senses = _lexicon.lookupSenses(headword.lemma);
+    final meanings = <String>[];
+    final seenMeanings = <String>{};
+    final primaryZh = headword.meaningZh.trim();
+    if (primaryZh.isNotEmpty && seenMeanings.add(primaryZh)) {
+      meanings.add(primaryZh);
+    }
+    for (final s in senses) {
+      final zh = s.meaningZh.trim();
+      if (zh.isNotEmpty && seenMeanings.add(zh)) {
+        meanings.add(zh);
+      }
+    }
+
+    final examples = <String>[];
+    final seenExamples = <String>{};
+    final primaryEx = headword.example.trim();
+    if (primaryEx.isNotEmpty && seenExamples.add(primaryEx)) {
+      examples.add(primaryEx);
+    }
+    for (final s in senses) {
+      final ex = s.example.trim();
+      if (ex.isNotEmpty && seenExamples.add(ex)) {
+        examples.add(ex);
+      }
+    }
+
+    return Ok<DictionaryEntryDetail?, EchoError>(
+      DictionaryEntryDetail(
+        lemma: headword.lemma,
+        pos: headword.pos,
+        ipaUk: headword.ipaUk,
+        ipaUs: headword.ipaUs,
+        meanings: meanings,
+        examples: examples,
+        sourceId: _lexicon.packId.isNotEmpty
+            ? _lexicon.packId
+            : 'echo-en-base-lexicon-v1',
+        cefrLevel: headword.cefr,
+        meaningEn: headword.meaningEn,
+      ),
+    );
+  }
+}

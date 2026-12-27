@@ -16,8 +16,8 @@
   },
   "files": {
     "en_base_lexicon.sqlite": {
-      "size_bytes": 25907200,
-      "sha256": "8f5ed69315428bda932f0869f3bbade47b2fd8d0d99ef0edf069436591f663f4"
+      "size_bytes": 25808896,
+      "sha256": "8c73435ff2e2e1fa9ea557f84abc60b249419aa9caac9ad1128cd5444e37905d"
     },
     "NOTICE": {
       "size_bytes": 7657,
@@ -31,18 +31,18 @@
     }
   },
   "stats": {
-    "headwords": 56054,
-    "senses": 99194,
+    "headwords": 56063,
+    "senses": 99203,
     "multi_sense_headwords": 21257,
-    "has_pos": 56054,
-    "has_ipa_uk": 10773,
-    "has_ipa_us": 35453,
-    "has_meaning_zh": 39977,
-    "has_meaning_en": 56054,
-    "has_example": 22708,
+    "has_pos": 56063,
+    "has_ipa_uk": 10775,
+    "has_ipa_us": 35462,
+    "has_meaning_zh": 39987,
+    "has_meaning_en": 56063,
+    "has_example": 22747,
     "by_cefr_in_db": {
-      "A1": 1079,
-      "A2": 1220,
+      "A1": 1087,
+      "A2": 1221,
       "B1": 2086,
       "B2": 2401,
       "UNRATED": 49268

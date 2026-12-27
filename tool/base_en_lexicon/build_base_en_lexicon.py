@@ -87,6 +87,29 @@ ARPABET_TO_IPA = {
     "ZH": "ʒ",
 }
 
+VOWEL_ARPA = {
+    "AA", "AE", "AH", "AO", "AW", "AY",
+    "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
+}
+
+# Permissible English syllable onset clusters (in ARPAbet) for Maximal Onset
+# stress placement so primary/secondary stress marks precede the syllable onset
+# (e.g. hello -> /həˈloʊ/, computer -> /kəmˈpjutɚ/).
+VALID_ONSETS_2 = {
+    ("P", "R"), ("T", "R"), ("K", "R"), ("B", "R"), ("D", "R"), ("G", "R"),
+    ("F", "R"), ("TH", "R"), ("SH", "R"),
+    ("P", "L"), ("K", "L"), ("B", "L"), ("G", "L"), ("F", "L"), ("S", "L"),
+    ("T", "W"), ("K", "W"), ("D", "W"), ("S", "W"),
+    ("S", "P"), ("S", "T"), ("S", "K"), ("S", "M"), ("S", "N"),
+    ("P", "Y"), ("K", "Y"), ("B", "Y"), ("G", "Y"), ("F", "Y"), ("V", "Y"),
+    ("HH", "Y"), ("M", "Y"), ("N", "Y"),
+}
+VALID_ONSETS_3 = {
+    ("S", "P", "R"), ("S", "T", "R"), ("S", "K", "R"),
+    ("S", "P", "L"), ("S", "K", "W"),
+    ("S", "P", "Y"), ("S", "T", "Y"), ("S", "K", "Y"),
+}
+
 # Closed-class function words / articles / pronouns / common grammar items
 # absent from Princeton WordNet 3.0.
 FUNCTION_WORDS: list[tuple[str, str, str, str, str]] = [
@@ -245,6 +268,20 @@ FUNCTION_WORDS: list[tuple[str, str, str, str, str]] = [
     ("no", "A1", "adv./det.", "不；没有", "used to give a negative response"),
     ("ok", "A1", "int./adj.", "好的；可以", "used to express agreement or acceptance"),
     ("okay", "A1", "int./adj.", "好的；可以", "used to express agreement or acceptance"),
+    # Inflected copula & auxiliary verbs (prevent unrelated PWN noun hits like am='调幅', are='公亩')
+    ("am", "A1", "v.", "是（be 的第一人称单数现在式）", "first-person singular present of be"),
+    ("is", "A1", "v.", "是（be 的第三人称单数现在式）", "third-person singular present of be"),
+    ("are", "A1", "v.", "是（be 的复数/第二人称现在式）", "second-person and plural present of be"),
+    ("was", "A1", "v.", "是（be 的第一/第三人称单数过去式）", "first- and third-person singular past of be"),
+    ("were", "A1", "v.", "是（be 的复数/第二人称过去式）", "second-person and plural past of be"),
+    ("been", "A1", "v.", "是；去过（be 的过去分词）", "past participle of be"),
+    ("being", "A1", "v./n.", "存在；是（be 的现在分词）", "present participle of be; a living creature"),
+    ("has", "A1", "v.", "有；已经（have 的第三人称单数现在式）", "third-person singular present of have"),
+    ("had", "A1", "v.", "有；已经（have 的过去式/过去分词）", "past tense and past participle of have"),
+    ("does", "A1", "v.", "做；助动词（do 的第三人称单数现在式）", "third-person singular present of do"),
+    ("did", "A1", "v.", "做；助动词（do 的过去式）", "past tense of do"),
+    ("done", "A1", "v./adj.", "完成；做完（do 的过去分词）", "past participle of do; finished"),
+    ("doing", "A1", "v.", "正在做（do 的现在分词）", "present participle of do"),
 ]
 
 
@@ -257,25 +294,51 @@ def sha256_file(path: Path) -> str:
 
 
 def arpabet_to_ipa(phones: list[str]) -> str:
-    out: list[str] = []
+    parsed: list[tuple[str, str]] = []
     for p in phones:
         m = re.fullmatch(r"([A-Z]+)([012]?)", p)
         if not m:
             continue
         base, stress = m.group(1), m.group(2)
-        sym = ARPABET_TO_IPA.get(base)
-        if not sym:
+        if base in ARPABET_TO_IPA:
+            parsed.append((base, stress))
+    if not parsed:
+        return ""
+
+    # Determine vowel indices and place stress marks before the syllable onset
+    # (Maximal Onset Principle) instead of directly before the vowel nucleus.
+    vowel_indices = [i for i, (b, _) in enumerate(parsed) if b in VOWEL_ARPA]
+    stress_at: dict[int, str] = {}
+    for v_pos, vi in enumerate(vowel_indices):
+        _, stress = parsed[vi]
+        if stress not in ("1", "2"):
             continue
+        mark = "ˈ" if stress == "1" else "ˌ"
+        if v_pos == 0:
+            onset_start = 0
+        else:
+            prev_vi = vowel_indices[v_pos - 1]
+            c_bases = [b for b, _ in parsed[prev_vi + 1 : vi]]
+            if len(c_bases) == 0:
+                onset_start = vi
+            elif len(c_bases) >= 3 and tuple(c_bases[-3:]) in VALID_ONSETS_3:
+                onset_start = vi - 3
+            elif len(c_bases) >= 2 and tuple(c_bases[-2:]) in VALID_ONSETS_2:
+                onset_start = vi - 2
+            else:
+                onset_start = vi - 1
+        stress_at[onset_start] = mark
+
+    out: list[str] = []
+    for idx, (base, stress) in enumerate(parsed):
+        if idx in stress_at:
+            out.append(stress_at[idx])
+        sym = ARPABET_TO_IPA[base]
         if base == "AH" and stress == "0":
             sym = "ə"
         elif base == "ER" and stress == "0":
             sym = "ɚ"
-        if stress == "1":
-            out.append("ˈ" + sym)
-        elif stress == "2":
-            out.append("ˌ" + sym)
-        else:
-            out.append(sym)
+        out.append(sym)
     return f"/{''.join(out)}/" if out else ""
 
 
@@ -384,9 +447,41 @@ def load_cow_zh_by_synset(cow_tar: Path, corrections_tsv: Path) -> tuple[dict[st
 
 
 def parse_pwn(pwn_tar: Path) -> dict[str, list[dict[str, Any]]]:
+    # Load official WordNet sense frequency tag counts from dict/index.sense
+    # so multi-sense words (e.g. run, lead) preserve their most common senses
+    # across parts of speech instead of truncating in file order.
+    freq_by_lemma_synset: dict[tuple[str, str], int] = {}
     lemmas: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    # Deterministic order: noun, verb, adj, adv.
     with tarfile.open(pwn_tar, "r:gz") as tf:
+        sense_idx = tf.extractfile("dict/index.sense")
+        if sense_idx is not None:
+            for raw in sense_idx:
+                line = raw.decode("ascii", errors="replace").strip()
+                if not line:
+                    continue
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                sense_key, offset, _sense_num, tag_cnt_s = parts[0], parts[1], parts[2], parts[3]
+                if "%" not in sense_key:
+                    continue
+                lemma_raw, _, rest = sense_key.partition("%")
+                ss_type = rest.split(":", 1)[0]
+                pos_ch = {"1": "n", "2": "v", "3": "a", "4": "r", "5": "a"}.get(ss_type)
+                if not pos_ch:
+                    continue
+                lemma_norm = lemma_raw.replace("_", " ").lower()
+                if " " in lemma_norm:
+                    continue
+                sid = f"{offset}-{pos_ch}"
+                try:
+                    tag_cnt = int(tag_cnt_s)
+                except ValueError:
+                    tag_cnt = 0
+                key = (lemma_norm, sid)
+                if tag_cnt > freq_by_lemma_synset.get(key, -1):
+                    freq_by_lemma_synset[key] = tag_cnt
+
         for pname in ("noun", "verb", "adj", "adv"):
             member = tf.extractfile(f"dict/data.{pname}")
             assert member is not None
@@ -422,6 +517,7 @@ def parse_pwn(pwn_tar: Path) -> dict[str, list[dict[str, Any]]]:
                         "pos": pos_label,
                         "meaning_en": meaning_en,
                         "example": examples[0] if examples else "",
+                        "tag_count": freq_by_lemma_synset.get((w, sid), 0),
                     })
     return lemmas
 
@@ -562,17 +658,45 @@ def build_sqlite(
             continue
 
         raw_senses = pwn_lemmas.get(lemma, [])
-        # Put senses with Chinese gloss first, keeping deterministic order within each group.
-        zh_senses = []
-        en_only_senses = []
+        # Annotate with COW Chinese glosses, sort by descending WordNet SemCor
+        # tag_count (then preferring Chinese gloss & deterministic synset_id),
+        # and reserve the top sense of each distinct POS so multi-POS words
+        # (like `run` n./v. and `lead` n./v.) never lose core grammatical roles.
+        annotated: list[tuple[dict[str, Any], str, str]] = []
         for s in raw_senses:
             zh_terms = cow_by_synset.get(s["synset_id"], [])
             if zh_terms:
-                zh_senses.append((s, "；".join(zh_terms[:4]), "pwn-3.0+cow-1.1"))
+                annotated.append((s, "；".join(zh_terms[:4]), "pwn-3.0+cow-1.1"))
             else:
-                en_only_senses.append((s, "", "pwn-3.0"))
+                annotated.append((s, "", "pwn-3.0"))
 
-        ordered = (zh_senses + en_only_senses)[:6]  # Cap at 6 senses per lemma to keep DB compact
+        annotated.sort(
+            key=lambda item: (
+                -int(item[0].get("tag_count", 0)),
+                0 if item[1] else 1,
+                item[0]["synset_id"],
+            )
+        )
+
+        # Reserve top sense per distinct POS first, then fill up to 6 senses.
+        reserved: list[tuple[dict[str, Any], str, str]] = []
+        remainder: list[tuple[dict[str, Any], str, str]] = []
+        seen_pos_for_reserve: set[str] = set()
+        for item in annotated:
+            pos_val = item[0]["pos"]
+            if pos_val not in seen_pos_for_reserve:
+                seen_pos_for_reserve.add(pos_val)
+                reserved.append(item)
+            else:
+                remainder.append(item)
+        ordered = (reserved + remainder)[:6]
+        ordered.sort(
+            key=lambda item: (
+                -int(item[0].get("tag_count", 0)),
+                0 if item[1] else 1,
+                item[0]["synset_id"],
+            )
+        )
         if not ordered:
             continue
 

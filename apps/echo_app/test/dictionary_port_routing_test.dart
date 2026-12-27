@@ -1,6 +1,5 @@
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:echo_app/src/adapters/base_en_lexicon_port_adapter.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';

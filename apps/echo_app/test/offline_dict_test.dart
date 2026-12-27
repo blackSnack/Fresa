@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:echo_app/src/adapters/base_en_lexicon_port_adapter.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,8 +44,51 @@ void main() {
       final hello = helloRes.valueOrNull!;
       expect(hello.lemma, 'hello');
       expect(hello.cefrLevel, CefrLevel.a1);
+      expect(hello.ipaUs, '/həˈloʊ/');
       expect(hello.meanings, isNotEmpty);
       expect(hello.sourceId, 'echo-en-base-lexicon-v1');
+
+      // Onset stress placement on multi-syllable words
+      final computerRes = await adapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'computer',
+        glossLanguage: LanguageTag('zh-Hans'),
+      );
+      expect(computerRes.valueOrNull?.ipaUs, '/kəmˈpjutɚ/');
+
+      // Copula & auxiliary grammatical meanings (not unrelated PWN nouns)
+      final amRes = await adapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'am',
+        glossLanguage: LanguageTag('zh-Hans'),
+      );
+      expect(amRes.valueOrNull?.pos, 'v.');
+      expect(amRes.valueOrNull?.meanings.first, contains('be'));
+
+      final areRes = await adapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'are',
+        glossLanguage: LanguageTag('zh-Hans'),
+      );
+      expect(areRes.valueOrNull?.pos, 'v.');
+      expect(areRes.valueOrNull?.meanings.first, contains('be'));
+
+      // Frequency-ranked multi-POS senses preserve core verb meanings
+      final runRes = await adapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'run',
+        glossLanguage: LanguageTag('zh-Hans'),
+      );
+      expect(runRes.valueOrNull?.pos, contains('v.'));
+      expect(runRes.valueOrNull?.meanings.first, contains('跑'));
+
+      final leadRes = await adapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'lead',
+        glossLanguage: LanguageTag('zh-Hans'),
+      );
+      expect(leadRes.valueOrNull?.pos, contains('v.'));
+      expect(leadRes.valueOrNull?.meanings.first, contains('引'));
 
       final dontRes = await adapter.lookupWord(
         studyLanguage: StudyLibraryId.en,
@@ -92,6 +134,12 @@ void main() {
       expect(shameless.cefrLevel, isNull);
       expect(shameless.meaningEn, isNotEmpty);
       expect(shameless.ipaUs, isNotEmpty);
+      expect(dict.findExact('shameless')?.hasAuthoritativeCefr, isFalse);
+      final analyzed = CefrAnalyzer(dictionary: dict).analyzeCue(
+        'shameless',
+        userLevel: CefrLevel.c1,
+      );
+      expect(analyzed.single.cefr, isNull);
 
       // Non-English study languages must fail explicitly with zero fallback to EN
       for (final lang in <StudyLibraryId>[
