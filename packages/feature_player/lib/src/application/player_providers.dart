@@ -1531,11 +1531,21 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   StreamSubscription<ShadowingSessionState>? _shadowSub;
   StreamSubscription<MediaPlaybackState>? _shadowCompareSub;
   Timer? _shadowCompareTimer;
+  Timer? _shadowCompareSettleTimer;
+  Timer? _shadowCompareMinElapsedTimer;
   Completer<void>? _shadowCompareDone;
   Timer? _selfCompareTimer;
   Completer<void>? _selfCompareDone;
   int _shadowRecordOriginMs = 0;
   int? _shadowLockedCueIndex;
+  int? _pinnedJumpCueIndex;
+  int? _pinnedJumpStartMs;
+  int? _pinnedJumpEndMs;
+  int _pinnedJumpToleranceMs = 0;
+  int _pinnedJumpGeneration = 0;
+  bool _pinnedJumpSeekInFlight = false;
+  bool _pinnedJumpInStaleGrace = false;
+  Timer? _pinnedJumpStaleGraceTimer;
   int _shadowGeneration = 0;
   bool _shadowBusy = false;
   bool _disposed = false;
@@ -1543,6 +1553,31 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   static const int _shadowWavLeadingSilenceMs = 180;
   static const int _shadowWavTrailingSilenceMs = 120;
+  static const int _seekBoundaryRoundingToleranceMs = 50;
+  static const int _jumpPinMaxStaleGraceMs = 120;
+
+  /// Releases the active seek-rounding pin without bumping
+  /// `_pinnedJumpGeneration`, so an in-flight `jumpToCue()` that legitimately
+  /// received an in-cue position tick before `engine.seek()` resolved still
+  /// completes its post-seek `setAbLoop()`.
+  void _releasePinnedJump() {
+    _pinnedJumpCueIndex = null;
+    _pinnedJumpStartMs = null;
+    _pinnedJumpEndMs = null;
+    _pinnedJumpToleranceMs = 0;
+    _pinnedJumpSeekInFlight = false;
+    _pinnedJumpInStaleGrace = false;
+    _pinnedJumpStaleGraceTimer?.cancel();
+    _pinnedJumpStaleGraceTimer = null;
+  }
+
+  /// Invalidates both the active pin and any in-flight `jumpToCue()` generation
+  /// (used on explicit superseding actions: new jump, user seek, cue reload,
+  /// or controller dispose).
+  void _invalidatePinnedJump() {
+    ++_pinnedJumpGeneration;
+    _releasePinnedJump();
+  }
 
   void _onPlaybackState(MediaPlaybackState next) {
     if (_disposed) return;
@@ -1554,7 +1589,28 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
     }
     final cues = state.launchRequest.cues;
-    final naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
+    var naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
+    final pinnedIdx = _pinnedJumpCueIndex;
+    final pinnedStart = _pinnedJumpStartMs;
+    final pinnedEnd = _pinnedJumpEndMs;
+    if (pinnedIdx != null && pinnedStart != null && cues.isNotEmpty) {
+      final safePinnedIdx = pinnedIdx.clamp(0, cues.length - 1);
+      final inRoundingBand =
+          posMs >= pinnedStart - _pinnedJumpToleranceMs && posMs <= pinnedStart;
+      final advancedIntoPinnedCue =
+          posMs > pinnedStart && (pinnedEnd == null || posMs <= pinnedEnd);
+      if (inRoundingBand) {
+        naturalIdx = safePinnedIdx;
+      } else if (advancedIntoPinnedCue) {
+        _releasePinnedJump();
+      } else if (_pinnedJumpSeekInFlight || _pinnedJumpInStaleGrace) {
+        // Hold pin across buffered pre-seek ticks until the seek settles so a
+        // subsequent -1ms libmpv PTS settle tick still resolves to safePinnedIdx.
+        naturalIdx = safePinnedIdx;
+      } else {
+        _releasePinnedJump();
+      }
+    }
     final prevIdx = state.activeCueIndex;
     final prevCue = state.activeCue;
     final holdingFinishedCue = prevCue != null &&
@@ -1714,14 +1770,57 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     await engine.seek(Duration(milliseconds: positionMs));
   }
 
+  bool get _hasActiveShadowComparison {
+    final target = _shadowingEngine?.state.comparisonTarget;
+    return (target != null && target != ShadowComparisonTarget.none) ||
+        _shadowCompareDone != null ||
+        _selfCompareDone != null;
+  }
+
   Future<void> jumpToCue(int index) async {
     final cues = state.launchRequest.cues;
     if (cues.isEmpty) return;
+    if (_hasActiveShadowComparison) {
+      await _cancelShadowComparison(pause: false);
+      if (_disposed) return;
+    }
     final clamped = index.clamp(0, cues.length - 1);
     final cue = cues[clamped];
+    final curDur = math.max(0, cue.endMs - cue.startMs);
+    final prevDur = clamped > 0
+        ? math.max(0, cues[clamped - 1].endMs - cues[clamped - 1].startMs)
+        : _seekBoundaryRoundingToleranceMs;
+    final boundedTol = math.min(
+      _seekBoundaryRoundingToleranceMs,
+      math.min(math.max(1, prevDur ~/ 4), math.max(1, curDur ~/ 2)),
+    );
+    final pinGen = ++_pinnedJumpGeneration;
+    _pinnedJumpStaleGraceTimer?.cancel();
+    _pinnedJumpStaleGraceTimer = null;
+    _pinnedJumpCueIndex = clamped;
+    _pinnedJumpStartMs = cue.startMs;
+    _pinnedJumpEndMs = cue.endMs;
+    _pinnedJumpToleranceMs = boundedTol;
+    _pinnedJumpSeekInFlight = true;
+    _pinnedJumpInStaleGrace = true;
+
     state = state.copyWith(activeCueIndex: clamped);
     _prioritizeBlindGlossSeek(clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
+    if (_disposed || pinGen != _pinnedJumpGeneration) return;
+    if (_pinnedJumpCueIndex != null) {
+      _pinnedJumpSeekInFlight = false;
+      final graceMs = math.min(_jumpPinMaxStaleGraceMs, math.max(20, curDur));
+      _pinnedJumpStaleGraceTimer = Timer(
+        Duration(milliseconds: graceMs),
+        () {
+          if (pinGen == _pinnedJumpGeneration) {
+            _pinnedJumpInStaleGrace = false;
+            _pinnedJumpStaleGraceTimer = null;
+          }
+        },
+      );
+    }
     if (state.cueLoopMode != PlayerCueLoopMode.off) {
       await engine.setAbLoop(
         Duration(milliseconds: cue.startMs),
@@ -1753,6 +1852,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
+    _invalidatePinnedJump();
     final targetMs = math.max(0, position.inMilliseconds);
     _skipStateMachine.onUserSeek(
       targetPositionMs: targetMs,
@@ -1927,6 +2027,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     Completer<void>? done;
     StreamSubscription<MediaPlaybackState>? compareSub;
     Timer? timer;
+    Timer? settleTimer;
+    Timer? minElapsedTimer;
 
     try {
       if (safeDuration > 0) {
@@ -1941,25 +2043,69 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         done = Completer<void>();
         _shadowCompareDone = done;
         final activeDone = done;
-        final startedAt = DateTime.now();
-        var sawInsideCue = engine.currentState.position.inMilliseconds < endMs;
-        final minElapsedMs = math.max(200, safeDuration ~/ 2);
+
+        final rawRate = engine.currentState.rate;
+        final effectiveRate = (rawRate.isFinite && rawRate > 0 ? rawRate : 1.0)
+            .clamp(IMediaEngine.minRate, IMediaEngine.maxRate);
+        final expectedWallMs =
+            math.max(1, (safeDuration / effectiveRate).ceil());
+        final fallbackTimeoutMs = expectedWallMs + 600;
+        final minElapsedMs = math.min(
+          expectedWallMs,
+          math.max(200, expectedWallMs ~/ 2),
+        );
+        final postSeekSettleMs = math.min(80, expectedWallMs ~/ 2);
+        final maxEarlyAdvanceMs =
+            (postSeekSettleMs * effectiveRate).ceil() + 300;
+        const staleJumpOvershootMs = 400;
+
+        var sawPlayingInCue = false;
+        var sawPlayingAdvanceInCue = false;
+        var postSeekSettleDone = postSeekSettleMs <= 0;
+        var minElapsedDone = false;
+
+        if (!postSeekSettleDone) {
+          settleTimer = Timer(
+            Duration(milliseconds: postSeekSettleMs),
+            () {
+              postSeekSettleDone = true;
+            },
+          );
+          _shadowCompareSettleTimer = settleTimer;
+        }
+        minElapsedTimer = Timer(
+          Duration(milliseconds: minElapsedMs),
+          () {
+            minElapsedDone = true;
+          },
+        );
+        _shadowCompareMinElapsedTimer = minElapsedTimer;
 
         compareSub = engine.stateStream.listen((next) {
+          if (!next.isPlaying) return;
           final posMs = next.position.inMilliseconds;
           if (posMs < endMs) {
-            sawInsideCue = true;
+            if (posMs >= math.max(0, startMs - _seekBoundaryRoundingToleranceMs)) {
+              sawPlayingInCue = true;
+              if (posMs > startMs &&
+                  (postSeekSettleDone ||
+                      (posMs - startMs) <= maxEarlyAdvanceMs)) {
+                sawPlayingAdvanceInCue = true;
+              }
+            }
             return;
           }
-          final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
-          if ((sawInsideCue || elapsedMs >= minElapsedMs) &&
-              !activeDone.isCompleted) {
+          final withinEndOvershoot = (posMs - endMs) <= staleJumpOvershootMs;
+          final reachedEnd = sawPlayingAdvanceInCue ||
+              minElapsedDone ||
+              (sawPlayingInCue && postSeekSettleDone && withinEndOvershoot);
+          if (reachedEnd && !activeDone.isCompleted) {
             activeDone.complete();
           }
         });
         _shadowCompareSub = compareSub;
         timer = Timer(
-          Duration(milliseconds: safeDuration + 400),
+          Duration(milliseconds: fallbackTimeoutMs),
           () {
             if (!activeDone.isCompleted) activeDone.complete();
           },
@@ -2016,6 +2162,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
     } finally {
       timer?.cancel();
+      settleTimer?.cancel();
+      minElapsedTimer?.cancel();
       if (compareSub != null) {
         unawaited(compareSub.cancel());
       }
@@ -2024,6 +2172,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
       if (identical(_shadowCompareTimer, timer)) {
         _shadowCompareTimer = null;
+      }
+      if (identical(_shadowCompareSettleTimer, settleTimer)) {
+        _shadowCompareSettleTimer = null;
+      }
+      if (identical(_shadowCompareMinElapsedTimer, minElapsedTimer)) {
+        _shadowCompareMinElapsedTimer = null;
       }
       if (identical(_shadowCompareDone, done)) {
         _shadowCompareDone = null;
@@ -2157,6 +2311,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final compareTimer = _shadowCompareTimer;
     _shadowCompareTimer = null;
     compareTimer?.cancel();
+    final settleTimer = _shadowCompareSettleTimer;
+    _shadowCompareSettleTimer = null;
+    settleTimer?.cancel();
+    final minElapsedTimer = _shadowCompareMinElapsedTimer;
+    _shadowCompareMinElapsedTimer = null;
+    minElapsedTimer?.cancel();
     final done = _shadowCompareDone;
     _shadowCompareDone = null;
     if (done != null && !done.isCompleted) done.complete();
@@ -2413,6 +2573,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {
+    _invalidatePinnedJump();
     state = state.copyWith(
       launchRequest: updatedRequest,
       activeCueIndex: _cueIndexAtPosition(
@@ -2438,10 +2599,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       unawaited(_blindGlossPreAnalyzer!.cancel('player_disposed'));
     }
     ++_shadowGeneration;
+    _invalidatePinnedJump();
     unawaited(_shadowCompareSub?.cancel());
     _shadowCompareTimer?.cancel();
+    _shadowCompareSettleTimer?.cancel();
+    _shadowCompareMinElapsedTimer?.cancel();
+    _selfCompareTimer?.cancel();
     final done = _shadowCompareDone;
     if (done != null && !done.isCompleted) done.complete();
+    final selfDone = _selfCompareDone;
+    if (selfDone != null && !selfDone.isCompleted) selfDone.complete();
     if (_shadowingEngine?.state.isRecording ?? false) {
       unawaited(_shadowingEngine!.stopRecording());
     }
