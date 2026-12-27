@@ -27,6 +27,7 @@ final class _FakePlayerStream extends Fake implements PlayerStream {
     required this.rate,
     required this.tracks,
     required this.position,
+    required this.videoParams,
     required this.log,
   });
 
@@ -46,6 +47,9 @@ final class _FakePlayerStream extends Fake implements PlayerStream {
   final Stream<Duration> position;
 
   @override
+  final Stream<VideoParams> videoParams;
+
+  @override
   final Stream<PlayerLog> log;
 }
 
@@ -56,6 +60,7 @@ final class _FakePlayer extends Fake implements Player {
         _rate = StreamController<double>.broadcast(),
         _tracks = StreamController<Tracks>.broadcast(),
         _position = StreamController<Duration>.broadcast(),
+        _videoParams = StreamController<VideoParams>.broadcast(),
         _log = StreamController<PlayerLog>.broadcast() {
     _platform = _FakeNativePlatform(events);
   }
@@ -67,6 +72,7 @@ final class _FakePlayer extends Fake implements Player {
   final StreamController<double> _rate;
   final StreamController<Tracks> _tracks;
   final StreamController<Duration> _position;
+  final StreamController<VideoParams> _videoParams;
   final StreamController<PlayerLog> _log;
 
   PlayerState _state = const PlayerState();
@@ -90,8 +96,13 @@ final class _FakePlayer extends Fake implements Player {
         rate: _rate.stream,
         tracks: _tracks.stream,
         position: _position.stream,
+        videoParams: _videoParams.stream,
         log: _log.stream,
       );
+
+  void emitVideoParams(VideoParams params) {
+    _videoParams.add(params);
+  }
 
   void emitTracks(List<AudioTrack> audio, {AudioTrack? active}) {
     final activeTrack =
@@ -157,6 +168,7 @@ final class _FakePlayer extends Fake implements Player {
     await _rate.close();
     await _tracks.close();
     await _position.close();
+    await _videoParams.close();
     await _log.close();
   }
 }
@@ -422,4 +434,41 @@ void main() {
       },
     );
   });
+
+  test(
+    'MediaKitEngineAdapter resolves videoAspectRatio (aspect -> dw/dh -> w/h) and clears on open',
+    () async {
+      final player = _FakePlayer();
+      final adapter = MediaKitEngineAdapter(
+        player: player,
+        videoController: _FakeVideoController(),
+        thumbnailPort: _SpyThumbPort(),
+      );
+      addTearDown(adapter.dispose);
+
+      player.emitVideoParams(const VideoParams(w: 1920, h: 1080));
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.currentState.videoAspectRatio, closeTo(16 / 9, 0.001));
+
+      player.emitVideoParams(
+        const VideoParams(w: 1440, h: 1080, dw: 1920, dh: 1080),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.currentState.videoAspectRatio, closeTo(16 / 9, 0.001));
+
+      player.emitVideoParams(
+        const VideoParams(w: 1920, h: 800, dw: 1920, dh: 800, aspect: 2.39),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(adapter.currentState.videoAspectRatio, closeTo(2.39, 0.001));
+
+      await adapter.open(
+        MediaSourceHandle(
+          scheme: MediaSourceScheme.local,
+          uri: 'file:///next.mp4',
+        ),
+      );
+      expect(adapter.currentState.videoAspectRatio, isNull);
+    },
+  );
 }
