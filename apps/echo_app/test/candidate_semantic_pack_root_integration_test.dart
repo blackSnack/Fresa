@@ -10,7 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart'
     show OpeningDetails, QueryExecutor, QueryExecutorUser;
 import 'package:drift/native.dart';
-import 'package:echo_app/src/adapters/core_en_dictionary_port_adapter.dart';
+import 'package:echo_app/src/adapters/base_en_lexicon_port_adapter.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
@@ -187,6 +187,48 @@ final class _NoopQueryExecutorUser implements QueryExecutorUser {
   ) async {}
 }
 
+final class _InMemoryEnDictionaryPort implements DictionaryPort {
+  _InMemoryEnDictionaryPort(this._dictionary)
+      : _lemmatizer = EnglishLemmatizer(hasHeadword: _dictionary.containsLemma);
+
+  static final RegExp _edgePunct = RegExp(r'^[^\w\x27]+|[^\w\x27]+$');
+  final CoreEnDictionary _dictionary;
+  final EnglishLemmatizer _lemmatizer;
+
+  String _norm(String raw) => raw.trim().toLowerCase().replaceAll(_edgePunct, '');
+
+  @override
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  }) =>
+      Ok<String, EchoError>(_lemmatizer.lemmatize(_norm(surfaceWord)));
+
+  @override
+  Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+    required LanguageTag glossLanguage,
+  }) async {
+    final key = _lemmatizer.lemmatize(_norm(surfaceWord));
+    final e = _dictionary.findExact(key);
+    if (e == null) return const Ok<DictionaryEntryDetail?, EchoError>(null);
+    return Ok<DictionaryEntryDetail?, EchoError>(
+      DictionaryEntryDetail(
+        lemma: e.lemma,
+        pos: e.pos,
+        ipaUk: e.ipaUk,
+        ipaUs: e.ipaUs,
+        meanings: <String>[e.meaningZh],
+        examples: e.example.isEmpty ? const <String>[] : <String>[e.example],
+        sourceId: 'test-en-dict',
+        cefrLevel: e.cefr,
+        meaningEn: e.meaningEn,
+      ),
+    );
+  }
+}
+
 final class _SpyDictionaryPort implements DictionaryPort {
   _SpyDictionaryPort(this._delegate);
 
@@ -334,9 +376,13 @@ void main() {
   test(
     'default composition root keeps candidate semantic pack DISABLED (tierUnavailable) and preserves legacy manual dictionary',
     () async {
+      final legacyDict = _buildLegacyTestDict();
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
-        coreEnDictionary: _buildLegacyTestDict(),
+        coreEnDictionary: legacyDict,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _InMemoryEnDictionaryPort(legacyDict),
+        },
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
         hostOs: HostOperatingSystem.windows,
@@ -401,9 +447,13 @@ void main() {
   test(
     'opt-in bootstrapEchoCompositionRoot: real Isolate pre-analysis, Seek cancel, tamper rejection, multi-language isolation, zero-damage uninstall, and versioned reinstall',
     () async {
+      final legacyDict = _buildLegacyTestDict();
       final root = await bootstrapEchoCompositionRoot(
         storageRoot: tempDir,
-        coreEnDictionary: _buildLegacyTestDict(),
+        coreEnDictionary: legacyDict,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _InMemoryEnDictionaryPort(legacyDict),
+        },
         enableCandidateSemanticPack: true,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -860,7 +910,7 @@ void main() {
               LanguageRoutingDictionaryPort(
                 registry: ref.watch(languagePackRegistryProvider),
                 adaptersByLanguage: <StudyLibraryId, DictionaryPort>{
-                  StudyLibraryId.en: CoreEnDictionaryPortAdapter(
+                  StudyLibraryId.en: _InMemoryEnDictionaryPort(
                     ref.watch(coreEnDictionaryProvider),
                   ),
                 },

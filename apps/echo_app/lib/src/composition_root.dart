@@ -1173,6 +1173,8 @@ Future<bool> _asyncSourceExists(
 Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   required Directory storageRoot,
   CoreEnDictionary? coreEnDictionary,
+  SqliteBaseEnLexiconBackend? baseEnLexicon,
+  Map<StudyLibraryId, DictionaryPort>? dictionaryAdaptersByLanguage,
   LanguageResourcePackPort? languageResourcePackPort,
   LemmaDifficultyPort? lemmaDifficultyPort,
   ContextSenseResolverPort? contextSenseResolverPort,
@@ -1256,6 +1258,8 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           eventBus: effectiveEventBus,
           storageRoot: storageRoot,
           coreEnDictionary: coreEnDictionary,
+          baseEnLexicon: baseEnLexicon,
+          dictionaryAdaptersByLanguage: dictionaryAdaptersByLanguage,
           languageResourcePackPort: languageResourcePackPort,
           lemmaDifficultyPort: lemmaDifficultyPort,
           contextSenseResolverPort: contextSenseResolverPort,

@@ -903,8 +903,9 @@ final manualWordLookupProvider = FutureProvider.autoDispose.family<
           pos: detail.pos,
           ipaUk: detail.ipaUk,
           ipaUs: detail.ipaUs,
-          meaningPrimary:
-              detail.meanings.isNotEmpty ? detail.meanings.first : '',
+          meaningPrimary: detail.meanings.isNotEmpty
+              ? detail.meanings.take(3).join(' · ')
+              : '',
           meaningEn: detail.meaningEn,
           examples: detail.examples,
           cefrLevel: detail.cefrLevel,

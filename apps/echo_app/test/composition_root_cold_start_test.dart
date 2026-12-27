@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'support/test_dictionary_port.dart';
 
 void main() {
   late Directory tempDir;
@@ -79,7 +80,7 @@ void main() {
       // buildRootProviderOverrides without initialActiveLibraryId must NOT
       // silently default activeStudyLibraryIdProvider.
       final missingActiveId = ProviderContainer(
-        overrides: buildRootProviderOverrides(storageBundle: bundle),
+        overrides: buildRootProviderOverrides(storageBundle: bundle, dictionaryAdaptersByLanguage: testEnDictionaryAdapters()),
       );
       addTearDown(missingActiveId.dispose);
       expect(
@@ -177,6 +178,7 @@ void main() {
       await seedBundle.closeAll();
 
       final root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -277,6 +279,7 @@ void main() {
 
       await expectLater(
         () => bootstrapEchoCompositionRoot(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           storageRoot: tempDir,
           mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -301,6 +304,7 @@ void main() {
 
       await expectLater(
         () => bootstrapEchoCompositionRoot(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           storageRoot: tempDir,
           mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -373,6 +377,7 @@ void main() {
           await orphanFile.writeAsBytes(const <int>[1, 2, 3, 4]);
 
           root = await bootstrapEchoCompositionRoot(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
             storageRoot: tempDir,
             mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -577,6 +582,7 @@ Future<PostFrameMaintenanceReport> _runDemoCleanupScenario({
   await studyDb.close();
 
   final root = await bootstrapEchoCompositionRoot(
+      dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
     storageRoot: rootDir,
     mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),

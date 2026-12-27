@@ -22,6 +22,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'support/test_dictionary_port.dart';
 
 /// Deterministic valid 1x1 JPEG bytes for CAS thumbnail tests.
 final Uint8List _kSampleJpeg = Uint8List.fromList(<int>[
@@ -39,6 +40,7 @@ Future<EchoCompositionRoot> _openProdRoot(Directory storageRoot) {
   // Explicitly omit transitionalDatabase to exercise the exact production
   // main.dart bootstrap path.
   return bootstrapEchoCompositionRoot(
+      dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
     storageRoot: storageRoot,
     mediaEngine: FakeMediaEngine(),
     playbackTransport: InMemoryPlaybackTransportPort(),
@@ -1253,6 +1255,7 @@ void main() {
           );
           final splitOnly = ProviderContainer(
             overrides: buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
               storageBundle: root1.bundle,
               initialActiveLibraryId: StudyLibraryId.ja,
             ),
@@ -1267,6 +1270,7 @@ void main() {
           final missingCoverLedger = ProviderContainer(
             overrides: <Override>[
               ...buildRootProviderOverrides(
+                  dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 storageBundle: root1.bundle,
                 initialActiveLibraryId: StudyLibraryId.en,
               ),
@@ -1282,6 +1286,7 @@ void main() {
           final broken = ProviderContainer(
             overrides: <Override>[
               ...buildRootProviderOverrides(
+                  dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 initialActiveLibraryId: StudyLibraryId.en,
               ),
               echoDatabaseProvider.overrideWith(
@@ -1319,6 +1324,7 @@ void main() {
         // forwarded cleanly without touching EchoDatabase.
         final lookedUpHosts = <String>[];
         final dnsRoot = await bootstrapEchoCompositionRoot(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           storageRoot: storageRoot,
           mediaEngine: FakeMediaEngine(),
           playbackTransport: InMemoryPlaybackTransportPort(),

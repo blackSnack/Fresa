@@ -15,6 +15,7 @@ import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'support/test_dictionary_port.dart';
 
 String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
@@ -132,6 +133,7 @@ void main() {
       'root wires SemanticResourcePackManager to isolated dir, clears en cache on uninstall, preserves learning data, and keeps manual dict alive',
       () async {
     final root = await bootstrapEchoCompositionRoot(
+        dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
       storageRoot: tempDir,
       mediaEngine: FakeMediaEngine(),
       playbackTransport: InMemoryPlaybackTransportPort(),

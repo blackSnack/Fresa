@@ -28,7 +28,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
-import 'adapters/core_en_dictionary_port_adapter.dart';
+import 'adapters/base_en_lexicon_port_adapter.dart';
 import 'adapters/media_kit_cas_backend.dart';
 import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'candidate_semantic_pack_worker.dart';
@@ -878,6 +878,7 @@ List<Override> buildRootProviderOverrides({
   DomainEventBus? eventBus,
   Directory? storageRoot,
   CoreEnDictionary? coreEnDictionary,
+  SqliteBaseEnLexiconBackend? baseEnLexicon,
   EchoLogger? logger,
   AssetStringLoader? assetStringLoader,
   IMediaEngine? mediaEngine,
@@ -962,9 +963,12 @@ List<Override> buildRootProviderOverrides({
     dictionaryPortProvider.overrideWith((ref) {
       final adapters = dictionaryAdaptersByLanguage ??
           <StudyLibraryId, DictionaryPort>{
-            StudyLibraryId.en: CoreEnDictionaryPortAdapter(
-              ref.watch(coreEnDictionaryProvider),
-            ),
+            StudyLibraryId.en: baseEnLexicon != null
+                ? BaseEnLexiconPortAdapter(baseEnLexicon)
+                : throw StateError(
+                    'baseEnLexicon must be supplied to the composition root when '
+                    'dictionaryAdaptersByLanguage is not overridden.',
+                  ),
           };
       return LanguageRoutingDictionaryPort(
         registry: ref.watch(languagePackRegistryProvider),
@@ -1195,7 +1199,13 @@ List<Override> buildRootProviderOverrides({
     if (eventBus != null) domainEventBusProvider.overrideWithValue(eventBus),
     if (storageRoot != null)
       appStorageRootProvider.overrideWithValue(storageRoot),
-    if (coreEnDictionary != null)
+    if (baseEnLexicon != null)
+      coreEnDictionaryProvider.overrideWith((ref) {
+        final dict = CoreEnDictionary.withBackend(baseEnLexicon);
+        ref.onDispose(dict.dispose);
+        return dict;
+      })
+    else if (coreEnDictionary != null)
       coreEnDictionaryProvider.overrideWithValue(coreEnDictionary)
     else
       coreEnDictionaryProvider.overrideWith((ref) {

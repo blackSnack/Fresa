@@ -9,6 +9,7 @@ import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'support/test_dictionary_port.dart';
 
 void main() {
   late Directory tempDir;
@@ -42,6 +43,7 @@ void main() {
     'composition root defaults blindGlossPreAnalyzerProvider to fail-closed unavailable executor and invalidates on library/gloss/pack switches',
     () async {
       final root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),

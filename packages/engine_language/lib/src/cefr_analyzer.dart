@@ -92,7 +92,8 @@ final class CefrAnalyzer {
 
       final lemma = lemmatizer.lemmatize(normalized);
       final entry = dictionary.findExact(lemma);
-      final cefr = entry?.cefr;
+      final cefr =
+          (entry != null && entry.hasAuthoritativeCefr) ? entry.cefr : null;
 
       var isUnfamiliar = false;
       if (prefs.highlightUnfamiliar) {

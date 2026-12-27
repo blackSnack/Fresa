@@ -15,6 +15,7 @@ import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 Widget _pumpEchoHarness({
   required EchoDatabase db,
@@ -26,6 +27,7 @@ Widget _pumpEchoHarness({
 }) {
   return ProviderScope(
     overrides: buildRootProviderOverrides(
+        dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
       database: db,
       storageBundle: storageBundle,
       initialActiveLibraryId: StudyLibraryId.en,
@@ -274,6 +276,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
               database: db,
               storageBundle: storageBundle,
               initialActiveLibraryId: StudyLibraryId.en,

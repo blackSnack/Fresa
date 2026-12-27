@@ -12,6 +12,7 @@ import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 void main() {
   late Directory tempDir;
@@ -35,6 +36,7 @@ void main() {
   Widget pumpApp({bool onboardingCompleted = true}) {
     return ProviderScope(
       overrides: buildRootProviderOverrides(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         database: db,
         storageBundle: storageBundle,
         initialActiveLibraryId: StudyLibraryId.en,
