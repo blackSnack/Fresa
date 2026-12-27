@@ -2004,9 +2004,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         ),
       if (_activePlayerRequest != null)
         EchoNavPage(
-          key: ValueKey<String>(
-            'library_route_player_${_activePlayerRequest!.mediaId}::${_activePlayerRequest!.sourceUri}',
-          ),
+          key: const ValueKey<String>('library_route_player'),
           name: '/library/player/${_activePlayerRequest!.mediaId}',
           onPop: _handlePlayerBack,
           child: IntensivePlayerView(
