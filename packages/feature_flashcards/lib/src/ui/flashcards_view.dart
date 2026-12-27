@@ -52,6 +52,9 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
   bool _isFlipped = false;
   int _selectedListIndex = 0;
   DateTime _cardShownAt = DateTime.now();
+  String? _currentCardId;
+  String? _playingCardId;
+  int _audioRequestGen = 0;
 
   @override
   void initState() {
@@ -60,12 +63,43 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
       vsync: this,
       duration: const Duration(milliseconds: 420),
     );
+    widget.audioPlaying?.addListener(_handleAudioPlayingChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant FlashcardsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.audioPlaying != widget.audioPlaying) {
+      oldWidget.audioPlaying?.removeListener(_handleAudioPlayingChanged);
+      widget.audioPlaying?.addListener(_handleAudioPlayingChanged);
+      if (!(widget.audioPlaying?.value ?? false)) {
+        _playingCardId = null;
+      }
+    }
   }
 
   @override
   void dispose() {
+    widget.audioPlaying?.removeListener(_handleAudioPlayingChanged);
     _flipController.dispose();
     super.dispose();
+  }
+
+  void _handleAudioPlayingChanged() {
+    if (!mounted) return;
+    if (!(widget.audioPlaying?.value ?? false) && _playingCardId != null) {
+      setState(() => _playingCardId = null);
+    }
+  }
+
+  void _stopCardAudio() {
+    _audioRequestGen++;
+    if (_playingCardId != null && mounted) {
+      setState(() => _playingCardId = null);
+    } else {
+      _playingCardId = null;
+    }
+    widget.onStopAudio?.call();
   }
 
   void _resetFlipForCardChanged(int queueLength) {
@@ -91,18 +125,46 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     FlashcardQueueItem item,
     FlashcardSettings settings,
   ) async {
+    final reqGen = ++_audioRequestGen;
+    final cardId = item.card.id;
     final actions = ref.read(flashcardActionsProvider);
     final hash = item.card.audioBlobHash;
     if (hash != null && hash.isNotEmpty) {
       final bytes = await actions.readCardAudioBytes(hash);
+      if (!mounted || reqGen != _audioRequestGen || _currentCardId != cardId) {
+        return;
+      }
       if (bytes != null && bytes.isNotEmpty) {
         if (widget.onPlayAudioBytes != null) {
-          await widget.onPlayAudioBytes!(bytes, settings.audioSpeed);
+          if (_playingCardId != cardId) {
+            setState(() => _playingCardId = cardId);
+          }
+          try {
+            await widget.onPlayAudioBytes!(bytes, settings.audioSpeed);
+          } catch (_) {
+            if (mounted && reqGen == _audioRequestGen) {
+              setState(() => _playingCardId = null);
+            }
+            return;
+          }
+          if (mounted &&
+              reqGen == _audioRequestGen &&
+              widget.audioPlaying != null &&
+              !widget.audioPlaying!.value &&
+              _playingCardId == cardId) {
+            setState(() => _playingCardId = null);
+          }
         }
         return;
       }
     }
 
+    if (!mounted || reqGen != _audioRequestGen || _currentCardId != cardId) {
+      return;
+    }
+    if (_playingCardId == cardId) {
+      setState(() => _playingCardId = null);
+    }
     final accent = settings.englishAccentTag == 'en-US'
         ? PronunciationAccent.us
         : PronunciationAccent.uk;
@@ -115,6 +177,9 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     if (!mounted) return;
     result.fold(
       onOk: (_) {
+        if (_playingCardId == item.card.id) {
+          _stopCardAudio();
+        }
         setState(() {
           _selectedListIndex = 0;
           _isFlipped = false;
@@ -141,6 +206,9 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
     if (!mounted) return;
     result.fold(
       onOk: (_) {
+        if (_playingCardId == item.card.id) {
+          _stopCardAudio();
+        }
         setState(() {
           _isFlipped = false;
           _flipController.value = 0;
@@ -189,12 +257,14 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
                 ),
                 data: (items) {
                   if (items.isEmpty) {
+                    _currentCardId = null;
                     return _EmptyQueueState(statusFilter: statusFilter);
                   }
                   if (_selectedListIndex >= items.length) {
                     _selectedListIndex = 0;
                   }
                   final activeItem = items[_selectedListIndex];
+                  _currentCardId = activeItem.card.id;
                   return LayoutBuilder(
                     builder: (context, constraints) {
                       final isWide = constraints.maxWidth > _splitBreakpoint;
@@ -742,7 +812,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
               tokens,
               item,
               settings,
-              isPlaying: isPlaying,
+              isPlaying: isPlaying && _playingCardId == item.card.id,
             ),
           ),
         const SizedBox(height: 14),
@@ -895,7 +965,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
         key: const ValueKey<String>('flashcard_play_audio_btn'),
         customBorder: const CircleBorder(),
         onTap: isPlaying && widget.onStopAudio != null
-            ? widget.onStopAudio
+            ? _stopCardAudio
             : () => _playCardAudio(item, settings),
         child: SizedBox.square(
           dimension: 60,

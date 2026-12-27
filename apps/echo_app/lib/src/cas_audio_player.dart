@@ -38,10 +38,14 @@ final class CasAudioBytesPlayer {
   CasAudioPlaybackBackend? _backend;
   StreamSubscription<bool>? _completedSub;
   File? _activeTempFile;
+  Uint8List? _activeBytes;
+  double? _lastAppliedVolume;
+  double? _lastAppliedRate;
   Timer? _safetyCleanupTimer;
   final ValueNotifier<bool> _playingNotifier = ValueNotifier<bool>(false);
   bool _disposed = false;
   bool _acceptingCompletion = false;
+  bool _isBackendActive = false;
   int _playGeneration = 0;
   int _counter = 0;
   String? _preferredOutputDeviceId;
@@ -88,8 +92,10 @@ final class CasAudioBytesPlayer {
       _completedSub = created.completedStream.listen((completed) {
         if (!completed || !_acceptingCompletion || _disposed) return;
         _acceptingCompletion = false;
+        _isBackendActive = false;
         _playingNotifier.value = false;
-        _deleteActiveTempFile();
+        // Keep the temp file cached until safety timeout, replacement,
+        // stop(), or dispose() so immediate replay avoids fsync/file churn.
       });
       return created;
     } catch (_) {
@@ -116,6 +122,9 @@ final class CasAudioBytesPlayer {
     _safetyCleanupTimer = null;
     final file = _activeTempFile;
     _activeTempFile = null;
+    _activeBytes = null;
+    _lastAppliedVolume = null;
+    _lastAppliedRate = null;
     _safeDeleteFile(file);
   }
 
@@ -184,38 +193,59 @@ final class CasAudioBytesPlayer {
     _safetyCleanupTimer?.cancel();
     _safetyCleanupTimer = null;
 
-    final prevFile = _activeTempFile;
-    _activeTempFile = null;
+    final existingFile = _activeTempFile;
+    final existingBytes = _activeBytes;
+    final canReuse = existingFile != null &&
+        existingBytes != null &&
+        existingFile.existsSync() &&
+        listEquals(existingBytes, audioBytes);
+    final wasBackendActive = _isBackendActive;
 
     final backend = _ensureBackend();
     if (backend == null) {
-      _safeDeleteFile(prevFile);
+      if (!canReuse) {
+        _deleteActiveTempFile();
+      }
       return;
     }
 
-    try {
-      await backend.stop();
-    } catch (_) {}
+    // Skip backend.stop() when already idle/completed or when replaying the
+    // exact same cached temp file via openAndPlay().
+    if (wasBackendActive && !canReuse) {
+      try {
+        await backend.stop();
+      } catch (_) {}
+      _isBackendActive = false;
+    }
 
     if (_disposed || gen != _playGeneration) {
+      return;
+    }
+
+    final File tempFile;
+    if (canReuse) {
+      tempFile = existingFile;
+    } else {
+      final prevFile = _activeTempFile;
+      _activeTempFile = null;
+      _activeBytes = null;
       _safeDeleteFile(prevFile);
-      return;
-    }
 
-    _safeDeleteFile(prevFile);
-
-    final cacheDir = _resolveCacheDir();
-    final ext = detectTempExtension(audioBytes);
-    final tempFile = File(
-      '${cacheDir.path}${Platform.pathSeparator}'
-      'cas_play_${DateTime.now().microsecondsSinceEpoch}_${_counter++}.$ext',
-    );
-    await tempFile.writeAsBytes(audioBytes, flush: true);
-    if (_disposed || gen != _playGeneration) {
-      _safeDeleteFile(tempFile);
-      return;
+      final cacheDir = _resolveCacheDir();
+      final ext = detectTempExtension(audioBytes);
+      final newFile = File(
+        '${cacheDir.path}${Platform.pathSeparator}'
+        'cas_play_${DateTime.now().microsecondsSinceEpoch}_${_counter++}.$ext',
+      );
+      await newFile.writeAsBytes(audioBytes, flush: true);
+      if (_disposed || gen != _playGeneration) {
+        _safeDeleteFile(newFile);
+        return;
+      }
+      _activeTempFile = newFile;
+      _activeBytes = Uint8List.fromList(audioBytes);
+      tempFile = newFile;
     }
-    _activeTempFile = tempFile;
 
     final clampedSpeed = speed.clamp(0.5, 2.0).toDouble();
     final clampedVolume = volume.clamp(0.0, 100.0).toDouble();
@@ -230,6 +260,7 @@ final class CasAudioBytesPlayer {
         if (devRes.isErr) {
           onError?.call(devRes.errorOrNull!);
           if (gen == _playGeneration) {
+            _isBackendActive = false;
             _playingNotifier.value = false;
             _deleteActiveTempFile();
           }
@@ -237,17 +268,34 @@ final class CasAudioBytesPlayer {
         }
         _deviceApplyPending = false;
       }
-      await backend.setVolume(clampedVolume);
-      await backend.setRate(clampedSpeed);
-      if (_disposed || gen != _playGeneration) {
-        if (identical(_activeTempFile, tempFile)) _deleteActiveTempFile();
-        return;
+      if (_lastAppliedVolume != clampedVolume) {
+        await backend.setVolume(clampedVolume);
+        if (_disposed || gen != _playGeneration) {
+          if (!canReuse && identical(_activeTempFile, tempFile)) {
+            _deleteActiveTempFile();
+          }
+          return;
+        }
+        _lastAppliedVolume = clampedVolume;
+      }
+      if (_lastAppliedRate != clampedSpeed) {
+        await backend.setRate(clampedSpeed);
+        if (_disposed || gen != _playGeneration) {
+          if (!canReuse && identical(_activeTempFile, tempFile)) {
+            _deleteActiveTempFile();
+          }
+          return;
+        }
+        _lastAppliedRate = clampedSpeed;
       }
       await backend.openAndPlay(tempFile.path);
       if (_disposed || gen != _playGeneration) {
-        if (identical(_activeTempFile, tempFile)) _deleteActiveTempFile();
+        if (!canReuse && identical(_activeTempFile, tempFile)) {
+          _deleteActiveTempFile();
+        }
         return;
       }
+      _isBackendActive = true;
       _playingNotifier.value = true;
       _acceptingCompletion = true;
       _safetyCleanupTimer = Timer(const Duration(minutes: 5), () {
@@ -257,6 +305,7 @@ final class CasAudioBytesPlayer {
       });
     } catch (_) {
       if (gen == _playGeneration) {
+        _isBackendActive = false;
         _playingNotifier.value = false;
         _deleteActiveTempFile();
       }
@@ -266,6 +315,7 @@ final class CasAudioBytesPlayer {
   Future<void> stop() async {
     ++_playGeneration;
     _acceptingCompletion = false;
+    _isBackendActive = false;
     _playingNotifier.value = false;
     try {
       await _backend?.stop();
@@ -278,6 +328,7 @@ final class CasAudioBytesPlayer {
     _disposed = true;
     ++_playGeneration;
     _acceptingCompletion = false;
+    _isBackendActive = false;
     _playingNotifier.value = false;
     await _completedSub?.cancel();
     _completedSub = null;
