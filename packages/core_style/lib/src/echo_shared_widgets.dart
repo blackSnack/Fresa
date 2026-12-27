@@ -518,6 +518,9 @@ class EchoStepperControl extends StatelessWidget {
           child: Text(
             valueText,
             key: valueKey,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
             textAlign: TextAlign.center,
             style: TextStyle(
               color: enabled ? tokens.textPrimary : tokens.textTertiary,
@@ -590,6 +593,29 @@ enum EchoToastTone {
 }
 
 OverlayEntry? _activeEchoToastEntry;
+bool _activeEchoToastInserted = false;
+
+void _removeActiveEchoToast() {
+  final prev = _activeEchoToastEntry;
+  final wasInserted = _activeEchoToastInserted;
+  _activeEchoToastEntry = null;
+  _activeEchoToastInserted = false;
+  if (prev != null && (prev.mounted || wasInserted)) {
+    prev.remove();
+  }
+}
+
+void _removeEchoToastEntry(OverlayEntry entry) {
+  final isActive = identical(_activeEchoToastEntry, entry);
+  final wasInserted = isActive && _activeEchoToastInserted;
+  if (isActive) {
+    _activeEchoToastEntry = null;
+    _activeEchoToastInserted = false;
+  }
+  if (entry.mounted || wasInserted) {
+    entry.remove();
+  }
+}
 
 ({Color bg, Color fg, Color iconColor, BorderSide? borderSide, IconData icon})
     _resolveEchoToastStyle(EchoStyleTokens tokens, EchoToastTone tone) {
@@ -643,11 +669,7 @@ VoidCallback? showEchoToast(
   final tokens = EchoStyleTokens.of(context);
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay != null) {
-    final prev = _activeEchoToastEntry;
-    if (prev != null) {
-      _activeEchoToastEntry = null;
-      if (prev.mounted) prev.remove();
-    }
+    _removeActiveEchoToast();
     late final OverlayEntry entry;
     entry = OverlayEntry(
       builder: (_) => _EchoOverlayToast(
@@ -659,26 +681,12 @@ VoidCallback? showEchoToast(
       ),
     );
     _activeEchoToastEntry = entry;
+    _activeEchoToastInserted = true;
     overlay.insert(entry);
-    return () {
-      if (identical(_activeEchoToastEntry, entry)) {
-        _activeEchoToastEntry = null;
-      }
-      if (entry.mounted && overlay.mounted) {
-        try {
-          entry.remove();
-        } on AssertionError {
-          // Overlay may already be tearing down during Navigator unmount.
-        }
-      }
-    };
+    return () => _removeEchoToastEntry(entry);
   }
 
-  final prev = _activeEchoToastEntry;
-  if (prev != null) {
-    _activeEchoToastEntry = null;
-    if (prev.mounted) prev.remove();
-  }
+  _removeActiveEchoToast();
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return null;
   final style = _resolveEchoToastStyle(tokens, effectiveTone);
@@ -746,12 +754,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
   void _dismiss() {
     _timer?.cancel();
     _timer = null;
-    if (identical(_activeEchoToastEntry, widget.entry)) {
-      _activeEchoToastEntry = null;
-    }
-    if (widget.entry.mounted) {
-      widget.entry.remove();
-    }
+    _removeEchoToastEntry(widget.entry);
   }
 
   @override
@@ -760,6 +763,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
     _timer = null;
     if (identical(_activeEchoToastEntry, widget.entry)) {
       _activeEchoToastEntry = null;
+      _activeEchoToastInserted = false;
     }
     super.dispose();
   }
@@ -777,63 +781,80 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
-          child: Material(
-            color: Colors.transparent,
-            child: Container(
-              key: const ValueKey<String>('echo_overlay_toast'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: style.bg,
-                borderRadius: BorderRadius.circular(tokens.controlRadius),
-                border: style.borderSide == null
-                    ? null
-                    : Border.fromBorderSide(style.borderSide!),
-                boxShadow: <BoxShadow>[
-                  ...tokens.cardShadows,
-                  BoxShadow(
-                    color: tokens.overlayScrim.withValues(alpha: 0.18),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    style.icon,
-                    size: 18,
-                    color: style.iconColor,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      widget.message,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: style.fg,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        height: 1.35,
-                      ),
+          child: Semantics(
+            container: true,
+            liveRegion: true,
+            label: widget.message,
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                key: const ValueKey<String>('echo_overlay_toast'),
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                decoration: BoxDecoration(
+                  color: style.bg,
+                  borderRadius: BorderRadius.circular(tokens.controlRadius),
+                  border: style.borderSide == null
+                      ? null
+                      : Border.fromBorderSide(style.borderSide!),
+                  boxShadow: <BoxShadow>[
+                    ...tokens.cardShadows,
+                    BoxShadow(
+                      color: tokens.overlayScrim.withValues(alpha: 0.18),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  InkWell(
-                    key: const ValueKey<String>('echo_overlay_toast_close'),
-                    onTap: _dismiss,
-                    borderRadius: BorderRadius.circular(tokens.controlRadius),
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    ExcludeSemantics(
                       child: Icon(
-                        Icons.close_rounded,
-                        size: 16,
-                        color: style.fg.withValues(alpha: 0.8),
+                        style.icon,
+                        size: 18,
+                        color: style.iconColor,
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        widget.message,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: style.fg,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: '关闭',
+                      child: Semantics(
+                        button: true,
+                        label: '关闭提示',
+                        child: InkWell(
+                          key: const ValueKey<String>('echo_overlay_toast_close'),
+                          onTap: _dismiss,
+                          borderRadius:
+                              BorderRadius.circular(tokens.controlRadius),
+                          child: SizedBox.square(
+                            dimension: 32,
+                            child: Center(
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: style.fg.withValues(alpha: 0.85),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
