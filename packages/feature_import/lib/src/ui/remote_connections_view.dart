@@ -212,40 +212,19 @@ class _RemoteConnectionsViewState extends ConsumerState<RemoteConnectionsView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(
-          height: 54,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: <Widget>[
-                EchoNavButton.back(
-                  key: const ValueKey<String>('remote_conn_back_btn'),
-                  onPressed: () {
-                    _clearRemoteToast();
-                    widget.onBack();
-                  },
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '$_protocolLabel 连接管理',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                EchoPillButton(
-                  key: const ValueKey<String>('remote_conn_add_btn'),
-                  label: '+ 添加连接',
-                  primary: true,
-                  onTap: () => _openConnectionForm(),
-                ),
-              ],
-            ),
+        EchoPageHeader(
+          title: '$_protocolLabel 连接管理',
+          leadingKey: const ValueKey<String>('remote_conn_back_btn'),
+          centered: false,
+          onBack: () {
+            _clearRemoteToast();
+            widget.onBack();
+          },
+          trailing: EchoPillButton(
+            key: const ValueKey<String>('remote_conn_add_btn'),
+            label: '+ 添加连接',
+            primary: true,
+            onTap: () => _openConnectionForm(),
           ),
         ),
         Expanded(

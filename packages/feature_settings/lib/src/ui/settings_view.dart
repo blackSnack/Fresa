@@ -405,12 +405,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     });
   }
 
-  String _titleForSubView() {
+  String _titleForSubView(_SettingsSubView view) {
     final pickerLang =
         _cefrPickerLanguageCode ?? ref.read(settingsActiveLanguageProvider);
     final pickerName =
         ref.read(settingsUseCaseProvider).displayNameFor(pickerLang);
-    return switch (_subView) {
+    return switch (view) {
       _SettingsSubView.root => '设置',
       _SettingsSubView.langs => '学习语种与等级',
       _SettingsSubView.cefrPicker => '$pickerName · 选择等级',
@@ -514,84 +514,123 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       orElse: () => EchoStyleRegistry.presets.first,
     );
 
-    return Column(
-      children: <Widget>[
-        _SettingsTopBar(
-          tokens: tokens,
-          title: _titleForSubView(),
-          showBack: widget.onBack != null || _subView != _SettingsSubView.root,
-          showDone: _subView == _SettingsSubView.cefrPicker,
-          onBack: _popSubView,
-          onDone: _popSubView,
+    Widget buildPage(_SettingsSubView view) {
+      final showBack =
+          widget.onBack != null || view != _SettingsSubView.root;
+      final showDone = view == _SettingsSubView.cefrPicker;
+      return ColoredBox(
+        color: tokens.bgCanvas,
+        child: Column(
+          children: <Widget>[
+            EchoPageHeader(
+              title: _titleForSubView(view),
+              leadingKey: view == _subView
+                  ? const ValueKey<String>('settings_back_btn')
+                  : null,
+              onBack: showBack ? _popSubView : null,
+              trailing: showDone
+                  ? _PillActionButton(
+                      key: view == _subView
+                          ? const ValueKey<String>('settings_cefr_done_btn')
+                          : null,
+                      tokens: tokens,
+                      label: '完成',
+                      onTap: _popSubView,
+                    )
+                  : null,
+            ),
+            Expanded(
+              child: _SettingsBody(
+                maxWidth: switch (view) {
+                  _SettingsSubView.langs => 840,
+                  _SettingsSubView.dictationSfx => 740,
+                  _ => 540,
+                },
+                child: switch (view) {
+                  _SettingsSubView.root => _buildRoot(
+                      tokens,
+                      activeLanguage,
+                      activeCefr,
+                      activePreset,
+                      vocabPrefs,
+                      dictationConfig,
+                      coverScraper,
+                      storageStats,
+                    ),
+                  _SettingsSubView.langs => _buildLanguages(
+                      tokens,
+                      activeLanguage,
+                      activeCefr,
+                    ),
+                  _SettingsSubView.cefrPicker => _buildCefrPicker(tokens),
+                  _SettingsSubView.appearance => _buildAppearance(
+                      tokens,
+                      themeMode,
+                      currentStyleId,
+                    ),
+                  _SettingsSubView.dictation => _buildDictation(
+                      tokens,
+                      dictationConfig,
+                      mediaOptions,
+                    ),
+                  _SettingsSubView.dictationSfx =>
+                    const DictationSfxSettingsPage(),
+                  _SettingsSubView.subtitles => _buildSubtitlesHub(
+                      tokens,
+                      subtitleAutoAlign,
+                      studyPrefs,
+                    ),
+                  _SettingsSubView.audio => _buildAudioSettingsSubpage(
+                      tokens,
+                      exitMode,
+                      shadowAutoCompare,
+                      clipMaxDurationSec,
+                      shadowingConfig,
+                      studyPrefs,
+                      inputDevices,
+                      outputDevices,
+                      effectiveInputId,
+                      effectiveOutputId,
+                      selectedInput,
+                      showHfpWarning,
+                      audioPrefs,
+                      audioState,
+                      isDesktopPlatform,
+                      audioDevicesLoadError: audioDevicesLoadError,
+                    ),
+                  _SettingsSubView.scraper => _buildScraperSubpage(
+                      tokens,
+                      coverScraper,
+                    ),
+                  _SettingsSubView.diagnostics => kDebugMode
+                      ? _buildDiagnosticsSubpage(tokens)
+                      : const SizedBox.shrink(),
+                },
+              ),
+            ),
+          ],
         ),
-        Expanded(
-          child: _SettingsBody(
-            maxWidth: switch (_subView) {
-              _SettingsSubView.langs => 840,
-              _SettingsSubView.dictationSfx => 740,
-              _ => 540,
-            },
-            child: switch (_subView) {
-              _SettingsSubView.root => _buildRoot(
-                  tokens,
-                  activeLanguage,
-                  activeCefr,
-                  activePreset,
-                  vocabPrefs,
-                  dictationConfig,
-                  coverScraper,
-                  storageStats,
-                ),
-              _SettingsSubView.langs => _buildLanguages(
-                  tokens,
-                  activeLanguage,
-                  activeCefr,
-                ),
-              _SettingsSubView.cefrPicker => _buildCefrPicker(tokens),
-              _SettingsSubView.appearance => _buildAppearance(
-                  tokens,
-                  themeMode,
-                  currentStyleId,
-                ),
-              _SettingsSubView.dictation => _buildDictation(
-                  tokens,
-                  dictationConfig,
-                  mediaOptions,
-                ),
-              _SettingsSubView.dictationSfx =>
-                const DictationSfxSettingsPage(),
-              _SettingsSubView.subtitles => _buildSubtitlesHub(
-                  tokens,
-                  subtitleAutoAlign,
-                  studyPrefs,
-                ),
-              _SettingsSubView.audio => _buildAudioSettingsSubpage(
-                  tokens,
-                  exitMode,
-                  shadowAutoCompare,
-                  clipMaxDurationSec,
-                  shadowingConfig,
-                  studyPrefs,
-                  inputDevices,
-                  outputDevices,
-                  effectiveInputId,
-                  effectiveOutputId,
-                  selectedInput,
-                  showHfpWarning,
-                  audioPrefs,
-                  audioState,
-                  isDesktopPlatform,
-                  audioDevicesLoadError: audioDevicesLoadError,
-                ),
-              _SettingsSubView.scraper => _buildScraperSubpage(
-                  tokens,
-                  coverScraper,
-                ),
-              _SettingsSubView.diagnostics =>
-                kDebugMode ? _buildDiagnosticsSubpage(tokens) : const SizedBox.shrink(),
-            },
+      );
+    }
+
+    final stackViews = <_SettingsSubView>[
+      _SettingsSubView.root,
+      if (_subView == _SettingsSubView.dictationSfx) ...<_SettingsSubView>[
+        _SettingsSubView.dictation,
+        _SettingsSubView.dictationSfx,
+      ] else if (_subView != _SettingsSubView.root)
+        _subView,
+    ];
+
+    return EchoNavigationStack(
+      pages: <EchoNavPage>[
+        for (final view in stackViews)
+          EchoNavPage(
+            key: ValueKey<String>('settings_route_${view.name}'),
+            name: '/settings/${view.name}',
+            onPop: view == _SettingsSubView.root ? null : _popSubView,
+            child: buildPage(view),
           ),
-        ),
       ],
     );
   }
@@ -2030,73 +2069,6 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
               ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _SettingsTopBar extends StatelessWidget {
-  const _SettingsTopBar({
-    required this.tokens,
-    required this.title,
-    required this.showBack,
-    required this.showDone,
-    required this.onBack,
-    required this.onDone,
-  });
-
-  final EchoStyleTokens tokens;
-  final String title;
-  final bool showBack;
-  final bool showDone;
-  final VoidCallback onBack;
-  final VoidCallback onDone;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        border: Border(bottom: BorderSide(color: tokens.borderSubtle)),
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: <Widget>[
-          Align(
-            alignment: Alignment.centerLeft,
-            child: showBack
-                ? EchoNavButton.back(
-                    key: const ValueKey<String>('settings_back_btn'),
-                    onPressed: onBack,
-                  )
-                : const SizedBox(width: 34),
-          ),
-          Text(
-            title,
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          if (showDone)
-            Align(
-              alignment: Alignment.centerRight,
-              child: _PillActionButton(
-                key: const ValueKey<String>('settings_cefr_done_btn'),
-                tokens: tokens,
-                label: '完成',
-                onTap: onDone,
-              ),
-            )
-          else
-            const Align(
-              alignment: Alignment.centerRight,
-              child: SizedBox(width: 32),
-            ),
-        ],
       ),
     );
   }

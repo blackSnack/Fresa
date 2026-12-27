@@ -261,143 +261,36 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       }
     });
 
-    final pendingEpisodes = _pendingSeriesEpisodes;
-    if (pendingEpisodes != null) {
-      return NewSeriesConfirmView(
-        initialTitle: _pendingSeriesTitle ?? '新建虚拟剧集',
-        initialEpisodes: pendingEpisodes,
-        browseDirectory: _pendingSeriesDir,
-        onCancel: () {
-          _dismissToast();
-          setState(() {
-            _pendingSeriesEpisodes = null;
-            _pendingSeriesTitle = null;
-            _pendingSeriesDir = null;
-          });
-        },
-        onCreated: (_) {
-          final count = pendingEpisodes.length;
-          final title = _pendingSeriesTitle ?? '虚拟剧集';
-          setState(() {
-            _pendingSeriesEpisodes = null;
-            _pendingSeriesTitle = null;
-            _pendingSeriesDir = null;
-            _browsingConnection = null;
-            _activeRemoteManagerProtocol = null;
-          });
-          _showToast('已创建剧集「$title」（共 $count 集）');
-        },
-        onAppended: (_, title, result) {
-          setState(() {
-            _pendingSeriesEpisodes = null;
-            _pendingSeriesTitle = null;
-            _pendingSeriesDir = null;
-            _browsingConnection = null;
-            _activeRemoteManagerProtocol = null;
-          });
-          final toast = buildAppendEpisodesToast(
-            title: title,
-            result: result,
-          );
-          _showToast(toast.message, tone: toast.tone);
-        },
-      );
-    }
-
-    if (_showingRssView) {
-      return RssPodcastImportView(
-        onBack: () {
-          _dismissToast();
-          setState(() => _showingRssView = false);
-        },
-        onSubscribed: (_) {
-          setState(() => _showingRssView = false);
-          _showToast('已成功订阅播客至资料库');
-        },
-        onImportedSingles: (ids) {
-          setState(() => _showingRssView = false);
-          _showToast('已导入 ${ids.length} 个播客单集');
-        },
-      );
-    }
-
-    final browsingConn = _browsingConnection;
-    if (browsingConn != null) {
-      return RemoteBrowserView(
-        connection: browsingConn,
-        onBack: () {
-          _dismissToast();
-          setState(() => _browsingConnection = null);
-        },
-        onSwitchConnection: (nextConn) async {
-          final fresh = (await ref
-                      .read(importRemoteActionsProvider)
-                      .getConnection(nextConn.id))
-                  .valueOrNull ??
-              nextConn;
-          if (!mounted) return;
-          _dismissToast();
-          setState(() => _browsingConnection = fresh);
-        },
-        // RemoteBrowserView already emits a single filename-specific toast.
-        onCreateSeries: ({
-          required suggestedTitle,
-          required episodes,
-          required browseDir,
-        }) {
-          _dismissToast();
-          setState(() {
-            _pendingSeriesTitle = suggestedTitle;
-            _pendingSeriesEpisodes = episodes;
-            _pendingSeriesDir = null;
-          });
-        },
-      );
-    }
-
-    final managerProtocol = _activeRemoteManagerProtocol;
-    if (managerProtocol != null) {
-      return RemoteConnectionsView(
-        protocol: managerProtocol,
-        onBack: () {
-          _dismissToast();
-          setState(() => _activeRemoteManagerProtocol = null);
-        },
-        onSelectConnection: (conn) async {
-          final fresh = (await ref
-                      .read(importRemoteActionsProvider)
-                      .getConnection(conn.id))
-                  .valueOrNull ??
-              conn;
-          if (!mounted) return;
-          _dismissToast();
-          setState(() => _browsingConnection = fresh);
-        },
-      );
-    }
-
     final tokens = EchoStyleTokens.of(context);
     final activeLangName = ref.watch(importActiveLanguageNameProvider);
     final isPhoneDevice =
         EchoDeviceClassScope.of(context).formFactor == DeviceFormFactor.phone;
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final localColumns = width > 1024 ? 3 : (width >= 600 ? 3 : 2);
-        final remoteColumns = width > 1024 ? 4 : (width >= 600 ? 2 : 2);
-        final smbCount = ref
-                .watch(remoteConnectionsProvider(VfsProtocol.smb))
-                .valueOrNull
-                ?.length ??
-            0;
-        final webdavCount = ref
-                .watch(remoteConnectionsProvider(VfsProtocol.webdav))
-                .valueOrNull
-                ?.length ??
-            0;
+    final pendingEpisodes = _pendingSeriesEpisodes;
+    final browsingConn = _browsingConnection;
+    final managerProtocol = _activeRemoteManagerProtocol;
 
-        SliverGridDelegate grid(int columns) {
+    final pages = <EchoNavPage>[
+      EchoNavPage(
+        key: const ValueKey<String>('import_route_home'),
+        name: '/import',
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final localColumns = width > 1024 ? 3 : (width >= 600 ? 3 : 2);
+            final remoteColumns = width > 1024 ? 4 : (width >= 600 ? 2 : 2);
+            final smbCount = ref
+                    .watch(remoteConnectionsProvider(VfsProtocol.smb))
+                    .valueOrNull
+                    ?.length ??
+                0;
+            final webdavCount = ref
+                    .watch(remoteConnectionsProvider(VfsProtocol.webdav))
+                    .valueOrNull
+                    ?.length ??
+                0;
+
+            SliverGridDelegate grid(int columns) {
           return SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             mainAxisSpacing: 12,
@@ -570,7 +463,151 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
           ),
         );
       },
-    );
+      ),
+      ),
+      if (_showingRssView)
+        EchoNavPage(
+          key: const ValueKey<String>('import_route_rss'),
+          name: '/import/rss',
+          onPop: () {
+            _dismissToast();
+            setState(() => _showingRssView = false);
+          },
+          child: RssPodcastImportView(
+            onBack: () {
+              _dismissToast();
+              setState(() => _showingRssView = false);
+            },
+            onSubscribed: (_) {
+              setState(() => _showingRssView = false);
+              _showToast('已成功订阅播客至资料库');
+            },
+            onImportedSingles: (ids) {
+              setState(() => _showingRssView = false);
+              _showToast('已导入 ${ids.length} 个播客单集');
+            },
+          ),
+        ),
+      if (managerProtocol != null)
+        EchoNavPage(
+          key: ValueKey<String>('import_route_conn_${managerProtocol.name}'),
+          name: '/import/connections/${managerProtocol.name}',
+          onPop: () {
+            _dismissToast();
+            setState(() => _activeRemoteManagerProtocol = null);
+          },
+          child: RemoteConnectionsView(
+            protocol: managerProtocol,
+            onBack: () {
+              _dismissToast();
+              setState(() => _activeRemoteManagerProtocol = null);
+            },
+            onSelectConnection: (conn) async {
+              final fresh = (await ref
+                          .read(importRemoteActionsProvider)
+                          .getConnection(conn.id))
+                      .valueOrNull ??
+                  conn;
+              if (!mounted) return;
+              _dismissToast();
+              setState(() => _browsingConnection = fresh);
+            },
+          ),
+        ),
+      if (browsingConn != null)
+        EchoNavPage(
+          key: ValueKey<String>('import_route_browse_${browsingConn.id}'),
+          name: '/import/browse/${browsingConn.id}',
+          onPop: () {
+            _dismissToast();
+            setState(() => _browsingConnection = null);
+          },
+          child: RemoteBrowserView(
+            connection: browsingConn,
+            onBack: () {
+              _dismissToast();
+              setState(() => _browsingConnection = null);
+            },
+            onSwitchConnection: (nextConn) async {
+              final fresh = (await ref
+                          .read(importRemoteActionsProvider)
+                          .getConnection(nextConn.id))
+                      .valueOrNull ??
+                  nextConn;
+              if (!mounted) return;
+              _dismissToast();
+              setState(() => _browsingConnection = fresh);
+            },
+            // RemoteBrowserView already emits a single filename-specific toast.
+            onCreateSeries: ({
+              required suggestedTitle,
+              required episodes,
+              required browseDir,
+            }) {
+              _dismissToast();
+              setState(() {
+                _pendingSeriesTitle = suggestedTitle;
+                _pendingSeriesEpisodes = episodes;
+                _pendingSeriesDir = null;
+              });
+            },
+          ),
+        ),
+      if (pendingEpisodes != null)
+        EchoNavPage(
+          key: const ValueKey<String>('import_route_new_series'),
+          name: '/import/series/confirm',
+          onPop: () {
+            _dismissToast();
+            setState(() {
+              _pendingSeriesEpisodes = null;
+              _pendingSeriesTitle = null;
+              _pendingSeriesDir = null;
+            });
+          },
+          child: NewSeriesConfirmView(
+            initialTitle: _pendingSeriesTitle ?? '新建虚拟剧集',
+            initialEpisodes: pendingEpisodes,
+            browseDirectory: _pendingSeriesDir,
+            onCancel: () {
+              _dismissToast();
+              setState(() {
+                _pendingSeriesEpisodes = null;
+                _pendingSeriesTitle = null;
+                _pendingSeriesDir = null;
+              });
+            },
+            onCreated: (_) {
+              final count = pendingEpisodes.length;
+              final title = _pendingSeriesTitle ?? '虚拟剧集';
+              setState(() {
+                _pendingSeriesEpisodes = null;
+                _pendingSeriesTitle = null;
+                _pendingSeriesDir = null;
+                _browsingConnection = null;
+                _activeRemoteManagerProtocol = null;
+              });
+              _showToast('已创建剧集「$title」（共 $count 集）');
+            },
+            onAppended: (_, title, result) {
+              setState(() {
+                _pendingSeriesEpisodes = null;
+                _pendingSeriesTitle = null;
+                _pendingSeriesDir = null;
+                _browsingConnection = null;
+                _activeRemoteManagerProtocol = null;
+              });
+              final toast = buildAppendEpisodesToast(
+                title: title,
+                result: result,
+              );
+              _showToast(toast.message, tone: toast.tone);
+            },
+          ),
+        ),
+    ];
+
+    return EchoNavigationStack(pages: pages);
   }
 }
 

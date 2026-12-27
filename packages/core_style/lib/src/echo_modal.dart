@@ -17,7 +17,7 @@ Future<T?> showEchoModal<T>({
   double sheetMaxHeightFactor = 0.90,
   bool barrierDismissible = true,
   bool showDragHandle = true,
-  bool useRootNavigator = false,
+  bool useRootNavigator = true,
   EdgeInsetsGeometry? contentPadding,
   bool clipScrollContent = false,
   Color? backgroundColor,

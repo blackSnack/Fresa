@@ -190,57 +190,38 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
       borderSide: tokens.subtleBorderSide,
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        SizedBox(
-          height: 52,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: <Widget>[
-                EchoNavButton.back(
-                  key: const ValueKey<String>('series_back_btn'),
-                  onPressed: widget.onCancel,
+    return PopScope(
+      canPop: !_submitting,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          EchoPageHeader(
+            title: _appendMode ? '添加到已有剧集' : '新建剧集确认',
+            leadingKey: const ValueKey<String>('series_back_btn'),
+            onBack: _submitting ? null : widget.onCancel,
+            trailing: FilledButton(
+              key: const ValueKey<String>('series_confirm_btn'),
+              style: FilledButton.styleFrom(
+                backgroundColor: tokens.accentPrimary,
+                foregroundColor: tokens.onAccentPrimary,
+                disabledBackgroundColor: tokens.bgElevated,
+                disabledForegroundColor: tokens.textTertiary,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
                 ),
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      _appendMode ? '添加到已有剧集' : '新建剧集确认',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
                 ),
-                FilledButton(
-                  key: const ValueKey<String>('series_confirm_btn'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: tokens.accentPrimary,
-                    foregroundColor: tokens.onAccentPrimary,
-                    disabledBackgroundColor: tokens.bgElevated,
-                    disabledForegroundColor: tokens.textTertiary,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(tokens.pillRadius),
-                    ),
-                  ),
-                  onPressed: canSubmit ? _submit : null,
-                  child: Text(
-                    _submitting
-                        ? (_appendMode ? '追加中...' : '创建中...')
-                        : (_appendMode ? '追加分集' : '完成导入'),
-                  ),
-                ),
-              ],
+              ),
+              onPressed: canSubmit ? _submit : null,
+              child: Text(
+                _submitting
+                    ? (_appendMode ? '追加中...' : '创建中...')
+                    : (_appendMode ? '追加分集' : '完成导入'),
+              ),
             ),
           ),
-        ),
         Expanded(
           child: Center(
             child: ConstrainedBox(
@@ -582,6 +563,7 @@ class _NewSeriesConfirmViewState extends ConsumerState<NewSeriesConfirmView> {
           ),
         ),
       ],
+    ),
     );
   }
 }
