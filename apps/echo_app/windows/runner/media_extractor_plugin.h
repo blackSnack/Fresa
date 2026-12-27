@@ -11,9 +11,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
+
+#include "media_extractor_core.h"
 
 // Native Windows audio extractor (`libmpv` -> DSP -> MF AAC-LC M4A / PCM16)
 // bound to MethodChannel "app.echospeak/media_extractor".
@@ -33,18 +33,9 @@ class MediaExtractorPlugin {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
-  std::shared_ptr<std::atomic<bool>> RegisterExtraction(
-      const std::string& extraction_id);
-  void FinishExtraction(const std::string& extraction_id);
-  void CancelExtraction(const std::string& extraction_id);
-
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   UiTaskPoster ui_poster_;
-  std::shared_ptr<std::atomic<bool>> alive_;
-  std::mutex extractions_mutex_;
-  std::unordered_map<std::string, std::shared_ptr<std::atomic<bool>>>
-      active_extractions_;
-  std::unordered_set<std::string> cancelled_extraction_ids_;
+  echo_media::ExtractionCancellationRegistry cancellation_registry_;
   std::mutex workers_mutex_;
   std::vector<std::thread> workers_;
 };

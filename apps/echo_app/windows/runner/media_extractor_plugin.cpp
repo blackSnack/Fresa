@@ -79,8 +79,7 @@ std::vector<std::pair<std::string, std::string>> ReadHeadersArg(
 
 MediaExtractorPlugin::MediaExtractorPlugin(flutter::BinaryMessenger* messenger,
                                            UiTaskPoster ui_poster)
-    : ui_poster_(std::move(ui_poster)),
-      alive_(std::make_shared<std::atomic<bool>>(true)) {
+    : ui_poster_(std::move(ui_poster)) {
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       messenger, "app.echospeak/media_extractor",
       &flutter::StandardMethodCodec::GetInstance());
@@ -91,15 +90,7 @@ MediaExtractorPlugin::MediaExtractorPlugin(flutter::BinaryMessenger* messenger,
 }
 
 MediaExtractorPlugin::~MediaExtractorPlugin() {
-  alive_->store(false);
-  {
-    std::lock_guard<std::mutex> lock(extractions_mutex_);
-    for (auto& kv : active_extractions_) {
-      kv.second->store(false);
-    }
-    active_extractions_.clear();
-    cancelled_extraction_ids_.clear();
-  }
+  cancellation_registry_.Shutdown();
   if (channel_) {
     channel_->SetMethodCallHandler(nullptr);
   }
@@ -115,46 +106,13 @@ MediaExtractorPlugin::~MediaExtractorPlugin() {
   }
 }
 
-std::shared_ptr<std::atomic<bool>> MediaExtractorPlugin::RegisterExtraction(
-    const std::string& extraction_id) {
-  auto task_alive = std::make_shared<std::atomic<bool>>(alive_->load());
-  if (extraction_id.empty()) {
-    return task_alive;
-  }
-  std::lock_guard<std::mutex> lock(extractions_mutex_);
-  if (cancelled_extraction_ids_.erase(extraction_id) > 0) {
-    task_alive->store(false);
-    return task_alive;
-  }
-  active_extractions_[extraction_id] = task_alive;
-  return task_alive;
-}
-
-void MediaExtractorPlugin::FinishExtraction(const std::string& extraction_id) {
-  if (extraction_id.empty()) return;
-  std::lock_guard<std::mutex> lock(extractions_mutex_);
-  active_extractions_.erase(extraction_id);
-  cancelled_extraction_ids_.erase(extraction_id);
-}
-
-void MediaExtractorPlugin::CancelExtraction(const std::string& extraction_id) {
-  if (extraction_id.empty()) return;
-  std::lock_guard<std::mutex> lock(extractions_mutex_);
-  auto it = active_extractions_.find(extraction_id);
-  if (it != active_extractions_.end()) {
-    it->second->store(false);
-  } else {
-    cancelled_extraction_ids_.insert(extraction_id);
-  }
-}
-
 void MediaExtractorPlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   if (call.method_name() == "cancelExtraction") {
     const std::string extraction_id =
         ReadStringArg(call.arguments(), "extractionId");
-    CancelExtraction(extraction_id);
+    cancellation_registry_.Cancel(extraction_id);
     result->Success();
     return;
   }
@@ -177,11 +135,11 @@ void MediaExtractorPlugin::HandleMethodCall(
       result->Error("INVALID_ARGS", "Invalid PCM extraction arguments");
       return;
     }
-    auto task_alive = RegisterExtraction(extraction_id);
+    auto task_alive = cancellation_registry_.Register(extraction_id);
     auto shared_result =
         std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-    auto plugin_alive = alive_;
+    auto plugin_alive = cancellation_registry_.plugin_alive();
     auto poster = ui_poster_;
     std::lock_guard<std::mutex> lock(workers_mutex_);
     workers_.emplace_back([this, extraction_id, req = std::move(req),
@@ -206,7 +164,7 @@ void MediaExtractorPlugin::HandleMethodCall(
             req.max_duration_ms, task_alive, &res.byte_length, &res.error_code,
             &res.error_message);
       }
-      FinishExtraction(extraction_id);
+      cancellation_registry_.Finish(extraction_id);
       if (!plugin_alive->load()) return;
       poster([plugin_alive, shared_result, output_path = req.output_path,
               sample_rate = req.sample_rate_hz, res = std::move(res)]() {
@@ -244,7 +202,7 @@ void MediaExtractorPlugin::HandleMethodCall(
     auto shared_result =
         std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-    auto alive = alive_;
+    auto alive = cancellation_registry_.plugin_alive();
     auto poster = ui_poster_;
     std::lock_guard<std::mutex> lock(workers_mutex_);
     workers_.emplace_back([w_src, frame_ms, max_duration_ms, shared_result,
@@ -299,18 +257,18 @@ void MediaExtractorPlugin::HandleMethodCall(
     return;
   }
 
-  auto task_alive = RegisterExtraction(extraction_id);
+  auto task_alive = cancellation_registry_.Register(extraction_id);
   auto shared_result =
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
           std::move(result));
-  auto plugin_alive = alive_;
+  auto plugin_alive = cancellation_registry_.plugin_alive();
   auto poster = ui_poster_;
 
   std::lock_guard<std::mutex> lock(workers_mutex_);
   workers_.emplace_back([this, extraction_id, req = std::move(req),
                          shared_result, plugin_alive, task_alive, poster]() {
     auto res = echo_media::ExtractClipViaLibmpvAndMf(req, task_alive);
-    FinishExtraction(extraction_id);
+    cancellation_registry_.Finish(extraction_id);
     if (!plugin_alive->load()) return;
     poster([plugin_alive, shared_result, output_path = req.output_path,
             res = std::move(res)]() {
