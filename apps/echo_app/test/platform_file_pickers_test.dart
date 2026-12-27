@@ -494,9 +494,34 @@ void main() {
         isTrue,
       );
 
-      final pathRes = await service.resolvePath(ref);
-      expect(pathRes.valueOrNull, tempExport.path);
+      final tempForResolve =
+          File('${tempDir.path}${Platform.pathSeparator}echo_ph_unowned.mp4')
+            ..writeAsBytesSync(<int>[4, 5, 6]);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+        lastCall = call;
+        if ((call.arguments as Map<Object?, Object?>?)?['checkOnly'] == true) {
+          return <String, Object?>{'status': 'resolved', 'path': 'ID/L0/001'};
+        }
+        return <String, Object?>{
+          'status': 'resolved',
+          'path': tempForResolve.path,
+          'temporary': true,
+        };
+      });
+      final unownedRes = await service.resolvePath(ref);
+      expect(unownedRes.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
+      expect(tempForResolve.existsSync(), isFalse);
 
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+        lastCall = call;
+        return <String, Object?>{
+          'status': 'resolved',
+          'path': tempExport.path,
+          'temporary': true,
+        };
+      });
       final access = await service.acquireAccess(ref);
       expect(access.isOk, isTrue);
       expect(tempExport.existsSync(), isTrue);

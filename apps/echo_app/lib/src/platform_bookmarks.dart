@@ -142,6 +142,11 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
     return _iosDelegate.createBookmark(rawPath);
   }
 
+  /// Resolves a stored reference without taking an ownership lease.
+  ///
+  /// Production callers for `phasset://` MUST prefer [acquireAccess] /
+  /// `withAccess` so any ephemeral edited `AVComposition` export has a
+  /// deterministic `release()` owner.
   @override
   Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
     String storedReference,
@@ -210,6 +215,12 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
     return _iosDelegate.acquireAccess(storedReference);
   }
 
+  /// Resolves a stored reference to a filesystem path without an access lease.
+  ///
+  /// Currently has no production callers for `phasset://` (all call sites use
+  /// [acquireAccess] / `withAccess` or [exists]). If an edited Photos video
+  /// produces an ephemeral temporary export, deletes it and returns an explicit
+  /// error rather than leaking an unowned temp file.
   @override
   Future<Result<String, EchoError>> resolvePath(String storedReference) async {
     if (MediaSourceHandle.isPhotoAssetReference(storedReference)) {
@@ -230,6 +241,20 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
           EchoError(
             code: EchoErrorCode.fileMoved,
             message: '原相册视频已删除或不可用',
+          ),
+        );
+      }
+      if (resolved.refreshedBookmark == '__temporary__') {
+        try {
+          final f = File(resolved.resolvedPath);
+          if (await f.exists()) await f.delete();
+        } on FileSystemException {
+          // Best-effort cleanup of unowned temporary export.
+        }
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '编辑后的相册视频需通过 acquireAccess 按需访问并在完成后释放',
           ),
         );
       }

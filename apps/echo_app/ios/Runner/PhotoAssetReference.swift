@@ -102,10 +102,20 @@ enum PhotoAssetReference {
       completion(["status": "fileMoved"])
       return
     }
+    let fileType: AVFileType
+    let fileExt: String
+    if exporter.supportedFileTypes.contains(.mp4) {
+      fileType = .mp4; fileExt = "mp4"
+    } else if exporter.supportedFileTypes.contains(.mov) {
+      fileType = .mov; fileExt = "mov"
+    } else {
+      completion(["status": "fileMoved"])
+      return
+    }
     let outUrl = FileManager.default.temporaryDirectory
-      .appendingPathComponent("echo_ph_\(UUID().uuidString).mp4")
+      .appendingPathComponent("echo_ph_\(UUID().uuidString).\(fileExt)")
     exporter.outputURL = outUrl
-    exporter.outputFileType = exporter.supportedFileTypes.contains(.mp4) ? .mp4 : .mov
+    exporter.outputFileType = fileType
     exporter.exportAsynchronously {
       if exporter.status == .completed {
         completion(["status": "resolved", "path": outUrl.path, "temporary": true])
