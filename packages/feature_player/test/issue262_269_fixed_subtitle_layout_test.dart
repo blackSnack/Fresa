@@ -1,0 +1,690 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_language/engine_language.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
+
+const Map<String, CefrLevel> _demoCefrLevels = <String, CefrLevel>{
+  'quiet': CefrLevel.a2,
+  'wandered': CefrLevel.a2,
+  'forgotten': CefrLevel.b1,
+  'courtyard': CefrLevel.b2,
+  'distant': CefrLevel.b1,
+  'lanterns': CefrLevel.b2,
+  'flicker': CefrLevel.c1,
+  'misty': CefrLevel.b2,
+  'harbor': CefrLevel.b1,
+  'promise': CefrLevel.a2,
+  'coastal': CefrLevel.b2,
+  'vanished': CefrLevel.b2,
+  'silvery': CefrLevel.c1,
+  'weathered': CefrLevel.c1,
+  'traced': CefrLevel.b2,
+  'faded': CefrLevel.b1,
+  'coordinate': CefrLevel.b2,
+  'whispered': CefrLevel.b1,
+  'familiar': CefrLevel.a2,
+};
+
+List<AnalyzedToken> _buildDemoTokens(String text) {
+  final edgePunct = RegExp(r'^[^\w\x27]+|[^\w\x27]+$');
+  final parts = text.split(RegExp(r'\s+')).where((s) => s.isNotEmpty);
+  return parts.map((raw) {
+    final norm = raw.toLowerCase().replaceAll(edgePunct, '');
+    final cefr = _demoCefrLevels[norm];
+    return AnalyzedToken(
+      surface: raw,
+      normalized: norm,
+      lemma: norm,
+      isWord: norm.isNotEmpty,
+      cefr: cefr,
+      isUnfamiliar: cefr != null,
+    );
+  }).toList(growable: false);
+}
+
+Future<void> _maybeLoadLocalFontsForScreenshots() async {
+  if ((Platform.environment['FRESA_262_SCREENSHOT_DIR'] ?? '').isEmpty) return;
+  Future<void> tryLoad(String family, String path) async {
+    final file = File(path);
+    if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+    final loader = FontLoader(family)
+      ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+    await loader.load();
+  }
+
+  if (Platform.isWindows) {
+    await tryLoad('Inter', r'C:\Windows\Fonts\segoeui.ttf');
+    await tryLoad('SF Mono', r'C:\Windows\Fonts\consola.ttf');
+    await tryLoad('Microsoft YaHei UI', r'C:\Windows\Fonts\msyh.ttc');
+  }
+}
+
+void main() {
+  const phonePortrait = DeviceClass(
+    os: HostOperatingSystem.ios,
+    formFactor: DeviceFormFactor.phone,
+    orientation: ScreenOrientation.portrait,
+  );
+
+  final screenshotDir = Platform.environment['FRESA_262_SCREENSHOT_DIR'];
+
+  const cue1En = 'It feels like a quiet garden.';
+  const cue1Zh = '这里感觉像一座安静的花园。';
+
+  const cue3En =
+      'We wandered through the forgotten courtyard, listening to raindrops echoing softly across Eden.';
+  const cue3Zh = '我们漫步在被遗忘的庭院里，聆听雨滴轻轻回荡在伊甸园中。';
+
+  const cue5En =
+      'Even when the distant lanterns began to flicker behind the misty harbor wall, we still remembered every quiet promise shared near Eden.';
+  const cue5Zh = '即便远处雾气缭绕的港墙后灯笼开始闪烁，我们仍记得在伊甸园附近许下的每一个承诺。';
+
+  const cueLongEn =
+      'Long after midnight, when the coastal train finally vanished beyond the silvery cliffs, she opened the weathered notebook, traced every faded coordinate, and whispered that some journeys never truly begin until every familiar road leads straight back into Eden.';
+  const cueLongZh =
+      '午夜过后许久，当沿海列车终于消失在银色悬崖之后，她翻开那本饱经风霜的笔记本，描摹着每一组褪色的坐标，轻声说有些旅程直到所有熟悉的路都通向伊甸园才真正开始。';
+
+  final sampleCues = <PlayerCueItem>[
+    const PlayerCueItem(
+      index: 0,
+      startMs: 0,
+      endMs: 3000,
+      text: cue1En,
+      translation: cue1Zh,
+    ),
+    const PlayerCueItem(
+      index: 1,
+      startMs: 3000,
+      endMs: 8000,
+      text: cue3En,
+      translation: cue3Zh,
+    ),
+    const PlayerCueItem(
+      index: 2,
+      startMs: 8000,
+      endMs: 14000,
+      text: cue5En,
+      translation: cue5Zh,
+    ),
+    const PlayerCueItem(
+      index: 3,
+      startMs: 14000,
+      endMs: 24000,
+      text: cueLongEn,
+      translation: cueLongZh,
+    ),
+  ];
+
+  setUpAll(() async {
+    await _maybeLoadLocalFontsForScreenshots();
+  });
+
+  Future<void> maybeSaveScreenshot(
+    WidgetTester tester,
+    GlobalKey boundaryKey,
+    String fileName,
+  ) async {
+    if (screenshotDir == null || screenshotDir.isEmpty) return;
+    await tester.runAsync(() async {
+      final boundary = boundaryKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      final image = await boundary.toImage(pixelRatio: 2.0);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (data == null) return;
+      final out = File('$screenshotDir/$fileName');
+      await out.parent.create(recursive: true);
+      await out.writeAsBytes(data.buffer.asUint8List());
+    });
+  }
+
+  Future<({FakeMediaEngine engine, GlobalKey boundaryKey})> pumpPhonePlayer(
+    WidgetTester tester, {
+    required Size size,
+    required EdgeInsets padding,
+    double? videoAspectRatio,
+    int initialPositionMs = 4000,
+    List<PlayerCueItem>? cues,
+    String styleId = EchoStyleRegistry.defaultStyleId,
+    Brightness brightness = Brightness.light,
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final engine = FakeMediaEngine(
+      duration: const Duration(seconds: 30),
+      videoAspectRatio: videoAspectRatio,
+    );
+    addTearDown(engine.dispose);
+
+    final tokens = EchoStyleRegistry.resolve(
+      styleId: styleId,
+      brightness: brightness,
+    );
+    final boundaryKey = GlobalKey();
+    final request = PlayerLaunchRequest(
+      mediaId: 'm-262-269',
+      title: 'S01E01 · Midnight in Eden',
+      sourceScheme: 'smb',
+      sourceUri: 'smb://nas/s01e01.mkv',
+      initialPositionMs: initialPositionMs,
+      primaryLanguageCode: 'en',
+      cues: cues ?? sampleCues,
+    );
+
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundaryKey,
+        child: ProviderScope(
+          overrides: <Override>[
+            ...requiredFakePlayerPortOverrides(),
+            playerMediaEngineProvider.overrideWithValue(engine),
+            audioSessionBridgeProvider
+                .overrideWithValue(FakeAudioSessionBridge()),
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults(),
+            ),
+            activeCefrLevelProvider.overrideWith((_) => CefrLevel.a1),
+            playerCueAnalysisProvider.overrideWith((ref, query) {
+              return PlayerCueAnalysisView(
+                status: PlayerCueAnalysisStatus.snapshotBacked,
+                studyLanguage: query.studyLanguage,
+                tokens: _buildDemoTokens(query.text),
+                isLanguageRegistered: true,
+              );
+            }),
+          ],
+          child: EchoDeviceClassScope(
+            deviceClass: phonePortrait,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildEchoTheme(tokens, brightness).copyWith(
+                splashFactory: NoSplash.splashFactory,
+              ),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  padding: padding,
+                  viewPadding: padding,
+                ),
+                child: child!,
+              ),
+              home: Scaffold(
+                backgroundColor: tokens.bgCanvas,
+                body: SafeArea(
+                  bottom: false,
+                  child: IntensivePlayerView(
+                    request: request,
+                    onBack: () {},
+                  ),
+                ),
+                bottomNavigationBar: Container(
+                  color: tokens.bgSurface,
+                  padding: EdgeInsets.only(bottom: padding.bottom),
+                  child: SizedBox(
+                    height: 56,
+                    child: Center(
+                      child: Text(
+                        '资料库   听写   闪卡   导入   我的',
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return (engine: engine, boundaryKey: boundaryKey);
+  }
+
+  Map<String, double> captureControlTopYs(WidgetTester tester) {
+    return <String, double>{
+      'subtitle_stage': tester
+          .getRect(find.byKey(const ValueKey<String>('player_subtitle_stage')))
+          .top,
+      'transcript_pill': tester
+          .getRect(
+            find.byKey(const ValueKey<String>('phone_transcript_floating_btn')),
+          )
+          .top,
+      'mic_btn': tester
+          .getRect(
+            find.byKey(const ValueKey<String>('player_shadow_toggle_btn')),
+          )
+          .top,
+      'info_btn': tester
+          .getRect(
+            find.byKey(const ValueKey<String>('player_sentence_info_btn')),
+          )
+          .top,
+      'bookmark_btn': tester
+          .getRect(find.byKey(const ValueKey<String>('player_bookmark_btn')))
+          .top,
+      'control_dock': tester
+          .getRect(find.byKey(const ValueKey<String>('player_control_dock')))
+          .top,
+    };
+  }
+
+  void expectZeroYShift(
+    Map<String, double> baseline,
+    Map<String, double> current,
+    String reason,
+  ) {
+    for (final entry in baseline.entries) {
+      expect(
+        current[entry.key],
+        closeTo(entry.value, 0.01),
+        reason: '$reason -> ${entry.key} shifted vertically',
+      );
+    }
+  }
+
+  void expectCefrLabelsUnclippedAndNonOverlapping(
+    WidgetTester tester,
+    Finder stageFinder,
+    String reason,
+  ) {
+    final transforms = find.descendant(
+      of: stageFinder,
+      matching: find.byType(Transform),
+    );
+    for (final el in transforms.evaluate()) {
+      final t = el.widget as Transform;
+      final ty = t.transform.getTranslation().y;
+      expect(
+        ty,
+        greaterThanOrEqualTo(0.0),
+        reason: '$reason: found negative vertical Transform ($ty)',
+      );
+    }
+
+    final stageRect = tester.getRect(stageFinder);
+    final labelRects = <Rect>[];
+    for (final level in const <String>['A2', 'B1', 'B2', 'C1']) {
+      final matches = find.descendant(
+        of: stageFinder,
+        matching: find.text(level),
+      );
+      for (final el in matches.evaluate()) {
+        final r = tester.getRect(find.byWidget(el.widget));
+        expect(
+          r.top,
+          greaterThanOrEqualTo(stageRect.top),
+          reason: '$reason: $level top clipped above stage',
+        );
+        expect(
+          r.bottom,
+          lessThanOrEqualTo(stageRect.bottom),
+          reason: '$reason: $level bottom clipped below stage',
+        );
+        labelRects.add(r);
+      }
+    }
+    expect(labelRects, isNotEmpty, reason: '$reason: expected CEFR labels rendered');
+
+    // No two CEFR tags may overlap each other.
+    for (var i = 0; i < labelRects.length; i++) {
+      for (var j = i + 1; j < labelRects.length; j++) {
+        expect(
+          labelRects[i].overlaps(labelRects[j]),
+          isFalse,
+          reason: '$reason: CEFR labels $i and $j overlap',
+        );
+      }
+    }
+
+    // No CEFR tag may collide with any word text bounding box.
+    for (final word in const <String>['We', 'wandered', 'through', 'forgotten', 'courtyard,', 'Eden.']) {
+      final f = find.descendant(of: stageFinder, matching: find.text(word));
+      for (final el in f.evaluate()) {
+        final wr = tester.getRect(find.byWidget(el.widget));
+        for (final lr in labelRects) {
+          expect(
+            lr.overlaps(wr),
+            isFalse,
+            reason: '$reason: CEFR label $lr overlaps word "$word" $wr',
+          );
+        }
+      }
+    }
+  }
+
+  group('#262/#269 Fixed-frame Option A v2 phone portrait layout', () {
+    for (final spec in <({
+      String name,
+      String slug,
+      Size size,
+      EdgeInsets padding,
+    })>[
+      (
+        name: 'iPhone 15/16 Pro 393x852',
+        slug: 'pro_393x852',
+        size: const Size(393, 852),
+        padding: const EdgeInsets.only(top: 59, bottom: 34),
+      ),
+      (
+        name: 'iPhone mini/X 375x812',
+        slug: 'mini_375x812',
+        size: const Size(375, 812),
+        padding: const EdgeInsets.only(top: 44, bottom: 34),
+      ),
+      (
+        name: 'iPhone SE 375x667',
+        slug: 'se_375x667',
+        size: const Size(375, 667),
+        padding: const EdgeInsets.only(top: 20, bottom: 0),
+      ),
+    ]) {
+      testWidgets(
+        '${spec.name}: exact 16:9 video, wide fixed subtitle card, 0pt control shift across 1/3/5/long cues & modes, unclipped CEFR',
+        (tester) async {
+          final ctx = await pumpPhonePlayer(
+            tester,
+            size: spec.size,
+            padding: spec.padding,
+            initialPositionMs: 4000, // Cue 1 (3-line bilingual Eden)
+          );
+
+          final videoRect = tester.getRect(
+            find.byKey(const ValueKey<String>('player_video_stage')),
+          );
+          final stageFinder =
+              find.byKey(const ValueKey<String>('player_subtitle_stage'));
+          final subRect = tester.getRect(stageFinder);
+
+          // 1. Video matches exact 16:9 ratio (zero artificial black bars).
+          expect(videoRect.height, closeTo(videoRect.width * 9 / 16, 1.0));
+          // 2. Subtitle stage spans maximum horizontal width (only 6pt per side).
+          expect(subRect.width, closeTo(spec.size.width - 12.0, 0.5));
+          // 3. Baseline Y coordinates of bottom controls.
+          final baseYs = captureControlTopYs(tester);
+
+          // 4. CEFR labels (A2/B1/B2) strictly contained & non-overlapping.
+          expectCefrLabelsUnclippedAndNonOverlapping(
+            tester,
+            stageFinder,
+            '${spec.name} cue3',
+          );
+
+          // With real proportional fonts (or on Pro/mini even under Ahem),
+          // 3-line bilingual cues fit completely without scrolling.
+          final scrollFinder = find.descendant(
+            of: stageFinder,
+            matching: find.byType(Scrollable),
+          );
+          final maxScrollCue3 =
+              tester.state<ScrollableState>(scrollFinder).position.maxScrollExtent;
+          if ((Platform.environment['FRESA_262_SCREENSHOT_DIR'] ?? '').isNotEmpty ||
+              spec.slug == 'pro_393x852') {
+            expect(
+              maxScrollCue3,
+              closeTo(0.0, 0.5),
+              reason: '${spec.name}: 3-line bilingual must fit without scrolling',
+            );
+            expect(
+              tester.getRect(find.text('Eden.')).bottom,
+              lessThanOrEqualTo(subRect.bottom - 2.0),
+            );
+            expect(
+              tester.getRect(find.text(cue3Zh)).bottom,
+              lessThanOrEqualTo(subRect.bottom - 2.0),
+            );
+          }
+
+          await maybeSaveScreenshot(
+            tester,
+            ctx.boundaryKey,
+            '262_269_${spec.slug}_3line_bilingual.png',
+          );
+
+          // 5. Switch to 1-line cue -> exact 0pt Y shift.
+          await ctx.engine.seek(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), '1-line cue');
+
+          // 6. Switch to 5-line cue -> exact 0pt Y shift.
+          await ctx.engine.seek(const Duration(milliseconds: 9000));
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), '5-line cue');
+          if ((Platform.environment['FRESA_262_SCREENSHOT_DIR'] ?? '').isNotEmpty &&
+              spec.slug == 'pro_393x852') {
+            expect(
+              tester.state<ScrollableState>(scrollFinder).position.maxScrollExtent,
+              closeTo(0.0, 0.5),
+              reason: 'Pro 393x852 5-line bilingual fits with zero scroll',
+            );
+            await maybeSaveScreenshot(
+              tester,
+              ctx.boundaryKey,
+              '262_269_pro_393x852_5line_bilingual.png',
+            );
+          }
+
+          // 7. Extreme long cue -> scrolls internally, exact 0pt Y shift.
+          await ctx.engine.seek(const Duration(milliseconds: 16000));
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'long cue');
+          if (spec.slug == 'pro_393x852') {
+            await maybeSaveScreenshot(
+              tester,
+              ctx.boundaryKey,
+              '262_269_pro_393x852_long_bilingual.png',
+            );
+          }
+
+          final longMaxScroll =
+              tester.state<ScrollableState>(scrollFinder).position.maxScrollExtent;
+          if (longMaxScroll > 0) {
+            await tester.drag(stageFinder, Offset(0, -longMaxScroll - 40));
+            await tester.pumpAndSettle();
+            expectZeroYShift(baseYs, captureControlTopYs(tester), 'after scroll');
+            // Word tap still works after scrolling inside subtitle card!
+            final edenFinder = find.text('Eden.');
+            await tester.ensureVisible(edenFinder);
+            await tester.pumpAndSettle();
+            await tester.tap(edenFinder);
+            await tester.pumpAndSettle();
+            expect(
+              find.byKey(const ValueKey<String>('player_word_popover')),
+              findsOneWidget,
+            );
+            expectZeroYShift(
+              baseYs,
+              captureControlTopYs(tester),
+              'word popover after scroll',
+            );
+            await tester.tap(find.byKey(const ValueKey<String>('player_subtitle_stage')));
+            await tester.pumpAndSettle();
+          }
+
+          // 8. Cycle subtitle modes (双语 -> 仅学习语 -> 盲听 -> 双语) & hide -> 0pt shift.
+          final modeBtn = find.byKey(const ValueKey<String>('player_sub_mode_btn'));
+          await tester.tap(modeBtn);
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'targetOnly');
+          await tester.tap(modeBtn);
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'blind');
+          await tester.tap(modeBtn);
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'back bilingual');
+          await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+          await tester.pumpAndSettle();
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'hidden');
+          await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+          await tester.pumpAndSettle();
+
+          // 9. Return to 3-line cue and tap word -> popover opens with 0pt shift.
+          await ctx.engine.seek(const Duration(milliseconds: 4000));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('wandered'));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey<String>('player_word_popover')),
+            findsOneWidget,
+          );
+          expectZeroYShift(baseYs, captureControlTopYs(tester), 'word popover');
+          if (spec.slug == 'pro_393x852') {
+            await maybeSaveScreenshot(
+              tester,
+              ctx.boundaryKey,
+              '262_269_pro_393x852_word_popover.png',
+            );
+          }
+
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    testWidgets(
+      'video aspect ratio adapts cleanly for 2.39:1 wide and 4:3 classic (clamped to keep subtitle readable)',
+      (tester) async {
+        final ctx = await pumpPhonePlayer(
+          tester,
+          size: const Size(393, 852),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          videoAspectRatio: 2.39,
+          initialPositionMs: 4000,
+        );
+        final wideRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_video_stage')),
+        );
+        expect(wideRect.height, closeTo(wideRect.width / 2.39, 1.0));
+
+        ctx.engine.setVideoAspectRatio(4 / 3);
+        await tester.pumpAndSettle();
+        final classicRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_video_stage')),
+        );
+        expect(classicRect.height, greaterThan(wideRect.height));
+        expect(classicRect.height, lessThanOrEqualTo(280.0));
+        expect(
+          tester
+              .getRect(find.byKey(const ValueKey<String>('player_subtitle_stage')))
+              .height,
+          greaterThan(220.0),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'all 3 vocab highlight skins (underline / brush / bracket) keep CEFR tags inside bounds with zero negative offset',
+      (tester) async {
+        for (final preset in EchoStyleRegistry.presets) {
+          await pumpPhonePlayer(
+            tester,
+            size: const Size(393, 852),
+            padding: const EdgeInsets.only(top: 59, bottom: 34),
+            initialPositionMs: 4000,
+            styleId: preset.id,
+          );
+          expectCefrLabelsUnclippedAndNonOverlapping(
+            tester,
+            find.byKey(const ValueKey<String>('player_subtitle_stage')),
+            'skin=${preset.id}',
+          );
+          expect(tester.takeException(), isNull, reason: preset.id);
+        }
+      },
+    );
+
+    testWidgets(
+      'FullscreenPlayerOverlay reserves real CEFR headroom with zero negative Transform',
+      (tester) async {
+        tester.view.physicalSize = const Size(852, 393);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final engine = FakeMediaEngine(duration: const Duration(seconds: 30));
+        addTearDown(engine.dispose);
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...requiredFakePlayerPortOverrides(),
+              playerMediaEngineProvider.overrideWithValue(engine),
+              audioSessionBridgeProvider
+                  .overrideWithValue(FakeAudioSessionBridge()),
+              languagePackRegistryProvider.overrideWithValue(
+                LanguagePackRegistry.defaults(),
+              ),
+              activeCefrLevelProvider.overrideWith((_) => CefrLevel.a1),
+              playerCueAnalysisProvider.overrideWith((ref, query) {
+                return PlayerCueAnalysisView(
+                  status: PlayerCueAnalysisStatus.snapshotBacked,
+                  studyLanguage: query.studyLanguage,
+                  tokens: _buildDemoTokens(query.text),
+                  isLanguageRegistered: true,
+                );
+              }),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.ios,
+                formFactor: DeviceFormFactor.phone,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.dark),
+                home: Scaffold(
+                  body: FullscreenPlayerOverlay(
+                    request: PlayerLaunchRequest(
+                      mediaId: 'm-fs',
+                      title: 'S01E01',
+                      sourceScheme: 'smb',
+                      sourceUri: 'smb://nas/s01e01.mkv',
+                      initialPositionMs: 4000,
+                      primaryLanguageCode: 'en',
+                      cues: sampleCues,
+                    ),
+                    desktop: false,
+                    onExitFullscreen: () {},
+                    enableHardwareKeyboard: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expectCefrLabelsUnclippedAndNonOverlapping(
+          tester,
+          find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+          'fullscreen overlay',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}

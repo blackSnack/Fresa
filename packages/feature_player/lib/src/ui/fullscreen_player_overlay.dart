@@ -1431,52 +1431,60 @@ class _FullscreenPlayerOverlayState
     );
 
     Widget child;
+    const cefrSlotHeight = 11.0;
     if (hideWord) {
       final slotWidth = (parts.word.length * fontSize * 0.52).clamp(20.0, 140.0);
-      child = Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: <Widget>[
-          Container(
-            width: slotWidth,
-            height: fontSize * 1.32,
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: tokens.mediaOverlayForeground.withValues(alpha: 0.62),
-                  width: 2,
-                ),
-              ),
-            ),
-          ),
-          if (parts.punctuation.isNotEmpty)
-            Text(parts.punctuation, style: baseStyle),
-        ],
-      );
-    } else {
-      final wordWithCefr = Row(
+      child = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(token.surface, style: baseStyle),
-          if (isUnfamiliar && cefrLabel.isNotEmpty)
-            Transform.translate(
-              offset: const Offset(0, -3),
-              child: Padding(
-                padding: const EdgeInsets.only(left: 2),
-                child: Text(
-                  cefrLabel,
-                  style: TextStyle(
-                    color: tokens.accentAcoustic,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    height: 1,
-                    shadows: shadows,
+          const SizedBox(height: cefrSlotHeight),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Container(
+                width: slotWidth,
+                height: fontSize * 1.32,
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: tokens.mediaOverlayForeground.withValues(alpha: 0.62),
+                      width: 2,
+                    ),
                   ),
                 ),
               ),
-            ),
+              if (parts.punctuation.isNotEmpty)
+                Text(parts.punctuation, style: baseStyle),
+            ],
+          ),
+        ],
+      );
+    } else {
+      final hasCefr = isUnfamiliar && cefrLabel.isNotEmpty;
+      final wordWithCefr = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          SizedBox(
+            height: cefrSlotHeight,
+            child: hasCefr
+                ? Text(
+                    cefrLabel,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.0,
+                      shadows: shadows,
+                    ),
+                  )
+                : null,
+          ),
+          Text(token.surface, style: baseStyle),
         ],
       );
 

@@ -67,8 +67,33 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         );
       }),
       _player.stream.position.listen(_onRawPosition),
+      _player.stream.videoParams.listen((params) {
+        final aspect = _resolveAspectRatio(params);
+        if (aspect == null) return;
+        final current = _state.videoAspectRatio;
+        if (current != null && (current - aspect).abs() <= 0.005) return;
+        _emitState(_state.copyWith(videoAspectRatio: aspect));
+      }),
       _player.stream.log.listen(_onPlayerLog),
     ]);
+  }
+
+  static double? _resolveAspectRatio(VideoParams params) {
+    final direct = params.aspect;
+    if (direct != null && direct.isFinite && direct > 0) {
+      return direct;
+    }
+    final dw = params.dw;
+    final dh = params.dh;
+    if (dw != null && dh != null && dw > 0 && dh > 0) {
+      return dw / dh;
+    }
+    final w = params.w;
+    final h = params.h;
+    if (w != null && h != null && w > 0 && h > 0) {
+      return w / h;
+    }
+    return null;
   }
 
   final Player _player;
@@ -251,6 +276,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         clearActiveTrackConfig: true,
         clearAbLoop: true,
         clearErrorMessage: true,
+        clearVideoAspectRatio: true,
       ),
       emitPosition: true,
     );
@@ -749,6 +775,7 @@ final class TransportMediaEngineBridge implements IMediaEngine {
           ? null
           : AbLoopRange(start: s.abLoop!.start, end: s.abLoop!.end),
       errorMessage: s.errorMessage,
+      videoAspectRatio: s.videoAspectRatio,
     );
   }
 

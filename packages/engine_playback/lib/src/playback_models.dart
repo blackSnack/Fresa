@@ -97,6 +97,7 @@ final class PlaybackTransportState {
     this.preferredOutputDeviceId,
     this.abLoop,
     this.errorMessage,
+    this.videoAspectRatio,
   });
 
   final MediaSourceHandle? source;
@@ -110,6 +111,7 @@ final class PlaybackTransportState {
   final String? preferredOutputDeviceId;
   final PlaybackAbLoop? abLoop;
   final String? errorMessage;
+  final double? videoAspectRatio;
 
   PlaybackTransportState copyWith({
     MediaSourceHandle? source,
@@ -129,6 +131,8 @@ final class PlaybackTransportState {
     bool clearAbLoop = false,
     String? errorMessage,
     bool clearErrorMessage = false,
+    double? videoAspectRatio,
+    bool clearVideoAspectRatio = false,
   }) {
     return PlaybackTransportState(
       source: clearSource ? null : (source ?? this.source),
@@ -149,6 +153,9 @@ final class PlaybackTransportState {
       abLoop: clearAbLoop ? null : (abLoop ?? this.abLoop),
       errorMessage:
           clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      videoAspectRatio: clearVideoAspectRatio
+          ? null
+          : (videoAspectRatio ?? this.videoAspectRatio),
     );
   }
 }
