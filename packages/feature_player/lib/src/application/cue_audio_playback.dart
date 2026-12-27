@@ -3,8 +3,8 @@ import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_playback/engine_playback.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:meta/meta.dart';
+import 'package:riverpod/riverpod.dart';
 
 /// Playback lifecycle for isolated single-cue original audio audition (#270).
 enum CueAudioPlaybackStatus {
