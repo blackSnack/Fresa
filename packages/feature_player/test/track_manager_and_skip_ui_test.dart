@@ -306,9 +306,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Cancel leaves ep2 and ep3 untouched while keeping ep1.
+        // Cancel leaves ep2 and ep3 untouched while keeping ep1 and snaps switch back OFF.
+        expect(
+          tester
+              .widget<Switch>(
+                find.byKey(const ValueKey<String>('audio_apply_series_switch')),
+              )
+              .value,
+          isFalse,
+        );
         await tester.tap(
-          find.byKey(const ValueKey<String>('audio_apply_series_btn')),
+          find.byKey(const ValueKey<String>('audio_apply_series_switch')),
         );
         await tester.pumpAndSettle();
         // No extra checkboxes in batch confirmation dialog (D38).
@@ -317,6 +325,14 @@ void main() {
           find.byKey(const ValueKey<String>('audio_apply_series_cancel_btn')),
         );
         await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Switch>(
+                find.byKey(const ValueKey<String>('audio_apply_series_switch')),
+              )
+              .value,
+          isFalse,
+        );
         expect(
           (await persistence.loadSelectedAudioTrackId('ep2')).valueOrNull,
           'orig-2',
@@ -328,13 +344,21 @@ void main() {
 
         // Confirm applies to matched ep2 (track 9) and skips unmatched ep3.
         await tester.tap(
-          find.byKey(const ValueKey<String>('audio_apply_series_btn')),
+          find.byKey(const ValueKey<String>('audio_apply_series_switch')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('audio_apply_series_confirm_btn')),
         );
         await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Switch>(
+                find.byKey(const ValueKey<String>('audio_apply_series_switch')),
+              )
+              .value,
+          isFalse,
+        );
 
         expect(
           (await persistence.loadSelectedAudioTrackId('ep2')).valueOrNull,
