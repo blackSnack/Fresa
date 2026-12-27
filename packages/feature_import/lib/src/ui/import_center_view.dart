@@ -456,15 +456,6 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '来源配置全局共享，导入内容仅加入当前学习语库',
-                    key: const ValueKey<String>('import_target_library_hint'),
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
                   const SizedBox(height: 20),
                   Text(
                     '本地导入',

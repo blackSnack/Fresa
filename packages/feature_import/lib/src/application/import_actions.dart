@@ -71,9 +71,20 @@ final class ImportLocalActions {
     required String mediaType,
     bool useGallery = false,
   }) async {
-    final picked = useGallery
-        ? await _galleryPicker()
-        : await _mediaPicker(mediaType: mediaType, allowMultiple: true);
+    final PickedLocalFiles? picked;
+    try {
+      picked = useGallery
+          ? await _galleryPicker()
+          : await _mediaPicker(mediaType: mediaType, allowMultiple: true);
+    } on Object catch (e) {
+      return Err<BatchImportSummaryVm?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: e.toString(),
+          cause: e,
+        ),
+      );
+    }
     if (picked == null || picked.filePaths.isEmpty) {
       return const Ok<BatchImportSummaryVm?, EchoError>(null);
     }

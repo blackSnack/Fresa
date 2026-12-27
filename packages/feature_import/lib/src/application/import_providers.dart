@@ -157,8 +157,9 @@ final localFolderPickerProvider = Provider<LocalFolderPicker>((ref) {
   return () async => null;
 });
 
-/// Mobile gallery video picker seam (delegates to [localMediaPickerProvider]).
+/// Mobile gallery video picker seam (iOS/iPadOS Photos library picker).
+/// Composition root overrides with the platform Photos picker; never delegates
+/// to [localMediaPickerProvider] (Files picker).
 final localGalleryPickerProvider = Provider<LocalGalleryPicker>((ref) {
-  final filePicker = ref.watch(localMediaPickerProvider);
-  return () => filePicker(mediaType: 'video', allowMultiple: true);
+  return () async => null;
 });

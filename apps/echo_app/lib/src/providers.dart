@@ -1554,8 +1554,9 @@ List<Override> buildRootProviderOverrides({
     localFolderPickerProvider.overrideWithValue(
       localFolderPicker ?? platformFolderPicker,
     ),
-    if (localGalleryPicker != null)
-      localGalleryPickerProvider.overrideWithValue(localGalleryPicker),
+    localGalleryPickerProvider.overrideWithValue(
+      localGalleryPicker ?? platformGalleryPicker,
+    ),
     if (vfsHttpClient != null)
       vfsHttpClientProvider.overrideWithValue(vfsHttpClient),
     if (contentProviderRegistry != null)

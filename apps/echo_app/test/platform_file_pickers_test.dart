@@ -262,4 +262,91 @@ void main() {
       );
     });
   });
+
+  group('platformGalleryPicker iOS Photos channel', () {
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, null);
+    });
+
+    test('calls pickVideos on iosPhotoPickerChannel and never Files channel',
+        () async {
+      MethodCall? photoCall;
+      bool filesChannelCalled = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        filesChannelCalled = true;
+        return <String>['/files/wrong.mp4'];
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+        photoCall = call;
+        return <String>[
+          '/var/mobile/ApplicationSupport/PickedPhotos/clip_1234ABCD.mov',
+        ];
+      });
+
+      final picked = await platformGalleryPicker(
+        allowMultiple: true,
+        iosChannel: iosPhotoPickerChannel,
+        isIOSOverride: true,
+      );
+
+      expect(photoCall?.method, 'pickVideos');
+      expect(photoCall?.arguments, <String, Object?>{'allowMultiple': true});
+      expect(filesChannelCalled, isFalse);
+      expect(
+        picked?.filePaths,
+        <String>[
+          '/var/mobile/ApplicationSupport/PickedPhotos/clip_1234ABCD.mov',
+        ],
+      );
+    });
+
+    test('returns null on iOS Photos cancellation', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        return <String>[];
+      });
+      expect(
+        await platformGalleryPicker(
+          iosChannel: iosPhotoPickerChannel,
+          isIOSOverride: true,
+        ),
+        isNull,
+      );
+    });
+
+    test('rethrows PlatformException and MissingPluginException on iOS',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        throw PlatformException(
+          code: 'PHOTO_PICK_FAILED',
+          message: 'iCloud video download failed',
+        );
+      });
+      await expectLater(
+        platformGalleryPicker(
+          iosChannel: iosPhotoPickerChannel,
+          isIOSOverride: true,
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        throw MissingPluginException('missing');
+      });
+      await expectLater(
+        platformGalleryPicker(
+          iosChannel: iosPhotoPickerChannel,
+          isIOSOverride: true,
+        ),
+        throwsA(isA<MissingPluginException>()),
+      );
+    });
+  });
 }
