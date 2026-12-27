@@ -1,15 +1,21 @@
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/engine_language.dart';
 
-/// Composition-root adapter exposing [CoreEnDictionary] through the stable
-/// manual-lookup [DictionaryPort] (ADR-0009, ADR-0007).
-final class CoreEnDictionaryPortAdapter implements DictionaryPort {
-  CoreEnDictionaryPortAdapter(this._dictionary)
-      : _lemmatizer = EnglishLemmatizer(hasHeadword: _dictionary.containsLemma);
+/// Composition-root adapter exposing the standalone permissive Base English
+/// Lexicon pack (`en_base_lexicon.sqlite`) through the stable manual-lookup
+/// [DictionaryPort] (ADR-0007, ADR-0009, #174).
+///
+/// Preserves multi-sense Chinese glosses, English definitions, UK/US IPA, POS,
+/// WordNet examples, lemmatization, and honest nullable CEFR levels. Rejects
+/// non-English libraries explicitly with zero fallback to English.
+final class BaseEnLexiconPortAdapter implements DictionaryPort {
+  BaseEnLexiconPortAdapter(this._lexicon)
+      : _lemmatizer = EnglishLemmatizer(hasHeadword: _lexicon.containsLemma);
 
   static final RegExp _edgePunct = RegExp(r'^[^\w\x27]+|[^\w\x27]+$');
 
-  final CoreEnDictionary _dictionary;
+  final SqliteBaseEnLexiconBackend _lexicon;
   final EnglishLemmatizer _lemmatizer;
 
   static String _normalizeSurface(String raw) {
@@ -58,25 +64,53 @@ final class CoreEnDictionaryPortAdapter implements DictionaryPort {
     if (normalized.isEmpty) {
       return const Ok<DictionaryEntryDetail?, EchoError>(null);
     }
-    final direct = _dictionary.findExact(normalized);
+    final direct = _lexicon.findHeadword(normalized);
     final lemma = direct != null ? normalized : _lemmatizer.lemmatize(normalized);
-    final entry = direct ?? _dictionary.findExact(lemma);
-    if (entry == null) {
+    final headword = direct ?? _lexicon.findHeadword(lemma);
+    if (headword == null) {
       return const Ok<DictionaryEntryDetail?, EchoError>(null);
     }
-    final meaningZh = entry.meaningZh.trim();
-    final example = entry.example.trim();
+
+    final senses = _lexicon.lookupSenses(headword.lemma);
+    final meanings = <String>[];
+    final seenMeanings = <String>{};
+    final primaryZh = headword.meaningZh.trim();
+    if (primaryZh.isNotEmpty && seenMeanings.add(primaryZh)) {
+      meanings.add(primaryZh);
+    }
+    for (final s in senses) {
+      final zh = s.meaningZh.trim();
+      if (zh.isNotEmpty && seenMeanings.add(zh)) {
+        meanings.add(zh);
+      }
+    }
+
+    final examples = <String>[];
+    final seenExamples = <String>{};
+    final primaryEx = headword.example.trim();
+    if (primaryEx.isNotEmpty && seenExamples.add(primaryEx)) {
+      examples.add(primaryEx);
+    }
+    for (final s in senses) {
+      final ex = s.example.trim();
+      if (ex.isNotEmpty && seenExamples.add(ex)) {
+        examples.add(ex);
+      }
+    }
+
     return Ok<DictionaryEntryDetail?, EchoError>(
       DictionaryEntryDetail(
-        lemma: entry.lemma,
-        pos: entry.pos,
-        ipaUk: entry.ipaUk,
-        ipaUs: entry.ipaUs,
-        meanings: meaningZh.isEmpty ? const <String>[] : <String>[meaningZh],
-        examples: example.isEmpty ? const <String>[] : <String>[example],
-        sourceId: 'legacy-en-core-dict',
-        cefrLevel: entry.cefr,
-        meaningEn: entry.meaningEn,
+        lemma: headword.lemma,
+        pos: headword.pos,
+        ipaUk: headword.ipaUk,
+        ipaUs: headword.ipaUs,
+        meanings: meanings,
+        examples: examples,
+        sourceId: _lexicon.packId.isNotEmpty
+            ? _lexicon.packId
+            : 'echo-en-base-lexicon-v1',
+        cefrLevel: headword.cefr,
+        meaningEn: headword.meaningEn,
       ),
     );
   }

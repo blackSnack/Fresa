@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:engine_language/engine_language.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,7 +12,7 @@ import 'src/composition_root.dart';
 import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
 
-const String _kCoreEnDictAssetPath = 'assets/dict/en_core_dict.sqlite';
+const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,13 +26,13 @@ Future<void> main() async {
   if (!await supportDir.exists()) {
     await supportDir.create(recursive: true);
   }
-  final coreDict = await _loadBundledEnDictionary(supportDir);
+  final baseEnLexicon = await _loadBundledBaseEnLexicon(supportDir);
 
   // Open ONLY global.sqlite + active study_<lang>.sqlite, hydrate first-frame
   // preferences, mount all port overrides, and fail fast on any unbound port.
   final root = await bootstrapEchoCompositionRoot(
     storageRoot: supportDir,
-    coreEnDictionary: coreDict,
+    baseEnLexicon: baseEnLexicon,
     hostOs: hostOs,
     hostFormFactor: hostFormFactor,
     initialDebugDeviceOverride: debugDeviceOverride,
@@ -51,11 +50,13 @@ Future<void> main() async {
   root.schedulePostFrameMaintenance();
 }
 
-Future<CoreEnDictionary> _loadBundledEnDictionary(Directory supportDir) async {
+Future<SqliteBaseEnLexiconBackend> _loadBundledBaseEnLexicon(
+  Directory supportDir,
+) async {
   final dictFile = File(
-    '${supportDir.path}${Platform.pathSeparator}en_core_dict.sqlite',
+    '${supportDir.path}${Platform.pathSeparator}en_base_lexicon.sqlite',
   );
-  final data = await rootBundle.load(_kCoreEnDictAssetPath);
+  final data = await rootBundle.load(_kBaseEnLexiconAssetPath);
   final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   final needsExtract =
       !await dictFile.exists() || await dictFile.length() != bytes.length;
@@ -71,5 +72,5 @@ Future<CoreEnDictionary> _loadBundledEnDictionary(Directory supportDir) async {
       rethrow;
     }
   }
-  return openCoreEnDictionaryFile(dictFile.path);
+  return openBaseEnLexiconFile(dictFile.path);
 }

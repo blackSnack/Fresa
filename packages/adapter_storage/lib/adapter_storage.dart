@@ -32,7 +32,7 @@ export 'src/semantic_pack_adapters.dart';
 export 'src/semantic_pack_gloss_database.dart';
 export 'src/semantic_resource_pack_manager.dart';
 export 'src/service_provider_store.dart';
-export 'src/sqlite_core_en_dictionary.dart';
+export 'src/sqlite_base_en_lexicon.dart';
 export 'src/sqlite_global_port_adapters.dart';
 export 'src/sqlite_library_and_import_adapters.dart';
 export 'src/sqlite_storage_bundle.dart';

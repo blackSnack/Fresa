@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "echo-en-base-lexicon-v1",
+  "version": "1.0.0",
+  "language_code": "en",
+  "gloss_language": "zh-Hans",
+  "channel": "manual_dictionary_only",
+  "contains_share_alike_in_sqlite": false,
+  "pinyin_elements_stripped": true,
+  "cow_audit": {
+    "total_senses": 105175,
+    "stripped_pronunciation_elems": 82506,
+    "quarantined_add_rows": 1078,
+    "skipped_rescued_senses": 933,
+    "synsets_with_zh": 45847
+  },
+  "files": {
+    "en_base_lexicon.sqlite": {
+      "size_bytes": 25907200,
+      "sha256": "8f5ed69315428bda932f0869f3bbade47b2fd8d0d99ef0edf069436591f663f4"
+    },
+    "NOTICE": {
+      "size_bytes": 7657,
+      "sha256": "81db14e1031df23ec4ff6d657af22b672eba5773fab364ff7f3ba16ce190643a"
+    },
+    "isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv": {
+      "size_bytes": 46462,
+      "sha256": "18c33a407f2f89f7b8de9671c6d45fe3ea0bce45e7d2d7dcaab48d73e0f7b380",
+      "license_spdx": "CC-BY-SA-4.0",
+      "physically_isolated": true
+    }
+  },
+  "stats": {
+    "headwords": 56054,
+    "senses": 99194,
+    "multi_sense_headwords": 21257,
+    "has_pos": 56054,
+    "has_ipa_uk": 10773,
+    "has_ipa_us": 35453,
+    "has_meaning_zh": 39977,
+    "has_meaning_en": 56054,
+    "has_example": 22708,
+    "by_cefr_in_db": {
+      "A1": 1079,
+      "A2": 1220,
+      "B1": 2086,
+      "B2": 2401,
+      "UNRATED": 49268
+    }
+  }
+}

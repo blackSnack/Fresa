@@ -12,7 +12,7 @@ abstract interface class CoreEnDictionaryBackend {
 /// lookups stay sub-millisecond (`<< 30ms`).
 ///
 /// Use [CoreEnDictionary.inMemory] for pure in-memory lookups or supply a
-/// [CoreEnDictionaryBackend] (e.g. `SqliteCoreEnDictionaryBackend` from
+/// [CoreEnDictionaryBackend] (e.g. `SqliteBaseEnLexiconBackend` from
 /// `adapter_storage`) for persistent disk backing.
 final class CoreEnDictionary {
   CoreEnDictionary._(this._backend) {

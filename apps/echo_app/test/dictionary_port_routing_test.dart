@@ -1,5 +1,6 @@
+import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
-import 'package:echo_app/src/adapters/core_en_dictionary_port_adapter.dart';
+import 'package:echo_app/src/adapters/base_en_lexicon_port_adapter.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
@@ -65,33 +66,21 @@ final class _SpyAdapter implements DictionaryPort {
 
 void main() {
   test(
-    'CoreEnDictionaryPortAdapter preserves normalization, possessive strip, lemmatization, full field mapping, and rejects non-EN explicitly',
+    'BaseEnLexiconPortAdapter preserves normalization, possessive strip, lemmatization, full field mapping, and rejects non-EN explicitly',
     () async {
-      final dict = CoreEnDictionary.inMemory()
-        ..upsertEntries(const <DictEntry>[
-          DictEntry(
-            lemma: 'cartographer',
-            cefr: CefrLevel.c2,
-            ipaUk: '/kɑːˈtɒɡrəfə/',
-            ipaUs: '/kɑːrˈtɑːɡrəfər/',
-            pos: 'n.',
-            meaningZh: '地图制图师',
-            meaningEn: 'a person who draws maps',
-            example: 'The cartographer mapped the coast.',
-          ),
-        ]);
-      addTearDown(dict.dispose);
+      final lexicon = openBaseEnLexiconFile('assets/dict/en_base_lexicon.sqlite');
+      addTearDown(lexicon.close);
 
-      final adapter = CoreEnDictionaryPortAdapter(dict);
+      final adapter = BaseEnLexiconPortAdapter(lexicon);
 
       expect(
         adapter
             .normalizeLemma(
               studyLanguage: StudyLibraryId.en,
-              surfaceWord: "Cartographers's,",
+              surfaceWord: "Electrons's,",
             )
             .valueOrNull,
-        'cartographer',
+        'electron',
       );
       final nonEnNorm = adapter.normalizeLemma(
         studyLanguage: StudyLibraryId.ja,
@@ -106,24 +95,24 @@ void main() {
 
       final hitRes = await adapter.lookupWord(
         studyLanguage: StudyLibraryId.en,
-        surfaceWord: "Cartographers's,",
+        surfaceWord: 'avoids',
         glossLanguage: LanguageTag('zh-Hans'),
       );
       expect(hitRes.isOk, isTrue);
       final entry = hitRes.valueOrNull!;
-      expect(entry.lemma, 'cartographer');
-      expect(entry.pos, 'n.');
-      expect(entry.ipaUk, '/kɑːˈtɒɡrəfə/');
-      expect(entry.ipaUs, '/kɑːrˈtɑːɡrəfər/');
-      expect(entry.meanings, <String>['地图制图师']);
-      expect(entry.meaningEn, 'a person who draws maps');
-      expect(entry.examples, <String>['The cartographer mapped the coast.']);
-      expect(entry.cefrLevel, CefrLevel.c2);
-      expect(entry.sourceId, 'legacy-en-core-dict');
+      expect(entry.lemma, 'avoid');
+      expect(entry.pos, isNotEmpty);
+      expect(entry.ipaUk, isNotEmpty);
+      expect(entry.ipaUs, isNotEmpty);
+      expect(entry.meanings, isNotEmpty);
+      expect(entry.meaningEn, isNotEmpty);
+      expect(entry.examples, isNotEmpty);
+      expect(entry.cefrLevel, CefrLevel.a2);
+      expect(entry.sourceId, 'echo-en-base-lexicon-v1');
 
       final missRes = await adapter.lookupWord(
         studyLanguage: StudyLibraryId.en,
-        surfaceWord: 'unlistedword',
+        surfaceWord: 'unlistedwordxyz',
         glossLanguage: LanguageTag('zh-Hans'),
       );
       expect(missRes.isOk, isTrue);
@@ -131,7 +120,7 @@ void main() {
 
       final nonEnRes = await adapter.lookupWord(
         studyLanguage: StudyLibraryId.es,
-        surfaceWord: 'cartographer',
+        surfaceWord: 'avoid',
         glossLanguage: LanguageTag('zh-Hans'),
       );
       expect(nonEnRes.isErr, isTrue);

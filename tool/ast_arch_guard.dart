@@ -3945,7 +3945,7 @@ const Set<String> _concreteImplExactNames = <String>{
   'CasAssetStore',
   'ServiceProviderStore',
   'ProviderQuotaTracker',
-  'SqliteCoreEnDictionaryBackend',
+  'SqliteBaseEnLexiconBackend',
 };
 
 final RegExp _concreteImplPattern =
