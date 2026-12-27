@@ -1716,13 +1716,17 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     await engine.seek(Duration(milliseconds: positionMs));
   }
 
+  bool get _hasActiveShadowComparison {
+    final target = _shadowingEngine?.state.comparisonTarget;
+    return (target != null && target != ShadowComparisonTarget.none) ||
+        _shadowCompareDone != null ||
+        _selfCompareDone != null;
+  }
+
   Future<void> jumpToCue(int index) async {
     final cues = state.launchRequest.cues;
     if (cues.isEmpty) return;
-    if (_shadowingEngine?.state.comparisonTarget !=
-            ShadowComparisonTarget.none ||
-        _shadowCompareDone != null ||
-        _selfCompareDone != null) {
+    if (_hasActiveShadowComparison) {
       await _cancelShadowComparison(pause: false);
       if (_disposed) return;
     }

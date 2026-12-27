@@ -33,6 +33,7 @@ final class _StaleTickMediaEngine implements IMediaEngine {
   final List<Duration> seekHistory = <Duration>[];
   int playCalls = 0;
   int pauseCalls = 0;
+  int clearAbLoopCalls = 0;
 
   @override
   MediaPlaybackState get currentState => _state;
@@ -115,8 +116,10 @@ final class _StaleTickMediaEngine implements IMediaEngine {
       const Ok<void, EchoError>(null);
 
   @override
-  Future<Result<void, EchoError>> clearAbLoop() async =>
-      const Ok<void, EchoError>(null);
+  Future<Result<void, EchoError>> clearAbLoop() async {
+    clearAbLoopCalls++;
+    return const Ok<void, EchoError>(null);
+  }
 
   @override
   Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
@@ -503,6 +506,83 @@ void main() {
           const Duration(milliseconds: 12000),
         );
         expect(playedWavBytes, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'jumpToCue with null or idle shadowingEngine never clears AB loop or stops isolated audio bytes',
+      (tester) async {
+        // Case 1: shadowingEngine is null (ordinary player without shadowing).
+        final engineNoShadow = _StaleTickMediaEngine(
+          initialPosition: const Duration(milliseconds: 3000),
+        );
+        var stopAudioNoShadow = 0;
+        final controllerNoShadow = IntensivePlayerController(
+          request: _buildRequest(cue0StartMs: 3000, cue0EndMs: 5000),
+          engine: engineNoShadow,
+          shadowingEngine: null,
+          stopAudioBytes: () async {
+            stopAudioNoShadow++;
+          },
+        );
+        addTearDown(() async {
+          controllerNoShadow.dispose();
+          await engineNoShadow.dispose();
+        });
+
+        await controllerNoShadow.jumpToCue(1);
+        await tester.pump();
+        expect(controllerNoShadow.state.activeCueIndex, 1);
+        expect(
+          engineNoShadow.currentState.position,
+          const Duration(milliseconds: 12000),
+        );
+        expect(
+          engineNoShadow.clearAbLoopCalls,
+          0,
+          reason: 'Normal jumpToCue without shadowingEngine must not clear AB loop',
+        );
+        expect(
+          stopAudioNoShadow,
+          0,
+          reason:
+              'Normal jumpToCue without shadowingEngine must not stop isolated audio bytes',
+        );
+
+        // Case 2: shadowingEngine is present but idle (comparisonTarget == none).
+        final engineIdleShadow = _StaleTickMediaEngine(
+          initialPosition: const Duration(milliseconds: 3000),
+        );
+        final bridge = FakeAudioSessionBridge();
+        final recorder = SimulatedShadowAudioRecorder(
+          emitSyntheticChunks: false,
+          emitInitialBurst: false,
+        );
+        final idleShadowEngine = ShadowingEngine(
+          audioSessionBridge: bridge,
+          recorder: recorder,
+        );
+        var stopAudioIdleShadow = 0;
+        final controllerIdleShadow = IntensivePlayerController(
+          request: _buildRequest(cue0StartMs: 3000, cue0EndMs: 5000),
+          engine: engineIdleShadow,
+          shadowingEngine: idleShadowEngine,
+          stopAudioBytes: () async {
+            stopAudioIdleShadow++;
+          },
+        );
+        addTearDown(() async {
+          controllerIdleShadow.dispose();
+          await idleShadowEngine.dispose();
+          await recorder.dispose();
+          await engineIdleShadow.dispose();
+        });
+
+        await controllerIdleShadow.jumpToCue(1);
+        await tester.pump();
+        expect(controllerIdleShadow.state.activeCueIndex, 1);
+        expect(engineIdleShadow.clearAbLoopCalls, 0);
+        expect(stopAudioIdleShadow, 0);
       },
     );
 
