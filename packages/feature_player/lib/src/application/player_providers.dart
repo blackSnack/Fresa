@@ -1531,6 +1531,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   StreamSubscription<ShadowingSessionState>? _shadowSub;
   StreamSubscription<MediaPlaybackState>? _shadowCompareSub;
   Timer? _shadowCompareTimer;
+  Timer? _shadowCompareSettleTimer;
+  Timer? _shadowCompareMinElapsedTimer;
   Completer<void>? _shadowCompareDone;
   Timer? _selfCompareTimer;
   Completer<void>? _selfCompareDone;
@@ -1717,6 +1719,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   Future<void> jumpToCue(int index) async {
     final cues = state.launchRequest.cues;
     if (cues.isEmpty) return;
+    if (_shadowingEngine?.state.comparisonTarget !=
+            ShadowComparisonTarget.none ||
+        _shadowCompareDone != null ||
+        _selfCompareDone != null) {
+      await _cancelShadowComparison(pause: false);
+      if (_disposed) return;
+    }
     final clamped = index.clamp(0, cues.length - 1);
     final cue = cues[clamped];
     state = state.copyWith(activeCueIndex: clamped);
@@ -1927,6 +1936,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     Completer<void>? done;
     StreamSubscription<MediaPlaybackState>? compareSub;
     Timer? timer;
+    Timer? settleTimer;
+    Timer? minElapsedTimer;
 
     try {
       if (safeDuration > 0) {
@@ -1941,25 +1952,69 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         done = Completer<void>();
         _shadowCompareDone = done;
         final activeDone = done;
-        final startedAt = DateTime.now();
-        var sawInsideCue = engine.currentState.position.inMilliseconds < endMs;
-        final minElapsedMs = math.max(200, safeDuration ~/ 2);
+
+        final rawRate = engine.currentState.rate;
+        final effectiveRate = (rawRate.isFinite && rawRate > 0 ? rawRate : 1.0)
+            .clamp(IMediaEngine.minRate, IMediaEngine.maxRate);
+        final expectedWallMs =
+            math.max(1, (safeDuration / effectiveRate).ceil());
+        final fallbackTimeoutMs = expectedWallMs + 600;
+        final minElapsedMs = math.min(
+          expectedWallMs,
+          math.max(200, expectedWallMs ~/ 2),
+        );
+        final postSeekSettleMs = math.min(80, expectedWallMs ~/ 2);
+        final maxEarlyAdvanceMs =
+            (postSeekSettleMs * effectiveRate).ceil() + 300;
+        const staleJumpOvershootMs = 400;
+
+        var sawPlayingInCue = false;
+        var sawPlayingAdvanceInCue = false;
+        var postSeekSettleDone = postSeekSettleMs <= 0;
+        var minElapsedDone = false;
+
+        if (!postSeekSettleDone) {
+          settleTimer = Timer(
+            Duration(milliseconds: postSeekSettleMs),
+            () {
+              postSeekSettleDone = true;
+            },
+          );
+          _shadowCompareSettleTimer = settleTimer;
+        }
+        minElapsedTimer = Timer(
+          Duration(milliseconds: minElapsedMs),
+          () {
+            minElapsedDone = true;
+          },
+        );
+        _shadowCompareMinElapsedTimer = minElapsedTimer;
 
         compareSub = engine.stateStream.listen((next) {
+          if (!next.isPlaying) return;
           final posMs = next.position.inMilliseconds;
           if (posMs < endMs) {
-            sawInsideCue = true;
+            if (posMs >= startMs) {
+              sawPlayingInCue = true;
+              if (posMs > startMs &&
+                  (postSeekSettleDone ||
+                      (posMs - startMs) <= maxEarlyAdvanceMs)) {
+                sawPlayingAdvanceInCue = true;
+              }
+            }
             return;
           }
-          final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
-          if ((sawInsideCue || elapsedMs >= minElapsedMs) &&
-              !activeDone.isCompleted) {
+          final withinEndOvershoot = (posMs - endMs) <= staleJumpOvershootMs;
+          final reachedEnd = sawPlayingAdvanceInCue ||
+              minElapsedDone ||
+              (sawPlayingInCue && postSeekSettleDone && withinEndOvershoot);
+          if (reachedEnd && !activeDone.isCompleted) {
             activeDone.complete();
           }
         });
         _shadowCompareSub = compareSub;
         timer = Timer(
-          Duration(milliseconds: safeDuration + 400),
+          Duration(milliseconds: fallbackTimeoutMs),
           () {
             if (!activeDone.isCompleted) activeDone.complete();
           },
@@ -2016,6 +2071,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
     } finally {
       timer?.cancel();
+      settleTimer?.cancel();
+      minElapsedTimer?.cancel();
       if (compareSub != null) {
         unawaited(compareSub.cancel());
       }
@@ -2024,6 +2081,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
       if (identical(_shadowCompareTimer, timer)) {
         _shadowCompareTimer = null;
+      }
+      if (identical(_shadowCompareSettleTimer, settleTimer)) {
+        _shadowCompareSettleTimer = null;
+      }
+      if (identical(_shadowCompareMinElapsedTimer, minElapsedTimer)) {
+        _shadowCompareMinElapsedTimer = null;
       }
       if (identical(_shadowCompareDone, done)) {
         _shadowCompareDone = null;
@@ -2157,6 +2220,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final compareTimer = _shadowCompareTimer;
     _shadowCompareTimer = null;
     compareTimer?.cancel();
+    final settleTimer = _shadowCompareSettleTimer;
+    _shadowCompareSettleTimer = null;
+    settleTimer?.cancel();
+    final minElapsedTimer = _shadowCompareMinElapsedTimer;
+    _shadowCompareMinElapsedTimer = null;
+    minElapsedTimer?.cancel();
     final done = _shadowCompareDone;
     _shadowCompareDone = null;
     if (done != null && !done.isCompleted) done.complete();
@@ -2440,8 +2509,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     ++_shadowGeneration;
     unawaited(_shadowCompareSub?.cancel());
     _shadowCompareTimer?.cancel();
+    _shadowCompareSettleTimer?.cancel();
+    _shadowCompareMinElapsedTimer?.cancel();
+    _selfCompareTimer?.cancel();
     final done = _shadowCompareDone;
     if (done != null && !done.isCompleted) done.complete();
+    final selfDone = _selfCompareDone;
+    if (selfDone != null && !selfDone.isCompleted) selfDone.complete();
     if (_shadowingEngine?.state.isRecording ?? false) {
       unawaited(_shadowingEngine!.stopRecording());
     }

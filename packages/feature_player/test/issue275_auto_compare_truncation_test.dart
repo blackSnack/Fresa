@@ -1,0 +1,574 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Deterministic [IMediaEngine] test double that models real `libmpv` behavior:
+/// `seek()` can update [currentState] optimistically (like `MediaKitEngineAdapter`)
+/// or leave it stale until the decoder settles, while `emitRawState()` injects
+/// buffered pre-seek position ticks or progressive playback ticks.
+final class _StaleTickMediaEngine implements IMediaEngine {
+  _StaleTickMediaEngine({
+    Duration duration = const Duration(seconds: 30),
+    double rate = 1.0,
+    Duration initialPosition = Duration.zero,
+    this.optimisticSeek = true,
+  }) : _state = MediaPlaybackState(
+          duration: duration,
+          rate: rate,
+          position: initialPosition,
+        );
+
+  final bool optimisticSeek;
+  final StreamController<MediaPlaybackState> _stateController =
+      StreamController<MediaPlaybackState>.broadcast();
+  final StreamController<Duration> _positionController =
+      StreamController<Duration>.broadcast();
+
+  MediaPlaybackState _state;
+  final List<Duration> seekHistory = <Duration>[];
+  int playCalls = 0;
+  int pauseCalls = 0;
+
+  @override
+  MediaPlaybackState get currentState => _state;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<Duration> get positionStream => _positionController.stream;
+
+  void emitRawState({
+    required Duration position,
+    bool? isPlaying,
+    double? rate,
+  }) {
+    _state = _state.copyWith(
+      position: position,
+      isPlaying: isPlaying ?? _state.isPlaying,
+      rate: rate ?? _state.rate,
+    );
+    if (!_stateController.isClosed) _stateController.add(_state);
+    if (!_positionController.isClosed) _positionController.add(_state.position);
+  }
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) async {
+    _state = _state.copyWith(
+      sourceUri: uri,
+      position: initialPosition,
+      isPlaying: false,
+    );
+    if (!_stateController.isClosed) _stateController.add(_state);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> play() async {
+    playCalls++;
+    _state = _state.copyWith(isPlaying: true);
+    if (!_stateController.isClosed) _stateController.add(_state);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> pause() async {
+    pauseCalls++;
+    _state = _state.copyWith(isPlaying: false);
+    if (!_stateController.isClosed) _stateController.add(_state);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) async {
+    seekHistory.add(position);
+    if (optimisticSeek) {
+      _state = _state.copyWith(position: position);
+      if (!_stateController.isClosed) _stateController.add(_state);
+      if (!_positionController.isClosed) _positionController.add(position);
+    }
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) async {
+    _state = _state.copyWith(rate: rate);
+    if (!_stateController.isClosed) _stateController.add(_state);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) async =>
+      const Ok<void, EchoError>(null);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) async =>
+      const Ok<void, EchoError>(null);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() async =>
+      const Ok<void, EchoError>(null);
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) async =>
+      const Err<CapturedFrame, EchoError>(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: 'Not needed in test',
+        ),
+      );
+
+  @override
+  Future<void> dispose() async {
+    await _stateController.close();
+    await _positionController.close();
+  }
+}
+
+PlayerLaunchRequest _buildRequest({
+  int cue0StartMs = 3000,
+  int cue0EndMs = 5000,
+}) =>
+    PlayerLaunchRequest(
+      mediaId: 'issue275-phase2-media',
+      title: 'Shadowing Phase 2 Regression',
+      sourceScheme: 'local',
+      sourceUri: '/virtual/sample.mp4',
+      cues: <PlayerCueItem>[
+        PlayerCueItem(
+          index: 0,
+          startMs: cue0StartMs,
+          endMs: cue0EndMs,
+          text: 'OK, come on, let us go.',
+          translation: '好了，快走吧。',
+        ),
+        const PlayerCueItem(
+          index: 1,
+          startMs: 12000,
+          endMs: 15000,
+          text: 'We should not miss the train.',
+          translation: '我们别错过火车。',
+        ),
+      ],
+    );
+
+void main() {
+  group('Issue #275 Phase 2 — _autoCompareTake runtime truncation guards', () {
+    for (final optimisticSeek in const <bool>[true, false]) {
+      testWidgets(
+        'ignores stale pre-seek ticks (~45ms past endMs and near-end same-cue) until real post-seek playback completes (optimisticSeek=$optimisticSeek)',
+        (tester) async {
+          final engine = _StaleTickMediaEngine(
+            initialPosition: const Duration(milliseconds: 9500),
+            optimisticSeek: optimisticSeek,
+          );
+          final bridge = FakeAudioSessionBridge();
+          final recorder = SimulatedShadowAudioRecorder(
+            emitSyntheticChunks: false,
+            emitInitialBurst: false,
+          );
+          final shadowEngine = ShadowingEngine(
+            audioSessionBridge: bridge,
+            recorder: recorder,
+          );
+          final playedWavBytes = <Uint8List>[];
+          final controller = IntensivePlayerController(
+            request: _buildRequest(cue0StartMs: 3000, cue0EndMs: 5000),
+            engine: engine,
+            shadowingEngine: shadowEngine,
+            readShadowAutoCompare: () => true,
+            playAudioBytes: (bytes, speed) async {
+              playedWavBytes.add(bytes);
+            },
+          );
+          addTearDown(() async {
+            controller.dispose();
+            await shadowEngine.dispose();
+            await recorder.dispose();
+            await engine.dispose();
+          });
+
+          // Select cue 0 [3000, 5000], then start recording.
+          await controller.jumpToCue(0);
+          expect(controller.state.activeCueIndex, 0);
+
+          await controller.toggleShadowRecording();
+          recorder.pushTestPcmChunk(
+            Int16List.fromList(List<int>.filled(6400, 12000)),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+
+          await controller.toggleShadowRecording();
+          await tester.pump();
+          expect(engine.seekHistory.last, const Duration(milliseconds: 3000));
+          expect(engine.currentState.isPlaying, isTrue);
+          expect(
+            shadowEngine.state.comparisonTarget,
+            ShadowComparisonTarget.originalCue,
+          );
+
+          // +45ms: buffered libmpv stale pre-seek ticks arrive:
+          // 1) far past endMs (9500ms), 2) just past endMs (5150ms),
+          // 3) stale near-end same-cue tick (4800ms) followed by 5020ms.
+          await tester.pump(const Duration(milliseconds: 45));
+          engine.emitRawState(
+            position: const Duration(milliseconds: 9500),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(
+            engine.currentState.isPlaying,
+            isTrue,
+            reason:
+                'Far stale pre-seek tick at +45ms must not truncate original playback',
+          );
+          expect(playedWavBytes, isEmpty);
+
+          engine.emitRawState(
+            position: const Duration(milliseconds: 5150),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(
+            engine.currentState.isPlaying,
+            isTrue,
+            reason:
+                'Near-end stale pre-seek tick (5150ms) at +45ms must not truncate original playback',
+          );
+          expect(playedWavBytes, isEmpty);
+
+          engine.emitRawState(
+            position: const Duration(milliseconds: 4800),
+            isPlaying: true,
+          );
+          engine.emitRawState(
+            position: const Duration(milliseconds: 5020),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(
+            engine.currentState.isPlaying,
+            isTrue,
+            reason:
+                'Stale same-cue tail jump (4800->5020ms) at +45ms must not truncate original playback',
+          );
+          expect(playedWavBytes, isEmpty);
+
+          // Even a late far stale pre-seek jump at +150ms (9500ms) is rejected.
+          await tester.pump(const Duration(milliseconds: 105));
+          engine.emitRawState(
+            position: const Duration(milliseconds: 9500),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(engine.currentState.isPlaying, isTrue);
+          expect(playedWavBytes, isEmpty);
+
+          // Real post-seek playback now settles and progresses through the cue.
+          engine.emitRawState(
+            position: const Duration(milliseconds: 3050),
+            isPlaying: true,
+          );
+          await tester.pump(const Duration(milliseconds: 950));
+          engine.emitRawState(
+            position: const Duration(milliseconds: 4000),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(engine.currentState.isPlaying, isTrue);
+          expect(playedWavBytes, isEmpty);
+
+          // Real cue end reached -> pauses, seeks back to 3000ms, plays WAV.
+          await tester.pump(const Duration(milliseconds: 1020));
+          engine.emitRawState(
+            position: const Duration(milliseconds: 5020),
+            isPlaying: true,
+          );
+          await tester.pump();
+          expect(engine.currentState.isPlaying, isFalse);
+          expect(engine.seekHistory.last, const Duration(milliseconds: 3000));
+          expect(playedWavBytes, hasLength(1));
+          expect(
+            shadowEngine.state.comparisonTarget,
+            ShadowComparisonTarget.selfRecording,
+          );
+
+          // Let self-recording playback complete cleanly.
+          await tester.pump(const Duration(seconds: 2));
+          expect(
+            shadowEngine.state.comparisonTarget,
+            ShadowComparisonTarget.none,
+          );
+        },
+      );
+    }
+
+    for (final testCase in <({
+      String label,
+      double rate,
+      int cueDurationMs,
+      int mustStillBePlayingAtMs,
+      int fallbackExpectedMs,
+    })>[
+      (
+        label: '0.5x slow playback does not truncate at unscaled 4400ms',
+        rate: 0.5,
+        cueDurationMs: 4000,
+        mustStillBePlayingAtMs: 7500,
+        fallbackExpectedMs: 8600,
+      ),
+      (
+        label: '0.75x slow playback scales fallback timeout beyond 5334ms',
+        rate: 0.75,
+        cueDurationMs: 4000,
+        mustStillBePlayingAtMs: 5100,
+        fallbackExpectedMs: 5934,
+      ),
+      (
+        label: '1.0x normal playback scales fallback timeout to 4600ms',
+        rate: 1.0,
+        cueDurationMs: 4000,
+        mustStillBePlayingAtMs: 4200,
+        fallbackExpectedMs: 4600,
+      ),
+      (
+        label: '1.5x fast playback scales fallback timeout to 3267ms',
+        rate: 1.5,
+        cueDurationMs: 4000,
+        mustStillBePlayingAtMs: 2800,
+        fallbackExpectedMs: 3267,
+      ),
+      (
+        label: '2.0x fast playback scales fallback timeout to 2600ms',
+        rate: 2.0,
+        cueDurationMs: 4000,
+        mustStillBePlayingAtMs: 2200,
+        fallbackExpectedMs: 2600,
+      ),
+    ]) {
+      testWidgets(
+        'fallback timer scales with playback rate: ${testCase.label}',
+        (tester) async {
+          final engine = _StaleTickMediaEngine(
+            rate: testCase.rate,
+            initialPosition: const Duration(milliseconds: 3000),
+          );
+          final bridge = FakeAudioSessionBridge();
+          final recorder = SimulatedShadowAudioRecorder(
+            emitSyntheticChunks: false,
+            emitInitialBurst: false,
+          );
+          final shadowEngine = ShadowingEngine(
+            audioSessionBridge: bridge,
+            recorder: recorder,
+          );
+          final playedWavBytes = <Uint8List>[];
+          final controller = IntensivePlayerController(
+            request: _buildRequest(
+              cue0StartMs: 3000,
+              cue0EndMs: 3000 + testCase.cueDurationMs,
+            ),
+            engine: engine,
+            shadowingEngine: shadowEngine,
+            readShadowAutoCompare: () => true,
+            playAudioBytes: (bytes, speed) async {
+              playedWavBytes.add(bytes);
+            },
+          );
+          addTearDown(() async {
+            controller.dispose();
+            await shadowEngine.dispose();
+            await recorder.dispose();
+            await engine.dispose();
+          });
+
+          await controller.toggleShadowRecording();
+          recorder.pushTestPcmChunk(
+            Int16List.fromList(List<int>.filled(6400, 12000)),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+
+          // Stop recording -> starts original playback at testCase.rate.
+          await controller.toggleShadowRecording();
+          await tester.pump();
+          expect(engine.currentState.isPlaying, isTrue);
+
+          // Advance to mustStillBePlayingAtMs without sending an endMs tick:
+          // original playback MUST still be running (never cut early).
+          await tester.pump(
+            Duration(milliseconds: testCase.mustStillBePlayingAtMs),
+          );
+          expect(
+            engine.currentState.isPlaying,
+            isTrue,
+            reason:
+                'Original playback at ${testCase.rate}x must not truncate before ${testCase.mustStillBePlayingAtMs}ms',
+          );
+          expect(playedWavBytes, isEmpty);
+
+          // Advance past the rate-scaled fallback ceiling -> hands off to WAV.
+          final remainingToFallback =
+              (testCase.fallbackExpectedMs - testCase.mustStillBePlayingAtMs) +
+                  50;
+          await tester.pump(Duration(milliseconds: remainingToFallback));
+          expect(engine.currentState.isPlaying, isFalse);
+          expect(playedWavBytes, hasLength(1));
+
+          await tester.pump(const Duration(seconds: 2));
+        },
+      );
+    }
+
+    testWidgets(
+      'switching cue via jumpToCue mid-comparison cancels old generation cleanly without yanking position or playing stale WAV',
+      (tester) async {
+        final engine = _StaleTickMediaEngine(
+          initialPosition: const Duration(milliseconds: 3000),
+        );
+        final bridge = FakeAudioSessionBridge();
+        final recorder = SimulatedShadowAudioRecorder(
+          emitSyntheticChunks: false,
+          emitInitialBurst: false,
+        );
+        final shadowEngine = ShadowingEngine(
+          audioSessionBridge: bridge,
+          recorder: recorder,
+        );
+        final playedWavBytes = <Uint8List>[];
+        var stopAudioCalls = 0;
+        final controller = IntensivePlayerController(
+          request: _buildRequest(cue0StartMs: 3000, cue0EndMs: 5000),
+          engine: engine,
+          shadowingEngine: shadowEngine,
+          readShadowAutoCompare: () => true,
+          playAudioBytes: (bytes, speed) async {
+            playedWavBytes.add(bytes);
+          },
+          stopAudioBytes: () async {
+            stopAudioCalls++;
+          },
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await shadowEngine.dispose();
+          await recorder.dispose();
+          await engine.dispose();
+        });
+
+        await controller.toggleShadowRecording();
+        recorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(6400, 12000)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Stop recording -> enters original comparison on cue 0 [3000, 5000].
+        await controller.toggleShadowRecording();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          shadowEngine.state.comparisonTarget,
+          ShadowComparisonTarget.originalCue,
+        );
+
+        // User switches to cue 1 [12000, 15000] mid-comparison.
+        await controller.jumpToCue(1);
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 1);
+        expect(
+          engine.currentState.position,
+          const Duration(milliseconds: 12000),
+        );
+        expect(
+          shadowEngine.state.comparisonTarget,
+          ShadowComparisonTarget.none,
+        );
+        expect(stopAudioCalls, greaterThanOrEqualTo(1));
+
+        // Advance well past old cue 0's fallback timeout: old generation must
+        // never seek back to 3000ms or trigger cue 0's self-recording WAV.
+        await tester.pump(const Duration(seconds: 5));
+        expect(controller.state.activeCueIndex, 1);
+        expect(
+          engine.currentState.position,
+          const Duration(milliseconds: 12000),
+        );
+        expect(playedWavBytes, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'cancel via second toggle and dispose mid-comparison leave zero leaked timers or late WAV playback',
+      (tester) async {
+        final engine = _StaleTickMediaEngine(
+          initialPosition: const Duration(milliseconds: 3000),
+        );
+        final bridge = FakeAudioSessionBridge();
+        final recorder = SimulatedShadowAudioRecorder(
+          emitSyntheticChunks: false,
+          emitInitialBurst: false,
+        );
+        final shadowEngine = ShadowingEngine(
+          audioSessionBridge: bridge,
+          recorder: recorder,
+        );
+        final playedWavBytes = <Uint8List>[];
+        final controller = IntensivePlayerController(
+          request: _buildRequest(cue0StartMs: 3000, cue0EndMs: 7000),
+          engine: engine,
+          shadowingEngine: shadowEngine,
+          readShadowAutoCompare: () => true,
+          playAudioBytes: (bytes, speed) async {
+            playedWavBytes.add(bytes);
+          },
+        );
+        addTearDown(() async {
+          await shadowEngine.dispose();
+          await recorder.dispose();
+          await engine.dispose();
+        });
+
+        // First round: start -> stop -> cancel via second tap mid-comparison.
+        await controller.toggleShadowRecording();
+        recorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(6400, 12000)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.toggleShadowRecording();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        await controller.toggleShadowRecording();
+        await tester.pump();
+        expect(engine.currentState.isPlaying, isFalse);
+        expect(
+          shadowEngine.state.comparisonTarget,
+          ShadowComparisonTarget.none,
+        );
+        await tester.pump(const Duration(seconds: 6));
+        expect(playedWavBytes, isEmpty);
+
+        // Second round: dispose mid-comparison -> no errors, no late WAV.
+        await controller.toggleShadowRecording();
+        recorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(6400, 12000)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.toggleShadowRecording();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        controller.dispose();
+        await tester.pump(const Duration(seconds: 10));
+        expect(playedWavBytes, isEmpty);
+      },
+    );
+  });
+}
