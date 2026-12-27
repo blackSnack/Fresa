@@ -103,10 +103,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
     super.dispose();
   }
 
-  void _showSnack(String message) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  void _showSnack(
+    String message, {
+    EchoToastTone tone = EchoToastTone.warning,
+  }) {
+    if (!mounted) return;
+    showEchoToast(context, message, tone: tone);
   }
 
   Future<void> _openSentenceStudy(PlayerUiState uiState) async {
@@ -180,7 +182,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       );
       if (!mounted || gen != _snapshotLoadGeneration) return;
       if (snapRes.isErr) {
-        _showSnack(snapRes.errorOrNull!.message);
+        _showSnack(snapRes.errorOrNull!.message, tone: EchoToastTone.error);
         return;
       }
       final snap = snapRes.valueOrNull!;
@@ -342,7 +344,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           .select((s) => s.shadowingState.lastErrorMessage),
       (prev, next) {
         if (next != null && next.isNotEmpty && next != prev) {
-          _showSnack(next);
+          _showSnack(
+            next,
+            tone: next.contains('未检测到有效录音')
+                ? EchoToastTone.warning
+                : EchoToastTone.error,
+          );
         }
       },
     );
@@ -3406,8 +3413,10 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                       ? null
                       : () async {
                           if (profileService == null) {
-                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                              const SnackBar(content: Text('当前环境未挂载闪卡仓库')),
+                            showEchoToast(
+                              context,
+                              '当前环境未挂载闪卡仓库',
+                              tone: EchoToastTone.warning,
                             );
                             return;
                           }
@@ -3435,16 +3444,16 @@ class _DictionaryInspectorCard extends ConsumerWidget {
                               ),
                             );
                           }
-                          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                result.isOk
-                                    ? (savedFlashcard
-                                        ? '已删除单词闪卡：$displayLemma'
-                                        : '已收入单词闪卡：$displayLemma')
-                                    : result.errorOrNull!.message,
-                              ),
-                            ),
+                          showEchoToast(
+                            context,
+                            result.isOk
+                                ? (savedFlashcard
+                                    ? '已删除单词闪卡：$displayLemma'
+                                    : '已收入单词闪卡：$displayLemma')
+                                : result.errorOrNull!.message,
+                            tone: result.isOk
+                                ? EchoToastTone.success
+                                : EchoToastTone.error,
                           );
                         },
                   style: FilledButton.styleFrom(

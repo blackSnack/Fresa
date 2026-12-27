@@ -115,17 +115,12 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
     try {
       final res = await widget.onRefreshPodcast!(widget.series.id);
       if (!mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.clearSnackBars();
       res.fold(
-        onOk: (added) => messenger?.showSnackBar(
-          SnackBar(
-            content: Text(added > 0 ? '已更新新增 $added 集' : '已是最新，暂无新分集'),
-          ),
+        onOk: (added) => showEchoToast(
+          context,
+          added > 0 ? '已更新新增 $added 集' : '已是最新，暂无新分集',
         ),
-        onErr: (err) => messenger?.showSnackBar(
-          SnackBar(content: Text(err.message)),
-        ),
+        onErr: (err) => showEchoToast(context, err.message, isError: true),
       );
     } finally {
       if (mounted) setState(() => _refreshing = false);

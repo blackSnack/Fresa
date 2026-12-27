@@ -61,6 +61,7 @@ class _SentenceStudySheetState extends ConsumerState<SentenceStudySheet>
   late final CueAudioPlaybackController _cueAudioController;
   CueAudioPlaybackState _cueAudioState = const CueAudioPlaybackState();
   void Function()? _cueAudioListenerRemover;
+  String? _lastOriginalAudioError;
 
   CueAudioTarget _buildTarget() => CueAudioTarget(
         mediaId: widget.mediaId,
@@ -89,6 +90,13 @@ class _SentenceStudySheetState extends ConsumerState<SentenceStudySheet>
     );
     _cueAudioListenerRemover = _cueAudioController.addListener((next) {
       if (!mounted) return;
+      final err = next.hasError ? next.errorMessage : null;
+      if (err != null && err.isNotEmpty && err != _lastOriginalAudioError) {
+        _lastOriginalAudioError = err;
+        showEchoToast(context, err, tone: EchoToastTone.error);
+      } else if (err == null || err.isEmpty) {
+        _lastOriginalAudioError = null;
+      }
       setState(() => _cueAudioState = next);
     });
   }
@@ -751,14 +759,14 @@ class _SentenceStudyWordRowTile extends ConsumerWidget {
                       timestampMs: cue.startMs,
                     );
                     if (!context.mounted) return;
-                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          result.isOk
-                              ? '已收入单词闪卡：$lemma'
-                              : result.errorOrNull!.message,
-                        ),
-                      ),
+                    showEchoToast(
+                      context,
+                      result.isOk
+                          ? '已收入单词闪卡：$lemma'
+                          : result.errorOrNull!.message,
+                      tone: result.isOk
+                          ? EchoToastTone.success
+                          : EchoToastTone.error,
                     );
                   },
             style: FilledButton.styleFrom(

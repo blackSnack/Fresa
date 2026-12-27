@@ -1116,5 +1116,123 @@ void main() {
       expect(find.text('C1 · N1'), findsOneWidget);
       expect(find.textContaining('高于 C1'), findsOneWidget);
     });
+
+    testWidgets(
+        'showEchoToast exposes liveRegion semantics, accessible 32x32 close button, and replaces previous toast',
+        (tester) async {
+      final semanticsHandle = tester.ensureSemantics();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: <Widget>[
+                  ElevatedButton(
+                    key: const ValueKey<String>('btn_first'),
+                    onPressed: () => showEchoToast(
+                      context,
+                      '第一条提示',
+                      tone: EchoToastTone.success,
+                    ),
+                    child: const Text('first'),
+                  ),
+                  ElevatedButton(
+                    key: const ValueKey<String>('btn_second'),
+                    onPressed: () => showEchoToast(
+                      context,
+                      '第二条警告',
+                      tone: EchoToastTone.warning,
+                    ),
+                    child: const Text('second'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('btn_first')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      final closeBtn = find.byKey(const ValueKey<String>('echo_overlay_toast_close'));
+      expect(tester.getSize(closeBtn), const Size(32, 32));
+      expect(
+        tester.getSemantics(closeBtn).label,
+        contains('关闭提示'),
+      );
+
+      // Firing a second event replaces the first immediately (single toast).
+      await tester.tap(find.byKey(const ValueKey<String>('btn_second')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
+      expect(find.text('第一条提示'), findsNothing);
+      expect(find.text('第二条警告'), findsOneWidget);
+
+      await tester.tap(closeBtn);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsNothing);
+
+      // Firing twice in the same synchronous frame (before the first entry
+      // mounts) must still leave exactly one toast visible.
+      late BuildContext capturedCtx;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEchoTheme(EchoStyleRegistry.cobaltLight, Brightness.light),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                capturedCtx = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+      showEchoToast(capturedCtx, '同帧旧提示', tone: EchoToastTone.warning);
+      showEchoToast(capturedCtx, '同帧新提示', tone: EchoToastTone.warning);
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
+      expect(find.text('同帧旧提示'), findsNothing);
+      expect(find.text('同帧新提示'), findsOneWidget);
+
+      // Dismissing after the owning Overlay unmounts must remain a safe no-op.
+      final dismissStale = showEchoToast(
+        capturedCtx,
+        '待卸载提示',
+        tone: EchoToastTone.success,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(() => dismissStale?.call(), returnsNormally);
+      semanticsHandle.dispose();
+    });
+
+    testWidgets(
+        'EchoV6IconKind.autoAlign renders across all style presets and brightnesses',
+        (tester) async {
+      for (final tokens in EchoStyleRegistry.allVariants) {
+        final brightness = tokens.styleId.endsWith('dark')
+            ? Brightness.dark
+            : Brightness.light;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildEchoTheme(tokens, brightness),
+            home: Scaffold(
+              body: Center(
+                child: EchoV6Icon(
+                  EchoV6IconKind.autoAlign,
+                  size: 16,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(EchoV6Icon), findsOneWidget);
+      }
+    });
   });
 }

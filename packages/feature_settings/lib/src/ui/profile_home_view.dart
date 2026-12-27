@@ -40,28 +40,24 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
   Future<void> _copyInstallId(BuildContext context, String installId) async {
     await Clipboard.setData(ClipboardData(text: installId));
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已复制应用标识：$installId')),
-    );
+    showEchoToast(context, '已复制应用标识：$installId');
   }
 
   Future<void> _exportLogs(BuildContext context, WidgetRef ref) async {
     final exporter = ref.read(settingsExportLogsProvider);
     if (exporter == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前环境不支持导出诊断日志')),
+      showEchoToast(
+        context,
+        '当前环境不支持导出诊断日志',
+        tone: EchoToastTone.warning,
       );
       return;
     }
     final res = await exporter();
     if (!context.mounted) return;
     res.fold(
-      onOk: (outPath) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导出脱敏诊断日志：$outPath')),
-      ),
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onOk: (outPath) => showEchoToast(context, '已导出脱敏诊断日志：$outPath'),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -218,25 +214,20 @@ class _ProfileHomeViewState extends ConsumerState<ProfileHomeView> {
                     _ProfileRow(
                       tokens: tokens,
                       label: '联系我们',
-                      onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('support@echospeak.app')),
-                      ),
+                      onTap: () =>
+                          showEchoToast(context, 'support@echospeak.app'),
                     ),
                     _ProfileDivider(tokens: tokens),
                     _ProfileRow(
                       tokens: tokens,
                       label: '分享应用',
-                      onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已复制分享链接')),
-                      ),
+                      onTap: () => showEchoToast(context, '已复制分享链接'),
                     ),
                     _ProfileDivider(tokens: tokens),
                     _ProfileRow(
                       tokens: tokens,
                       label: '意见与建议',
-                      onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('已打开意见与建议')),
-                      ),
+                      onTap: () => showEchoToast(context, '已打开意见与建议'),
                     ),
                     _ProfileDivider(tokens: tokens),
                     _ProfileRow(

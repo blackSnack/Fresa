@@ -138,11 +138,7 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
     final isOriginalPlaying =
         (originalState?.isPlaying ?? false) || isComparingOriginalLegacy;
     final isOriginalPaused = originalState?.isPaused ?? false;
-    final originalError = originalState?.hasError == true
-        ? originalState?.errorMessage
-        : null;
 
-    final errorMessage = _shadowState.lastErrorMessage ?? originalError;
     final waveBars = isComparingSelf
         ? (take?.waveformBars ?? const <double>[])
         : (isRecording ? _shadowState.liveBars : const <double>[]);
@@ -178,25 +174,6 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (errorMessage != null && errorMessage.isNotEmpty) ...<Widget>[
-            Container(
-              key: const ValueKey<String>('shadow_error_banner'),
-              margin: const EdgeInsets.only(bottom: 14),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: tokens.bgElevated,
-                borderRadius: BorderRadius.circular(tokens.controlRadius),
-                border: Border.all(
-                  color: tokens.danger,
-                  width: tokens.borderWidth,
-                ),
-              ),
-              child: Text(
-                errorMessage,
-                style: TextStyle(color: tokens.danger, fontSize: 12, height: 1.35),
-              ),
-            ),
-          ],
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.center,
