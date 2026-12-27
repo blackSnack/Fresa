@@ -587,6 +587,114 @@ void main() {
     );
 
     testWidgets(
+      'jumpToCue on back-to-back cues resists libmpv -1ms seek PTS rounding so shadowing locks the selected cue instead of snapping back to previous cue',
+      (tester) async {
+        const backToBackRequest = PlayerLaunchRequest(
+          mediaId: 'issue275-back-to-back',
+          title: 'Back-to-Back Segmented Cues',
+          sourceScheme: 'local',
+          sourceUri: '/virtual/back_to_back.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 0,
+              endMs: 6423,
+              text: 'Are you ready to speak real English?',
+            ),
+            PlayerCueItem(
+              index: 1,
+              startMs: 6423,
+              endMs: 9400,
+              text: "Yes? Well, you're in the right place.",
+            ),
+          ],
+        );
+
+        final engine = _StaleTickMediaEngine(
+          duration: const Duration(seconds: 30),
+          initialPosition: Duration.zero,
+        );
+        final bridge = FakeAudioSessionBridge();
+        final recorder = SimulatedShadowAudioRecorder(
+          emitSyntheticChunks: false,
+          emitInitialBurst: false,
+        );
+        final shadowEngine = ShadowingEngine(
+          audioSessionBridge: bridge,
+          recorder: recorder,
+        );
+        final playedWavBytes = <Uint8List>[];
+        final controller = IntensivePlayerController(
+          request: backToBackRequest,
+          engine: engine,
+          shadowingEngine: shadowEngine,
+          readShadowAutoCompare: () => true,
+          playAudioBytes: (bytes, speed) async {
+            playedWavBytes.add(bytes);
+          },
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await shadowEngine.dispose();
+          await recorder.dispose();
+          await engine.dispose();
+        });
+
+        // Let `_openInitialMedia()` complete, then jump to Cue 1 [6423..9400].
+        await tester.pump();
+        await controller.jumpToCue(1);
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6422),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          controller.state.activeCueIndex,
+          1,
+          reason:
+              'libmpv -1ms seek rounding (6423->6422ms) must not snap activeCueIndex back to Cue 0',
+        );
+
+        // Start & stop shadow recording -> must lock & replay Cue 1 [6423..9400], NOT Cue 0 [0..6423].
+        await controller.toggleShadowRecording();
+        recorder.pushTestPcmChunk(
+          Int16List.fromList(List<int>.filled(6400, 12000)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.toggleShadowRecording();
+        await tester.pump();
+
+        expect(
+          engine.seekHistory.last,
+          const Duration(milliseconds: 6423),
+          reason: 'Auto-compare must seek to Cue 1 startMs (6423), not Cue 0 (0)',
+        );
+
+        // Real playback starts at 6422ms, advances through Cue 1, finishes at 9420ms.
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6422),
+          isPlaying: true,
+        );
+        await tester.pump(const Duration(milliseconds: 1000));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 7500),
+          isPlaying: true,
+        );
+        await tester.pump(const Duration(milliseconds: 2000));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 9420),
+          isPlaying: true,
+        );
+        await tester.pump();
+        expect(engine.currentState.isPlaying, isFalse);
+        expect(engine.seekHistory.last, const Duration(milliseconds: 6423));
+        expect(playedWavBytes, hasLength(1));
+
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets(
       'cancel via second toggle and dispose mid-comparison leave zero leaked timers or late WAV playback',
       (tester) async {
         final engine = _StaleTickMediaEngine(

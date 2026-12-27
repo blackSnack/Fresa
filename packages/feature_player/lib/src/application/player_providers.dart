@@ -1538,6 +1538,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   Completer<void>? _selfCompareDone;
   int _shadowRecordOriginMs = 0;
   int? _shadowLockedCueIndex;
+  int? _pinnedJumpCueIndex;
+  int? _pinnedJumpStartMs;
   int _shadowGeneration = 0;
   bool _shadowBusy = false;
   bool _disposed = false;
@@ -1545,6 +1547,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   static const int _shadowWavLeadingSilenceMs = 180;
   static const int _shadowWavTrailingSilenceMs = 120;
+  static const int _seekBoundaryRoundingToleranceMs = 50;
 
   void _onPlaybackState(MediaPlaybackState next) {
     if (_disposed) return;
@@ -1556,7 +1559,18 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       }
     }
     final cues = state.launchRequest.cues;
-    final naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
+    var naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
+    final pinnedIdx = _pinnedJumpCueIndex;
+    final pinnedStart = _pinnedJumpStartMs;
+    if (pinnedIdx != null && pinnedStart != null && cues.isNotEmpty) {
+      if (posMs >= pinnedStart - _seekBoundaryRoundingToleranceMs &&
+          posMs <= pinnedStart) {
+        naturalIdx = pinnedIdx.clamp(0, cues.length - 1);
+      } else {
+        _pinnedJumpCueIndex = null;
+        _pinnedJumpStartMs = null;
+      }
+    }
     final prevIdx = state.activeCueIndex;
     final prevCue = state.activeCue;
     final holdingFinishedCue = prevCue != null &&
@@ -1732,6 +1746,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     final clamped = index.clamp(0, cues.length - 1);
     final cue = cues[clamped];
+    _pinnedJumpCueIndex = clamped;
+    _pinnedJumpStartMs = cue.startMs;
     state = state.copyWith(activeCueIndex: clamped);
     _prioritizeBlindGlossSeek(clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
@@ -1766,6 +1782,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
+    _pinnedJumpCueIndex = null;
+    _pinnedJumpStartMs = null;
     final targetMs = math.max(0, position.inMilliseconds);
     _skipStateMachine.onUserSeek(
       targetPositionMs: targetMs,
@@ -1998,7 +2016,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
           if (!next.isPlaying) return;
           final posMs = next.position.inMilliseconds;
           if (posMs < endMs) {
-            if (posMs >= startMs) {
+            if (posMs >= math.max(0, startMs - _seekBoundaryRoundingToleranceMs)) {
               sawPlayingInCue = true;
               if (posMs > startMs &&
                   (postSeekSettleDone ||
@@ -2486,6 +2504,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {
+    _pinnedJumpCueIndex = null;
+    _pinnedJumpStartMs = null;
     state = state.copyWith(
       launchRequest: updatedRequest,
       activeCueIndex: _cueIndexAtPosition(
