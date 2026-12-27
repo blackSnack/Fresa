@@ -31,6 +31,8 @@ final class _StaleTickMediaEngine implements IMediaEngine {
 
   MediaPlaybackState _state;
   final List<Duration> seekHistory = <Duration>[];
+  final List<({Duration start, Duration end})> abLoopHistory =
+      <({Duration start, Duration end})>[];
   final List<Completer<void>> seekGates = <Completer<void>>[];
   bool gateSeeks = false;
   int playCalls = 0;
@@ -119,8 +121,11 @@ final class _StaleTickMediaEngine implements IMediaEngine {
       const Ok<void, EchoError>(null);
 
   @override
-  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) async =>
-      const Ok<void, EchoError>(null);
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) async {
+    abLoopHistory.add((start: start, end: end));
+    _state = _state.copyWith(abLoop: AbLoopRange(start: start, end: end));
+    return const Ok<void, EchoError>(null);
+  }
 
   @override
   Future<Result<void, EchoError>> clearAbLoop() async {
@@ -925,6 +930,124 @@ void main() {
           0,
           reason:
               'Tolerance must be bounded by adjacent cue duration so 1015ms in 30ms Cue 0 never false-locks to Cue 1',
+        );
+      },
+    );
+
+    testWidgets(
+      'jumpToCue with active cueLoop still applies setAbLoop when an in-cue tick (start+1ms) arrives before async seek resolves, while rapid cue switch and user seek still block stale setAbLoop',
+      (tester) async {
+        const loopReq = PlayerLaunchRequest(
+          mediaId: 'issue275-jump-cueloop-ab',
+          title: 'Jump CueLoop AB Preservation',
+          sourceScheme: 'local',
+          sourceUri: '/virtual/loop.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(index: 0, startMs: 0, endMs: 6423, text: 'Cue 0.'),
+            PlayerCueItem(index: 1, startMs: 6423, endMs: 9400, text: 'Cue 1.'),
+            PlayerCueItem(index: 2, startMs: 9400, endMs: 13000, text: 'Cue 2.'),
+          ],
+        );
+
+        final engine = _StaleTickMediaEngine(
+          duration: const Duration(seconds: 30),
+          initialPosition: Duration.zero,
+          optimisticSeek: false,
+        );
+        final controller = IntensivePlayerController(
+          request: loopReq,
+          engine: engine,
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await engine.dispose();
+        });
+        await tester.pump();
+
+        // Enable infinite single-cue loop (off -> once -> infinite) on Cue 0.
+        await controller.toggleSingleCueLoop();
+        await controller.toggleSingleCueLoop();
+        expect(controller.state.cueLoopMode, PlayerCueLoopMode.infinite);
+        engine.abLoopHistory.clear();
+
+        // Case 1: Delayed seek on jumpToCue(1) receives target in-cue tick
+        // (start+1ms = 6424ms) BEFORE engine.seek completes. Natural pin
+        // release must NOT invalidate jump generation or skip setAbLoop.
+        engine.gateSeeks = true;
+        final jump1 = controller.jumpToCue(1);
+        await tester.pump();
+        expect(engine.seekGates, hasLength(1));
+
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6424),
+          isPlaying: true,
+        );
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 1);
+
+        engine.seekGates.single.complete();
+        await jump1;
+        engine.seekGates.clear();
+
+        expect(
+          engine.abLoopHistory,
+          hasLength(1),
+          reason:
+              'In-cue tick (start+1ms) during async seek must not skip setAbLoop for active cueLoop',
+        );
+        expect(
+          engine.abLoopHistory.single,
+          (
+            start: const Duration(milliseconds: 6423),
+            end: const Duration(milliseconds: 9400),
+          ),
+        );
+
+        // Case 2: Rapid jumpToCue(1) superseded by jumpToCue(2) must STILL
+        // skip Cue 1's stale setAbLoop when seek #1 resolves.
+        engine.abLoopHistory.clear();
+        final staleJump = controller.jumpToCue(1);
+        final freshJump = controller.jumpToCue(2);
+        await tester.pump();
+        expect(engine.seekGates, hasLength(2));
+
+        engine.seekGates[0].complete();
+        await staleJump;
+        expect(
+          engine.abLoopHistory,
+          isEmpty,
+          reason: 'Superseded jumpToCue(1) must not write stale AB loop',
+        );
+
+        engine.seekGates[1].complete();
+        await freshJump;
+        engine.seekGates.clear();
+        expect(engine.abLoopHistory, hasLength(1));
+        expect(
+          engine.abLoopHistory.single,
+          (
+            start: const Duration(milliseconds: 9400),
+            end: const Duration(milliseconds: 13000),
+          ),
+        );
+
+        // Case 3: jumpToCue(1) interrupted by explicit user seekToPosition
+        // must STILL skip Cue 1's stale setAbLoop when seek resolves.
+        engine.abLoopHistory.clear();
+        final interruptedJump = controller.jumpToCue(1);
+        await tester.pump();
+        expect(engine.seekGates, hasLength(1));
+
+        engine.gateSeeks = false;
+        await controller.seekToPosition(const Duration(milliseconds: 2000));
+        engine.seekGates.single.complete();
+        await interruptedJump;
+        engine.seekGates.clear();
+        expect(
+          engine.abLoopHistory,
+          isEmpty,
+          reason:
+              'jumpToCue interrupted by explicit user seekToPosition must not apply stale AB loop',
         );
       },
     );

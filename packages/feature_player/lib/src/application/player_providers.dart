@@ -1556,8 +1556,11 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   static const int _seekBoundaryRoundingToleranceMs = 50;
   static const int _jumpPinMaxStaleGraceMs = 120;
 
-  void _clearPinnedJump() {
-    ++_pinnedJumpGeneration;
+  /// Releases the active seek-rounding pin without bumping
+  /// `_pinnedJumpGeneration`, so an in-flight `jumpToCue()` that legitimately
+  /// received an in-cue position tick before `engine.seek()` resolved still
+  /// completes its post-seek `setAbLoop()`.
+  void _releasePinnedJump() {
     _pinnedJumpCueIndex = null;
     _pinnedJumpStartMs = null;
     _pinnedJumpEndMs = null;
@@ -1566,6 +1569,14 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     _pinnedJumpInStaleGrace = false;
     _pinnedJumpStaleGraceTimer?.cancel();
     _pinnedJumpStaleGraceTimer = null;
+  }
+
+  /// Invalidates both the active pin and any in-flight `jumpToCue()` generation
+  /// (used on explicit superseding actions: new jump, user seek, cue reload,
+  /// or controller dispose).
+  void _invalidatePinnedJump() {
+    ++_pinnedJumpGeneration;
+    _releasePinnedJump();
   }
 
   void _onPlaybackState(MediaPlaybackState next) {
@@ -1591,13 +1602,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       if (inRoundingBand) {
         naturalIdx = safePinnedIdx;
       } else if (advancedIntoPinnedCue) {
-        _clearPinnedJump();
+        _releasePinnedJump();
       } else if (_pinnedJumpSeekInFlight || _pinnedJumpInStaleGrace) {
         // Hold pin across buffered pre-seek ticks until the seek settles so a
         // subsequent -1ms libmpv PTS settle tick still resolves to safePinnedIdx.
         naturalIdx = safePinnedIdx;
       } else {
-        _clearPinnedJump();
+        _releasePinnedJump();
       }
     }
     final prevIdx = state.activeCueIndex;
@@ -1796,7 +1807,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     state = state.copyWith(activeCueIndex: clamped);
     _prioritizeBlindGlossSeek(clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
-    if (!_disposed && pinGen == _pinnedJumpGeneration) {
+    if (_disposed || pinGen != _pinnedJumpGeneration) return;
+    if (_pinnedJumpCueIndex != null) {
       _pinnedJumpSeekInFlight = false;
       final graceMs = math.min(_jumpPinMaxStaleGraceMs, math.max(20, curDur));
       _pinnedJumpStaleGraceTimer = Timer(
@@ -1809,7 +1821,6 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         },
       );
     }
-    if (_disposed || pinGen != _pinnedJumpGeneration) return;
     if (state.cueLoopMode != PlayerCueLoopMode.off) {
       await engine.setAbLoop(
         Duration(milliseconds: cue.startMs),
@@ -1841,7 +1852,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
-    _clearPinnedJump();
+    _invalidatePinnedJump();
     final targetMs = math.max(0, position.inMilliseconds);
     _skipStateMachine.onUserSeek(
       targetPositionMs: targetMs,
@@ -2562,7 +2573,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {
-    _clearPinnedJump();
+    _invalidatePinnedJump();
     state = state.copyWith(
       launchRequest: updatedRequest,
       activeCueIndex: _cueIndexAtPosition(
@@ -2588,7 +2599,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       unawaited(_blindGlossPreAnalyzer!.cancel('player_disposed'));
     }
     ++_shadowGeneration;
-    _clearPinnedJump();
+    _invalidatePinnedJump();
     unawaited(_shadowCompareSub?.cancel());
     _shadowCompareTimer?.cancel();
     _shadowCompareSettleTimer?.cancel();
