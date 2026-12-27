@@ -1190,45 +1190,78 @@ void main() {
   );
 
   test(
-    'production composition root owns shared CompositeSmbTransport, wraps RemoteConnectionStore for eviction, and disposes pool on root.dispose()',
+    'production composition root keeps smbTransportProvider null (preserving Windows loopback proxy routing), shares one CompositeSmbTransport via vfsAdapterFactoryProvider, wraps RemoteConnectionStore, and disposes pool on root.dispose()',
     () async {
-      final rootDir =
-          await Directory.systemTemp.createTemp('echo_smb_root_lifecycle_');
-      addTearDown(() async {
-        if (rootDir.existsSync()) {
-          await rootDir.delete(recursive: true);
-        }
-      });
+      for (final hostOs in <HostOperatingSystem>[
+        HostOperatingSystem.windows,
+        HostOperatingSystem.ios,
+      ]) {
+        final rootDir =
+            await Directory.systemTemp.createTemp('echo_smb_root_lifecycle_');
+        addTearDown(() async {
+          if (rootDir.existsSync()) {
+            await rootDir.delete(recursive: true);
+          }
+        });
 
-      final root = await bootstrapEchoCompositionRoot(
-        storageRoot: rootDir,
-        dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
-        mediaEngine: FakeMediaEngine(),
-        playbackTransport: InMemoryPlaybackTransportPort(),
-        hostOs: HostOperatingSystem.ios,
-        hostFormFactor: DeviceFormFactor.phone,
-        animateDictationBreathing: false,
-      );
+        final root = await bootstrapEchoCompositionRoot(
+          storageRoot: rootDir,
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+          mediaEngine: FakeMediaEngine(),
+          playbackTransport: InMemoryPlaybackTransportPort(),
+          hostOs: hostOs,
+          hostFormFactor: hostOs == HostOperatingSystem.windows
+              ? DeviceFormFactor.desktop
+              : DeviceFormFactor.phone,
+          animateDictationBreathing: false,
+        );
 
-      final transport = root.container.read(smbTransportProvider);
-      expect(transport, isA<CompositeSmbTransport>());
-      expect(
-        root.container.read(remoteConnectionStoreProvider),
-        isA<SmbSessionEvictingConnectionStore>(),
-      );
+        // Must remain null in production so EchoShell's Windows loopback proxy
+        // check `(!isWindowsHost || injectedTransport == null)` stays true.
+        expect(root.container.read(smbTransportProvider), isNull);
+        expect(
+          root.container.read(remoteConnectionStoreProvider),
+          isA<SmbSessionEvictingConnectionStore>(),
+        );
 
-      await root.dispose();
+        final factory = root.container.read(vfsAdapterFactoryProvider);
+        final smbAdapter = factory(
+          const VfsConnectionConfig(
+            id: 'smb-prod-1',
+            protocol: VfsProtocol.smb,
+            name: 'Prod NAS',
+            endpointUrl: 'smb://192.168.1.99:445/TV',
+            updatedAt: 0,
+          ),
+          null,
+        );
+        expect(smbAdapter, isA<SmbVfsAdapter>());
 
-      // After composition root disposal, the owned SMB transport pool is closed
-      // and rejects new reads without spawning connections or idle timers.
-      final postDispose = await transport!.readRange(
-        const SmbEndpoint(host: '192.168.1.99', port: 445, share: 'TV'),
-        '/Shameless/S01E01.mkv',
-        offset: 0,
-        length: 64,
-      );
-      expect(postDispose.isErr, isTrue);
-      expect(postDispose.errorOrNull!.code, EchoErrorCode.cancelled);
+        final webDavAdapter = factory(
+          const VfsConnectionConfig(
+            id: 'dav-prod-1',
+            protocol: VfsProtocol.webdav,
+            name: 'Prod WebDAV',
+            endpointUrl: 'https://dav.example.com/media',
+            updatedAt: 0,
+          ),
+          null,
+        );
+        expect(webDavAdapter, isA<WebDavVfsAdapter>());
+
+        await root.dispose();
+
+        // After composition root disposal, the shared SMB transport pool owned
+        // by vfsAdapterFactoryProvider is closed and rejects new reads without
+        // spawning connections or idle timers.
+        final postDispose = await smbAdapter.readRange(
+          '/Shameless/S01E01.mkv',
+          offset: 0,
+          length: 64,
+        );
+        expect(postDispose.isErr, isTrue);
+        expect(postDispose.errorOrNull!.code, EchoErrorCode.cancelled);
+      }
     },
   );
 

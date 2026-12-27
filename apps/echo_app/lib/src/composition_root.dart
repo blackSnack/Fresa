@@ -1475,8 +1475,14 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           onboardingCompleted: startupPrefs.onboardingCompleted,
           seedBundledDemo: false,
         ),
+        // Keep `smbTransportProvider` unset (`null`) in production so
+        // `EchoShell` continues to treat production Windows as loopback-proxy
+        // eligible (`!isWindowsHost || injectedTransport == null`), while
+        // sharing one owned `CompositeSmbTransport` across all SMB adapters
+        // produced by `vfsAdapterFactoryProvider`.
         if (smbTransport == null)
-          smbTransportProvider.overrideWith((ref) {
+          vfsAdapterFactoryProvider.overrideWith((ref) {
+            final client = ref.watch(vfsHttpClientProvider);
             final isWindows = ref.watch(smbEnableWindowsUncProvider);
             final transport = CompositeSmbTransport(
               enableWindowsUnc: isWindows,
@@ -1488,7 +1494,21 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
             ref.onDispose(() {
               unawaited(transport.dispose());
             });
-            return transport;
+            return (config, credentials) {
+              if (config.protocol == VfsProtocol.smb) {
+                return SmbVfsAdapter(
+                  config: config,
+                  credentials: credentials,
+                  transport: transport,
+                  isWindows: isWindows,
+                );
+              }
+              return WebDavVfsAdapter(
+                config: config,
+                credentials: credentials,
+                httpClient: client,
+              );
+            };
           }),
         remoteConnectionStoreProvider.overrideWithValue(
           SmbSessionEvictingConnectionStore(
