@@ -94,8 +94,7 @@ final class CasAudioBytesPlayer {
         _acceptingCompletion = false;
         _isBackendActive = false;
         _playingNotifier.value = false;
-        // Keep the temp file cached until safety timeout, replacement,
-        // stop(), or dispose() so immediate replay avoids fsync/file churn.
+        _deleteActiveTempFile();
       });
       return created;
     } catch (_) {

@@ -147,13 +147,7 @@ void main() {
         final firstPath = backend.openedPaths.single;
         expect(File(firstPath).existsSync(), isTrue);
 
-        // Natural completion keeps the temp file ready for immediate replay.
-        backend.emitCompleted(true);
-        await Future<void>.delayed(Duration.zero);
-        expect(player.playingListenable.value, isFalse);
-        expect(File(firstPath).existsSync(), isTrue);
-
-        // Immediate replay of exact same bytes reuses temp file & skips stop()/redundant setters.
+        // Replay while actively playing reuses the same temp file without stop() or redundant setters.
         await player.playBytes(bytesV1, 1.0);
         expect(backend.stopCalls, 0);
         expect(backend.setVolumeCalls, 1);
@@ -161,7 +155,7 @@ void main() {
         expect(backend.openedPaths.last, firstPath);
         expect(player.playingListenable.value, isTrue);
 
-        // Replay while actively playing also reuses the same temp file without stop().
+        // Replay with a new speed updates rate while still reusing the temp file without stop().
         await player.playBytes(bytesV1, 1.25);
         expect(backend.stopCalls, 0);
         expect(backend.setRateCalls, 2);
@@ -177,9 +171,21 @@ void main() {
         expect(File(firstPath).existsSync(), isFalse);
         expect(File(secondPath).readAsBytesSync(), bytesV2);
 
-        // dispose() removes the cached temp file cleanly.
-        await player.dispose();
+        // Natural completion cleans up temp file per existing contract (#33).
+        backend.emitCompleted(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(player.playingListenable.value, isFalse);
         expect(File(secondPath).existsSync(), isFalse);
+
+        // Playing again after natural completion from idle skips stop().
+        await player.playBytes(bytesV2, 1.25);
+        expect(backend.stopCalls, 1);
+        final thirdPath = backend.openedPaths.last;
+        expect(File(thirdPath).existsSync(), isTrue);
+
+        // dispose() removes the active temp file cleanly.
+        await player.dispose();
+        expect(File(thirdPath).existsSync(), isFalse);
       },
     );
   });
