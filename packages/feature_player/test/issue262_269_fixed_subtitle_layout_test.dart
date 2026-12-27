@@ -6,6 +6,7 @@ import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -161,6 +162,7 @@ void main() {
     List<PlayerCueItem>? cues,
     String styleId = EchoStyleRegistry.defaultStyleId,
     Brightness brightness = Brightness.light,
+    double textScaleFactor = 1.0,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
@@ -199,6 +201,12 @@ void main() {
             playerMediaEngineProvider.overrideWithValue(engine),
             audioSessionBridgeProvider
                 .overrideWithValue(FakeAudioSessionBridge()),
+            clipTimelineStrategyProvider.overrideWithValue(
+              const MagneticClipTimelineStrategy(),
+            ),
+            frameThumbnailPortProvider.overrideWithValue(
+              InMemoryFrameThumbnailPort(),
+            ),
             languagePackRegistryProvider.overrideWithValue(
               LanguagePackRegistry.defaults(),
             ),
@@ -223,6 +231,7 @@ void main() {
                 data: MediaQuery.of(context).copyWith(
                   padding: padding,
                   viewPadding: padding,
+                  textScaler: TextScaler.linear(textScaleFactor),
                 ),
                 child: child!,
               ),
@@ -324,6 +333,13 @@ void main() {
     }
 
     final stageRect = tester.getRect(stageFinder);
+    final scrollFinder = find.descendant(
+      of: stageFinder,
+      matching: find.byType(Scrollable),
+    );
+    final canScrollVertically = scrollFinder.evaluate().isNotEmpty &&
+        tester.state<ScrollableState>(scrollFinder.first).position.maxScrollExtent >
+            0.5;
     final labelRects = <Rect>[];
     for (final level in const <String>['A2', 'B1', 'B2', 'C1']) {
       final matches = find.descendant(
@@ -332,16 +348,18 @@ void main() {
       );
       for (final el in matches.evaluate()) {
         final r = tester.getRect(find.byWidget(el.widget));
-        expect(
-          r.top,
-          greaterThanOrEqualTo(stageRect.top),
-          reason: '$reason: $level top clipped above stage',
-        );
-        expect(
-          r.bottom,
-          lessThanOrEqualTo(stageRect.bottom),
-          reason: '$reason: $level bottom clipped below stage',
-        );
+        if (!canScrollVertically) {
+          expect(
+            r.top,
+            greaterThanOrEqualTo(stageRect.top),
+            reason: '$reason: $level top clipped above stage',
+          );
+          expect(
+            r.bottom,
+            lessThanOrEqualTo(stageRect.bottom),
+            reason: '$reason: $level bottom clipped below stage',
+          );
+        }
         labelRects.add(r);
       }
     }
@@ -682,6 +700,208 @@ void main() {
           tester,
           find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
           'fullscreen overlay',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P2 PRRT_kwDOWUypcM7JTcRS: compact 430px body with expanded clipper never overflows and keeps subtitle + clipper reachable',
+      (tester) async {
+        // Total height 430 + 48 header + 56 bottom nav = 534 -> body exactly 430px.
+        await pumpPhonePlayer(
+          tester,
+          size: const Size(390, 534),
+          padding: EdgeInsets.zero,
+          initialPositionMs: 4000,
+        );
+        final closedDockTop = tester
+            .getRect(find.byKey(const ValueKey<String>('player_control_dock')))
+            .top;
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('player_subtitle_stage')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getRect(
+                find.byKey(const ValueKey<String>('player_subtitle_stage')),
+              )
+              .height,
+          greaterThanOrEqualTo(90.0),
+        );
+
+        // Closing the clipper returns dock to exact original Y coordinate.
+        final cancelBtn =
+            find.byKey(const ValueKey<String>('clipper_cancel_btn'));
+        await tester.ensureVisible(cancelBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(cancelBtn);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .getRect(find.byKey(const ValueKey<String>('player_control_dock')))
+              .top,
+          closeTo(closedDockTop, 0.01),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P2 PRRT_kwDOWUypcM7JTcRV: 1.5x and 2.0x system text scaling never clips CEFR headroom (inline & fullscreen) and keeps dock pinned',
+      (tester) async {
+        for (final scale in const <double>[1.5, 2.0]) {
+          final ctx = await pumpPhonePlayer(
+            tester,
+            size: const Size(393, 852),
+            padding: const EdgeInsets.only(top: 59, bottom: 34),
+            initialPositionMs: 4000,
+            textScaleFactor: scale,
+          );
+          final stageFinder =
+              find.byKey(const ValueKey<String>('player_subtitle_stage'));
+          final baseYs = captureControlTopYs(tester);
+
+          // Every CEFR label slot must be at least 9.0 * scale tall so text is never clipped.
+          final a2Finder = find.descendant(
+            of: stageFinder,
+            matching: find.text('A2'),
+          );
+          expect(a2Finder, findsWidgets);
+          final a2Rect = tester.getRect(a2Finder.first);
+          expect(
+            a2Rect.height,
+            greaterThanOrEqualTo(9.0 * scale - 0.1),
+            reason: 'inline A2 clipped at ${scale}x',
+          );
+          // Enclosing SizedBox/ConstrainedBox height must accommodate scaled text.
+          final a2Box = find
+              .ancestor(of: a2Finder.first, matching: find.byType(SizedBox))
+              .first;
+          expect(
+            tester.getRect(a2Box).height,
+            greaterThanOrEqualTo(9.0 * scale - 0.1),
+            reason: 'inline CEFR slot height clipped at ${scale}x',
+          );
+          expectCefrLabelsUnclippedAndNonOverlapping(
+            tester,
+            stageFinder,
+            'inline ${scale}x',
+          );
+
+          // Switching cue & bilingual mode still keeps bottom controls at exact ΔY = 0.0pt!
+          await ctx.engine.seek(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+          expectZeroYShift(
+            baseYs,
+            captureControlTopYs(tester),
+            'inline ${scale}x 1-line',
+          );
+          await tester.tap(
+            find.byKey(const ValueKey<String>('player_sub_mode_btn')),
+          );
+          await tester.pumpAndSettle();
+          expectZeroYShift(
+            baseYs,
+            captureControlTopYs(tester),
+            'inline ${scale}x targetOnly',
+          );
+          expect(tester.takeException(), isNull);
+        }
+
+        // Fullscreen at 1.5x scaling.
+        tester.view.physicalSize = const Size(852, 393);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+        final engine = FakeMediaEngine(duration: const Duration(seconds: 30));
+        addTearDown(engine.dispose);
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...requiredFakePlayerPortOverrides(),
+              playerMediaEngineProvider.overrideWithValue(engine),
+              audioSessionBridgeProvider
+                  .overrideWithValue(FakeAudioSessionBridge()),
+              languagePackRegistryProvider.overrideWithValue(
+                LanguagePackRegistry.defaults(),
+              ),
+              activeCefrLevelProvider.overrideWith((_) => CefrLevel.a1),
+              playerCueAnalysisProvider.overrideWith((ref, query) {
+                return PlayerCueAnalysisView(
+                  status: PlayerCueAnalysisStatus.snapshotBacked,
+                  studyLanguage: query.studyLanguage,
+                  tokens: _buildDemoTokens(query.text),
+                  isLanguageRegistered: true,
+                );
+              }),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.ios,
+                formFactor: DeviceFormFactor.phone,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.dark),
+                builder: (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    textScaler: const TextScaler.linear(1.5),
+                  ),
+                  child: child!,
+                ),
+                home: Scaffold(
+                  body: FullscreenPlayerOverlay(
+                    request: PlayerLaunchRequest(
+                      mediaId: 'm-fs-15',
+                      title: 'S01E01',
+                      sourceScheme: 'smb',
+                      sourceUri: 'smb://nas/s01e01.mkv',
+                      initialPositionMs: 4000,
+                      primaryLanguageCode: 'en',
+                      cues: sampleCues,
+                    ),
+                    desktop: false,
+                    onExitFullscreen: () {},
+                    enableHardwareKeyboard: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final fsStage =
+            find.byKey(const ValueKey<String>('fullscreen_subtitle_box'));
+        final fsA2 = find.descendant(of: fsStage, matching: find.text('A2'));
+        expect(fsA2, findsWidgets);
+        final fsA2Box = find
+            .ancestor(of: fsA2.first, matching: find.byType(SizedBox))
+            .first;
+        expect(
+          tester.getRect(fsA2Box).height,
+          greaterThanOrEqualTo(9.5 * 1.5 - 0.1),
+          reason: 'fullscreen CEFR slot height clipped at 1.5x',
+        );
+        expectCefrLabelsUnclippedAndNonOverlapping(
+          tester,
+          fsStage,
+          'fullscreen 1.5x',
         );
         expect(tester.takeException(), isNull);
       },

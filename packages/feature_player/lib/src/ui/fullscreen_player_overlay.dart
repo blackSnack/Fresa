@@ -1340,6 +1340,10 @@ class _FullscreenPlayerOverlayState
                     blindGlossAvailable: blindGlossAvailable,
                     prefs: prefs,
                     fontSize: primaryTextSize,
+                    cefrSlotHeight: math.max(
+                      11.0,
+                      MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
+                    ),
                     shadows: textShadows,
                     isSelected: uiState.popoverWord?.toLowerCase() ==
                         analyzed[i].surface.toLowerCase(),
@@ -1402,6 +1406,7 @@ class _FullscreenPlayerOverlayState
     required bool blindGlossAvailable,
     required SubtitleAppearancePrefs prefs,
     required double fontSize,
+    required double cefrSlotHeight,
     required List<Shadow> shadows,
     required bool isSelected,
     required VoidCallback? onTap,
@@ -1431,14 +1436,13 @@ class _FullscreenPlayerOverlayState
     );
 
     Widget child;
-    const cefrSlotHeight = 11.0;
     if (hideWord) {
       final slotWidth = (parts.word.length * fontSize * 0.52).clamp(20.0, 140.0);
       child = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const SizedBox(height: cefrSlotHeight),
+          SizedBox(height: cefrSlotHeight),
           Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,

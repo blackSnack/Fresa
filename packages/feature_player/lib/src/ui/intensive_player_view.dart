@@ -935,6 +935,9 @@ class _PhonePortraitLayout extends StatelessWidget {
   static const double _gapAfterVideo = 8.0;
   static const double _gapBeforeControls = 10.0;
   static const double _controlsReserve = 104.0;
+  static const double _clipperMinReserve = 264.0;
+  static const double _minPinnedVideoHeight = 120.0;
+  static const double _minPinnedSubtitleHeight = 104.0;
 
   @override
   Widget build(BuildContext context) {
@@ -968,8 +971,24 @@ class _PhonePortraitLayout extends StatelessWidget {
         // - Subtitle card absorbs the exact fixed vertical remainder and spans
         //   maximum horizontal width; cue length / bilingual toggles / word
         //   popovers NEVER shift the bottom controls by even 0.1pt.
-        final canPinBottom =
-            constraints.maxHeight.isFinite && constraints.maxHeight >= 420;
+        // - When the magnetic clipper is expanded, reserve its real height
+        //   budget (scaled for accessibility text size) and use the scrollable
+        //   fallback on compact viewports so nothing ever overflows.
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final clipperReserve =
+            _clipperMinReserve + math.max(0.0, textScale - 1.0) * 44.0;
+        const chromeVertical =
+            _topPad + _bottomPad + _gapAfterVideo + _gapBeforeControls;
+        final effectiveControlsReserve =
+            uiState.isClipperExpanded ? clipperReserve : _controlsReserve;
+        final minPinnedHeight = uiState.isClipperExpanded
+            ? chromeVertical +
+                _minPinnedVideoHeight +
+                _minPinnedSubtitleHeight +
+                clipperReserve
+            : 420.0;
+        final canPinBottom = constraints.maxHeight.isFinite &&
+            constraints.maxHeight >= minPinnedHeight;
         final aspectRatio =
             _resolvePhoneVideoAspectRatio(uiState.playback.videoAspectRatio);
         final videoStage = _LockedVideoStage(
@@ -1040,15 +1059,14 @@ class _PhonePortraitLayout extends StatelessWidget {
         final naturalVideoHeight = videoWidth / aspectRatio;
         final availableForMediaAndSubs = math.max(
           200.0,
-          constraints.maxHeight -
-              _topPad -
-              _bottomPad -
-              _gapAfterVideo -
-              _gapBeforeControls -
-              _controlsReserve,
+          constraints.maxHeight - chromeVertical - effectiveControlsReserve,
         );
-        final maxVideoHeight =
-            math.max(120.0, availableForMediaAndSubs * 0.52);
+        final maxVideoHeight = uiState.isClipperExpanded
+            ? math.max(
+                _minPinnedVideoHeight,
+                availableForMediaAndSubs - _minPinnedSubtitleHeight,
+              )
+            : math.max(_minPinnedVideoHeight, availableForMediaAndSubs * 0.52);
         final videoHeight = math.min(naturalVideoHeight, maxVideoHeight);
 
         return Padding(
@@ -2154,11 +2172,15 @@ class _InteractiveCueText extends ConsumerWidget {
   final bool isPrimaryLanguageMismatch;
   final bool compactPhone;
 
-  static const double _cefrSlotHeight = 10.0;
+  static const double _cefrFontSize = 9.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
+    final cefrSlotHeight = math.max(
+      10.0,
+      MediaQuery.textScalerOf(context).scale(_cefrFontSize) + 1.5,
+    );
     final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
     final appearancePrefs = ref.watch(subtitleAppearancePrefsProvider);
@@ -2225,7 +2247,7 @@ class _InteractiveCueText extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const SizedBox(height: _cefrSlotHeight),
+                  SizedBox(height: cefrSlotHeight),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -2358,7 +2380,7 @@ class _InteractiveCueText extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
                 SizedBox(
-                  height: _cefrSlotHeight,
+                  height: cefrSlotHeight,
                   child: hasCefrLabel
                       ? Text(
                           label,
@@ -2366,7 +2388,7 @@ class _InteractiveCueText extends ConsumerWidget {
                           style: TextStyle(
                             color: tokens.accentAcoustic,
                             fontFamily: tokens.monoFontFamily,
-                            fontSize: 9,
+                            fontSize: _cefrFontSize,
                             fontWeight: FontWeight.w700,
                             height: 1.0,
                           ),
