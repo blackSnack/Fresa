@@ -214,22 +214,43 @@ Future<PickedLocalFiles?> platformMediaPicker({
 
 /// Picks videos from the iOS Photos library via `PHPickerViewController`.
 ///
-/// Returns `null` when the user cancels; rethrows [PlatformException] and
-/// [MissingPluginException] so real errors are surfaced instead of masquerading
-/// as cancellation or silently falling back to the Files picker.
+/// Expects `{paths: List<String>, failedCount: int, error: String?}` from
+/// `PhotoPickerPlugin.swift`. Returns `null` when the user cancels; preserves
+/// successful paths alongside partial failure metadata; rethrows
+/// [PlatformException] and [MissingPluginException] so real errors are surfaced
+/// instead of masquerading as cancellation or silently falling back to Files.
 @visibleForTesting
-Future<List<String>?> invokeIosPickGalleryVideos({
+Future<PickedLocalFiles?> invokeIosPickGalleryVideos({
   required bool allowMultiple,
   MethodChannel? channel,
 }) async {
-  final raw = await (channel ?? iosPhotoPickerChannel).invokeListMethod<String>(
+  final raw = await (channel ?? iosPhotoPickerChannel).invokeMethod<Object?>(
     'pickVideos',
     <String, Object?>{
       'allowMultiple': allowMultiple,
     },
   );
-  if (raw == null || raw.isEmpty) return null;
-  return raw;
+  if (raw == null) return null;
+  if (raw is Map<Object?, Object?>) {
+    final rawPaths = raw['paths'];
+    final paths = rawPaths is List<Object?>
+        ? rawPaths.whereType<String>().toList(growable: false)
+        : const <String>[];
+    final failedCount = (raw['failedCount'] as num?)?.toInt() ?? 0;
+    final error = raw['error'] as String?;
+    if (paths.isEmpty && failedCount == 0) return null;
+    return PickedLocalFiles(
+      filePaths: allowMultiple
+          ? paths
+          : (paths.isEmpty ? const <String>[] : <String>[paths.first]),
+      failedCount: failedCount,
+      failureMessage: error,
+    );
+  }
+  throw PlatformException(
+    code: 'INVALID_PAYLOAD',
+    message: 'Unexpected Photos picker response payload',
+  );
 }
 
 /// Platform native Photos library video picker.
@@ -242,13 +263,9 @@ Future<PickedLocalFiles?> platformGalleryPicker({
   bool? isIOSOverride,
 }) async {
   if (isIOSOverride ?? Platform.isIOS) {
-    final paths = await invokeIosPickGalleryVideos(
+    return invokeIosPickGalleryVideos(
       allowMultiple: allowMultiple,
       channel: iosChannel,
-    );
-    if (paths == null || paths.isEmpty) return null;
-    return PickedLocalFiles(
-      filePaths: allowMultiple ? paths : <String>[paths.first],
     );
   }
   return platformMediaPicker(

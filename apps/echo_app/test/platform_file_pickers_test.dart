@@ -283,9 +283,12 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
         photoCall = call;
-        return <String>[
-          '/var/mobile/ApplicationSupport/PickedPhotos/clip_1234ABCD.mov',
-        ];
+        return <String, Object?>{
+          'paths': <String>[
+            '/var/mobile/ApplicationSupport/PickedPhotos/a1b2c3d4e5f60708/LessonClip.mov',
+          ],
+          'failedCount': 0,
+        };
       });
 
       final picked = await platformGalleryPicker(
@@ -300,15 +303,45 @@ void main() {
       expect(
         picked?.filePaths,
         <String>[
-          '/var/mobile/ApplicationSupport/PickedPhotos/clip_1234ABCD.mov',
+          '/var/mobile/ApplicationSupport/PickedPhotos/a1b2c3d4e5f60708/LessonClip.mov',
         ],
       );
+      expect(picked?.failedCount, 0);
+      expect(picked?.failureMessage, isNull);
+    });
+
+    test('preserves successful paths and reports partial failure metadata',
+        () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        return <String, Object?>{
+          'paths': <String>[
+            '/var/mobile/ApplicationSupport/PickedPhotos/1111111111111111/Ep1.mov',
+            '/var/mobile/ApplicationSupport/PickedPhotos/2222222222222222/Ep2.mov',
+          ],
+          'failedCount': 1,
+          'error': 'iCloud video download failed',
+        };
+      });
+
+      final picked = await platformGalleryPicker(
+        allowMultiple: true,
+        iosChannel: iosPhotoPickerChannel,
+        isIOSOverride: true,
+      );
+
+      expect(picked?.filePaths, hasLength(2));
+      expect(picked?.failedCount, 1);
+      expect(picked?.failureMessage, 'iCloud video download failed');
     });
 
     test('returns null on iOS Photos cancellation', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
-        return <String>[];
+        return <String, Object?>{
+          'paths': <String>[],
+          'failedCount': 0,
+        };
       });
       expect(
         await platformGalleryPicker(

@@ -221,5 +221,77 @@ void main() {
       expect(res.errorOrNull?.message, contains('photo permission denied'));
       expect(port.mediaItems, isEmpty);
     });
+
+    test(
+        'partial Photos failure preserves succeeded items, keeps stable title without UUID, detects duplicates, and formats single warning toast',
+        () async {
+      final port = FakeImportDataPort(eventBus: bus);
+      const stablePath =
+          '/ApplicationSupport/PickedPhotos/a1b2c3d4e5f60708/MyLesson.mov';
+      final actions = ImportLocalActions(
+        importPort: port,
+        mediaPicker: ({required mediaType, required allowMultiple}) async =>
+            null,
+        folderPicker: () async => null,
+        galleryPicker: () async => const PickedLocalFiles(
+          filePaths: <String>[stablePath],
+          failedCount: 1,
+          failureMessage: 'iCloud video download failed',
+        ),
+        activeLanguageCode: 'en',
+        languageRegistry: LanguagePackRegistry.defaults(),
+      );
+
+      final firstRes =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(firstRes.isOk, isTrue);
+      final summary = firstRes.valueOrNull!;
+      expect(summary.importedMediaIds, hasLength(1));
+      expect(summary.pickerFailedCount, 1);
+      expect(summary.pickerFailureMessage, 'iCloud video download failed');
+      expect(port.mediaItems.single.title, 'MyLesson.mov');
+      expect(port.mediaItems.single.sourceUri, stablePath);
+
+      final singlePartialToast = buildBatchImportToast(summary);
+      expect(singlePartialToast.tone, EchoToastTone.warning);
+      expect(singlePartialToast.message, contains('已导入 1 个媒体'));
+      expect(singlePartialToast.message, contains('1 个读取失败'));
+
+      // Re-picking the same stable Photos path is blocked as duplicate.
+      final secondRes =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(secondRes.isOk, isTrue);
+      final dupSummary = secondRes.valueOrNull!;
+      expect(dupSummary.importedMediaIds, isEmpty);
+      expect(dupSummary.duplicatePaths, <String>[stablePath]);
+      expect(dupSummary.pickerFailedCount, 1);
+      final dupToast = buildBatchImportToast(dupSummary);
+      expect(dupToast.tone, EchoToastTone.warning);
+      expect(dupToast.message, contains('重复文件'));
+      expect(dupToast.message, contains('1 个读取失败'));
+    });
+
+    test('zero paths with failedCount > 0 returns Err Result', () async {
+      final port = FakeImportDataPort(eventBus: bus);
+      final actions = ImportLocalActions(
+        importPort: port,
+        mediaPicker: ({required mediaType, required allowMultiple}) async =>
+            null,
+        folderPicker: () async => null,
+        galleryPicker: () async => const PickedLocalFiles(
+          filePaths: <String>[],
+          failedCount: 2,
+          failureMessage: 'iCloud unavailable',
+        ),
+        activeLanguageCode: 'en',
+        languageRegistry: LanguagePackRegistry.defaults(),
+      );
+
+      final res =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull?.message, 'iCloud unavailable');
+      expect(port.mediaItems, isEmpty);
+    });
   });
 }

@@ -384,9 +384,20 @@ abstract interface class DemoSeederPort {
 
 /// File selection payload returned by desktop/mobile pickers or drag-and-drop.
 final class PickedLocalFiles {
-  const PickedLocalFiles({required this.filePaths});
+  const PickedLocalFiles({
+    required this.filePaths,
+    this.failedCount = 0,
+    this.failureMessage,
+  });
 
   final List<String> filePaths;
+
+  /// Number of selected items that failed to materialize (e.g. iCloud download
+  /// failure during a multi-select Photos pick).
+  final int failedCount;
+
+  /// First native failure message when [failedCount] > 0.
+  final String? failureMessage;
 }
 
 /// Auto-match summary for a single imported media item displayed in import

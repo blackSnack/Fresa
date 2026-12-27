@@ -85,7 +85,19 @@ final class ImportLocalActions {
         ),
       );
     }
-    if (picked == null || picked.filePaths.isEmpty) {
+    if (picked == null) {
+      return const Ok<BatchImportSummaryVm?, EchoError>(null);
+    }
+    if (picked.filePaths.isEmpty) {
+      if (picked.failedCount > 0) {
+        return Err<BatchImportSummaryVm?, EchoError>(
+          EchoError(
+            code: EchoErrorCode.unknown,
+            message: picked.failureMessage ??
+                '有 ${picked.failedCount} 个所选文件无法读取',
+          ),
+        );
+      }
       return const Ok<BatchImportSummaryVm?, EchoError>(null);
     }
     final res = await _importPort.importPickedFiles(
@@ -93,7 +105,20 @@ final class ImportLocalActions {
       fallbackMediaType: mediaType,
       targetLanguageCode: _activeLanguageCode,
     );
-    return res.map(batchImportResultToVm);
+    return res.map((raw) {
+      final vm = batchImportResultToVm(raw);
+      if (picked!.failedCount == 0 && picked.failureMessage == null) {
+        return vm;
+      }
+      return BatchImportSummaryVm(
+        importedMediaIds: vm.importedMediaIds,
+        duplicatePaths: vm.duplicatePaths,
+        autoBoundSubtitleCount: vm.autoBoundSubtitleCount,
+        matchPreviews: vm.matchPreviews,
+        pickerFailedCount: picked.failedCount,
+        pickerFailureMessage: picked.failureMessage,
+      );
+    });
   }
 
   Future<SeriesDraftSelectionVm> pickSeriesFromFolder() async {
