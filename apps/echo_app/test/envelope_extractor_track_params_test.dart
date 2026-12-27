@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
@@ -207,5 +208,105 @@ void main() {
       isEmpty,
     );
     expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+  });
+
+  test(
+      'distinguishes remote SMB/HTTP open & read failures from genuine NO_AUDIO_STREAM (#263)',
+      () async {
+    const httpSmbUri = 'http://127.0.0.1:45678/token/1/Shameless.S01E01.mkv';
+
+    for (final tc in <({
+      String nativeCode,
+      EchoErrorCode expectedCode,
+      String expectedSnippet,
+    })>[
+      (
+        nativeCode: 'SOURCE_OPEN_FAILED',
+        expectedCode: EchoErrorCode.networkError,
+        expectedSnippet: '无法读取远程/SMB 媒体源',
+      ),
+      (
+        nativeCode: 'READ_FAILED',
+        expectedCode: EchoErrorCode.networkError,
+        expectedSnippet: '读取远程/SMB 音轨中途中断',
+      ),
+      (
+        nativeCode: 'NO_AUDIO_STREAM',
+        expectedCode: EchoErrorCode.notFound,
+        expectedSnippet: '原视频文件中未检测到可用音轨',
+      ),
+      (
+        nativeCode: 'DECODE_TYPE_FAILED',
+        expectedCode: EchoErrorCode.unknown,
+        expectedSnippet: '暂不支持原生解码自动对齐',
+      ),
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'extractPcm16ToFile') {
+          throw PlatformException(code: tc.nativeCode, message: 'native detail');
+        }
+        return null;
+      });
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+      );
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: httpSmbUri,
+        audioTrackId: '1',
+      );
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, tc.expectedCode);
+      expect(res.errorOrNull!.message, contains(tc.expectedSnippet));
+    }
+  });
+
+  test(
+      'passes extractionId and forwards cancelExtraction to native channel on CancelToken (#263/#230)',
+      () async {
+    final cancelToken = CancelToken();
+    String? sentExtractionId;
+    String? cancelledExtractionId;
+    final nativeCompleter = Completer<Map<String, Object?>?>();
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      recordedCalls.add(call);
+      final args = (call.arguments as Map).cast<String, Object?>();
+      if (call.method == 'extractPcm16ToFile') {
+        sentExtractionId = args['extractionId'] as String?;
+        return nativeCompleter.future;
+      }
+      if (call.method == 'cancelExtraction') {
+        cancelledExtractionId = args['extractionId'] as String?;
+        if (!nativeCompleter.isCompleted) {
+          nativeCompleter.completeError(
+            PlatformException(code: 'CANCELLED', message: 'cancelled'),
+          );
+        }
+        return null;
+      }
+      return null;
+    });
+
+    final extractor = PlatformAudioEnvelopeExtractor(
+      channel: channel,
+      cacheDirectory: tempDir,
+    );
+    final future = extractor.extractSpeechEnvelope(
+      sourceUri: 'http://127.0.0.1:45678/tok/1/Shameless.S01E01.mkv',
+      audioTrackId: '1',
+      cancelToken: cancelToken,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    cancelToken.cancel('user tapped cancel');
+
+    final res = await future;
+    expect(res.isErr, isTrue);
+    expect(res.errorOrNull!.code, EchoErrorCode.cancelled);
+    expect(sentExtractionId, isNotNull);
+    expect(cancelledExtractionId, equals(sentExtractionId));
   });
 }

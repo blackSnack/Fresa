@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -14,17 +16,75 @@ import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
 
 import 'smb_vfs_adapter.dart';
 
+final class _PooledSmbSession {
+  _PooledSmbSession({required this.key});
+
+  final String key;
+  SmbConnect? conn;
+  String? openPath;
+  int? openTotalSize;
+  RandomAccessFile? openRaf;
+  int expectedNextOffset = -1;
+  DateTime lastUsedAt = DateTime.now();
+  Future<void> _serialTail = Future<void>.value();
+
+  Future<T> runSerialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final prev = _serialTail;
+    _serialTail = prev.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> closeOpenHandle() async {
+    final raf = openRaf;
+    openRaf = null;
+    openPath = null;
+    openTotalSize = null;
+    expectedNextOffset = -1;
+    if (raf != null) {
+      await raf.close().catchError((_) {});
+    }
+  }
+
+  Future<void> closeConnection() async {
+    await closeOpenHandle();
+    final c = conn;
+    conn = null;
+    if (c != null) {
+      await c.close().catchError((_) {});
+    }
+  }
+}
+
 /// Pure-Dart cross-platform SMB2/2.1 transport backed by `smb_connect`
 /// (works identically on Windows, iOS/iPadOS, macOS, and Linux).
+///
+/// Reuses authenticated [SmbConnect] sessions and sequential read handles
+/// across [readRange] chunks to avoid repeated TCP/NTLM/TreeConnect handshakes
+/// during playback, metadata probing, and full-track PCM decoding. Non-sequential
+/// seeks reopen the file handle on the warm session to avoid `smb_connect`'s
+/// internal read-buffer forward-seek bug.
 final class SmbConnectTransport implements SmbTransport {
-  const SmbConnectTransport({
+  SmbConnectTransport({
     this.connectTimeout = const Duration(seconds: 6),
+    this.sessionIdleTimeout = const Duration(seconds: 25),
+    this.maxPooledSessions = 4,
     Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)? connectOverride,
   }) : _connectOverride = connectOverride;
 
   final Duration connectTimeout;
+  final Duration sessionIdleTimeout;
+  final int maxPooledSessions;
   final Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)?
       _connectOverride;
+  final LinkedHashMap<String, _PooledSmbSession> _sessions =
+      LinkedHashMap<String, _PooledSmbSession>();
 
   static ({String domain, String username, String password}) _splitCredentials(
     VfsCredentials? credentials,
@@ -68,6 +128,66 @@ final class SmbConnectTransport implements SmbTransport {
       domain: creds.domain,
       bufferCacheSize: 0x1FFF,
     );
+  }
+
+  static String _sessionKey(SmbEndpoint endpoint, VfsCredentials? credentials) {
+    final creds = _splitCredentials(credentials);
+    final secretInput = '${creds.domain}\u0000${creds.username}\u0000${creds.password}';
+    var h = 0xcbf29ce484222325;
+    for (final b in utf8.encode(secretInput)) {
+      h ^= b;
+      h = (h * 0x100000001b3) & 0x7fffffffffffffff;
+    }
+    final digest = h.toRadixString(16).padLeft(16, '0');
+    return '${endpoint.host.toLowerCase()}:${endpoint.port}|$digest';
+  }
+
+  _PooledSmbSession _acquireSession(
+    SmbEndpoint endpoint,
+    VfsCredentials? credentials,
+  ) {
+    final now = DateTime.now();
+    final expiredKeys = <String>[];
+    for (final entry in _sessions.entries) {
+      if (now.difference(entry.value.lastUsedAt) > sessionIdleTimeout) {
+        expiredKeys.add(entry.key);
+      }
+    }
+    for (final k in expiredKeys) {
+      final removed = _sessions.remove(k);
+      if (removed != null) {
+        unawaited(removed.runSerialized(removed.closeConnection));
+      }
+    }
+
+    final key = _sessionKey(endpoint, credentials);
+    final existing = _sessions.remove(key);
+    if (existing != null) {
+      existing.lastUsedAt = now;
+      _sessions[key] = existing;
+      return existing;
+    }
+
+    final created = _PooledSmbSession(key: key)..lastUsedAt = now;
+    _sessions[key] = created;
+    final cap = maxPooledSessions < 1 ? 1 : maxPooledSessions;
+    while (_sessions.length > cap) {
+      final oldestKey = _sessions.keys.first;
+      final oldest = _sessions.remove(oldestKey);
+      if (oldest != null) {
+        unawaited(oldest.runSerialized(oldest.closeConnection));
+      }
+    }
+    return created;
+  }
+
+  /// Closes all cached SMB sessions and open file handles cleanly.
+  Future<void> dispose() async {
+    final all = _sessions.values.toList(growable: false);
+    _sessions.clear();
+    for (final session in all) {
+      await session.runSerialized(session.closeConnection);
+    }
   }
 
   Future<SmbConnect> _connect(
@@ -227,10 +347,13 @@ final class SmbConnectTransport implements SmbTransport {
     RandomAccessFile raf, {
     required int offset,
     required int length,
+    bool seekFirst = true,
     CancelToken? cancelToken,
   }) async {
     if (length <= 0) return Uint8List(0);
-    await raf.setPosition(offset);
+    if (seekFirst) {
+      await raf.setPosition(offset);
+    }
     final buffer = Uint8List(length);
     var read = 0;
     while (read < length) {
@@ -240,6 +363,132 @@ final class SmbConnectTransport implements SmbTransport {
       read += n;
     }
     return read == length ? buffer : Uint8List.sublistView(buffer, 0, read);
+  }
+
+  Future<Result<VfsByteSlice, EchoError>> _readRangeAttempt(
+    _PooledSmbSession session,
+    SmbEndpoint endpoint,
+    String shareRelPath, {
+    required int offset,
+    required int length,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<VfsByteSlice, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
+      );
+    }
+
+    var conn = session.conn;
+    if (conn == null) {
+      conn = await _connect(endpoint, credentials);
+      session.conn = conn;
+    }
+
+    // Fast path: exact sequential continuation on the already-open file handle.
+    // Never seek forward/backward on an existing SmbRandomAccessFile because
+    // smb_connect's internal 64 KiB read buffer does not advance its cursor on
+    // forward setPosition() within the buffered window.
+    final cachedRaf = session.openRaf;
+    final cachedTotal = session.openTotalSize;
+    if (cachedRaf != null &&
+        cachedTotal != null &&
+        session.openPath == shareRelPath &&
+        offset == session.expectedNextOffset) {
+      if (offset >= cachedTotal) {
+        await session.closeOpenHandle();
+        return Ok<VfsByteSlice, EchoError>(
+          VfsByteSlice(
+            offset: offset,
+            bytes: Uint8List(0),
+            totalSize: cachedTotal,
+          ),
+        );
+      }
+      final end = (offset + length) > cachedTotal ? cachedTotal : (offset + length);
+      final toRead = end - offset;
+      final bytes = await _readHandleRange(
+        cachedRaf,
+        offset: offset,
+        length: toRead,
+        seekFirst: false,
+        cancelToken: cancelToken,
+      );
+      if (cancelToken?.isCancelled ?? false) {
+        await session.closeOpenHandle();
+        return const Err<VfsByteSlice, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
+        );
+      }
+      final nextOffset = offset + bytes.length;
+      if (bytes.length < toRead || nextOffset >= cachedTotal) {
+        await session.closeOpenHandle();
+      } else {
+        session.expectedNextOffset = nextOffset;
+      }
+      session.lastUsedAt = DateTime.now();
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(offset: offset, bytes: bytes, totalSize: cachedTotal),
+      );
+    }
+
+    await session.closeOpenHandle();
+
+    final file = await conn.file(shareRelPath);
+    if (!file.isExists || file.isDirectory()) {
+      return const Err<VfsByteSlice, EchoError>(
+        EchoError(code: EchoErrorCode.notFound, message: 'SMB 文件不存在'),
+      );
+    }
+    final total = file.size;
+    if (offset >= total) {
+      session.lastUsedAt = DateTime.now();
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: total),
+      );
+    }
+    final end = (offset + length) > total ? total : (offset + length);
+    final toRead = end - offset;
+    if (toRead <= 0) {
+      session.lastUsedAt = DateTime.now();
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: total),
+      );
+    }
+
+    final raf = await conn.open(file, mode: FileMode.read);
+    try {
+      final bytes = await _readHandleRange(
+        raf,
+        offset: offset,
+        length: toRead,
+        seekFirst: offset > 0,
+        cancelToken: cancelToken,
+      );
+      if (cancelToken?.isCancelled ?? false) {
+        await raf.close().catchError((_) {});
+        return const Err<VfsByteSlice, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
+        );
+      }
+      final nextOffset = offset + bytes.length;
+      if (bytes.length == toRead && nextOffset < total) {
+        session.openRaf = raf;
+        session.openPath = shareRelPath;
+        session.openTotalSize = total;
+        session.expectedNextOffset = nextOffset;
+      } else {
+        await raf.close().catchError((_) {});
+      }
+      session.lastUsedAt = DateTime.now();
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(offset: offset, bytes: bytes, totalSize: total),
+      );
+    } catch (_) {
+      await raf.close().catchError((_) {});
+      rethrow;
+    }
   }
 
   @override
@@ -261,52 +510,47 @@ final class SmbConnectTransport implements SmbTransport {
         EchoError(code: EchoErrorCode.invalidInput, message: 'SMB 共享名不能为空'),
       );
     }
-    SmbConnect? conn;
-    try {
-      conn = await _connect(endpoint, credentials);
-      final file = await conn.file(_shareRelativePath(endpoint, remotePath));
-      if (!file.isExists || file.isDirectory()) {
-        return const Err<VfsByteSlice, EchoError>(
-          EchoError(code: EchoErrorCode.notFound, message: 'SMB 文件不存在'),
-        );
-      }
-      final total = file.size;
-      if (offset >= total) {
-        return Ok<VfsByteSlice, EchoError>(
-          VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: total),
-        );
-      }
-      final end = (offset + length) > total ? total : (offset + length);
-      final toRead = end - offset;
-      if (toRead <= 0) {
-        return Ok<VfsByteSlice, EchoError>(
-          VfsByteSlice(offset: offset, bytes: Uint8List(0), totalSize: total),
-        );
-      }
-      final raf = await conn.open(file, mode: FileMode.read);
+
+    final session = _acquireSession(endpoint, credentials);
+    final shareRelPath = _shareRelativePath(endpoint, remotePath);
+    return session.runSerialized(() async {
+      final reusedExisting = session.conn != null;
       try {
-        final bytes = await _readHandleRange(
-          raf,
+        return await _readRangeAttempt(
+          session,
+          endpoint,
+          shareRelPath,
           offset: offset,
-          length: toRead,
+          length: length,
+          credentials: credentials,
           cancelToken: cancelToken,
         );
-        if (cancelToken?.isCancelled ?? false) {
-          return const Err<VfsByteSlice, EchoError>(
-            EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
-          );
+      } catch (e) {
+        final mapped = _mapError(e, '读取 SMB 分片失败');
+        await session.closeConnection();
+        if (!reusedExisting ||
+            mapped.code == EchoErrorCode.authFailed ||
+            mapped.code == EchoErrorCode.notFound ||
+            (cancelToken?.isCancelled ?? false)) {
+          return Err<VfsByteSlice, EchoError>(mapped);
         }
-        return Ok<VfsByteSlice, EchoError>(
-          VfsByteSlice(offset: offset, bytes: bytes, totalSize: total),
-        );
-      } finally {
-        await raf.close().catchError((_) {});
+        // Single transparent reconnect retry when a pooled session went stale.
+        try {
+          return await _readRangeAttempt(
+            session,
+            endpoint,
+            shareRelPath,
+            offset: offset,
+            length: length,
+            credentials: credentials,
+            cancelToken: cancelToken,
+          );
+        } catch (retryErr) {
+          await session.closeConnection();
+          return Err<VfsByteSlice, EchoError>(_mapError(retryErr, '读取 SMB 分片失败'));
+        }
       }
-    } catch (e) {
-      return Err<VfsByteSlice, EchoError>(_mapError(e, '读取 SMB 分片失败'));
-    } finally {
-      await conn?.close().catchError((_) {});
-    }
+    });
   }
 
   @override
@@ -387,11 +631,11 @@ final class SmbConnectTransport implements SmbTransport {
 /// error. Anonymous sessions never use Windows UNC because UNC inherits the
 /// logged-in Windows account and would mask anonymous failures.
 final class CompositeSmbTransport implements SmbTransport {
-  const CompositeSmbTransport({
+  CompositeSmbTransport({
     SmbTransport? primary,
     SmbTransport? windowsUncFallback,
     this.enableWindowsUnc = false,
-  })  : _primary = primary ?? const SmbConnectTransport(),
+  })  : _primary = primary ?? SmbConnectTransport(),
         _windowsUncFallback =
             windowsUncFallback ?? const TcpAndUncSmbTransport();
 

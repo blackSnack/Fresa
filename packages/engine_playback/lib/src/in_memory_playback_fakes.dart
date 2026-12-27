@@ -420,6 +420,7 @@ final class InMemoryFrameThumbnailPort implements FrameThumbnailPort {
     MediaSourceHandle source, {
     required String mediaType,
     int maxThumbnailWidth = 720,
+    bool captureFrame = true,
     CancelToken? cancelToken,
   }) async {
     if (disposed) {
@@ -436,7 +437,7 @@ final class InMemoryFrameThumbnailPort implements FrameThumbnailPort {
       );
     }
     probeRequests.add(source);
-    final frame = mediaType == 'video'
+    final frame = (mediaType == 'video' && captureFrame)
         ? _syntheticJpeg('${source.uri}|probe|$maxThumbnailWidth')
         : null;
     return Ok<MediaProbeResult, EchoError>(

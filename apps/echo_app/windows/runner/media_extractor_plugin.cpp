@@ -92,6 +92,14 @@ MediaExtractorPlugin::MediaExtractorPlugin(flutter::BinaryMessenger* messenger,
 
 MediaExtractorPlugin::~MediaExtractorPlugin() {
   alive_->store(false);
+  {
+    std::lock_guard<std::mutex> lock(extractions_mutex_);
+    for (auto& kv : active_extractions_) {
+      kv.second->store(false);
+    }
+    active_extractions_.clear();
+    cancelled_extraction_ids_.clear();
+  }
   if (channel_) {
     channel_->SetMethodCallHandler(nullptr);
   }
@@ -107,11 +115,54 @@ MediaExtractorPlugin::~MediaExtractorPlugin() {
   }
 }
 
+std::shared_ptr<std::atomic<bool>> MediaExtractorPlugin::RegisterExtraction(
+    const std::string& extraction_id) {
+  auto task_alive = std::make_shared<std::atomic<bool>>(alive_->load());
+  if (extraction_id.empty()) {
+    return task_alive;
+  }
+  std::lock_guard<std::mutex> lock(extractions_mutex_);
+  if (cancelled_extraction_ids_.erase(extraction_id) > 0) {
+    task_alive->store(false);
+    return task_alive;
+  }
+  active_extractions_[extraction_id] = task_alive;
+  return task_alive;
+}
+
+void MediaExtractorPlugin::FinishExtraction(const std::string& extraction_id) {
+  if (extraction_id.empty()) return;
+  std::lock_guard<std::mutex> lock(extractions_mutex_);
+  active_extractions_.erase(extraction_id);
+  cancelled_extraction_ids_.erase(extraction_id);
+}
+
+void MediaExtractorPlugin::CancelExtraction(const std::string& extraction_id) {
+  if (extraction_id.empty()) return;
+  std::lock_guard<std::mutex> lock(extractions_mutex_);
+  auto it = active_extractions_.find(extraction_id);
+  if (it != active_extractions_.end()) {
+    it->second->store(false);
+  } else {
+    cancelled_extraction_ids_.insert(extraction_id);
+  }
+}
+
 void MediaExtractorPlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (call.method_name() == "cancelExtraction") {
+    const std::string extraction_id =
+        ReadStringArg(call.arguments(), "extractionId");
+    CancelExtraction(extraction_id);
+    result->Success();
+    return;
+  }
+
   if (call.method_name() == "extractPcm16ToFile") {
     echo_media::PcmExtractionRequest req;
+    const std::string extraction_id =
+        ReadStringArg(call.arguments(), "extractionId");
     req.source_path = ReadStringArg(call.arguments(), "sourcePath");
     req.output_path = ReadStringArg(call.arguments(), "outputPath");
     req.audio_track_id = ReadStringArg(call.arguments(), "audioTrackId");
@@ -126,28 +177,40 @@ void MediaExtractorPlugin::HandleMethodCall(
       result->Error("INVALID_ARGS", "Invalid PCM extraction arguments");
       return;
     }
+    auto task_alive = RegisterExtraction(extraction_id);
     auto shared_result =
         std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
             std::move(result));
-    auto alive = alive_;
+    auto plugin_alive = alive_;
     auto poster = ui_poster_;
     std::lock_guard<std::mutex> lock(workers_mutex_);
-    workers_.emplace_back([req = std::move(req), shared_result, alive, poster]() {
-      auto res = echo_media::ExtractPcm16ViaLibmpv(req, alive);
+    workers_.emplace_back([this, extraction_id, req = std::move(req),
+                           shared_result, plugin_alive, task_alive, poster]() {
+      auto res = echo_media::ExtractPcm16ViaLibmpv(req, task_alive);
+      const bool is_http =
+          req.source_path.rfind("http://", 0) == 0 ||
+          req.source_path.rfind("https://", 0) == 0;
       const bool requires_libmpv_opts = !req.http_headers.empty() ||
                                         !req.audio_track_id.empty() ||
                                         req.delay_ms != 0 || req.gain_db != 0;
-      if (!res.ok && !requires_libmpv_opts && alive->load()) {
+      const bool definitive_mpv_error =
+          res.error_code == "CANCELLED" ||
+          res.error_code == "NO_AUDIO_STREAM" ||
+          res.error_code == "READ_FAILED" ||
+          (is_http && res.error_code == "SOURCE_OPEN_FAILED");
+      if (!res.ok && !requires_libmpv_opts && !definitive_mpv_error &&
+          !is_http && task_alive->load() && plugin_alive->load()) {
         res.ok = echo_media::ExtractPcm16WithMf(
             echo_media::Utf8ToWide(req.source_path),
             echo_media::Utf8ToWide(req.output_path), req.sample_rate_hz,
-            req.max_duration_ms, alive, &res.byte_length, &res.error_code,
+            req.max_duration_ms, task_alive, &res.byte_length, &res.error_code,
             &res.error_message);
       }
-      if (!alive->load()) return;
-      poster([alive, shared_result, output_path = req.output_path,
+      FinishExtraction(extraction_id);
+      if (!plugin_alive->load()) return;
+      poster([plugin_alive, shared_result, output_path = req.output_path,
               sample_rate = req.sample_rate_hz, res = std::move(res)]() {
-        if (!alive->load()) return;
+        if (!plugin_alive->load()) return;
         if (res.ok) {
           flutter::EncodableMap payload;
           payload[flutter::EncodableValue("outputPath")] =
@@ -216,6 +279,8 @@ void MediaExtractorPlugin::HandleMethodCall(
   }
 
   echo_media::ClipExtractionRequest req;
+  const std::string extraction_id =
+      ReadStringArg(call.arguments(), "extractionId");
   req.source_path = ReadStringArg(call.arguments(), "sourcePath");
   req.output_path = ReadStringArg(call.arguments(), "outputPath");
   req.audio_track_id = ReadStringArg(call.arguments(), "audioTrackId");
@@ -234,19 +299,22 @@ void MediaExtractorPlugin::HandleMethodCall(
     return;
   }
 
+  auto task_alive = RegisterExtraction(extraction_id);
   auto shared_result =
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(
           std::move(result));
-  auto alive = alive_;
+  auto plugin_alive = alive_;
   auto poster = ui_poster_;
 
   std::lock_guard<std::mutex> lock(workers_mutex_);
-  workers_.emplace_back([req = std::move(req), shared_result, alive, poster]() {
-    auto res = echo_media::ExtractClipViaLibmpvAndMf(req, alive);
-    if (!alive->load()) return;
-    poster([alive, shared_result, output_path = req.output_path,
+  workers_.emplace_back([this, extraction_id, req = std::move(req),
+                         shared_result, plugin_alive, task_alive, poster]() {
+    auto res = echo_media::ExtractClipViaLibmpvAndMf(req, task_alive);
+    FinishExtraction(extraction_id);
+    if (!plugin_alive->load()) return;
+    poster([plugin_alive, shared_result, output_path = req.output_path,
             res = std::move(res)]() {
-      if (!alive->load()) return;
+      if (!plugin_alive->load()) return;
       if (res.ok) {
         flutter::EncodableMap payload;
         payload[flutter::EncodableValue("outputPath")] =

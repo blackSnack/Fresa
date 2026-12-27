@@ -1,12 +1,15 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:adapter_media/adapter_media.dart';
 import 'package:adapter_providers/adapter_providers.dart';
+import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
+import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -753,4 +756,485 @@ void main() {
       expect(failureErr?.code, EchoErrorCode.storageError);
     },
   );
+
+  test(
+    'SMB 5-episode series backfill resolves via LocalVfsStreamProxy, extracts cover & durations incrementally, and leaks zero proxy entries (#228)',
+    () async {
+      final dummyVideoBytes = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 19 + 3) & 0xFF),
+      );
+      final files = <String, Uint8List>{
+        for (var i = 1; i <= 5; i++)
+          '/Shameless/S01/Shameless.S01E0$i.mkv': dummyVideoBytes,
+      };
+      final smbTransport = InMemorySmbTransport(
+        expectedCredentials: const VfsCredentials(
+          username: 'tester',
+          password: 'pw',
+        ),
+        files: files,
+      );
+      final savedConn = (await bundle.remoteConnections.saveConnection(
+        protocol: VfsProtocol.smb,
+        name: 'Home SMB',
+        endpointUrl: 'smb://192.168.1.10/Media',
+        credentials: const VfsCredentials(username: 'tester', password: 'pw'),
+      ))
+          .valueOrNull!;
+
+      final series = (await bundle.containerAndGroup.createContainer(
+        StudyLibraryId.en,
+        kind: MediaContainerKind.series,
+        title: 'Shameless S01',
+      ))
+          .valueOrNull!;
+      for (var i = 1; i <= 5; i++) {
+        await bundle.mediaLibrary.importMediaItem(
+          StudyLibraryId.en,
+          NewMediaItemRequest(
+            mediaType: 'video',
+            title: 'Shameless.S01E0$i',
+            containerId: series.id,
+            episodeOrder: i,
+            sourceScheme: MediaSourceScheme.smb,
+            sourceUri:
+                'smb://192.168.1.10/Media/Shameless/S01/Shameless.S01E0$i.mkv',
+            sourceConnId: savedConn.id,
+            durationMs: 0,
+          ),
+        );
+      }
+
+      final proxy = LocalVfsStreamProxy();
+      addTearDown(proxy.dispose);
+
+      final fakeJpeg =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x42, 0x43]);
+      final seenCaptureFlags = <bool>[];
+      final seenUris = <String>[];
+      final thumbPort = _RecordingFrameThumbPort(
+        onProbe: (source, captureFrame) {
+          seenUris.add(source.uri);
+          seenCaptureFlags.add(captureFrame);
+          return Ok<MediaProbeResult, EchoError>(
+            MediaProbeResult(
+              durationMs: 3200000,
+              firstFrameJpeg: captureFrame ? fakeJpeg : null,
+            ),
+          );
+        },
+      );
+      final probe = FrameThumbnailMetadataProbe(thumbnailPort: thumbPort);
+
+      var partialUpdates = 0;
+      EchoError? reportedErr;
+      final changed = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: probe,
+        entry: LibraryEntry(
+          id: series.id,
+          isContainer: true,
+          mediaType: 'series',
+          title: series.title,
+          sourceScheme: 'smb',
+          sourceLabel: 'SMB',
+          durationMs: 0,
+          lastPositionMs: 0,
+          episodeCount: 5,
+          updatedAt: series.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri:
+              'smb://192.168.1.10/Media/Shameless/S01/Shameless.S01E01.mkv',
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        remoteConnectionStore: bundle.remoteConnections,
+        vfsAdapterFactory: (config, creds) => SmbVfsAdapter(
+          config: config,
+          credentials: creds,
+          transport: smbTransport,
+        ),
+        streamProxy: proxy,
+        logger: logger,
+        onPartialUpdate: () => partialUpdates++,
+        onProbeError: (err) => reportedErr = err,
+      );
+
+      expect(changed, isTrue);
+      expect(reportedErr, isNull);
+      expect(partialUpdates, 5);
+      // Every episode was resolved via loopback HTTP proxy, not raw smb://
+      expect(seenUris, hasLength(5));
+      for (final uri in seenUris) {
+        expect(uri, startsWith('http://127.0.0.1:'));
+      }
+      // Episode 1 captured cover frame; episodes 2..5 skipped frame capture.
+      expect(seenCaptureFlags, <bool>[true, false, false, false, false]);
+      // Zero leaked stream proxy registrations.
+      expect(proxy.registeredCount, 0);
+
+      final entriesRes =
+          await bundle.mediaLibrary.listLibraryEntries(StudyLibraryId.en);
+      final seriesEntry =
+          entriesRes.valueOrNull!.singleWhere((e) => e.id == series.id);
+      expect(seriesEntry.durationMs, 3200000 * 5);
+      expect(seriesEntry.coverBlobHash, isNotNull);
+      final storedCover = (await bundle.assetLedger.readAssetBytes(
+        StudyLibraryId.en,
+        seriesEntry.coverBlobHash!,
+      ))
+          .valueOrNull;
+      expect(storedCover, equals(fakeJpeg));
+    },
+  );
+
+  test(
+    'SMB series auto-scrape falls back to candidate #2 on image download failure and skips all video frame captures (#228)',
+    () async {
+      final dummyVideoBytes = Uint8List.fromList(List<int>.filled(2048, 7));
+      final smbTransport = InMemorySmbTransport(
+        files: <String, Uint8List>{
+          '/Shameless/S01/Shameless.S01E01.mkv': dummyVideoBytes,
+          '/Shameless/S01/Shameless.S01E02.mkv': dummyVideoBytes,
+        },
+      );
+      final savedConn = (await bundle.remoteConnections.saveConnection(
+        protocol: VfsProtocol.smb,
+        name: 'LAN SMB',
+        endpointUrl: 'smb://192.168.1.20/Share',
+      ))
+          .valueOrNull!;
+      final series = (await bundle.containerAndGroup.createContainer(
+        StudyLibraryId.en,
+        kind: MediaContainerKind.series,
+        title: 'Shameless S01',
+      ))
+          .valueOrNull!;
+      for (var i = 1; i <= 2; i++) {
+        await bundle.mediaLibrary.importMediaItem(
+          StudyLibraryId.en,
+          NewMediaItemRequest(
+            mediaType: 'video',
+            title: 'Shameless.S01E0$i',
+            containerId: series.id,
+            episodeOrder: i,
+            sourceScheme: MediaSourceScheme.smb,
+            sourceUri:
+                'smb://192.168.1.20/Share/Shameless/S01/Shameless.S01E0$i.mkv',
+            sourceConnId: savedConn.id,
+            durationMs: 0,
+          ),
+        );
+      }
+
+      final posterJpeg =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x99, 0x88]);
+      final fallbackScraperClient = MockClient((req) async {
+        if (req.url.path.contains('cand1.jpg')) {
+          return http.Response('timeout', 503);
+        }
+        if (req.url.path.contains('cand2.jpg')) {
+          return http.Response.bytes(
+            posterJpeg,
+            200,
+            headers: const <String, String>{'content-type': 'image/jpeg'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+      final customScraper = CoverScraperService(httpClient: fallbackScraperClient);
+      final customRegistry = ServiceProviderRegistry();
+      customRegistry.register(
+        descriptor: CoverScraperDescriptors.tvmaze,
+        factory: (inst) => _StubCoverProvider(
+          instance: inst,
+          candidates: const <ScrapedCoverCandidate>[
+            ScrapedCoverCandidate(
+              title: 'Shameless',
+              imageUrl: 'https://1.1.1.1/cand1.jpg',
+              sourceLabel: 'TVmaze',
+            ),
+            ScrapedCoverCandidate(
+              title: 'Shameless',
+              imageUrl: 'https://1.1.1.1/cand2.jpg',
+              sourceLabel: 'TVmaze',
+            ),
+          ],
+        ),
+      );
+
+      final proxy = LocalVfsStreamProxy();
+      addTearDown(proxy.dispose);
+      final seenCaptureFlags = <bool>[];
+      final thumbPort = _RecordingFrameThumbPort(
+        onProbe: (source, captureFrame) {
+          seenCaptureFlags.add(captureFrame);
+          return const Ok<MediaProbeResult, EchoError>(
+            MediaProbeResult(durationMs: 2800000),
+          );
+        },
+      );
+
+      var partialUpdates = 0;
+      final changed = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: FrameThumbnailMetadataProbe(thumbnailPort: thumbPort),
+        entry: LibraryEntry(
+          id: series.id,
+          isContainer: true,
+          mediaType: 'series',
+          title: series.title,
+          sourceScheme: 'smb',
+          sourceLabel: 'SMB',
+          durationMs: 0,
+          lastPositionMs: 0,
+          episodeCount: 2,
+          updatedAt: series.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri:
+              'smb://192.168.1.20/Share/Shameless/S01/Shameless.S01E01.mkv',
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: customScraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: true,
+          autoScrapeOnImport: true,
+        ),
+        contentRegistry: customRegistry,
+        remoteConnectionStore: bundle.remoteConnections,
+        vfsAdapterFactory: (config, creds) => SmbVfsAdapter(
+          config: config,
+          credentials: creds,
+          transport: smbTransport,
+        ),
+        streamProxy: proxy,
+        logger: logger,
+        onPartialUpdate: () => partialUpdates++,
+      );
+
+      expect(changed, isTrue);
+      // 1 update for scraped poster + 2 updates for episode durations.
+      expect(partialUpdates, 3);
+      // Poster already applied, so neither episode needed frame capture.
+      expect(seenCaptureFlags, <bool>[false, false]);
+      expect(proxy.registeredCount, 0);
+
+      final entriesRes =
+          await bundle.mediaLibrary.listLibraryEntries(StudyLibraryId.en);
+      final seriesEntry =
+          entriesRes.valueOrNull!.singleWhere((e) => e.id == series.id);
+      expect(seriesEntry.durationMs, 2800000 * 2);
+      expect(seriesEntry.coverBlobHash, isNotNull);
+      expect(
+        (await bundle.assetLedger.readAssetBytes(
+          StudyLibraryId.en,
+          seriesEntry.coverBlobHash!,
+        ))
+            .valueOrNull,
+        equals(posterJpeg),
+      );
+    },
+  );
+
+  test(
+    'standalone SMB video backfill extracts cover & duration and offline SMB reports explicit error (#228)',
+    () async {
+      final dummyBytes = Uint8List.fromList(List<int>.filled(1024, 9));
+      final onlineTransport = InMemorySmbTransport(
+        files: <String, Uint8List>{'/movie.mkv': dummyBytes},
+      );
+      final offlineTransport = InMemorySmbTransport(isOnline: false);
+      final savedConn = (await bundle.remoteConnections.saveConnection(
+        protocol: VfsProtocol.smb,
+        name: 'Single SMB',
+        endpointUrl: 'smb://192.168.1.30/Videos',
+      ))
+          .valueOrNull!;
+      final item = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Single SMB Movie',
+          sourceScheme: MediaSourceScheme.smb,
+          sourceUri: 'smb://192.168.1.30/Videos/movie.mkv',
+          sourceConnId: savedConn.id,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      final proxy = LocalVfsStreamProxy();
+      addTearDown(proxy.dispose);
+      final fakeJpeg =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22]);
+
+      EchoError? offlineErr;
+      final offlineChanged = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: _FakeProbe(
+          (_, __) async => Ok<MediaMetadata, EchoError>(
+            MediaMetadata(durationMs: 123000, firstFrameJpeg: fakeJpeg),
+          ),
+        ),
+        entry: LibraryEntry(
+          id: item.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: item.title,
+          sourceScheme: 'smb',
+          sourceLabel: 'SMB',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: item.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: item.sourceUri,
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        remoteConnectionStore: bundle.remoteConnections,
+        vfsAdapterFactory: (config, creds) => SmbVfsAdapter(
+          config: config,
+          credentials: creds,
+          transport: offlineTransport,
+        ),
+        streamProxy: proxy,
+        logger: logger,
+        onProbeError: (err) => offlineErr = err,
+      );
+      expect(offlineChanged, isFalse);
+      expect(offlineErr?.code, EchoErrorCode.networkError);
+      expect(proxy.registeredCount, 0);
+
+      EchoError? onlineErr;
+      final onlineChanged = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: _FakeProbe(
+          (uri, __) async {
+            expect(uri, startsWith('http://127.0.0.1:'));
+            return Ok<MediaMetadata, EchoError>(
+              MediaMetadata(durationMs: 456000, firstFrameJpeg: fakeJpeg),
+            );
+          },
+        ),
+        entry: LibraryEntry(
+          id: item.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: item.title,
+          sourceScheme: 'smb',
+          sourceLabel: 'SMB',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: item.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: item.sourceUri,
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        remoteConnectionStore: bundle.remoteConnections,
+        vfsAdapterFactory: (config, creds) => SmbVfsAdapter(
+          config: config,
+          credentials: creds,
+          transport: onlineTransport,
+        ),
+        streamProxy: proxy,
+        logger: logger,
+        onProbeError: (err) => onlineErr = err,
+      );
+      expect(onlineChanged, isTrue);
+      expect(onlineErr, isNull);
+      expect(proxy.registeredCount, 0);
+
+      final updated = (await bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        item.id,
+      ))
+          .valueOrNull!;
+      expect(updated.durationMs, 456000);
+      expect(updated.coverBlobHash, isNotNull);
+    },
+  );
+}
+
+final class _RecordingFrameThumbPort implements FrameThumbnailPort {
+  _RecordingFrameThumbPort({required this.onProbe});
+
+  final Result<MediaProbeResult, EchoError> Function(
+    MediaSourceHandle source,
+    bool captureFrame,
+  ) onProbe;
+
+  @override
+  Future<Result<Uint8List, EchoError>> captureThumbnail(
+    FrameThumbnailRequest request, {
+    CancelToken? cancelToken,
+  }) async =>
+      const Err<Uint8List, EchoError>(
+        EchoError(code: EchoErrorCode.unknown, message: 'unused'),
+      );
+
+  @override
+  Future<Result<MediaProbeResult, EchoError>> probeMedia(
+    MediaSourceHandle source, {
+    required String mediaType,
+    int maxThumbnailWidth = 720,
+    bool captureFrame = true,
+    CancelToken? cancelToken,
+  }) async =>
+      onProbe(source, captureFrame);
+
+  @override
+  Future<void> dispose() async {}
+}
+
+final class _StubCoverProvider implements CoverScraperProvider {
+  const _StubCoverProvider({
+    required this.instance,
+    required this.candidates,
+  });
+
+  @override
+  ServiceProviderDescriptor get descriptor => CoverScraperDescriptors.tvmaze;
+
+  @override
+  final ServiceProviderInstance instance;
+  final List<ScrapedCoverCandidate> candidates;
+
+  @override
+  Future<Result<List<ScrapedCoverCandidate>, EchoError>> searchCovers({
+    required ParsedMediaQuery query,
+    CancelToken? cancelToken,
+  }) async =>
+      Ok<List<ScrapedCoverCandidate>, EchoError>(candidates);
 }

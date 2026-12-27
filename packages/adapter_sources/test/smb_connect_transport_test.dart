@@ -174,6 +174,170 @@ void main() {
       expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
       expect(fakeConn.openCalls, 0);
     });
+
+    test(
+      'sequential readRange calls reuse pooled SMB session and open file handle',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(25000, (i) => (i * 29 + 11) & 0xFF),
+        );
+        var connectCalls = 0;
+        final fakeConn = _BufferedFakeSmbConnect(payload);
+        final transport = SmbConnectTransport(
+          connectOverride: (_, __) async {
+            connectCalls++;
+            return fakeConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final c1 = await transport.readRange(
+          endpoint,
+          '/episode.mkv',
+          offset: 0,
+          length: 8000,
+        );
+        final c2 = await transport.readRange(
+          endpoint,
+          '/episode.mkv',
+          offset: 8000,
+          length: 8000,
+        );
+        final c3 = await transport.readRange(
+          endpoint,
+          '/episode.mkv',
+          offset: 16000,
+          length: 10000,
+        );
+
+        expect(c1.isOk, isTrue);
+        expect(c2.isOk, isTrue);
+        expect(c3.isOk, isTrue);
+        expect(c1.valueOrNull!.bytes, payload.sublist(0, 8000));
+        expect(c2.valueOrNull!.bytes, payload.sublist(8000, 16000));
+        expect(c3.valueOrNull!.bytes, payload.sublist(16000));
+        expect(connectCalls, 1);
+        expect(fakeConn.fileCalls, 1);
+        expect(fakeConn.openCalls, 1);
+      },
+    );
+
+    test(
+      'non-sequential seek reuses warm SMB session while reopening file handle cleanly',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(30000, (i) => (i * 13 + 5) & 0xFF),
+        );
+        var connectCalls = 0;
+        final fakeConn = _BufferedFakeSmbConnect(payload);
+        final transport = SmbConnectTransport(
+          connectOverride: (_, __) async {
+            connectCalls++;
+            return fakeConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final first = await transport.readRange(
+          endpoint,
+          '/seek.mkv',
+          offset: 0,
+          length: 4096,
+        );
+        // Forward seek within 64 KiB window must reopen handle to avoid
+        // smb_connect SmbRandomAccessFile forward-buffer cursor bug.
+        final jumped = await transport.readRange(
+          endpoint,
+          '/seek.mkv',
+          offset: 10000,
+          length: 4096,
+        );
+        final backward = await transport.readRange(
+          endpoint,
+          '/seek.mkv',
+          offset: 512,
+          length: 2048,
+        );
+
+        expect(first.valueOrNull!.bytes, payload.sublist(0, 4096));
+        expect(jumped.valueOrNull!.bytes, payload.sublist(10000, 14096));
+        expect(backward.valueOrNull!.bytes, payload.sublist(512, 2560));
+        expect(connectCalls, 1);
+        expect(fakeConn.openCalls, 3);
+      },
+    );
+
+    test(
+      'stale pooled SMB session automatically reconnects once and recovers',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(16000, (i) => (i * 7 + 1) & 0xFF),
+        );
+        var connectCalls = 0;
+        final firstConn = _BufferedFakeSmbConnect(payload);
+        final secondConn = _BufferedFakeSmbConnect(payload);
+        final transport = SmbConnectTransport(
+          connectOverride: (_, __) async {
+            connectCalls++;
+            return connectCalls == 1 ? firstConn : secondConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final ok1 = await transport.readRange(
+          endpoint,
+          '/drop.mkv',
+          offset: 0,
+          length: 4096,
+        );
+        expect(ok1.isOk, isTrue);
+
+        // Simulate TCP/SMB server dropping the pooled connection.
+        firstConn.failReadsWith = const SocketException('Connection reset');
+
+        final ok2 = await transport.readRange(
+          endpoint,
+          '/drop.mkv',
+          offset: 4096,
+          length: 4096,
+        );
+        expect(ok2.isOk, isTrue);
+        expect(ok2.valueOrNull!.bytes, payload.sublist(4096, 8192));
+        expect(connectCalls, 2);
+        expect(firstConn.closeCalls, 1);
+      },
+    );
+
+    test(
+      'distinct credentials never share a pooled SMB session',
+      () async {
+        final payload = Uint8List.fromList(List<int>.generate(4096, (i) => i & 0xFF));
+        var connectCalls = 0;
+        final transport = SmbConnectTransport(
+          connectOverride: (_, __) async {
+            connectCalls++;
+            return _BufferedFakeSmbConnect(payload);
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.readRange(
+          endpoint,
+          '/a.mkv',
+          offset: 0,
+          length: 1024,
+          credentials: const VfsCredentials(username: 'alice', password: 'p1'),
+        );
+        await transport.readRange(
+          endpoint,
+          '/a.mkv',
+          offset: 0,
+          length: 1024,
+          credentials: const VfsCredentials(username: 'bob', password: 'p2'),
+        );
+        expect(connectCalls, 2);
+      },
+    );
   });
 }
 
@@ -181,24 +345,30 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
   _BufferedFakeSmbConnect(this._bytes);
 
   final Uint8List _bytes;
+  int fileCalls = 0;
   int openCalls = 0;
   int openReadCalls = 0;
+  int closeCalls = 0;
+  Object? failReadsWith;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 
   @override
-  Future<SmbFile> file(String path) async => SmbFile(
-        path,
-        '\\\\127.0.0.1\\EchoTest$path',
-        'EchoTest',
-        0,
-        0,
-        0,
-        0,
-        _bytes.length,
-        true,
-      );
+  Future<SmbFile> file(String path) async {
+    fileCalls++;
+    return SmbFile(
+      path,
+      '\\\\127.0.0.1\\EchoTest$path',
+      'EchoTest',
+      0,
+      0,
+      0,
+      0,
+      _bytes.length,
+      true,
+    );
+  }
 
   @override
   Future<RandomAccessFile> open(
@@ -206,17 +376,20 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
     FileMode mode = FileMode.read,
   }) async {
     openCalls++;
-    return _InMemoryRandomAccessFile(_bytes);
+    return _InMemoryRandomAccessFile(_bytes, () => failReadsWith);
   }
 
   @override
-  Future<void> close() async {}
+  Future<void> close() async {
+    closeCalls++;
+  }
 }
 
 final class _InMemoryRandomAccessFile implements RandomAccessFile {
-  _InMemoryRandomAccessFile(this._bytes);
+  _InMemoryRandomAccessFile(this._bytes, this._readError);
 
   final Uint8List _bytes;
+  final Object? Function() _readError;
   int _position = 0;
 
   @override
@@ -230,6 +403,8 @@ final class _InMemoryRandomAccessFile implements RandomAccessFile {
 
   @override
   Future<int> readInto(List<int> buffer, [int start = 0, int? end]) async {
+    final err = _readError();
+    if (err != null) throw err;
     final stop = end ?? buffer.length;
     final maxLen = stop - start;
     if (maxLen <= 0 || _position >= _bytes.length) return 0;
