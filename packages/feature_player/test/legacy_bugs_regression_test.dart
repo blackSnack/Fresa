@@ -288,10 +288,11 @@ void main() {
     );
   });
 
-  testWidgets('#137 SentenceStudySheet play button seeks AND starts playback, and flashcard menu never fakes toast when unmounted',
+  testWidgets('#270 SentenceStudySheet play button never starts main player, and flashcard menu never fakes toast when unmounted',
       (tester) async {
     final engine = FakeMediaEngine(duration: const Duration(seconds: 20));
     addTearDown(engine.dispose);
+    await engine.seek(const Duration(milliseconds: 1200));
 
     const cue = PlayerCueItem(
       index: 1,
@@ -314,11 +315,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(engine.currentState.isPlaying, isFalse);
+    expect(engine.currentState.position, const Duration(milliseconds: 1200));
     await tester.tap(find.byKey(const ValueKey<String>('sentence_cue_play_btn')));
     await tester.pumpAndSettle();
 
-    expect(engine.currentState.position, const Duration(milliseconds: 4500));
-    expect(engine.currentState.isPlaying, isTrue);
+    // Isolated cue playback MUST NEVER start or seek the main player (#270).
+    expect(engine.currentState.position, const Duration(milliseconds: 1200));
+    expect(engine.currentState.isPlaying, isFalse);
 
     await tester.tap(find.byKey(const ValueKey<String>('sentence_more_menu')));
     await tester.pumpAndSettle();

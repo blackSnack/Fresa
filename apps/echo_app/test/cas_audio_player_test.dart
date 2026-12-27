@@ -31,6 +31,12 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
   }
 
   @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
   Future<void> setPitch(double pitch) async {}
 
   @override

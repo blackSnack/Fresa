@@ -15,6 +15,8 @@ abstract interface class CasAudioPlaybackBackend {
     String? deviceName,
   });
   Future<void> openAndPlay(String filePath);
+  Future<void> pause();
+  Future<void> resume();
   Future<void> stop();
   Future<void> dispose();
 }
@@ -43,9 +45,12 @@ final class CasAudioBytesPlayer {
   double? _lastAppliedRate;
   Timer? _safetyCleanupTimer;
   final ValueNotifier<bool> _playingNotifier = ValueNotifier<bool>(false);
+  final StreamController<bool> _completedController =
+      StreamController<bool>.broadcast();
   bool _disposed = false;
   bool _acceptingCompletion = false;
   bool _isBackendActive = false;
+  bool _isPaused = false;
   int _playGeneration = 0;
   int _counter = 0;
   String? _preferredOutputDeviceId;
@@ -53,6 +58,10 @@ final class CasAudioBytesPlayer {
   bool _deviceApplyPending = false;
 
   ValueListenable<bool> get playingListenable => _playingNotifier;
+
+  /// Emits `true` strictly when the active isolated audio track reaches its
+  /// real end (stale `completed` events emitted after `stop()` are ignored).
+  Stream<bool> get completedStream => _completedController.stream;
 
   /// Detects whether [bytes] carry a RIFF/WAVE header so temporary playback
   /// files use `.wav` instead of mislabeling uncompressed PCM as `.m4a`.
@@ -93,8 +102,12 @@ final class CasAudioBytesPlayer {
         if (!completed || !_acceptingCompletion || _disposed) return;
         _acceptingCompletion = false;
         _isBackendActive = false;
+        _isPaused = false;
         _playingNotifier.value = false;
         _deleteActiveTempFile();
+        if (!_completedController.isClosed) {
+          _completedController.add(true);
+        }
       });
       return created;
     } catch (_) {
@@ -295,6 +308,7 @@ final class CasAudioBytesPlayer {
         return;
       }
       _isBackendActive = true;
+      _isPaused = false;
       _playingNotifier.value = true;
       _acceptingCompletion = true;
       _safetyCleanupTimer = Timer(const Duration(minutes: 5), () {
@@ -311,10 +325,35 @@ final class CasAudioBytesPlayer {
     }
   }
 
+  Future<void> pause() async {
+    if (_disposed || !_isBackendActive || _isPaused) return;
+    _isPaused = true;
+    _acceptingCompletion = false;
+    _playingNotifier.value = false;
+    try {
+      await _backend?.pause();
+    } catch (_) {}
+  }
+
+  Future<void> resume() async {
+    if (_disposed || !_isBackendActive || !_isPaused) return;
+    _isPaused = false;
+    _acceptingCompletion = true;
+    _playingNotifier.value = true;
+    try {
+      await _backend?.resume();
+    } catch (_) {
+      _isPaused = true;
+      _acceptingCompletion = false;
+      _playingNotifier.value = false;
+    }
+  }
+
   Future<void> stop() async {
     ++_playGeneration;
     _acceptingCompletion = false;
     _isBackendActive = false;
+    _isPaused = false;
     _playingNotifier.value = false;
     try {
       await _backend?.stop();
@@ -328,6 +367,7 @@ final class CasAudioBytesPlayer {
     ++_playGeneration;
     _acceptingCompletion = false;
     _isBackendActive = false;
+    _isPaused = false;
     _playingNotifier.value = false;
     await _completedSub?.cancel();
     _completedSub = null;
@@ -337,6 +377,7 @@ final class CasAudioBytesPlayer {
     } catch (_) {}
     _backend = null;
     _deleteActiveTempFile();
+    await _completedController.close();
     _playingNotifier.dispose();
   }
 }

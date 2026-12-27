@@ -44,6 +44,30 @@ final playerStopAudioBytesProvider = Provider<Future<void> Function()?>(
   (_) => null,
 );
 
+/// Optional pause hook matching [playerPlayAudioBytesProvider] for isolated
+/// single-cue playback pause without touching the main player (#270).
+final playerPauseAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
+/// Optional resume hook matching [playerPauseAudioBytesProvider] for isolated
+/// single-cue playback resume without touching the main player (#270).
+final playerResumeAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
+/// Optional completion stream matching [playerPlayAudioBytesProvider] so
+/// isolated single-cue playback transitions accurately to `completed` (#270).
+final playerAudioBytesCompletedStreamProvider = Provider<Stream<bool>?>(
+  (_) => null,
+);
+
+/// Optional [AudioExtractionPort] seam used to slice `[cue.startMs, cue.endMs]`
+/// for isolated single-cue audition in `SentenceStudySheet` (#270).
+final playerAudioExtractionPortProvider = Provider<AudioExtractionPort?>(
+  (_) => null,
+);
+
 /// Automatically compare the original cue and a newly recorded take.
 final playerShadowAutoCompareProvider = StateProvider<bool>((_) => true);
 

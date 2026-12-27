@@ -84,6 +84,12 @@ final class MediaKitCasPlaybackBackend implements CasAudioPlaybackBackend {
       _player.open(Media(filePath), play: true);
 
   @override
+  Future<void> pause() => _player.pause();
+
+  @override
+  Future<void> resume() => _player.play();
+
+  @override
   Future<void> stop() => _player.stop();
 
   @override

@@ -1542,6 +1542,18 @@ List<Override> buildRootProviderOverrides({
     playerStopAudioBytesProvider.overrideWith(
       (ref) => ref.watch(casAudioBytesPlayerProvider).stop,
     ),
+    playerPauseAudioBytesProvider.overrideWith(
+      (ref) => ref.watch(casAudioBytesPlayerProvider).pause,
+    ),
+    playerResumeAudioBytesProvider.overrideWith(
+      (ref) => ref.watch(casAudioBytesPlayerProvider).resume,
+    ),
+    playerAudioBytesCompletedStreamProvider.overrideWith(
+      (ref) => ref.watch(casAudioBytesPlayerProvider).completedStream,
+    ),
+    playerAudioExtractionPortProvider.overrideWith(
+      (ref) => ref.watch(audioExtractionPortProvider),
+    ),
     dictationAnimateBreathingProvider.overrideWithValue(
       animateDictationBreathing,
     ),

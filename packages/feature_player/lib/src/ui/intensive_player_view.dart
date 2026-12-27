@@ -14,6 +14,7 @@ import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
 import 'blind_gloss_hint.dart';
+import 'echo_audio_wave_widgets.dart';
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
 import 'sentence_study_sheet.dart';
@@ -127,12 +128,14 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         mediaId: uiState.launchRequest.mediaId,
         languageCode: originLibraryId.value,
         libraryId: originLibraryId,
+        sourceScheme: uiState.launchRequest.sourceScheme,
+        sourceUri: uiState.launchRequest.sourceUri,
+        httpHeaders: uiState.launchRequest.httpHeaders,
+        audioTrackConfig: ref.read(playerActiveAudioTrackConfigProvider),
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
-        onPlayCue: () => controller.playCueFromStart(cue),
         onToggleShadowRecording: controller.toggleShadowRecording,
-        onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
         onResumeEcho: controller.resumeAfterEchoPause,
       ),
@@ -2694,7 +2697,7 @@ class _PlayerBottomArea extends StatelessWidget {
       background: micBackground,
       onPressed: () => unawaited(controller.toggleShadowRecording()),
       child: showWaveform
-          ? _LiveWaveBars(
+          ? EchoLiveWaveBars(
               key: const ValueKey<String>('player_recording_waveform'),
               color: tokens.onAccentPrimary,
               bars: waveBars,
@@ -2991,146 +2994,6 @@ class _RoundActionButton extends StatelessWidget {
           child: Center(child: child),
         ),
       ),
-    );
-  }
-}
-
-/// Three centered rounded vertical bars matching the reference voice button:
-/// rests as compact capsules (`[6, 8, 6]`) when quiet and bounces smoothly
-/// (`[15, 22, 15]`+) with live PCM amplitude while recording or comparing.
-class _LiveWaveBars extends StatefulWidget {
-  const _LiveWaveBars({
-    super.key,
-    required this.color,
-    required this.bars,
-    this.isPlaybackPulse = false,
-  });
-
-  final Color color;
-  final List<double> bars;
-  final bool isPlaybackPulse;
-
-  @override
-  State<_LiveWaveBars> createState() => _LiveWaveBarsState();
-}
-
-class _LiveWaveBarsState extends State<_LiveWaveBars> {
-  Timer? _pulseTimer;
-  int _phase = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncTimer();
-  }
-
-  @override
-  void didUpdateWidget(covariant _LiveWaveBars oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isPlaybackPulse != widget.isPlaybackPulse) {
-      _syncTimer();
-    }
-  }
-
-  void _syncTimer() {
-    _pulseTimer?.cancel();
-    _pulseTimer = null;
-    if (widget.isPlaybackPulse) {
-      _pulseTimer = Timer.periodic(const Duration(milliseconds: 95), (_) {
-        if (!mounted) return;
-        setState(() => _phase++);
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulseTimer?.cancel();
-    super.dispose();
-  }
-
-  static const double _speechNoiseGate = 0.035;
-
-  double _boost(double raw) {
-    final clamped = raw.clamp(0.0, 1.0).toDouble();
-    if (clamped <= _speechNoiseGate) return 0.0;
-    final gated = ((clamped - _speechNoiseGate) / (1.0 - _speechNoiseGate))
-        .clamp(0.0, 1.0);
-    return math.pow(gated, 0.65).toDouble();
-  }
-
-  List<double> _computeHeights() {
-    if (widget.isPlaybackPulse) {
-      // Self-recording playback supplies the real recorded envelope bars:
-      // follow the actual voice amplitude and stay calm during silent pauses.
-      if (widget.bars.isNotEmpty) {
-        final len = widget.bars.length;
-        final i0 = _phase % len;
-        final i1 = (_phase + 1) % len;
-        final i2 = (_phase + 2) % len;
-        final b0 = _boost(widget.bars[i0]);
-        final b1 = _boost(widget.bars[i1]);
-        final b2 = _boost(widget.bars[i2]);
-        final peak = math.max(b0, math.max(b1, b2));
-        if (peak <= 0.0) {
-          return const <double>[6.0, 8.0, 6.0];
-        }
-        return <double>[
-          (6.0 + (0.65 * b0 + 0.35 * peak) * 10.0).clamp(6.0, 18.0),
-          (8.0 + peak * 14.0).clamp(8.0, 23.0),
-          (6.0 + (0.65 * b2 + 0.35 * peak) * 10.0).clamp(6.0, 18.0),
-        ];
-      }
-      // Original video playback has no live PCM amplitude stream from libmpv;
-      // show a gentle playback activity rhythm only while original audio plays.
-      final env = 0.32 + 0.45 * (0.5 + 0.5 * math.sin(_phase * 0.72));
-      final leftWave = 0.78 + 0.22 * math.sin(_phase * 1.15);
-      final rightWave = 0.78 + 0.22 * math.cos(_phase * 1.05 + 0.8);
-      return <double>[
-        (6.0 + env * 9.0 * leftWave).clamp(6.0, 17.0),
-        (8.0 + env * 12.0).clamp(8.0, 21.0),
-        (6.0 + env * 9.0 * rightWave).clamp(6.0, 17.0),
-      ];
-    }
-
-    if (widget.bars.isEmpty) {
-      return const <double>[6.0, 8.0, 6.0];
-    }
-    final n = widget.bars.length;
-    final b0 = _boost(n >= 3 ? widget.bars[n - 3] : widget.bars[n - 1]);
-    final b1 = _boost(n >= 2 ? widget.bars[n - 2] : widget.bars[n - 1]);
-    final b2 = _boost(widget.bars[n - 1]);
-    final peak = math.max(b0, math.max(b1, b2));
-    if (peak <= 0.0) {
-      return const <double>[6.0, 8.0, 6.0];
-    }
-    return <double>[
-      6.0 + (0.65 * b0 + 0.35 * peak) * 10.0,
-      8.0 + peak * 14.0,
-      6.0 + (0.65 * b2 + 0.35 * peak) * 10.0,
-    ];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final heights = _computeHeights();
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: List<Widget>.generate(3, (index) {
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 85),
-          curve: Curves.easeOutCubic,
-          width: 3.5,
-          height: heights[index],
-          margin: EdgeInsets.only(right: index == 2 ? 0 : 4.0),
-          decoration: BoxDecoration(
-            color: widget.color,
-            borderRadius: BorderRadius.circular(999),
-          ),
-        );
-      }),
     );
   }
 }
