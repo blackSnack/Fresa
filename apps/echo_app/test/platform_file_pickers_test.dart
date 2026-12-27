@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/platform_bookmarks.dart';
 import 'package:echo_app/src/platform_file_pickers.dart';
+import 'package:echo_app/src/remote_media_source_resolver.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -528,5 +529,50 @@ void main() {
       await access.valueOrNull!.release();
       expect(tempExport.existsSync(), isFalse);
     });
+
+    test(
+      'resolvePlayableMediaSource resolves phasset:// through bookmarkService and releases temporary export (#261 + #279)',
+      () async {
+        final tempDir =
+            await Directory.systemTemp.createTemp('echo_phasset_resolver_');
+        addTearDown(() async {
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        final tempExport =
+            File('${tempDir.path}${Platform.pathSeparator}echo_ph_probe.mov')
+              ..writeAsBytesSync(<int>[7, 8, 9]);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+          return <String, Object?>{
+            'status': 'resolved',
+            'path': tempExport.path,
+            'temporary': true,
+          };
+        });
+
+        final service = PlatformSecurityBookmarkService(
+          channel: iosSecurityBookmarkChannel,
+          photoChannel: iosPhotoPickerChannel,
+          isIosOverride: true,
+        );
+
+        final resolvedRes = await resolvePlayableMediaSource(
+          scheme: MediaSourceScheme.local,
+          sourceUri: 'phasset://ID%2FL0%2F001/Clip.mov',
+          title: 'Clip.mov',
+          bookmarkService: service,
+        );
+        expect(resolvedRes.isOk, isTrue);
+        final resolved = resolvedRes.valueOrNull!;
+        expect(resolved.uri, tempExport.path);
+        expect(resolved.bookmarkHandle, isNotNull);
+        expect(tempExport.existsSync(), isTrue);
+
+        await resolved.release();
+        expect(tempExport.existsSync(), isFalse);
+      },
+    );
   });
 }

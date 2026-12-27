@@ -9,11 +9,14 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
-// Native Windows Media Foundation audio clip extractor (`IMFSourceReader` ->
-// AAC-LC M4A `IMFSinkWriter`) bound to MethodChannel "app.echospeak/media_extractor".
+#include "media_extractor_core.h"
+
+// Native Windows audio extractor (`libmpv` -> DSP -> MF AAC-LC M4A / PCM16)
+// bound to MethodChannel "app.echospeak/media_extractor".
 class MediaExtractorPlugin {
  public:
   using UiTaskPoster = std::function<void(std::function<void()>)>;
@@ -32,7 +35,7 @@ class MediaExtractorPlugin {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   UiTaskPoster ui_poster_;
-  std::shared_ptr<std::atomic<bool>> alive_;
+  echo_media::ExtractionCancellationRegistry cancellation_registry_;
   std::mutex workers_mutex_;
   std::vector<std::thread> workers_;
 };

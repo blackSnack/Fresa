@@ -225,6 +225,7 @@ final class _AltFrameThumbnailPort implements FrameThumbnailPort {
     MediaSourceHandle source, {
     required String mediaType,
     int maxThumbnailWidth = 720,
+    bool captureFrame = true,
     CancelToken? cancelToken,
   }) async {
     if (_disposed) {
@@ -240,7 +241,7 @@ final class _AltFrameThumbnailPort implements FrameThumbnailPort {
     return Ok<MediaProbeResult, EchoError>(
       MediaProbeResult(
         durationMs: 24000,
-        firstFrameJpeg: mediaType == 'video'
+        firstFrameJpeg: (mediaType == 'video' && captureFrame)
             ? Uint8List.fromList(const <int>[0xFF, 0xD8, 0xFF, 0xD9])
             : null,
       ),

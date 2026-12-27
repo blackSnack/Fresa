@@ -4,11 +4,85 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace echo_media {
+
+// Thread-safe cancellation registry shared by MediaExtractorPlugin workers.
+//
+// - Named requests (non-empty `extraction_id`) receive an isolated per-request
+//   cancellation flag so `Cancel(id)` only aborts that request while leaving
+//   other active requests and plugin lifetime intact.
+// - Anonymous requests (empty `extraction_id`, e.g. legacy PCM callers) share
+//   the plugin-lifetime `plugin_alive_` flag so `Shutdown()` cancels them
+//   immediately instead of blocking `~MediaExtractorPlugin()` on `thread::join`.
+class ExtractionCancellationRegistry {
+ public:
+  ExtractionCancellationRegistry()
+      : plugin_alive_(std::make_shared<std::atomic<bool>>(true)) {}
+
+  std::shared_ptr<std::atomic<bool>> plugin_alive() const {
+    return plugin_alive_;
+  }
+
+  std::shared_ptr<std::atomic<bool>> Register(
+      const std::string& extraction_id) {
+    if (extraction_id.empty()) {
+      return plugin_alive_;
+    }
+    auto task_alive = std::make_shared<std::atomic<bool>>(true);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!plugin_alive_->load()) {
+      task_alive->store(false);
+      return task_alive;
+    }
+    if (cancelled_ids_.erase(extraction_id) > 0) {
+      task_alive->store(false);
+      return task_alive;
+    }
+    active_[extraction_id] = task_alive;
+    return task_alive;
+  }
+
+  void Finish(const std::string& extraction_id) {
+    if (extraction_id.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    active_.erase(extraction_id);
+    cancelled_ids_.erase(extraction_id);
+  }
+
+  void Cancel(const std::string& extraction_id) {
+    if (extraction_id.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = active_.find(extraction_id);
+    if (it != active_.end()) {
+      it->second->store(false);
+    } else if (plugin_alive_->load()) {
+      cancelled_ids_.insert(extraction_id);
+    }
+  }
+
+  void Shutdown() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    plugin_alive_->store(false);
+    for (auto& kv : active_) {
+      kv.second->store(false);
+    }
+    active_.clear();
+    cancelled_ids_.clear();
+  }
+
+ private:
+  std::shared_ptr<std::atomic<bool>> plugin_alive_;
+  std::mutex mutex_;
+  std::unordered_map<std::string, std::shared_ptr<std::atomic<bool>>> active_;
+  std::unordered_set<std::string> cancelled_ids_;
+};
 
 struct ClipExtractionRequest {
   std::string source_path;

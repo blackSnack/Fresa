@@ -271,6 +271,76 @@ final class AudioSubtitleAligner {
   static const double _dbFloor = -60.0;
   static const double _silencePenaltyWeight = 0.70;
   static const int _maxCueDpFrames = 80; // cap 8s per cue for DP stability
+  static final RegExp _cjkCharRegex =
+      RegExp(r'[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]');
+
+  /// Script-aware speech duration upper estimate (in ms) used solely during
+  /// alignment scoring to trim trailing display hold on rolling auto-captions
+  /// without mutating raw subtitle cue timestamps.
+  static int estimateSpeechDurationCapMs(String text) {
+    var cjkChars = 0;
+    var otherChars = 0;
+    for (final rune in text.runes) {
+      final ch = String.fromCharCode(rune);
+      if (ch.trim().isEmpty) continue;
+      if (_cjkCharRegex.hasMatch(ch)) {
+        cjkChars++;
+      } else {
+        otherChars++;
+      }
+    }
+    return math.max<int>(500, cjkChars * 220 + otherChars * 75 + 350);
+  }
+
+  /// Prepares a non-destructive copy of [cues] for alignment scoring:
+  /// 1. De-overlaps rolling cues so double-line screen persistence does not
+  ///    inflate cue activity into adjacent silences.
+  /// 2. When rolling overlap is present (`>= 25%` of consecutive cue pairs
+  ///    overlap), caps each scoring cue's duration to
+  ///    [estimateSpeechDurationCapMs] so trailing display hold after speech ends
+  ///    cannot bias FFT/refinement lags negatively.
+  static List<ParsedSubtitleCue> _prepareCuesForScoring(
+    List<ParsedSubtitleCue> cues,
+  ) {
+    if (cues.length <= 1) return cues;
+    final sorted = List<ParsedSubtitleCue>.of(cues)
+      ..sort((a, b) {
+        final cmp = a.startMs.compareTo(b.startMs);
+        return cmp != 0 ? cmp : a.index.compareTo(b.index);
+      });
+
+    var overlapCount = 0;
+    for (var i = 0; i < sorted.length - 1; i++) {
+      if (sorted[i].endMs > sorted[i + 1].startMs) {
+        overlapCount++;
+      }
+    }
+    final isRollingTrack = overlapCount * 4 >= (sorted.length - 1);
+    if (overlapCount == 0 && !isRollingTrack) {
+      return sorted;
+    }
+
+    final out = <ParsedSubtitleCue>[];
+    for (var i = 0; i < sorted.length; i++) {
+      final cur = sorted[i];
+      final safeStart = math.max<int>(0, cur.startMs);
+      var safeEnd = math.max<int>(safeStart + 80, cur.endMs);
+      if (i + 1 < sorted.length) {
+        final nextStart = math.max<int>(0, sorted[i + 1].startMs);
+        if (safeEnd > nextStart) {
+          safeEnd = nextStart > safeStart ? nextStart : safeStart + 80;
+        }
+      }
+      if (isRollingTrack && cur.text.trim().isNotEmpty) {
+        final capMs = estimateSpeechDurationCapMs(cur.text);
+        if (safeEnd - safeStart > capMs) {
+          safeEnd = safeStart + capMs;
+        }
+      }
+      out.add(cur.copyWith(startMs: safeStart, endMs: safeEnd));
+    }
+    return out;
+  }
 
   static const List<double> _commonFramerateScales = <double>[
     25.0 / 23.976023976,
@@ -408,12 +478,17 @@ final class AudioSubtitleAligner {
       );
     }
 
+    // Prepare de-overlapped + rolling-hold-capped scoring cues so YouTube-style
+    // overlapping captions do not bias offsets negatively while preserving the
+    // caller's original cues intact.
+    final scoringCues = _prepareCuesForScoring(cues);
+
     // Phase 1: FFT global lag search for scale=1.0, then optional common fps ratios.
     // Precompute forward FFT(audio) once and reuse across all candidate scales.
     final precomputedAudioFft = _precomputeAudioFft(audio);
     final baseSearch = _searchScaleWithFft(
       audioFft: precomputedAudioFft,
-      cues: cues,
+      cues: scoringCues,
       frameMs: frameMs,
       maxLag: maxLag,
       scale: 1.0,
@@ -421,11 +496,11 @@ final class AudioSubtitleAligner {
     var bestSearch = baseSearch;
     var bestScale = 1.0;
 
-    if (allowFramerateScaling && n * frameMs >= 180000 && cues.length >= 20) {
+    if (allowFramerateScaling && n * frameMs >= 180000 && scoringCues.length >= 20) {
       for (final scale in _commonFramerateScales) {
         final cand = _searchScaleWithFft(
           audioFft: precomputedAudioFft,
-          cues: cues,
+          cues: scoringCues,
           frameMs: frameMs,
           maxLag: maxLag,
           scale: scale,
@@ -453,7 +528,7 @@ final class AudioSubtitleAligner {
     }
 
     final globalOffsetMs = bestSearch.bestLag * frameMs;
-    final orderedCues = List<ParsedSubtitleCue>.of(cues)
+    final orderedCues = List<ParsedSubtitleCue>.of(scoringCues)
       ..sort((a, b) => a.index.compareTo(b.index));
 
     final singleRefinedOffset = _refineOffsetMs(

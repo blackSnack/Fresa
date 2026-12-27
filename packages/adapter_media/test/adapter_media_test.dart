@@ -428,6 +428,51 @@ void main() {
       expect(diagRes.valueOrNull!.thumbnailFailureReason, isNotNull);
     });
 
+    test('probeMedia skips frame extraction when captureFrame=false and uses fast keyframe seek for remote HTTP/SMB sources', () async {
+      final realJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x55]);
+      final workers = <_FakeHeadlessWorker>[];
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 1,
+        blankFrameDetector: (_) async => false,
+        workerFactory: ({required int maxWidth}) {
+          final w = _FakeHeadlessWorker(
+            duration: const Duration(minutes: 45),
+            onOpen: (_) {},
+            onScreenshot: (_, __) => realJpeg,
+          );
+          workers.add(w);
+          return w;
+        },
+      );
+      addTearDown(adapter.dispose);
+
+      final remoteSrc = MediaSourceHandle(
+        uri: 'http://127.0.0.1:45678/tok/1/Shameless.S01E01.mkv',
+        scheme: MediaSourceScheme.smb,
+      );
+      final coverRes = await adapter.probeMedia(
+        remoteSrc,
+        mediaType: 'video',
+        captureFrame: true,
+      );
+      expect(coverRes.isOk, isTrue);
+      expect(coverRes.valueOrNull!.durationMs, const Duration(minutes: 45).inMilliseconds);
+      expect(coverRes.valueOrNull!.firstFrameJpeg, equals(realJpeg));
+      expect(workers.last.openPreciseSeekCalls, <bool>[false]);
+      expect(workers.last.seekHistory, isNotEmpty);
+
+      final durOnlyRes = await adapter.probeMedia(
+        remoteSrc,
+        mediaType: 'video',
+        captureFrame: false,
+      );
+      expect(durOnlyRes.isOk, isTrue);
+      expect(durOnlyRes.valueOrNull!.durationMs, const Duration(minutes: 45).inMilliseconds);
+      expect(durOnlyRes.valueOrNull!.firstFrameJpeg, isNull);
+      expect(workers.last.openPreciseSeekCalls, <bool>[false]);
+      expect(workers.last.seekHistory, isEmpty);
+    });
+
     test('retryScreenshotWithBackoff retries delayed null frames and restores pause state', () async {
       var plays = 0;
       var pauses = 0;

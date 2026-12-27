@@ -118,5 +118,43 @@ void main() {
       );
       expect(env.levels, isEmpty);
     });
+
+    test('feedPcm16SamplesInFixedWindows always slices arbitrary streams into exact 512-sample frames (#275)', () {
+      const windowSize = kSileroVadWindowSize;
+      expect(windowSize, 512);
+
+      // 16384 + 137 samples across uneven chunks -> must emit 32 full windows
+      // + 1 zero-padded final window (33 calls total), NEVER exceeding 512!
+      const totalSamples = windowSize * 32 + 137;
+      final pcmBytes = Uint8List(totalSamples * 2);
+      final bd = ByteData.sublistView(pcmBytes);
+      for (var i = 0; i < totalSamples; i++) {
+        bd.setInt16(i * 2, ((i % 251) - 125) * 100, Endian.little);
+      }
+
+      final emittedLengths = <int>[];
+      var lastWindowTailNonZero = false;
+      final stepper = SileroVadWindowStepper(
+        windowSize: windowSize,
+        onWindow: (Float32List frame) {
+          emittedLengths.add(frame.length);
+          if (emittedLengths.length == 33) {
+            for (var i = 137; i < frame.length; i++) {
+              if (frame[i] != 0.0) lastWindowTailNonZero = true;
+            }
+          }
+        },
+      );
+
+      // Feed uneven chunks including a 16384-sample chunk (the old overflow trigger).
+      stepper.acceptPcm16Bytes(pcmBytes.sublist(0, windowSize * 32 * 2));
+      expect(emittedLengths, hasLength(32));
+      stepper.acceptPcm16Bytes(pcmBytes.sublist(windowSize * 32 * 2));
+      expect(emittedLengths, hasLength(32));
+      stepper.flushRemainder();
+      expect(emittedLengths, hasLength(33));
+      expect(emittedLengths.every((len) => len == windowSize), isTrue);
+      expect(lastWindowTailNonZero, isFalse);
+    });
   });
 }
