@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/platform_audio_extractor.dart';
+import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -308,5 +310,146 @@ void main() {
     expect(res.errorOrNull!.code, EchoErrorCode.cancelled);
     expect(sentExtractionId, isNotNull);
     expect(cancelledExtractionId, equals(sentExtractionId));
+  });
+
+  test(
+      'cache key embeds explicit algorithm version so legacy unversioned cache misses, new vad512 cache is written and reused on subsequent calls (#278/#279)',
+      () async {
+    // Compute the exact legacy unversioned FNV-1a key produced before vad512.
+    String computeLegacyUnversionedKey(File file, int frameMs) {
+      final stat = file.statSync();
+      final sig =
+          '${file.path}|${stat.size}|${stat.modified.millisecondsSinceEpoch}|'
+          '$frameMs|default|0|0';
+      var h = 0xcbf29ce484222325;
+      for (final b in utf8.encode(sig)) {
+        h ^= b;
+        h = (h * 0x100000001b3) & 0x7fffffffffffffff;
+      }
+      return h.toRadixString(16).padLeft(16, '0');
+    }
+
+    final legacyKey = computeLegacyUnversionedKey(fakeMedia, 100);
+    final versionedKey = PlatformAudioEnvelopeExtractor.buildCacheKeyForTest(
+      fakeMedia.path,
+      frameMs: 100,
+    );
+    final otherVersionKey = PlatformAudioEnvelopeExtractor.buildCacheKeyForTest(
+      fakeMedia.path,
+      frameMs: 100,
+      algoVersion: 'vad_next',
+    );
+    expect(PlatformAudioEnvelopeExtractor.kCacheAlgoVersion, 'vad512');
+    expect(versionedKey, isNot(equals(legacyKey)));
+    expect(versionedKey, isNot(equals(otherVersionKey)));
+
+    // Seed a corrupted legacy unversioned cache file that must NOT be hit.
+    final legacyCacheFile = File(
+      '${tempDir.path}${Platform.pathSeparator}vad_$legacyKey.json',
+    );
+    await legacyCacheFile.writeAsString(
+      jsonEncode(<String, Object?>{
+        'durationMs': 60000,
+        'spans': const <Map<String, int>>[
+          <String, int>{'startMs': 100, 'endMs': 200},
+        ],
+      }),
+      flush: true,
+    );
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      recordedCalls.add(call);
+      if (call.method == 'extractPcm16ToFile') {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        final outPath = args['outputPath']! as String;
+        final fakePcm = List<int>.filled(64, 1);
+        await File(outPath).writeAsBytes(fakePcm, flush: true);
+        return <String, Object?>{'byteLength': fakePcm.length};
+      }
+      return null;
+    });
+
+    var vadRuns = 0;
+    const freshSpans = <AudioSpeechSpan>[
+      AudioSpeechSpan(startMs: 2200, endMs: 4600),
+      AudioSpeechSpan(startMs: 11400, endMs: 14800),
+    ];
+    final extractor = PlatformAudioEnvelopeExtractor(
+      channel: channel,
+      cacheDirectory: tempDir,
+      vadRunner: ({
+        required String pcmPath,
+        required int frameMs,
+        CancelToken? cancelToken,
+      }) async {
+        vadRuns++;
+        return AudioSpeechEnvelope.fromSpeechSpans(
+          freshSpans,
+          durationMs: 60000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        );
+      },
+    );
+
+    // 1. First call MUST miss the legacy unversioned cache, run extraction +
+    //    VAD, and persist the new versioned cache file.
+    final firstRes = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+      frameMs: 100,
+    );
+    expect(firstRes.isOk, isTrue);
+    expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+    expect(vadRuns, 1);
+    expect(firstRes.valueOrNull!.speechSpans, hasLength(2));
+    expect(firstRes.valueOrNull!.speechSpans.first.startMs, 2200);
+
+    final newCacheFile = File(
+      '${tempDir.path}${Platform.pathSeparator}vad_$versionedKey.json',
+    );
+    expect(newCacheFile.existsSync(), isTrue);
+    final savedJson =
+        jsonDecode(await newCacheFile.readAsString()) as Map<String, dynamic>;
+    expect(
+      savedJson['algoVersion'],
+      PlatformAudioEnvelopeExtractor.kCacheAlgoVersion,
+    );
+
+    // 2. Second call MUST hit & reuse the new versioned cache without invoking
+    //    native extraction or Silero VAD again.
+    recordedCalls.clear();
+    final progressMessages = <String>[];
+    final secondRes = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+      frameMs: 100,
+      onProgress: (p) => progressMessages.add(p.message),
+    );
+    expect(secondRes.isOk, isTrue);
+    expect(recordedCalls, isEmpty);
+    expect(vadRuns, 1);
+    expect(progressMessages, contains('已命中人声缓存，正在对齐…'));
+    expect(secondRes.valueOrNull!.speechSpans, hasLength(2));
+    expect(secondRes.valueOrNull!.speechSpans.first.startMs, 2200);
+
+    // 3. Even if a stale payload without matching algoVersion occupies the
+    //    cache file path, _loadCachedEnvelope rejects it and recomputes.
+    await newCacheFile.writeAsString(
+      jsonEncode(<String, Object?>{
+        'durationMs': 60000,
+        'spans': const <Map<String, int>>[
+          <String, int>{'startMs': 100, 'endMs': 200},
+        ],
+      }),
+      flush: true,
+    );
+    final thirdRes = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+      frameMs: 100,
+    );
+    expect(thirdRes.isOk, isTrue);
+    expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+    expect(vadRuns, 2);
+    expect(thirdRes.valueOrNull!.speechSpans.first.startMs, 2200);
   });
 }

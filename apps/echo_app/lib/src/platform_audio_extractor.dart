@@ -82,15 +82,23 @@ final class PlatformAudioExtractor implements AudioExtractor {
   }
 }
 
+/// Injectable offline Silero VAD runner signature for [PlatformAudioEnvelopeExtractor].
+typedef SileroVadPcmRunner = Future<AudioSpeechEnvelope> Function({
+  required String pcmPath,
+  required int frameMs,
+  CancelToken? cancelToken,
+});
+
 /// Platform speech-activity extractor for automatic `audio <-> subtitle` sync.
 ///
 /// Pipeline:
 /// 1. Full-format 16 kHz mono s16le PCM decode via native `extractPcm16ToFile`
-///    (Windows `libmpv-2.dll` with MF fallback; iOS `AVAssetReader`), with
-///    optional desktop `ffmpeg` fallback.
+///    (Windows `libmpv-2.dll` with local MF fallback; iOS `Mpv.framework`
+///    `libmpv` with local `AVAssetReader` fallback), with optional desktop
+///    `ffmpeg` fallback.
 /// 2. Offline bundled **Silero VAD** (`sherpa_onnx` + `silero_vad.onnx`) run
 ///    in a background `Isolate` with disk caching keyed by
-///    `(path, size, mtime, frameMs, audioTrackId, delayMs, gainDb)`.
+///    `(algoVersion, path, size, mtime, frameMs, audioTrackId, delayMs, gainDb)`.
 /// 3. Zero energy-envelope fallback: PCM decode failures, Silero VAD load or
 ///    inference errors, and empty speech detections always return explicit [Err].
 final class PlatformAudioEnvelopeExtractor
@@ -99,14 +107,22 @@ final class PlatformAudioEnvelopeExtractor
     MethodChannel? channel,
     SecurityBookmarkService? bookmarkService,
     Directory? cacheDirectory,
+    SileroVadPcmRunner? vadRunner,
   })  : _channel =
             channel ?? const MethodChannel('app.echospeak/media_extractor'),
         _bookmarkService = bookmarkService,
-        _cacheDirectory = cacheDirectory;
+        _cacheDirectory = cacheDirectory,
+        _vadRunner = vadRunner;
+
+  /// Explicit algorithm compatibility version embedded in both the disk cache
+  /// filename hash and JSON payload so stale spans produced by pre-#278
+  /// unversioned 16384-sample Silero VAD caches naturally miss.
+  static const String kCacheAlgoVersion = 'vad512';
 
   final MethodChannel _channel;
   final SecurityBookmarkService? _bookmarkService;
   final Directory? _cacheDirectory;
+  final SileroVadPcmRunner? _vadRunner;
   static int _seq = 0;
 
   Directory _resolveCacheDir() {
@@ -126,18 +142,20 @@ final class PlatformAudioEnvelopeExtractor
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    String algoVersion = kCacheAlgoVersion,
   }) {
     final normalizedTrack =
         MpvAudioFilterBuilder.sanitizeAudioTrackId(audioTrackId) ?? 'default';
     final clampedDelay = AudioTrackConfig.clampDelayMs(delayMs);
     final clampedGain = AudioTrackConfig.clampGainDb(gainDb);
-    var sig = '$path|$frameMs|$normalizedTrack|$clampedDelay|$clampedGain';
+    var sig =
+        '$algoVersion|$path|$frameMs|$normalizedTrack|$clampedDelay|$clampedGain';
     try {
       final f = File(path);
       if (f.existsSync()) {
         final stat = f.statSync();
         sig =
-            '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs|'
+            '$algoVersion|$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs|'
             '$normalizedTrack|$clampedDelay|$clampedGain';
       }
     } catch (_) {}
@@ -158,6 +176,7 @@ final class PlatformAudioEnvelopeExtractor
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    String algoVersion = kCacheAlgoVersion,
   }) =>
       _cacheKeyFor(
         path,
@@ -165,6 +184,7 @@ final class PlatformAudioEnvelopeExtractor
         audioTrackId: audioTrackId,
         delayMs: delayMs,
         gainDb: gainDb,
+        algoVersion: algoVersion,
       );
 
   AudioSpeechEnvelope? _loadCachedEnvelope(File cacheFile, int frameMs) {
@@ -172,6 +192,7 @@ final class PlatformAudioEnvelopeExtractor
     try {
       final decoded = jsonDecode(cacheFile.readAsStringSync());
       if (decoded is! Map<String, dynamic>) return null;
+      if (decoded['algoVersion'] != kCacheAlgoVersion) return null;
       final durMs = (decoded['durationMs'] as num?)?.toInt() ?? 0;
       final rawSpans = decoded['spans'];
       if (durMs <= 0 || rawSpans is! List) return null;
@@ -193,6 +214,7 @@ final class PlatformAudioEnvelopeExtractor
   void _saveCachedEnvelope(File cacheFile, AudioSpeechEnvelope env) {
     try {
       final encoded = jsonEncode(<String, dynamic>{
+        'algoVersion': kCacheAlgoVersion,
         'durationMs': env.durationMs,
         'spans': env.speechSpans.map((s) => s.toJson()).toList(growable: false),
       });
@@ -396,17 +418,27 @@ final class PlatformAudioEnvelopeExtractor
             ),
           );
           try {
-            final modelFile = await ensureSileroVadModelFile(
-              modelCacheDir: cacheDir,
-            );
-            final env = await runSileroVadOnPcm16File(
-              pcmPath: tempPcm.path,
-              modelPath: modelFile.path,
-              isWindows: Platform.isWindows,
-              sampleRate: 16000,
-              frameMs: frameMs,
-              cancelToken: cancelToken,
-            );
+            final customVad = _vadRunner;
+            final AudioSpeechEnvelope env;
+            if (customVad != null) {
+              env = await customVad(
+                pcmPath: tempPcm.path,
+                frameMs: frameMs,
+                cancelToken: cancelToken,
+              );
+            } else {
+              final modelFile = await ensureSileroVadModelFile(
+                modelCacheDir: cacheDir,
+              );
+              env = await runSileroVadOnPcm16File(
+                pcmPath: tempPcm.path,
+                modelPath: modelFile.path,
+                isWindows: Platform.isWindows,
+                sampleRate: 16000,
+                frameMs: frameMs,
+                cancelToken: cancelToken,
+              );
+            }
             if (cancelToken?.isCancelled ?? false) {
               return const Err(
                 EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
