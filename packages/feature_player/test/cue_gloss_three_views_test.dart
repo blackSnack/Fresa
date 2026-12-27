@@ -780,6 +780,11 @@ void main() {
       expect(find.byType(BlindGlossHint), findsNothing);
       expect(find.text('地图制图师'), findsNothing);
 
+      // Cycle back to Bilingual so visible words can be tapped for manual lookup.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pumpAndSettle();
+
       // Manual word lookup still works and shows offline definition.
       await tester.tap(find.text('cartographers!'));
       await tester.pumpAndSettle();

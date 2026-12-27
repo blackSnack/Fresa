@@ -43,6 +43,7 @@ Future<Directory> _buildMiniV34Pack(
   final cefrjBytes = utf8.encode(cefrjCsv);
 
   const octanoveCsv = 'headword,pos,CEFR,notes\n'
+      'electron,noun,C1,\n'
       'complexity,noun,C1,\n'
       'exterior,noun,C1,\n'
       'calibrate,vern,C2,\n';

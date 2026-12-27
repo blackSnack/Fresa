@@ -133,7 +133,8 @@ final class _SpyDictionaryPort implements DictionaryPort {
   }
 }
 
-final class _SpyDifficultyPort implements LemmaDifficultyPort {
+final class _SpyDifficultyPort
+    implements LemmaDifficultyPort, LemmaBaselineDifficultyPort {
   @override
   Future<Result<LemmaDifficultyEntry?, EchoError>> lookupDifficulty({
     required StudyLibraryId studyLanguage,
@@ -150,8 +151,29 @@ final class _SpyDifficultyPort implements LemmaDifficultyPort {
         ).valueOrNull,
       );
     }
+    if (lemma == 'book' || lemma == 'cartographer') {
+      return Ok<LemmaDifficultyEntry?, EchoError>(
+        LemmaDifficultyEntry.create(
+          lemma: lemma,
+          pos: pos,
+          level: ObjectiveCefrLevel.c2,
+          sourceId: 'synthetic-layer0',
+        ).valueOrNull,
+      );
+    }
     return const Ok<LemmaDifficultyEntry?, EchoError>(null);
   }
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  }) =>
+      lookupDifficulty(
+        studyLanguage: studyLanguage,
+        lemma: lemma,
+        pos: 'n',
+      );
 }
 
 final class _SpySenseResolver implements ContextSenseResolverPort {

@@ -65,10 +65,12 @@ final class _CachedLayer0Table {
   const _CachedLayer0Table({
     required this.cacheKey,
     required this.entries,
+    required this.byLemmaLowest,
   });
 
   final String cacheKey;
   final Map<(String lemma, String pos), LemmaDifficultyEntry> entries;
+  final Map<String, LemmaDifficultyEntry> byLemmaLowest;
 }
 
 final class _CachedTier1Index {
@@ -90,7 +92,8 @@ final class _CachedTier1Index {
 /// Never writes sense-level `objectiveLevel` or `PersonalFamiliarity.mastered`,
 /// and never falls back to legacy dictionaries when the pack is missing,
 /// tampered, or uninstalled.
-final class SemanticPackLayer0DifficultyAdapter implements LemmaDifficultyPort {
+final class SemanticPackLayer0DifficultyAdapter
+    implements LemmaDifficultyPort, LemmaBaselineDifficultyPort {
   SemanticPackLayer0DifficultyAdapter({
     required this.packManager,
   });
@@ -116,6 +119,24 @@ final class SemanticPackLayer0DifficultyAdapter implements LemmaDifficultyPort {
     }
     return Ok<LemmaDifficultyEntry?, EchoError>(
       tableRes.valueOrNull!.entries[(normalizedLemma, normalizedPos)],
+    );
+  }
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  }) async {
+    final tableRes = await _loadVerifiedTable(studyLanguage);
+    if (tableRes.isErr) {
+      return Err<LemmaDifficultyEntry?, EchoError>(tableRes.errorOrNull!);
+    }
+    final normalizedLemma = lemma.trim().toLowerCase();
+    if (normalizedLemma.isEmpty) {
+      return const Ok<LemmaDifficultyEntry?, EchoError>(null);
+    }
+    return Ok<LemmaDifficultyEntry?, EchoError>(
+      tableRes.valueOrNull!.byLemmaLowest[normalizedLemma],
     );
   }
 
@@ -185,10 +206,21 @@ final class SemanticPackLayer0DifficultyAdapter implements LemmaDifficultyPort {
       return Err<_CachedLayer0Table, EchoError>(octanoveErr);
     }
 
+    final byLemmaLowest = <String, LemmaDifficultyEntry>{};
+    for (final entry in entries.values) {
+      final existing = byLemmaLowest[entry.lemma];
+      if (existing == null || entry.level.rank < existing.level.rank) {
+        byLemmaLowest[entry.lemma] = entry;
+      }
+    }
+
     final table = _CachedLayer0Table(
       cacheKey: cacheKey,
       entries: Map<(String, String), LemmaDifficultyEntry>.unmodifiable(
         entries,
+      ),
+      byLemmaLowest: Map<String, LemmaDifficultyEntry>.unmodifiable(
+        byLemmaLowest,
       ),
     );
     _cache[studyLanguage] = table;
@@ -391,7 +423,10 @@ final class SemanticPackTier1SenseResolverAdapter
       return Err<_CachedTier1Index, EchoError>(manifestRes.errorOrNull!);
     }
     final manifest = manifestRes.valueOrNull!;
-    if (manifest.version != rev.activeResourcePackVersion ||
+    if (!GlossCapabilitySnapshot.matchesEnhancedPackVersion(
+          rev.activeResourcePackVersion,
+          manifest.version,
+        ) ||
         manifest.glossLanguage != rev.glossLanguage) {
       return Err<_CachedTier1Index, EchoError>(
         EchoError(

@@ -60,6 +60,7 @@ Future<Directory> _buildDeterministicV34SchemaPack(
   final cefrjBytes = utf8.encode(cefrjCsv);
 
   const octanoveCsv = 'headword,pos,CEFR,notes\n'
+      'electron,noun,C1,\n'
       'complexity,noun,C1,\n'
       'exterior,noun,C1,\n';
   final octanoveBytes = utf8.encode(octanoveCsv);
@@ -391,8 +392,12 @@ void main() {
       );
       addTearDown(root.dispose);
 
-      // Even if a valid candidate pack is installed on disk, default production
-      // root MUST keep candidate disabled until #232 / #173 sign-off.
+      // ADR-0010: No strategy toggle — before pack install, root auto-selects
+      // Basic Mode; installing a verified pack automatically upgrades to Enhanced.
+      expect(
+        root.container.read(activeGlossCapabilityProvider).mode,
+        GlossExecutionMode.basic,
+      );
       final packMgr =
           root.container.read(languageResourcePackPortProvider)
               as SemanticResourcePackManager;
@@ -416,20 +421,18 @@ void main() {
           .read(activeLanguageResourcePackAvailabilityProvider.future);
 
       expect(
-        root.container
-            .read(playerBlindGlossPackAvailabilityProvider)
-            .unavailableReason,
-        ResourceUnavailableReason.tierUnavailable,
+        root.container.read(activeGlossCapabilityProvider).mode,
+        GlossExecutionMode.enhanced,
+      );
+      expect(
+        root.container.read(playerBlindGlossPackAvailabilityProvider).isAvailable,
+        isTrue,
       );
       expect(
         root.container
             .read(settingsBlindGlossPackAvailabilityProvider)
-            .unavailableReason,
-        ResourceUnavailableReason.tierUnavailable,
-      );
-      expect(
-        root.container.read(cueGlossBatchExecutorProvider),
-        isA<UnavailableCueGlossBatchExecutor>(),
+            .isAvailable,
+        isTrue,
       );
 
       // Legacy manual dictionary channel stays 100% functional.
@@ -627,11 +630,17 @@ void main() {
         snap.entries.firstWhere((e) => e.lemma == 'complexity').shortGloss,
         '复杂性',
       );
-      // Multi-sense word stays strictly Tier-3 blank (never falls back to legacy dict).
+      // Enhanced verified words keep contextVerified == true.
       expect(
-        snap.entries.firstWhere((e) => e.lemma == 'absorb').shortGloss,
-        isNull,
+        snap.entries.firstWhere((e) => e.lemma == 'electron').isContextVerified,
+        isTrue,
       );
+      // ADR-0010 Q1: Undetermined multi-sense word falls back per-token to basic
+      // first sense while strictly preserving unverified provenance.
+      final absorbEntry = snap.entries.firstWhere((e) => e.lemma == 'absorb');
+      expect(absorbEntry.shortGloss, '旧词典吸收释义');
+      expect(absorbEntry.glossSource, GlossResolutionSource.basicFirstSense);
+      expect(absorbEntry.isContextVerified, isFalse);
 
       // 5a. Tampered NOTICE is rejected with integrityCheckFailed before install.
       final badNoticeDir = await _buildDeterministicV34SchemaPack(
@@ -653,7 +662,8 @@ void main() {
         ResourceUnavailableReason.integrityCheckFailed,
       );
 
-      // 5b. Post-install 1-byte tamper on gloss_db.sqlite -> integrityCheckFailed.
+      // 5b. Post-install 1-byte tamper on gloss_db.sqlite -> pack reports
+      // integrityCheckFailed and universal capability auto-degrades to Basic Mode.
       final dbFile = File(
         p.join(
           packMgr.packDirFor(StudyLibraryId.en).path,
@@ -665,33 +675,38 @@ void main() {
       root.container
           .read(semanticResourcePackRefreshTickProvider.notifier)
           .state++;
-      await root.container
+      final tamperedPack = await root.container
           .read(activeLanguageResourcePackAvailabilityProvider.future);
       expect(
-        root.container
-            .read(playerBlindGlossPackAvailabilityProvider)
-            .unavailableReason,
+        tamperedPack.unavailableReason,
+        ResourceUnavailableReason.integrityCheckFailed,
+      );
+      final degradedCap = root.container.read(activeGlossCapabilityProvider);
+      expect(degradedCap.mode, GlossExecutionMode.basic);
+      expect(
+        degradedCap.enhancedFallbackReason,
         ResourceUnavailableReason.integrityCheckFailed,
       );
       expect(
-        root.container
-            .read(settingsBlindGlossPackAvailabilityProvider)
-            .unavailableReason,
-        ResourceUnavailableReason.integrityCheckFailed,
+        root.container.read(playerBlindGlossPackAvailabilityProvider).isAvailable,
+        isTrue,
       );
 
-      // 6. Zero-damage uninstall -> packUninstalled, cache cleared, learning data intact.
+      // 6. Zero-damage uninstall -> packUninstalled, cache cleared, basic mode
+      // stays available, learning data intact.
       expect((await packMgr.uninstallPack(StudyLibraryId.en)).isOk, isTrue);
       root.container
           .read(semanticResourcePackRefreshTickProvider.notifier)
           .state++;
-      await root.container
+      final afterUninstallPack = await root.container
           .read(activeLanguageResourcePackAvailabilityProvider.future);
       expect(
-        root.container
-            .read(playerBlindGlossPackAvailabilityProvider)
-            .unavailableReason,
+        afterUninstallPack.unavailableReason,
         ResourceUnavailableReason.packUninstalled,
+      );
+      expect(
+        root.container.read(activeGlossCapabilityProvider).mode,
+        GlossExecutionMode.basic,
       );
       expect(
         (await root.bundle.cueGlossCache

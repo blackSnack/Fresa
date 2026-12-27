@@ -270,13 +270,16 @@ void main() {
       title: 'Blind Hint Test',
       sourceScheme: 'asset',
       sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+      primaryLanguageCode: 'en',
+      primaryTrackBindingId: 'bind-fs-blind-1',
+      effectiveSubtitleDigest: 'digest-fs-blind-1',
       cues: <PlayerCueItem>[
         PlayerCueItem(
           index: 0,
           startMs: 0,
           endMs: 5000,
-          text: 'We are resilient.',
-          translation: '我们很坚韧。',
+          text: 'We are adorable.',
+          translation: '我们很可爱。',
         ),
       ],
     );
@@ -299,8 +302,8 @@ void main() {
 
     // Common word `We` is masked (no Text('We') rendered in blind mode).
     expect(find.text('We'), findsNothing);
-    // Unfamiliar word `resilient.` IS revealed as a blind-mode hint.
-    expect(find.text('resilient.'), findsOneWidget);
+    // Unfamiliar C1 word `adorable.` IS revealed as a blind-mode hint.
+    expect(find.text('adorable.'), findsOneWidget);
   });
 
   testWidgets(

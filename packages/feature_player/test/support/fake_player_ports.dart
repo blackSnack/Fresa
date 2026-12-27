@@ -89,6 +89,144 @@ final class _TestCoreEnDictionaryPortAdapter implements DictionaryPort {
   }
 }
 
+final class _TestUnavailablePackPort implements LanguageResourcePackPort {
+  const _TestUnavailablePackPort();
+
+  @override
+  Future<Result<LanguageResourcePackAvailability, EchoError>> inspectPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      Ok<LanguageResourcePackAvailability, EchoError>(
+        LanguageResourcePackAvailability.unavailable(
+          studyLanguage: studyLanguage,
+          reason: ResourceUnavailableReason.packMissing,
+        ),
+      );
+
+  @override
+  Future<Result<LanguageFilterPackData, EchoError>> loadFilterData(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      Ok<LanguageFilterPackData, EchoError>(
+        LanguageFilterPackData.empty(studyLanguage),
+      );
+
+  @override
+  Future<Result<void, EchoError>> uninstallPack(
+    StudyLibraryId studyLanguage,
+  ) async =>
+      const Ok<void, EchoError>(null);
+}
+
+final class _TestUnavailableDifficultyPort implements LemmaDifficultyPort {
+  const _TestUnavailableDifficultyPort();
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+    required String pos,
+  }) async =>
+      const Err<LemmaDifficultyEntry?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'unavailable',
+          cause: ResourceUnavailableReason.tierUnavailable,
+        ),
+      );
+}
+
+final class _TestUnavailableSenseResolver implements ContextSenseResolverPort {
+  const _TestUnavailableSenseResolver();
+
+  @override
+  Future<Result<CoarseSense?, EchoError>> resolveSense(
+    ContextSenseQuery query, {
+    CancelToken? cancelToken,
+  }) async =>
+      const Err<CoarseSense?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'unavailable',
+          cause: ResourceUnavailableReason.tierUnavailable,
+        ),
+      );
+}
+
+final class _TestBasicLexiconGlossPort implements BasicLexiconGlossPort {
+  _TestBasicLexiconGlossPort(this._dictPort);
+
+  final DictionaryPort _dictPort;
+
+  @override
+  Future<Result<BasicLexiconStatus, EchoError>> inspectBasicLexicon(
+    StudyLibraryId studyLanguage,
+  ) async {
+    if (studyLanguage != StudyLibraryId.en) {
+      return Ok<BasicLexiconStatus, EchoError>(
+        BasicLexiconStatus.unavailable(
+          studyLanguage: studyLanguage,
+          reason: ResourceUnavailableReason.unsupportedLanguage,
+        ),
+      );
+    }
+    return Ok<BasicLexiconStatus, EchoError>(
+      BasicLexiconStatus.available(
+        studyLanguage: StudyLibraryId.en,
+        lexiconId: 'test-en-core-dict',
+        version: '1',
+      ),
+    );
+  }
+
+  @override
+  Future<Result<BasicLexiconGlossEntry?, EchoError>> lookupBasicGloss({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+    required String lemma,
+    required LanguageTag glossLanguage,
+    String? pos,
+  }) async {
+    if (studyLanguage != StudyLibraryId.en) {
+      return const Err<BasicLexiconGlossEntry?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'unavailable',
+          cause: ResourceUnavailableReason.unsupportedLanguage,
+        ),
+      );
+    }
+    final res = await _dictPort.lookupWord(
+      studyLanguage: studyLanguage,
+      surfaceWord: surfaceWord,
+      glossLanguage: glossLanguage,
+    );
+    if (res.isErr) {
+      return Err<BasicLexiconGlossEntry?, EchoError>(res.errorOrNull!);
+    }
+    final detail = res.valueOrNull;
+    if (detail == null) {
+      return const Ok<BasicLexiconGlossEntry?, EchoError>(null);
+    }
+    final primarySubtag = glossLanguage.canonical.split('-').first.toLowerCase();
+    final rawMeaning = primarySubtag == 'en'
+        ? detail.meaningEn.trim()
+        : (detail.meanings.isNotEmpty ? detail.meanings.first.trim() : '');
+    final cefr = detail.cefrLevel != null
+        ? ObjectiveCefrLevel.tryParse(detail.cefrLevel!.label)
+        : null;
+    final entry = BasicLexiconGlossEntry.create(
+      lemma: detail.lemma,
+      shortGloss: rawMeaning,
+      glossLanguage: glossLanguage,
+      cefrLevel: cefr,
+      pos: detail.pos,
+      sourceId: detail.sourceId,
+    );
+    return Ok<BasicLexiconGlossEntry?, EchoError>(entry.valueOrNull);
+  }
+}
+
 /// Shared fail-fast port overrides matching the Rule #11 placeholders declared
 /// in `player_providers.dart`. Place before test-specific overrides so tests
 /// can replace any individual port.
@@ -110,6 +248,52 @@ List<Override> requiredFakePlayerPortOverrides() => <Override>[
           ref.watch(coreEnDictionaryProvider),
         ),
       ),
+      playerBlindGlossGlossLanguageProvider.overrideWithValue(
+        LanguageTag('zh-CN'),
+      ),
+      playerBlindGlossPackAvailabilityProvider.overrideWith((ref) {
+        final activeId = ref.watch(playerActiveLibraryIdProvider);
+        if (activeId != StudyLibraryId.en) {
+          return LanguageResourcePackAvailability.unavailable(
+            studyLanguage: activeId,
+            reason: ResourceUnavailableReason.unsupportedLanguage,
+          );
+        }
+        final userLevel = ObjectiveCefrLevel.tryParse(
+              ref.watch(activeCefrLevelProvider).label,
+            ) ??
+            ObjectiveCefrLevel.b1;
+        final cap = GlossCapabilitySnapshot.basic(
+          studyLanguage: StudyLibraryId.en,
+          baseLexiconId: 'test-en-core-dict',
+          baseLexiconVersion: '1',
+          languageAdapterVersion: 'en-blind-v1',
+        );
+        return cap.toResourceAvailability(userLevel: userLevel);
+      }),
+      playerBlindGlossPreAnalyzerProvider.overrideWith((ref) {
+        final basicPort = _TestBasicLexiconGlossPort(
+          ref.watch(dictionaryPortProvider),
+        );
+        const packPort = _TestUnavailablePackPort();
+        final adapters = LanguageBlindAdapterRegistry.defaults();
+        final pipeline = BlindGlossPipeline(
+          packPort: packPort,
+          difficultyPort: const _TestUnavailableDifficultyPort(),
+          senseResolver: const _TestUnavailableSenseResolver(),
+          basicLexiconPort: basicPort,
+          adapterRegistry: adapters,
+          lemmatizer: (s, {pos}) => EnglishLemmatizer().lemmatize(s),
+        );
+        final analyzer = BlindGlossPreAnalyzer(
+          packPort: packPort,
+          executor: InProcessCueGlossExecutor(pipeline),
+          basicLexiconPort: basicPort,
+          adapterRegistry: adapters,
+        );
+        ref.onDispose(() => unawaited(analyzer.dispose()));
+        return analyzer;
+      }),
       pronunciationSpeakerProvider.overrideWithValue(FakePronunciationSpeaker()),
       audioExtractorProvider.overrideWithValue(StubM4aAudioExtractor()),
     ];

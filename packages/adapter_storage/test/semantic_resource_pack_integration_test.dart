@@ -40,14 +40,32 @@ final class _SpyManualDictionary implements DictionaryPort {
   }
 }
 
-final class _StubDifficultyPort implements LemmaDifficultyPort {
+final class _StubDifficultyPort
+    implements LemmaDifficultyPort, LemmaBaselineDifficultyPort {
   @override
   Future<Result<LemmaDifficultyEntry?, EchoError>> lookupDifficulty({
     required StudyLibraryId studyLanguage,
     required String lemma,
     required String pos,
   }) async =>
-      const Ok<LemmaDifficultyEntry?, EchoError>(null);
+      LemmaDifficultyEntry.create(
+        lemma: lemma,
+        pos: pos,
+        level: ObjectiveCefrLevel.c1,
+        sourceId: 'stub-layer0',
+      ).map((e) => e);
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  }) async =>
+      LemmaDifficultyEntry.create(
+        lemma: lemma,
+        pos: 'n',
+        level: ObjectiveCefrLevel.c1,
+        sourceId: 'stub-layer0',
+      ).map((e) => e);
 }
 
 final class _StubSenseResolverPort implements ContextSenseResolverPort {

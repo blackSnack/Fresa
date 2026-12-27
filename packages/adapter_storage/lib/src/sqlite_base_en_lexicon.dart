@@ -67,35 +67,86 @@ final class BaseEnLexiconHeadword {
 final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
   SqliteBaseEnLexiconBackend._(
     this._sqlite, {
+    required this.sourceFilePath,
+    required this.isolatedOctanoveCsvPath,
     Map<String, CefrLevel> isolatedOctanoveOverlay = const <String, CefrLevel>{},
-  }) : _isolatedOctanoveOverlay = isolatedOctanoveOverlay;
+    Map<String, BaseEnLexiconHeadword>? preloadedHeadwords,
+    String? cachedPackId,
+    String? cachedPackVersion,
+  })  : _isolatedOctanoveOverlay = isolatedOctanoveOverlay,
+        _headwordCache = preloadedHeadwords,
+        _cachedPackId = cachedPackId,
+        _cachedPackVersion = cachedPackVersion;
 
   factory SqliteBaseEnLexiconBackend.openFile(
     String filePath, {
     String? isolatedOctanoveCsvPath,
   }) {
     final db = sqlite3.open(filePath, mode: OpenMode.readOnly);
+    db.execute('PRAGMA busy_timeout = 3000;');
     final overlay = isolatedOctanoveCsvPath == null
         ? const <String, CefrLevel>{}
         : loadIsolatedOctanoveOverlay(isolatedOctanoveCsvPath);
     return SqliteBaseEnLexiconBackend._(
       db,
+      sourceFilePath: filePath,
+      isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
       isolatedOctanoveOverlay: overlay,
     );
   }
 
-  final Database _sqlite;
+  /// Opens `en_base_lexicon.sqlite` read-only, loads `pack_meta` and all
+  /// `headwords` into memory, and closes the SQLite handle immediately before
+  /// returning so background Isolate workers hold zero open OS file handles on
+  /// Windows (ADR-0010).
+  factory SqliteBaseEnLexiconBackend.openDetachedHeadwordSnapshot(
+    String filePath, {
+    String? isolatedOctanoveCsvPath,
+  }) {
+    final live = SqliteBaseEnLexiconBackend.openFile(
+      filePath,
+      isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
+    );
+    final String loadedPackId;
+    final String loadedPackVersion;
+    final Map<String, BaseEnLexiconHeadword> loadedHeadwords;
+    try {
+      loadedPackId = live.packId;
+      loadedPackVersion = live.packVersion;
+      loadedHeadwords = Map<String, BaseEnLexiconHeadword>.unmodifiable(
+        live.loadHeadwords(),
+      );
+    } finally {
+      live.close();
+    }
+    return SqliteBaseEnLexiconBackend._(
+      null,
+      sourceFilePath: filePath,
+      isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
+      preloadedHeadwords: loadedHeadwords,
+      cachedPackId: loadedPackId,
+      cachedPackVersion: loadedPackVersion,
+    );
+  }
+
+  final Database? _sqlite;
+  final String? sourceFilePath;
+  final String? isolatedOctanoveCsvPath;
   final Map<String, CefrLevel> _isolatedOctanoveOverlay;
   Map<String, BaseEnLexiconHeadword>? _headwordCache;
+  final String? _cachedPackId;
+  final String? _cachedPackVersion;
 
   /// Pack identifier recorded in `pack_meta` (empty if absent).
-  String get packId => _meta('pack_id');
+  String get packId => _cachedPackId ?? _meta('pack_id');
 
   /// Semantic version recorded in `pack_meta` (empty if absent).
-  String get packVersion => _meta('version');
+  String get packVersion => _cachedPackVersion ?? _meta('version');
 
   String _meta(String key) {
-    final rows = _sqlite.select(
+    final db = _sqlite;
+    if (db == null) return '';
+    final rows = db.select(
       'SELECT value FROM pack_meta WHERE key = ? LIMIT 1;',
       <Object?>[key],
     );
@@ -107,7 +158,9 @@ final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
   Map<String, BaseEnLexiconHeadword> loadHeadwords() {
     final cached = _headwordCache;
     if (cached != null) return cached;
-    final rows = _sqlite.select(
+    final db = _sqlite;
+    if (db == null) return const <String, BaseEnLexiconHeadword>{};
+    final rows = db.select(
       'SELECT lemma, cefr, pos, ipa_uk, ipa_us, meaning_zh, meaning_en, example, sense_count, source_id FROM headwords;',
     );
     final map = <String, BaseEnLexiconHeadword>{};
@@ -144,9 +197,11 @@ final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
 
   /// Returns all ordered senses for [lemma] from the indexed `senses` table.
   List<BaseEnLexiconSense> lookupSenses(String lemma) {
+    final db = _sqlite;
+    if (db == null) return const <BaseEnLexiconSense>[];
     final key = lemma.trim().toLowerCase();
     if (key.isEmpty) return const <BaseEnLexiconSense>[];
-    final rows = _sqlite.select(
+    final rows = db.select(
       'SELECT sense_order, synset_id, pos, meaning_zh, meaning_en, example, source_id '
       'FROM senses WHERE lemma = ? ORDER BY sense_order ASC;',
       <Object?>[key],
@@ -194,8 +249,10 @@ final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
 
   @override
   void close() {
-    _headwordCache = null;
-    _sqlite.close();
+    if (_sqlite != null) {
+      _headwordCache = null;
+      _sqlite.close();
+    }
   }
 
   /// Optional read-only in-memory overlay loader for the physically isolated
@@ -234,6 +291,18 @@ SqliteBaseEnLexiconBackend openBaseEnLexiconFile(
   String? isolatedOctanoveCsvPath,
 }) =>
     SqliteBaseEnLexiconBackend.openFile(
+      filePath,
+      isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
+    );
+
+/// Opens the standalone Base English Lexicon SQLite file in strict read-only
+/// mode, loads headwords & metadata into memory, and immediately closes the
+/// SQLite handle (for background Isolate workers, ADR-0010).
+SqliteBaseEnLexiconBackend openBaseEnLexiconHeadwordSnapshotReadOnly(
+  String filePath, {
+  String? isolatedOctanoveCsvPath,
+}) =>
+    SqliteBaseEnLexiconBackend.openDetachedHeadwordSnapshot(
       filePath,
       isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
     );

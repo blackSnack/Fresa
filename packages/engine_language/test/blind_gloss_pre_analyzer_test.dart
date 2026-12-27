@@ -72,7 +72,8 @@ final class _SyntheticPackPort implements LanguageResourcePackPort {
       const Ok<void, EchoError>(null);
 }
 
-final class _SyntheticDifficultyPort implements LemmaDifficultyPort {
+final class _SyntheticDifficultyPort
+    implements LemmaDifficultyPort, LemmaBaselineDifficultyPort {
   const _SyntheticDifficultyPort();
 
   @override
@@ -81,7 +82,25 @@ final class _SyntheticDifficultyPort implements LemmaDifficultyPort {
     required String lemma,
     required String pos,
   }) async {
-    return const Ok<LemmaDifficultyEntry?, EchoError>(null);
+    return LemmaDifficultyEntry.create(
+      lemma: lemma,
+      pos: pos,
+      level: ObjectiveCefrLevel.c1,
+      sourceId: 'synthetic-layer0',
+    ).map((e) => e);
+  }
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  }) async {
+    return LemmaDifficultyEntry.create(
+      lemma: lemma,
+      pos: 'n',
+      level: ObjectiveCefrLevel.c1,
+      sourceId: 'synthetic-layer0',
+    ).map((e) => e);
   }
 }
 

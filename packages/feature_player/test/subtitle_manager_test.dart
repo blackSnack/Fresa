@@ -141,6 +141,9 @@ void main() {
         title: 'Mode Test Video',
         sourceScheme: 'asset',
         sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+        primaryLanguageCode: 'en',
+        primaryTrackBindingId: 'bind-m-mode',
+        effectiveSubtitleDigest: 'digest-m-mode',
         cues: <PlayerCueItem>[
           PlayerCueItem(
             index: 0,

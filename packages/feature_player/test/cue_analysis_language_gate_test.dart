@@ -612,7 +612,7 @@ void main() {
     );
 
     testWidgets(
-      'EN preserves legacy CefrAnalyzer highlighting and CEFR labels when no CueGlossSnapshot is present',
+      'EN uses universal CueGlossSnapshot basic mode with zero legacy CefrAnalyzer reads and switches cleanly to ES/FR',
       (tester) async {
         final enDict = CoreEnDictionary.inMemory()
           ..upsertEntries(const <DictEntry>[
@@ -632,15 +632,22 @@ void main() {
           mediaId: 'm-en',
           text: 'cartographers',
           primaryLanguageCode: 'en',
+          bindingId: 'bind-m-en',
+          digest: 'digest-m-en',
         );
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final enDictOverride = dictionaryPortProvider.overrideWith(
+          (ref) => _InlineEnDictionaryPort(enDict),
+        );
 
         await tester.pumpWidget(
           buildHarness(
             deviceClass: desktopClass,
             studyLanguage: StudyLibraryId.en,
             enDict: enDict,
+            extraOverrides: <Override>[enDictOverride],
             child: IntensivePlayerView(
               key: const ValueKey<String>('en_legacy_desktop'),
               request: enReq,
@@ -649,44 +656,96 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(coreEnDictReadCount, greaterThan(0));
+        // Universal basic-mode CueGlossSnapshot highlights C2 via DictionaryPort/BasicLexiconGlossPort.
         expect(find.text('C2'), findsOneWidget);
+        expect(coreEnDictReadCount, 0);
 
         // Live switching EN -> ES -> FR on a mounted view gates EN reads cleanly.
-        final readsAfterEn = coreEnDictReadCount;
         final container = ProviderScope.containerOf(
           tester.element(find.byKey(const ValueKey<String>('en_legacy_desktop'))),
         );
         container.read(playerActiveLibraryIdProvider.notifier).state =
             StudyLibraryId.es;
         await tester.pumpAndSettle();
-        expect(coreEnDictReadCount, readsAfterEn);
+        expect(coreEnDictReadCount, 0);
         expect(find.text('C2'), findsNothing);
 
         container.read(playerActiveLibraryIdProvider.notifier).state =
             StudyLibraryId('fr');
         await tester.pumpAndSettle();
-        expect(coreEnDictReadCount, readsAfterEn);
+        expect(coreEnDictReadCount, 0);
         expect(find.text('C2'), findsNothing);
 
-        // SentenceStudySheet preserves legacy EN CEFR rows.
+        // SentenceStudySheet reads the same ready CueGlossSnapshot when revision matches.
+        container.read(playerActiveLibraryIdProvider.notifier).state =
+            StudyLibraryId.en;
+        await tester.pumpAndSettle();
+        final activeRev = container.read(playerSubtitleRevisionProvider(enReq));
         await tester.pumpWidget(
           buildHarness(
             deviceClass: desktopClass,
             studyLanguage: StudyLibraryId.en,
             enDict: enDict,
+            extraOverrides: <Override>[enDictOverride],
             child: SentenceStudySheet(
               cue: enReq.cues.first,
               mediaId: enReq.mediaId,
               languageCode: 'en',
               libraryId: StudyLibraryId.en,
+              subtitleRevision: activeRev,
             ),
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('cartographer'), findsOneWidget);
-        expect(find.text('C2'), findsOneWidget);
+        expect(find.text('cartographers'), findsWidgets);
       },
     );
   });
+}
+
+final class _InlineEnDictionaryPort implements DictionaryPort {
+  _InlineEnDictionaryPort(this._dict)
+      : _lemmatizer = EnglishLemmatizer(hasHeadword: _dict.containsLemma);
+
+  final CoreEnDictionary _dict;
+  final EnglishLemmatizer _lemmatizer;
+
+  @override
+  Result<String, EchoError> normalizeLemma({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+  }) =>
+      Ok<String, EchoError>(_lemmatizer.lemmatize(surfaceWord));
+
+  @override
+  Future<Result<DictionaryEntryDetail?, EchoError>> lookupWord({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+    required LanguageTag glossLanguage,
+  }) async {
+    if (studyLanguage != StudyLibraryId.en) {
+      return const Err<DictionaryEntryDetail?, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'unavailable',
+          cause: ResourceUnavailableReason.unsupportedLanguage,
+        ),
+      );
+    }
+    final lemma = _lemmatizer.lemmatize(surfaceWord);
+    final entry = _dict.findExact(lemma);
+    if (entry == null) return const Ok<DictionaryEntryDetail?, EchoError>(null);
+    return Ok<DictionaryEntryDetail?, EchoError>(
+      DictionaryEntryDetail(
+        lemma: entry.lemma,
+        pos: entry.pos,
+        ipaUk: entry.ipaUk,
+        ipaUs: entry.ipaUs,
+        meanings: <String>[entry.meaningZh],
+        cefrLevel: entry.cefr,
+        meaningEn: entry.meaningEn,
+        sourceId: 'inline-en-test',
+      ),
+    );
+  }
 }

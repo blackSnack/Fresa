@@ -13,6 +13,17 @@ abstract interface class LemmaDifficultyPort {
   });
 }
 
+/// Optional companion seam for [LemmaDifficultyPort] implementations that can
+/// return an explicit lemma-level objective difficulty (e.g. lowest CEFR band
+/// across attested POS entries) when token POS is unavailable, without ever
+/// fabricating a POS tag or inventing a level for unlisted words (ADR-0010).
+abstract interface class LemmaBaselineDifficultyPort {
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  });
+}
+
 /// Port managing on-demand per-language semantic resource packs and their
 /// data-driven filter tables (ADR-0009).
 abstract interface class LanguageResourcePackPort {
@@ -51,8 +62,10 @@ final class ContextSenseQuery {
 
 /// Pure sense-resolution seam plugged into the blind-gloss pipeline.
 ///
-/// Returning `Ok(null)` represents Tier-3 strict blanking when no reliable
-/// contextual gloss exists. Never fall back to manual dictionary lookup.
+/// Returning `Ok(null)` represents an undetermined contextual sense; per
+/// ADR-0010 the pipeline may fall back to [BasicLexiconGlossPort] while
+/// preserving unverified provenance. Enhanced resolvers themselves must never
+/// import or call `DictionaryPort` or [BasicLexiconGlossPort].
 abstract interface class ContextSenseResolverPort {
   Future<Result<CoarseSense?, EchoError>> resolveSense(
     ContextSenseQuery query, {
@@ -60,8 +73,26 @@ abstract interface class ContextSenseResolverPort {
   });
 }
 
+/// Narrow read-only port exposing basic lexicon first-sense and explicit
+/// lexicon-level difficulty to the universal blind-gloss pipeline (ADR-0010).
+///
+/// Bridged strictly one-way from `DictionaryPort` at the composition root.
+abstract interface class BasicLexiconGlossPort {
+  Future<Result<BasicLexiconStatus, EchoError>> inspectBasicLexicon(
+    StudyLibraryId studyLanguage,
+  );
+
+  Future<Result<BasicLexiconGlossEntry?, EchoError>> lookupBasicGloss({
+    required StudyLibraryId studyLanguage,
+    required String surfaceWord,
+    required String lemma,
+    required LanguageTag glossLanguage,
+    String? pos,
+  });
+}
+
 /// Automatic blind-gloss pipeline port physically isolated from manual lookup
-/// (`DictionaryPort`) and legacy offline dictionaries (ADR-0009).
+/// (`DictionaryPort`) and legacy offline dictionaries (ADR-0009, ADR-0010).
 abstract interface class ContextGlossPort {
   Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
     CueGlossRequest request, {

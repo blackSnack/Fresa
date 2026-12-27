@@ -124,12 +124,14 @@ enum FamiliaritySource {
   }
 }
 
-/// Deterministic decision emitted by the 4-step blind-mode reveal evaluator.
+/// Deterministic decision emitted by the blind-mode reveal evaluator
+/// (ADR-0009, ADR-0010).
 enum BlindRevealDecision {
   skippedFiltered('skipped_filtered'),
   maskedMastered('masked_mastered'),
   revealedLearning('revealed_learning'),
   maskedByLayer0('masked_by_layer0'),
+  maskedUnleveled('masked_unleveled'),
   revealedByLayer0('revealed_by_layer0');
 
   const BlindRevealDecision(this.dbValue);
@@ -142,7 +144,8 @@ enum BlindRevealDecision {
 
   bool get isMasked =>
       this == BlindRevealDecision.maskedMastered ||
-      this == BlindRevealDecision.maskedByLayer0;
+      this == BlindRevealDecision.maskedByLayer0 ||
+      this == BlindRevealDecision.maskedUnleveled;
 
   bool get isSkipped => this == BlindRevealDecision.skippedFiltered;
 
@@ -154,6 +157,451 @@ enum BlindRevealDecision {
     }
     return null;
   }
+}
+
+/// Internal provenance of a resolved short gloss (ADR-0010).
+///
+/// Basic dictionary first-sense fallbacks strictly preserve
+/// [isContextVerified] == `false` and are never masqueraded as verified
+/// contextual disambiguation results.
+enum GlossResolutionSource {
+  enhancedTier1('enhanced_tier1', isContextVerified: true),
+  enhancedTier2('enhanced_tier2', isContextVerified: true),
+  basicFirstSense('basic_first_sense', isContextVerified: false);
+
+  const GlossResolutionSource(
+    this.dbValue, {
+    required this.isContextVerified,
+  });
+
+  final String dbValue;
+  final bool isContextVerified;
+
+  static GlossResolutionSource? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) return null;
+    for (final value in values) {
+      if (value.dbValue == normalized) return value;
+    }
+    return null;
+  }
+}
+
+/// Automatically detected execution mode of the universal blind-gloss module
+/// (ADR-0010). Determined purely internally from resource capability state with
+/// zero user strategy switch.
+enum GlossExecutionMode {
+  enhanced('enhanced'),
+  basic('basic'),
+  unavailable('unavailable');
+
+  const GlossExecutionMode(this.dbValue);
+
+  final String dbValue;
+
+  bool get isAvailable => this != GlossExecutionMode.unavailable;
+
+  static GlossExecutionMode? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) return null;
+    for (final value in values) {
+      if (value.dbValue == normalized) return value;
+    }
+    return null;
+  }
+}
+
+/// Readiness metadata for a language's basic offline lexicon used by
+/// `BasicLexiconGlossPort` (ADR-0010).
+@immutable
+final class BasicLexiconStatus {
+  const BasicLexiconStatus._({
+    required this.studyLanguage,
+    required this.isAvailable,
+    required this.lexiconId,
+    required this.version,
+    required this.unavailableReason,
+  });
+
+  factory BasicLexiconStatus.available({
+    required StudyLibraryId studyLanguage,
+    required String lexiconId,
+    required String version,
+  }) =>
+      BasicLexiconStatus._(
+        studyLanguage: studyLanguage,
+        isAvailable: true,
+        lexiconId: lexiconId.trim(),
+        version: version.trim(),
+        unavailableReason: null,
+      );
+
+  const BasicLexiconStatus.unavailable({
+    required StudyLibraryId studyLanguage,
+    required ResourceUnavailableReason reason,
+  }) : this._(
+          studyLanguage: studyLanguage,
+          isAvailable: false,
+          lexiconId: null,
+          version: null,
+          unavailableReason: reason,
+        );
+
+  final StudyLibraryId studyLanguage;
+  final bool isAvailable;
+  final String? lexiconId;
+  final String? version;
+  final ResourceUnavailableReason? unavailableReason;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BasicLexiconStatus &&
+          runtimeType == other.runtimeType &&
+          studyLanguage == other.studyLanguage &&
+          isAvailable == other.isAvailable &&
+          lexiconId == other.lexiconId &&
+          version == other.version &&
+          unavailableReason == other.unavailableReason;
+
+  @override
+  int get hashCode => Object.hash(
+        studyLanguage,
+        isAvailable,
+        lexiconId,
+        version,
+        unavailableReason,
+      );
+}
+
+/// Narrow, immutable basic lexicon lookup payload used for basic blind-gloss
+/// and single-token fallback (ADR-0010).
+@immutable
+final class BasicLexiconGlossEntry {
+  const BasicLexiconGlossEntry._({
+    required this.lemma,
+    required this.shortGloss,
+    required this.glossLanguage,
+    required this.cefrLevel,
+    required this.pos,
+    required this.headwordDisplay,
+    required this.sourceId,
+    required this.isMustReject,
+  });
+
+  final String lemma;
+  final String shortGloss;
+  final LanguageTag glossLanguage;
+  final ObjectiveCefrLevel? cefrLevel;
+  final String? pos;
+  final String? headwordDisplay;
+  final String sourceId;
+  final bool isMustReject;
+
+  static Result<BasicLexiconGlossEntry, EchoError> create({
+    required String lemma,
+    required String shortGloss,
+    required LanguageTag glossLanguage,
+    ObjectiveCefrLevel? cefrLevel,
+    String? pos,
+    String? headwordDisplay,
+    String sourceId = 'basic-lexicon',
+    bool isMustReject = false,
+  }) {
+    final normalizedLemma = lemma.trim().toLowerCase();
+    if (normalizedLemma.isEmpty) {
+      return const Err<BasicLexiconGlossEntry, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'BasicLexiconGlossEntry.lemma must not be empty',
+        ),
+      );
+    }
+    final normalizedPos = pos?.trim().toLowerCase();
+    final normalizedHeadword = headwordDisplay?.trim();
+    return Ok<BasicLexiconGlossEntry, EchoError>(
+      BasicLexiconGlossEntry._(
+        lemma: normalizedLemma,
+        shortGloss: shortGloss.trim(),
+        glossLanguage: glossLanguage,
+        cefrLevel: cefrLevel,
+        pos: (normalizedPos == null || normalizedPos.isEmpty)
+            ? null
+            : normalizedPos,
+        headwordDisplay:
+            (normalizedHeadword == null || normalizedHeadword.isEmpty)
+                ? null
+                : normalizedHeadword,
+        sourceId: sourceId.trim().isEmpty ? 'basic-lexicon' : sourceId.trim(),
+        isMustReject: isMustReject,
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BasicLexiconGlossEntry &&
+          runtimeType == other.runtimeType &&
+          lemma == other.lemma &&
+          shortGloss == other.shortGloss &&
+          glossLanguage == other.glossLanguage &&
+          cefrLevel == other.cefrLevel &&
+          pos == other.pos &&
+          headwordDisplay == other.headwordDisplay &&
+          sourceId == other.sourceId &&
+          isMustReject == other.isMustReject;
+
+  @override
+  int get hashCode => Object.hash(
+        lemma,
+        shortGloss,
+        glossLanguage,
+        cefrLevel,
+        pos,
+        headwordDisplay,
+        sourceId,
+        isMustReject,
+      );
+}
+
+/// Automatically resolved capability state for the active study language,
+/// producing deterministic composite revision fingerprints for cache isolation
+/// across basic/enhanced/level/familiarity/resource updates (ADR-0010).
+@immutable
+final class GlossCapabilitySnapshot {
+  const GlossCapabilitySnapshot._({
+    required this.studyLanguage,
+    required this.mode,
+    required this.languageAdapterVersion,
+    required this.baseLexiconId,
+    required this.baseLexiconVersion,
+    required this.enhancedPackVersion,
+    required this.enhancedModelVersion,
+    required this.enhancedManifest,
+    required this.unavailableReason,
+    required this.enhancedFallbackReason,
+  });
+
+  static const String compositeFingerprintPrefix = 'v2|';
+
+  factory GlossCapabilitySnapshot.enhanced({
+    required StudyLibraryId studyLanguage,
+    required LanguageResourcePackManifest enhancedManifest,
+    String? baseLexiconId,
+    String? baseLexiconVersion,
+    String? enhancedModelVersion,
+    String languageAdapterVersion = 'v1',
+  }) =>
+      GlossCapabilitySnapshot._(
+        studyLanguage: studyLanguage,
+        mode: GlossExecutionMode.enhanced,
+        languageAdapterVersion: languageAdapterVersion.trim().isEmpty
+            ? 'v1'
+            : languageAdapterVersion.trim(),
+        baseLexiconId: baseLexiconId?.trim(),
+        baseLexiconVersion: baseLexiconVersion?.trim(),
+        enhancedPackVersion: enhancedManifest.version,
+        enhancedModelVersion: enhancedModelVersion?.trim(),
+        enhancedManifest: enhancedManifest,
+        unavailableReason: null,
+        enhancedFallbackReason: null,
+      );
+
+  factory GlossCapabilitySnapshot.basic({
+    required StudyLibraryId studyLanguage,
+    required String baseLexiconId,
+    required String baseLexiconVersion,
+    String languageAdapterVersion = 'v1',
+    ResourceUnavailableReason? enhancedFallbackReason,
+  }) =>
+      GlossCapabilitySnapshot._(
+        studyLanguage: studyLanguage,
+        mode: GlossExecutionMode.basic,
+        languageAdapterVersion: languageAdapterVersion.trim().isEmpty
+            ? 'v1'
+            : languageAdapterVersion.trim(),
+        baseLexiconId: baseLexiconId.trim(),
+        baseLexiconVersion: baseLexiconVersion.trim(),
+        enhancedPackVersion: null,
+        enhancedModelVersion: null,
+        enhancedManifest: null,
+        unavailableReason: null,
+        enhancedFallbackReason: enhancedFallbackReason,
+      );
+
+  const GlossCapabilitySnapshot.unavailable({
+    required StudyLibraryId studyLanguage,
+    required ResourceUnavailableReason reason,
+    String languageAdapterVersion = 'v1',
+  }) : this._(
+          studyLanguage: studyLanguage,
+          mode: GlossExecutionMode.unavailable,
+          languageAdapterVersion: languageAdapterVersion,
+          baseLexiconId: null,
+          baseLexiconVersion: null,
+          enhancedPackVersion: null,
+          enhancedModelVersion: null,
+          enhancedManifest: null,
+          unavailableReason: reason,
+          enhancedFallbackReason: null,
+        );
+
+  final StudyLibraryId studyLanguage;
+  final GlossExecutionMode mode;
+  final String languageAdapterVersion;
+  final String? baseLexiconId;
+  final String? baseLexiconVersion;
+  final String? enhancedPackVersion;
+  final String? enhancedModelVersion;
+  final LanguageResourcePackManifest? enhancedManifest;
+  final ResourceUnavailableReason? unavailableReason;
+  final ResourceUnavailableReason? enhancedFallbackReason;
+
+  bool get isAvailable => mode.isAvailable;
+  bool get isEnhanced => mode == GlossExecutionMode.enhanced;
+  bool get isBasic => mode == GlossExecutionMode.basic;
+
+  /// Deterministic composite version string stored in
+  /// `SubtitleRevision.activeResourcePackVersion` so basic/enhanced modes,
+  /// base lexicon upgrades, enhanced pack/model updates, level changes, and
+  /// personal familiarity edits never collide in `cue_gloss_cache`.
+  String? buildVersionFingerprint({
+    required ObjectiveCefrLevel userLevel,
+    int familiarityRevision = 0,
+  }) {
+    if (!isAvailable) return null;
+    final parts = <String>[
+      'v2',
+      'mode=${mode.dbValue}',
+      'base=${baseLexiconId ?? '-'}:${baseLexiconVersion ?? '-'}',
+      'pack=${enhancedPackVersion ?? '-'}',
+      'model=${enhancedModelVersion ?? '-'}',
+      'adapter=$languageAdapterVersion',
+      'lvl=${userLevel.label}',
+      'fam=$familiarityRevision',
+    ];
+    return parts.join('|');
+  }
+
+  /// Checks whether [revisionPackVersion] (either a legacy plain pack version
+  /// or a v2 composite fingerprint) is compatible with an active enhanced pack
+  /// [installedPackVersion].
+  static bool matchesEnhancedPackVersion(
+    String? revisionPackVersion,
+    String? installedPackVersion,
+  ) {
+    if (revisionPackVersion == null || installedPackVersion == null) {
+      return false;
+    }
+    if (!revisionPackVersion.startsWith(compositeFingerprintPrefix)) {
+      return revisionPackVersion == installedPackVersion;
+    }
+    for (final segment in revisionPackVersion.split('|')) {
+      if (segment.startsWith('pack=')) {
+        return segment.substring('pack='.length) == installedPackVersion;
+      }
+    }
+    return false;
+  }
+
+  /// Extracts the declared execution mode from a composite fingerprint, or
+  /// `null` for legacy plain pack versions.
+  static GlossExecutionMode? parseModeFromFingerprint(
+    String? revisionPackVersion,
+  ) {
+    if (revisionPackVersion == null ||
+        !revisionPackVersion.startsWith(compositeFingerprintPrefix)) {
+      return null;
+    }
+    for (final segment in revisionPackVersion.split('|')) {
+      if (segment.startsWith('mode=')) {
+        return GlossExecutionMode.tryParse(segment.substring('mode='.length));
+      }
+    }
+    return null;
+  }
+
+  /// Extracts the raw enhanced semantic pack version from a composite
+  /// fingerprint (or returns the plain version for legacy fingerprints), or
+  /// `null` when no enhanced pack version is encoded.
+  static String? parseEnhancedPackVersion(String? revisionPackVersion) {
+    if (revisionPackVersion == null || revisionPackVersion.isEmpty) {
+      return null;
+    }
+    if (!revisionPackVersion.startsWith(compositeFingerprintPrefix)) {
+      return revisionPackVersion;
+    }
+    for (final segment in revisionPackVersion.split('|')) {
+      if (segment.startsWith('pack=')) {
+        final raw = segment.substring('pack='.length).trim();
+        if (raw.isEmpty || raw == 'none') return null;
+        return raw;
+      }
+    }
+    return null;
+  }
+
+  /// Bridges capability availability into [LanguageResourcePackAvailability]
+  /// for existing consumers without adding UI mode strings or toggles (Q3).
+  LanguageResourcePackAvailability toResourceAvailability({
+    LanguageTag? glossLanguage,
+    ObjectiveCefrLevel userLevel = ObjectiveCefrLevel.b1,
+    int familiarityRevision = 0,
+  }) {
+    if (mode == GlossExecutionMode.unavailable) {
+      return LanguageResourcePackAvailability.unavailable(
+        studyLanguage: studyLanguage,
+        reason: unavailableReason ?? ResourceUnavailableReason.packMissing,
+      );
+    }
+    final fingerprint = buildVersionFingerprint(
+      userLevel: userLevel,
+      familiarityRevision: familiarityRevision,
+    );
+    if (mode == GlossExecutionMode.enhanced && enhancedManifest != null) {
+      return LanguageResourcePackAvailability.availableWithVersion(
+        studyLanguage: studyLanguage,
+        version: fingerprint ?? enhancedManifest!.version,
+        manifest: enhancedManifest,
+      );
+    }
+    return LanguageResourcePackAvailability.availableWithVersion(
+      studyLanguage: studyLanguage,
+      version: fingerprint ?? '${baseLexiconId ?? 'basic'}@${baseLexiconVersion ?? '1'}',
+      manifest: null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GlossCapabilitySnapshot &&
+          runtimeType == other.runtimeType &&
+          studyLanguage == other.studyLanguage &&
+          mode == other.mode &&
+          languageAdapterVersion == other.languageAdapterVersion &&
+          baseLexiconId == other.baseLexiconId &&
+          baseLexiconVersion == other.baseLexiconVersion &&
+          enhancedPackVersion == other.enhancedPackVersion &&
+          enhancedModelVersion == other.enhancedModelVersion &&
+          enhancedManifest == other.enhancedManifest &&
+          unavailableReason == other.unavailableReason &&
+          enhancedFallbackReason == other.enhancedFallbackReason;
+
+  @override
+  int get hashCode => Object.hash(
+        studyLanguage,
+        mode,
+        languageAdapterVersion,
+        baseLexiconId,
+        baseLexiconVersion,
+        enhancedPackVersion,
+        enhancedModelVersion,
+        enhancedManifest,
+        unavailableReason,
+        enhancedFallbackReason,
+      );
 }
 
 /// Immutable learner-facing coarse-grained word sense (ADR-0009, F3 cs-v1).
@@ -171,6 +619,7 @@ final class CoarseSense {
     required this.objectiveLevel,
     required this.headwordDisplay,
     required this.sourceSynsetIds,
+    required this.resolutionSource,
   });
 
   final String senseId;
@@ -188,6 +637,12 @@ final class CoarseSense {
 
   final List<String> sourceSynsetIds;
 
+  /// True provenance of this gloss (`enhancedTier1` / `enhancedTier2` vs
+  /// unverified `basicFirstSense`, ADR-0010).
+  final GlossResolutionSource resolutionSource;
+
+  bool get isContextVerified => resolutionSource.isContextVerified;
+
   /// Validates and creates an immutable [CoarseSense].
   static Result<CoarseSense, EchoError> create({
     required String senseId,
@@ -198,6 +653,7 @@ final class CoarseSense {
     ObjectiveCefrLevel? objectiveLevel,
     String? headwordDisplay,
     List<String> sourceSynsetIds = const <String>[],
+    GlossResolutionSource resolutionSource = GlossResolutionSource.enhancedTier1,
   }) {
     final normalizedId = senseId.trim();
     final normalizedLemma = lemma.trim().toLowerCase();
@@ -260,6 +716,7 @@ final class CoarseSense {
         objectiveLevel: objectiveLevel,
         headwordDisplay: normalizedHeadword,
         sourceSynsetIds: frozenSynsets,
+        resolutionSource: resolutionSource,
       ),
     );
   }
@@ -273,6 +730,7 @@ final class CoarseSense {
         'objectiveLevel': objectiveLevel?.label,
         'headwordDisplay': headwordDisplay,
         'sourceSynsetIds': sourceSynsetIds,
+        'resolutionSource': resolutionSource.dbValue,
       };
 
   static Result<CoarseSense, EchoError> fromJson(Map<String, dynamic> json) {
@@ -284,6 +742,7 @@ final class CoarseSense {
     final objectiveRaw = json['objectiveLevel'];
     final headwordRaw = json['headwordDisplay'];
     final synsetsRaw = json['sourceSynsetIds'];
+    final sourceRaw = json['resolutionSource'];
 
     if (senseId is! String ||
         lemma is! String ||
@@ -325,6 +784,27 @@ final class CoarseSense {
         ),
       );
     }
+    GlossResolutionSource resolutionSource = GlossResolutionSource.enhancedTier1;
+    if (sourceRaw != null) {
+      if (sourceRaw is! String) {
+        return const Err<CoarseSense, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'CoarseSense.resolutionSource must be a string or null',
+          ),
+        );
+      }
+      final parsedSource = GlossResolutionSource.tryParse(sourceRaw);
+      if (parsedSource == null) {
+        return Err<CoarseSense, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: 'Unknown CoarseSense.resolutionSource: "$sourceRaw"',
+          ),
+        );
+      }
+      resolutionSource = parsedSource;
+    }
     final synsets = <String>[];
     if (synsetsRaw != null) {
       if (synsetsRaw is! List) {
@@ -359,6 +839,7 @@ final class CoarseSense {
         objectiveLevel: objectiveLevel,
         headwordDisplay: headwordRaw as String?,
         sourceSynsetIds: synsets,
+        resolutionSource: resolutionSource,
       ),
       onErr: Err<CoarseSense, EchoError>.new,
     );
@@ -376,6 +857,7 @@ final class CoarseSense {
           glossLanguage == other.glossLanguage &&
           objectiveLevel == other.objectiveLevel &&
           headwordDisplay == other.headwordDisplay &&
+          resolutionSource == other.resolutionSource &&
           _listEqual(sourceSynsetIds, other.sourceSynsetIds);
 
   @override
@@ -387,6 +869,7 @@ final class CoarseSense {
         glossLanguage,
         objectiveLevel,
         headwordDisplay,
+        resolutionSource,
         Object.hashAll(sourceSynsetIds),
       );
 }
@@ -879,6 +1362,8 @@ final class CueGlossTokenSnapshot {
   bool get isMasked => decision.isMasked;
   bool get isSkipped => decision.isSkipped;
   String? get shortGloss => coarseSense?.shortGloss;
+  GlossResolutionSource? get glossSource => coarseSense?.resolutionSource;
+  bool get isContextVerified => coarseSense?.isContextVerified ?? false;
 
   static Result<CueGlossTokenSnapshot, EchoError> create({
     required CueGlossEntryKey key,
@@ -963,6 +1448,15 @@ final class CueGlossTokenSnapshot {
               code: EchoErrorCode.invalidInput,
               message:
                   'maskedByLayer0 requires PersonalFamiliarityState.unknown and non-null layer0Difficulty',
+            ),
+          );
+        }
+      case BlindRevealDecision.maskedUnleveled:
+        if (layer0Difficulty != null) {
+          return const Err<CueGlossTokenSnapshot, EchoError>(
+            EchoError(
+              code: EchoErrorCode.invalidInput,
+              message: 'maskedUnleveled requires null layer0Difficulty',
             ),
           );
         }
@@ -1928,6 +2422,20 @@ final class LanguageResourcePackAvailability {
         unavailableReason: null,
         manifest: manifest,
       );
+
+  /// Creates an available capability view backed by either a verified enhanced
+  /// pack or a basic lexicon composite version fingerprint (ADR-0010).
+  const LanguageResourcePackAvailability.availableWithVersion({
+    required StudyLibraryId studyLanguage,
+    required String version,
+    LanguageResourcePackManifest? manifest,
+  }) : this._(
+          studyLanguage: studyLanguage,
+          isAvailable: true,
+          version: version,
+          unavailableReason: null,
+          manifest: manifest,
+        );
 
   const LanguageResourcePackAvailability.unavailable({
     required StudyLibraryId studyLanguage,

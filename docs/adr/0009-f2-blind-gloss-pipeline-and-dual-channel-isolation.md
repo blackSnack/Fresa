@@ -1,6 +1,6 @@
 # ADR-0009: F2 盲听语境管线双通道隔离、三维度分离与不可变修订预分析
 
-- **Status**: Accepted (2026-12-25)
+- **Status**: Amended by [ADR-0010](0010-universal-blind-gloss-and-automatic-fallback.md) (2026-12-27; original Accepted 2026-12-25)
 - **Context**: Stage 2.95 规划地图（[#116](https://github.com/blackSnack/Fresa/issues/116)）决策票 [#125](https://github.com/blackSnack/Fresa/issues/125)，衔接 [ADR-0007](0007-layer-ports-and-composition-root.md)（四层端口与组合根）、[ADR-0008](0008-per-library-storage-lifecycle-and-asset-ledger.md)（分库存储生命周期）与 F3 决策 [#136](https://github.com/blackSnack/Fresa/issues/136)。`master` 基线中普通播放、全屏播放与单句精学各自直接查旧词典并拼装盲听提示，导致三处结果不一致、`Hmm` 误释为隐马尔可夫模型、屈折词难度失真、单句列表吞掉同句多义，且无法在无合规模型/词库时保持干净的不可用终态。
 - **Decision**: 在 `engine_language` 与组合根实施「手动点词与自动盲听双通道物理隔离」「义项/客观等级/个人熟悉度三分离」「基于不可变字幕修订指纹的两级后台预分析」与「按需语义资源包独立目录卸载隔离」。详见 [F2 盲听语境管线决策记录](../design/stage-295-f2-blind-gloss-pipeline.md)。
 
