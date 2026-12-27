@@ -1198,6 +1198,15 @@ void main() {
       expect(find.byKey(const ValueKey<String>('echo_overlay_toast')), findsOneWidget);
       expect(find.text('同帧旧提示'), findsNothing);
       expect(find.text('同帧新提示'), findsOneWidget);
+
+      // Dismissing after the owning Overlay unmounts must remain a safe no-op.
+      final dismissStale = showEchoToast(
+        capturedCtx,
+        '待卸载提示',
+        tone: EchoToastTone.success,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(() => dismissStale?.call(), returnsNormally);
       semanticsHandle.dispose();
     });
 

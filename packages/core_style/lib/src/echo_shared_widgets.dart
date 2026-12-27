@@ -593,27 +593,44 @@ enum EchoToastTone {
 }
 
 OverlayEntry? _activeEchoToastEntry;
+OverlayState? _activeEchoToastOverlay;
 bool _activeEchoToastInserted = false;
 
 void _removeActiveEchoToast() {
   final prev = _activeEchoToastEntry;
+  final prevOverlay = _activeEchoToastOverlay;
   final wasInserted = _activeEchoToastInserted;
   _activeEchoToastEntry = null;
+  _activeEchoToastOverlay = null;
   _activeEchoToastInserted = false;
-  if (prev != null && (prev.mounted || wasInserted)) {
-    prev.remove();
+  if (prev == null) return;
+  final overlayAlive = prevOverlay == null || prevOverlay.mounted;
+  if (overlayAlive && (prev.mounted || wasInserted)) {
+    try {
+      prev.remove();
+    } on AssertionError {
+      // Overlay may already be tearing down during Navigator unmount.
+    }
   }
 }
 
-void _removeEchoToastEntry(OverlayEntry entry) {
+void _removeEchoToastEntry(OverlayEntry entry, {OverlayState? overlay}) {
   final isActive = identical(_activeEchoToastEntry, entry);
+  final resolvedOverlay =
+      overlay ?? (isActive ? _activeEchoToastOverlay : null);
   final wasInserted = isActive && _activeEchoToastInserted;
   if (isActive) {
     _activeEchoToastEntry = null;
+    _activeEchoToastOverlay = null;
     _activeEchoToastInserted = false;
   }
-  if (entry.mounted || wasInserted) {
-    entry.remove();
+  final overlayAlive = resolvedOverlay == null || resolvedOverlay.mounted;
+  if (overlayAlive && (entry.mounted || wasInserted)) {
+    try {
+      entry.remove();
+    } on AssertionError {
+      // Overlay may already be tearing down during Navigator unmount.
+    }
   }
 }
 
@@ -681,9 +698,10 @@ VoidCallback? showEchoToast(
       ),
     );
     _activeEchoToastEntry = entry;
+    _activeEchoToastOverlay = overlay;
     _activeEchoToastInserted = true;
     overlay.insert(entry);
-    return () => _removeEchoToastEntry(entry);
+    return () => _removeEchoToastEntry(entry, overlay: overlay);
   }
 
   _removeActiveEchoToast();
@@ -763,6 +781,7 @@ class _EchoOverlayToastState extends State<_EchoOverlayToast> {
     _timer = null;
     if (identical(_activeEchoToastEntry, widget.entry)) {
       _activeEchoToastEntry = null;
+      _activeEchoToastOverlay = null;
       _activeEchoToastInserted = false;
     }
     super.dispose();

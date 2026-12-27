@@ -994,5 +994,59 @@ void _registerBuildBatchImportToastTests() {
     );
     expect(empty.message, '导入失败：未识别到受支持的媒体文件格式');
     expect(empty.tone, EchoToastTone.error);
+
+    // #280 pickerFailedCount partial & total failure semantics preserved.
+    final singleWithPickerFail = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 1,
+        matchPreviews: <ImportTrackMatchPreviewVm>[
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Photo1.mov',
+            selectedAudioLabel: 'en',
+            audioMatchedLanguage: true,
+            primarySubtitleLabel: 'Photo1.en.srt',
+            primarySubtitleLanguageCode: 'en',
+            primarySubtitleMatched: true,
+          ),
+        ],
+        pickerFailedCount: 1,
+        pickerFailureMessage: 'iCloud video download failed',
+      ),
+    );
+    expect(singleWithPickerFail.message, '已导入 1 个媒体，1 个读取失败');
+    expect(singleWithPickerFail.tone, EchoToastTone.warning);
+
+    final dupWithPickerFail = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>['/a.mov'],
+        pickerFailedCount: 2,
+      ),
+    );
+    expect(dupWithPickerFail.message, '已跳过 1 个重复文件，未导入新内容，2 个读取失败');
+    expect(dupWithPickerFail.tone, EchoToastTone.warning);
+
+    final allPickerFailCustom = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>[],
+        pickerFailedCount: 2,
+        pickerFailureMessage: 'iCloud unavailable',
+      ),
+    );
+    expect(allPickerFailCustom.message, 'iCloud unavailable');
+    expect(allPickerFailCustom.tone, EchoToastTone.error);
+
+    final allPickerFailDefault = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>[],
+        pickerFailedCount: 2,
+      ),
+    );
+    expect(allPickerFailDefault.message, '导入失败：2 个所选文件读取失败');
+    expect(allPickerFailDefault.tone, EchoToastTone.error);
   });
 }
