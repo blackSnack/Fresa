@@ -47,6 +47,21 @@ String? _locatePosixCxx() {
   return null;
 }
 
+Future<void> _deleteTempDirBestEffort(Directory dir) async {
+  // Windows Defender / OS loader can briefly hold a handle on freshly exited
+  // test .exe binaries (errno 32); retry with short backoff before giving up.
+  for (var attempt = 0; attempt < 6; attempt++) {
+    if (!dir.existsSync()) return;
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      if (attempt == 5) return;
+      await Future<void>.delayed(Duration(milliseconds: 100 * (attempt + 1)));
+    }
+  }
+}
+
 void main() {
   final vcvars64 = _locateVcvars64();
   final posixCxx = _locatePosixCxx();
@@ -59,11 +74,7 @@ void main() {
       final tempDir = await Directory.systemTemp.createTemp(
         'echo_win_cancel_registry_',
       );
-      addTearDown(() async {
-        if (tempDir.existsSync()) {
-          await tempDir.delete(recursive: true);
-        }
-      });
+      addTearDown(() => _deleteTempDirBestEffort(tempDir));
 
       final harnessCpp = File(
         '${tempDir.path}${Platform.pathSeparator}registry_test.cpp',
@@ -203,11 +214,7 @@ int main() {
       final tempDir = await Directory.systemTemp.createTemp(
         'echo_win_stalled_shutdown_',
       );
-      addTearDown(() async {
-        if (tempDir.existsSync()) {
-          await tempDir.delete(recursive: true);
-        }
-      });
+      addTearDown(() => _deleteTempDirBestEffort(tempDir));
 
       // Stalled loopback server: accepts TCP connection and sends NO bytes,
       // simulating a hung remote SMB/HTTP stream.
