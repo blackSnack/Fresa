@@ -157,18 +157,99 @@ void main() {
         expect(res.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
       }
 
-      // Optional real isolated Octanove sidecar check (if present on machine)
+      // Bundled physically isolated Octanove C1/C2 CSV sidecar (CC BY-SA 4.0)
       final octFile = File(
-        '../../build/packs/en-base-lexicon-v1.0.0/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv',
+        'assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv',
       );
-      if (octFile.existsSync()) {
-        final overlayBackend = openBaseEnLexiconFile(
-          dictFile.path,
-          isolatedOctanoveCsvPath: octFile.path,
-        );
-        addTearDown(overlayBackend.close);
-        expect(overlayBackend.findHeadword('shameless')?.cefr, anyOf(isNull, isA<CefrLevel>()));
+      expect(
+        octFile.existsSync(),
+        isTrue,
+        reason: 'Bundled isolated Octanove C1/C2 CSV must ship separately from SQLite',
+      );
+      final overlayBackend = openBaseEnLexiconFile(
+        dictFile.path,
+        isolatedOctanoveCsvPath: octFile.path,
+      );
+      addTearDown(overlayBackend.close);
+      final overlayAdapter = BaseEnLexiconPortAdapter(overlayBackend);
+
+      // Without overlay, C1/C2 words are unrated (SQLite is permissive A1-B2 only)
+      expect(
+        (await adapter.lookupWord(
+          studyLanguage: StudyLibraryId.en,
+          surfaceWord: 'adversary',
+          glossLanguage: LanguageTag('zh-Hans'),
+        ))
+            .valueOrNull
+            ?.cefrLevel,
+        isNull,
+      );
+      expect(
+        (await adapter.lookupWord(
+          studyLanguage: StudyLibraryId.en,
+          surfaceWord: 'abhor',
+          glossLanguage: LanguageTag('zh-Hans'),
+        ))
+            .valueOrNull
+            ?.cefrLevel,
+        isNull,
+      );
+
+      // With isolated overlay, C1/C2 words resolve real levels via DictionaryPort
+      final c1Detail = (await overlayAdapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'adversary',
+        glossLanguage: LanguageTag('zh-Hans'),
+      ))
+          .valueOrNull;
+      expect(c1Detail?.cefrLevel, CefrLevel.c1);
+      expect(c1Detail?.meanings, isNotEmpty);
+
+      final c2Detail = (await overlayAdapter.lookupWord(
+        studyLanguage: StudyLibraryId.en,
+        surfaceWord: 'abhor',
+        glossLanguage: LanguageTag('zh-Hans'),
+      ))
+          .valueOrNull;
+      expect(c2Detail?.cefrLevel, CefrLevel.c2);
+      expect(c2Detail?.meanings, isNotEmpty);
+
+      // Verify full A1-C2 6-level distribution with real overlay loaded
+      final dist = <String, int>{};
+      for (final hw in overlayBackend.loadHeadwords().values) {
+        final key = hw.cefr?.label ?? 'UNRATED';
+        dist[key] = (dist[key] ?? 0) + 1;
       }
+      expect(dist['A1'], 1087);
+      expect(dist['A2'], 1221);
+      expect(dist['B1'], 2086);
+      expect(dist['B2'], 2401);
+      expect(dist['C1'], 837);
+      expect(dist['C2'], 755);
+      expect(dist['UNRATED'], 47676);
+
+      // Missing / invalid-header / non-UTF-8 CSV degrades cleanly to empty map
+      final tempDir = Directory.systemTemp.createTempSync('echo_octanove_deg_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final missingPath = '${tempDir.path}${Platform.pathSeparator}missing.csv';
+      expect(
+        SqliteBaseEnLexiconBackend.loadIsolatedOctanoveOverlay(missingPath),
+        isEmpty,
+      );
+      final badHeaderFile = File(
+        '${tempDir.path}${Platform.pathSeparator}bad_header.csv',
+      )..writeAsStringSync('foo,bar,baz\nadversary,noun,C1\n');
+      expect(
+        SqliteBaseEnLexiconBackend.loadIsolatedOctanoveOverlay(badHeaderFile.path),
+        isEmpty,
+      );
+      final badUtf8File = File(
+        '${tempDir.path}${Platform.pathSeparator}bad_utf8.csv',
+      )..writeAsBytesSync(<int>[0xFF, 0xFE, 0x80, 0x81]);
+      expect(
+        SqliteBaseEnLexiconBackend.loadIsolatedOctanoveOverlay(badUtf8File.path),
+        isEmpty,
+      );
     },
   );
 }

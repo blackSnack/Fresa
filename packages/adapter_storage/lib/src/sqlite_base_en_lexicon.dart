@@ -257,12 +257,25 @@ final class SqliteBaseEnLexiconBackend implements CoreEnDictionaryBackend {
 
   /// Optional read-only in-memory overlay loader for the physically isolated
   /// CC BY-SA 4.0 Octanove C1/C2 CSV sidecar. Never writes or merges into
-  /// `en_base_lexicon.sqlite`.
+  /// `en_base_lexicon.sqlite`. Degrades cleanly to an empty map if the file is
+  /// missing, unreadable, malformed, or uses an unexpected header.
   static Map<String, CefrLevel> loadIsolatedOctanoveOverlay(String csvPath) {
     final file = File(csvPath);
     if (!file.existsSync()) return const <String, CefrLevel>{};
+    final List<String> lines;
+    try {
+      lines = file.readAsLinesSync();
+    } on FileSystemException {
+      return const <String, CefrLevel>{};
+    } on FormatException {
+      return const <String, CefrLevel>{};
+    }
+    if (lines.length < 2) return const <String, CefrLevel>{};
+    final header = lines.first.trim().toLowerCase().replaceAll('"', '');
+    if (!header.startsWith('headword,') || !header.contains('cefr')) {
+      return const <String, CefrLevel>{};
+    }
     final out = <String, CefrLevel>{};
-    final lines = file.readAsLinesSync();
     for (var i = 1; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.isEmpty) continue;
