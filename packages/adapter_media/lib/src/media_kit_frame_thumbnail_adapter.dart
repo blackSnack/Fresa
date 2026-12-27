@@ -47,10 +47,24 @@ const List<Duration> _kPostSeekScreenshotRetryDelays = <Duration>[
   Duration(milliseconds: 260),
 ];
 
+const List<Duration> _kRemotePostSeekScreenshotRetryDelays = <Duration>[
+  Duration(milliseconds: 150),
+  Duration(milliseconds: 220),
+  Duration(milliseconds: 300),
+  Duration(milliseconds: 400),
+  Duration(milliseconds: 500),
+  Duration(milliseconds: 650),
+];
+
 final List<Duration> _kDefaultScreenshotRetryDelays = <Duration>[
   const Duration(milliseconds: 24),
   ..._kPostSeekScreenshotRetryDelays,
 ];
+
+bool _isHttpUri(String uri) {
+  final lower = uri.trim().toLowerCase();
+  return lower.startsWith('http://') || lower.startsWith('https://');
+}
 
 bool _isJpegHeaderValid(Uint8List? bytes) {
   return bytes != null &&
@@ -171,6 +185,7 @@ final class _MediaKitHeadlessWorkerBackend
   late final VideoController _videoController;
   late final StreamSubscription<PlayerLog> _logSub;
   String? _lastError;
+  bool _openedRemoteSource = false;
 
   @override
   String? get lastError => _lastError;
@@ -180,6 +195,7 @@ final class _MediaKitHeadlessWorkerBackend
     MediaSourceHandle source, {
     bool preciseSeek = false,
   }) async {
+    _openedRemoteSource = _isHttpUri(source.uri);
     final durationReady = Completer<void>();
     final durationSub = player.stream.duration.listen((duration) {
       if (duration > Duration.zero && !durationReady.isCompleted) {
@@ -235,14 +251,22 @@ final class _MediaKitHeadlessWorkerBackend
     bool waitForSeekFlush = false,
     CancelToken? cancelToken,
   }) {
+    final retryDelays = waitForSeekFlush
+        ? (_openedRemoteSource
+            ? _kRemotePostSeekScreenshotRetryDelays
+            : _kPostSeekScreenshotRetryDelays)
+        : (_openedRemoteSource
+            ? <Duration>[
+                const Duration(milliseconds: 60),
+                ..._kRemotePostSeekScreenshotRetryDelays,
+              ]
+            : _kDefaultScreenshotRetryDelays);
     return captureJpegWithRetry(
       isPlaying: () => player.state.playing,
       play: player.play,
       pause: player.pause,
       takeScreenshot: () => player.screenshot(format: 'image/jpeg'),
-      delays: waitForSeekFlush
-          ? _kPostSeekScreenshotRetryDelays
-          : _kDefaultScreenshotRetryDelays,
+      delays: retryDelays,
       cancelToken: cancelToken,
     );
   }
@@ -527,6 +551,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
     MediaSourceHandle source, {
     required String mediaType,
     int maxThumbnailWidth = 720,
+    bool captureFrame = true,
     CancelToken? cancelToken,
   }) async {
     if (_disposed) {
@@ -543,15 +568,25 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
       );
     }
 
+    final isRemote = _isHttpUri(source.uri);
+    final shouldCaptureFrame = mediaType == 'video' && captureFrame;
     final worker = _workerFactory(maxWidth: maxThumbnailWidth.clamp(160, 1280));
     try {
-      await worker.open(source, preciseSeek: mediaType == 'video');
+      // Keep precise hr-seek for local video cover extraction, but use fast
+      // keyframe seeking on remote SMB/HTTP streams and duration-only probes.
+      await worker.open(
+        source,
+        preciseSeek: shouldCaptureFrame && !isRemote,
+      );
       if (cancelToken?.isCancelled ?? false) {
         return const Err<MediaProbeResult, EchoError>(
           EchoError(code: EchoErrorCode.cancelled, message: '媒体探测已取消'),
         );
       }
-      final duration = await worker.waitForDuration(_probeTimeout);
+      final effectiveTimeout = isRemote && _probeTimeout < const Duration(seconds: 12)
+          ? const Duration(seconds: 12)
+          : _probeTimeout;
+      final duration = await worker.waitForDuration(effectiveTimeout);
       if (duration <= Duration.zero) {
         final detail = worker.lastError;
         return Err<MediaProbeResult, EchoError>(
@@ -566,7 +601,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
       final durationMs = duration.inMilliseconds.clamp(0, 0x7fffffff).toInt();
       Uint8List? selectedFrame;
       String? failureReason;
-      if (mediaType == 'video') {
+      if (shouldCaptureFrame) {
         Uint8List? fallbackValidFrame;
         final candidates = _candidateOffsetsMs(durationMs);
         for (var i = 0; i < candidates.length; i++) {
@@ -651,6 +686,7 @@ final class FrameThumbnailMetadataProbe implements MediaMetadataProbe {
     String sourceUri, {
     required String mediaType,
     Map<String, String> httpHeaders = const <String, String>{},
+    bool captureFrame = true,
     CancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled ?? false) {
@@ -670,6 +706,7 @@ final class FrameThumbnailMetadataProbe implements MediaMetadataProbe {
       handleRes.valueOrNull!,
       mediaType: mediaType,
       maxThumbnailWidth: maxThumbnailWidth,
+      captureFrame: captureFrame,
       cancelToken: cancelToken,
     );
     return probeRes.fold(

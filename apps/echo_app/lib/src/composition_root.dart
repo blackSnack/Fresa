@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:adapter_media/adapter_media.dart';
 import 'package:adapter_providers/adapter_providers.dart';
+import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -25,6 +27,7 @@ import 'package:material_ui/material_ui.dart';
 import 'cover_asset_replacer.dart';
 import 'platform_bookmarks.dart';
 import 'providers.dart';
+import 'remote_media_source_resolver.dart';
 import 'study_library_switcher.dart';
 
 /// Default physical study library opened on a clean install (no active pointer
@@ -661,28 +664,67 @@ Future<PostFrameMaintenanceReport> executePostFrameMaintenance({
   );
 }
 
-Future<Result<MediaMetadata, EchoError>> _probeWithBookmark({
+Future<Result<MediaMetadata, EchoError>> _probeMediaSource({
+  required MediaSourceScheme scheme,
   required String sourceUri,
+  required String title,
   required String mediaType,
   required MediaMetadataProbe probe,
   required SecurityBookmarkService bookmarkService,
+  required bool captureFrame,
+  String? sourceConnId,
+  RemoteConnectionStore? remoteConnectionStore,
+  VfsAdapterFactory? vfsAdapterFactory,
+  LocalVfsStreamProxy? streamProxy,
   CancelToken? cancelToken,
-}) {
-  if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
-    return bookmarkService.withAccess<MediaMetadata>(
-      sourceUri,
-      (access) => probe.probe(
-        access.resolvedPath,
-        mediaType: mediaType,
-        cancelToken: cancelToken,
-      ),
-    );
-  }
-  return probe.probe(
-    sourceUri,
-    mediaType: mediaType,
+}) async {
+  final resolvedRes = await resolvePlayableMediaSource(
+    scheme: scheme,
+    sourceUri: sourceUri,
+    title: title,
+    sourceConnId: sourceConnId,
+    bookmarkService: bookmarkService,
+    remoteConnectionStore: remoteConnectionStore,
+    vfsAdapterFactory: vfsAdapterFactory,
+    streamProxy: streamProxy,
+    verifyProxyHealth: scheme == MediaSourceScheme.smb,
     cancelToken: cancelToken,
   );
+  if (resolvedRes.isErr) {
+    return Err<MediaMetadata, EchoError>(resolvedRes.errorOrNull!);
+  }
+  final resolved = resolvedRes.valueOrNull!;
+  try {
+    if (probe is FrameThumbnailMetadataProbe) {
+      return await probe.probe(
+        resolved.uri,
+        mediaType: mediaType,
+        httpHeaders: resolved.httpHeaders,
+        captureFrame: captureFrame,
+        cancelToken: cancelToken,
+      );
+    }
+    return await probe.probe(
+      resolved.uri,
+      mediaType: mediaType,
+      cancelToken: cancelToken,
+    );
+  } finally {
+    await resolved.release();
+  }
+}
+
+bool _isProbeSupportedScheme(
+  MediaSourceScheme scheme, {
+  required bool hasRemoteResolver,
+}) {
+  return switch (scheme) {
+    MediaSourceScheme.local => true,
+    MediaSourceScheme.smb => hasRemoteResolver,
+    MediaSourceScheme.webdav => hasRemoteResolver,
+    MediaSourceScheme.stream || MediaSourceScheme.rss => true,
+    MediaSourceScheme.asset => false,
+  };
 }
 
 Future<bool> _attachAndSetContainerCover({
@@ -727,12 +769,18 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   required CoverScraperService scraper,
   required CoverScraperSettings scraperSettings,
   required ServiceProviderRegistry contentRegistry,
+  RemoteConnectionStore? remoteConnectionStore,
+  VfsAdapterFactory? vfsAdapterFactory,
+  LocalVfsStreamProxy? streamProxy,
   EchoLogger? logger,
   CancelToken? cancelToken,
   void Function()? onPartialUpdate,
   void Function(EchoError error)? onProbeError,
 }) async {
   if (cancelToken?.isCancelled ?? false) return false;
+  final hasRemoteResolver = remoteConnectionStore != null &&
+      vfsAdapterFactory != null &&
+      streamProxy != null;
   if (entry.isContainer && entry.mediaType == 'series') {
     final detailRes =
         await containerAndGroup.loadSeriesDetail(libraryId, entry.id);
@@ -801,19 +849,21 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
         }
         final candidates =
             searchRes.valueOrNull ?? const <ScrapedCoverCandidate>[];
-        if (candidates.isNotEmpty) {
+        for (final candidate in candidates.take(3)) {
+          if (cancelToken?.isCancelled ?? false) return changed;
           final imgRes = await scraper.downloadImage(
-            candidates.first.imageUrl,
+            candidate.imageUrl,
             cancelToken: cancelToken,
           );
           if (imgRes.isErr) {
             unawaited(
               logger?.error(
-                'Series cover download failed for container=${container.id}: '
-                '${imgRes.errorOrNull!.message}',
+                'Series cover download failed for container=${container.id} '
+                '(${candidate.sourceLabel}): ${imgRes.errorOrNull!.message}',
                 imgRes.errorOrNull!.cause,
               ),
             );
+            continue;
           }
           final bytes = imgRes.valueOrNull;
           if (bytes != null && bytes.isNotEmpty) {
@@ -831,6 +881,7 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
               hasContainerCover = true;
               changed = true;
               onPartialUpdate?.call();
+              break;
             }
           }
         }
@@ -844,8 +895,11 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
     for (final ep in detail.episodes) {
       if (cancelToken?.isCancelled ?? false) return changed;
       final item = ep.item;
-      if (item.sourceScheme != MediaSourceScheme.local ||
-          item.sourceUri.isEmpty) {
+      if (item.sourceUri.isEmpty ||
+          !_isProbeSupportedScheme(
+            item.sourceScheme,
+            hasRemoteResolver: hasRemoteResolver,
+          )) {
         continue;
       }
       final epHasValidCover = validEpisodeCoverById.containsKey(item.id);
@@ -857,11 +911,18 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
       if (!needsDuration && !needsCover) continue;
 
       attemptedProbes++;
-      final result = await _probeWithBookmark(
+      final result = await _probeMediaSource(
+        scheme: item.sourceScheme,
         sourceUri: item.sourceUri,
+        title: item.title,
         mediaType: item.mediaType,
+        sourceConnId: item.sourceConnId,
         probe: probe,
         bookmarkService: bookmarkService,
+        captureFrame: needsCover,
+        remoteConnectionStore: remoteConnectionStore,
+        vfsAdapterFactory: vfsAdapterFactory,
+        streamProxy: streamProxy,
         cancelToken: cancelToken,
       );
       if (result.isErr) {
@@ -949,7 +1010,11 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   if (uri == null || uri.isEmpty) return false;
   final existingRes = await mediaLibrary.getMediaItem(libraryId, entry.id);
   final existing = existingRes.valueOrNull;
-  if (existing == null || existing.sourceScheme != MediaSourceScheme.local) {
+  if (existing == null ||
+      !_isProbeSupportedScheme(
+        existing.sourceScheme,
+        hasRemoteResolver: hasRemoteResolver,
+      )) {
     return false;
   }
 
@@ -963,11 +1028,18 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   final needsCover = existing.mediaType == 'video' && !hasCoverBytes;
   if (!needsDuration && !needsCover) return false;
 
-  final result = await _probeWithBookmark(
+  final result = await _probeMediaSource(
+    scheme: existing.sourceScheme,
     sourceUri: uri,
+    title: existing.title,
     mediaType: existing.mediaType,
+    sourceConnId: existing.sourceConnId,
     probe: probe,
     bookmarkService: bookmarkService,
+    captureFrame: needsCover,
+    remoteConnectionStore: remoteConnectionStore,
+    vfsAdapterFactory: vfsAdapterFactory,
+    streamProxy: streamProxy,
     cancelToken: cancelToken,
   );
   if (result.isErr) {
@@ -1027,6 +1099,102 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   return updateRes.isOk;
 }
 
+/// Thin composition-root decorator on [RemoteConnectionStore] that evicts
+/// pooled SMB sessions whenever an SMB connection is deleted or updated
+/// (endpoint/credential change) without interrupting in-flight reads.
+final class SmbSessionEvictingConnectionStore
+    implements RemoteConnectionStore {
+  const SmbSessionEvictingConnectionStore({
+    required RemoteConnectionStore inner,
+    required Future<void> Function(String host, int port) onEvictSmbEndpoint,
+  })  : _inner = inner,
+        _onEvictSmbEndpoint = onEvictSmbEndpoint;
+
+  final RemoteConnectionStore _inner;
+  final Future<void> Function(String host, int port) _onEvictSmbEndpoint;
+
+  Future<void> _evictUrlIfSmb(VfsProtocol protocol, String endpointUrl) async {
+    if (protocol != VfsProtocol.smb) return;
+    final parsed = validateSmbUrl(endpointUrl);
+    final ep = parsed.valueOrNull;
+    if (ep == null) return;
+    await _onEvictSmbEndpoint(ep.host, ep.port);
+  }
+
+  @override
+  Future<Result<List<VfsConnectionConfig>, EchoError>> listConnections({
+    VfsProtocol? protocol,
+  }) =>
+      _inner.listConnections(protocol: protocol);
+
+  @override
+  Future<Result<VfsConnectionConfig?, EchoError>> getConnection(String id) =>
+      _inner.getConnection(id);
+
+  @override
+  Future<Result<VfsConnectionConfig, EchoError>> saveConnection({
+    String? id,
+    required VfsProtocol protocol,
+    required String name,
+    required String endpointUrl,
+    VfsCredentials? credentials,
+    bool clearCredentials = false,
+    String? lastBrowseDir,
+  }) async {
+    final previous = id == null
+        ? null
+        : (await _inner.getConnection(id)).valueOrNull;
+    final res = await _inner.saveConnection(
+      id: id,
+      protocol: protocol,
+      name: name,
+      endpointUrl: endpointUrl,
+      credentials: credentials,
+      clearCredentials: clearCredentials,
+      lastBrowseDir: lastBrowseDir,
+    );
+    if (res.isOk) {
+      final seen = <String>{};
+      Future<void> evictOnce(VfsProtocol proto, String url) async {
+        if (proto != VfsProtocol.smb) return;
+        final ep = validateSmbUrl(url).valueOrNull;
+        if (ep == null) return;
+        final key = '${ep.host.toLowerCase()}:${ep.port}';
+        if (seen.add(key)) {
+          await _onEvictSmbEndpoint(ep.host, ep.port);
+        }
+      }
+
+      if (previous != null) {
+        await evictOnce(previous.protocol, previous.endpointUrl);
+      }
+      await evictOnce(protocol, endpointUrl);
+    }
+    return res;
+  }
+
+  @override
+  Future<Result<VfsCredentials?, EchoError>> loadCredentials(String id) =>
+      _inner.loadCredentials(id);
+
+  @override
+  Future<Result<void, EchoError>> updateLastBrowseDir(
+    String id,
+    String dirPath,
+  ) =>
+      _inner.updateLastBrowseDir(id, dirPath);
+
+  @override
+  Future<Result<void, EchoError>> deleteConnection(String id) async {
+    final existing = (await _inner.getConnection(id)).valueOrNull;
+    final res = await _inner.deleteConnection(id);
+    if (res.isOk && existing != null) {
+      await _evictUrlIfSmb(existing.protocol, existing.endpointUrl);
+    }
+    return res;
+  }
+}
+
 /// Live handle returned by [bootstrapEchoCompositionRoot].
 final class EchoCompositionRoot {
   EchoCompositionRoot._({
@@ -1035,13 +1203,15 @@ final class EchoCompositionRoot {
     required this.container,
     required this.activeLibraryId,
     required this.startupPrefs,
-  });
+    Future<void> Function()? disposeOwnedSmbTransport,
+  }) : _disposeOwnedSmbTransport = disposeOwnedSmbTransport;
 
   final Directory storageRoot;
   final SqliteStorageBundle bundle;
   final ProviderContainer container;
   final StudyLibraryId activeLibraryId;
   final CompositionRootStartupPrefs startupPrefs;
+  final Future<void> Function()? _disposeOwnedSmbTransport;
   final CancelToken _postFrameCancelToken = CancelToken();
   final StreamController<TaskProgress> _maintenanceProgressController =
       StreamController<TaskProgress>.broadcast();
@@ -1126,14 +1296,19 @@ final class EchoCompositionRoot {
     return future;
   }
 
-  /// Disposes the Riverpod container, transitional DB (if owned), and closes
-  /// `global.sqlite` plus all open per-library background isolates.
+  /// Disposes the Riverpod container, transitional DB (if owned), closes
+  /// pooled SMB sessions, and closes `global.sqlite` plus all open per-library
+  /// background isolates.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     _postFrameCancelToken.cancel('Composition root disposed');
     await _maintenanceProgressController.close();
     container.dispose();
+    final disposeSmb = _disposeOwnedSmbTransport;
+    if (disposeSmb != null) {
+      await disposeSmb();
+    }
     await bundle.closeAll();
   }
 }
@@ -1213,6 +1388,16 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
     ),
   );
   ProviderContainer? container;
+  CompositeSmbTransport? ownedSmbTransport;
+
+  Future<void> evictActiveSmbEndpoint(String host, int port) async {
+    final active = smbTransport ?? ownedSmbTransport;
+    if (active is SmbConnectTransport) {
+      await active.evictEndpoint(host: host, port: port);
+    } else if (active is CompositeSmbTransport) {
+      await active.evictEndpoint(host: host, port: port);
+    }
+  }
 
   try {
     final activeIdRes = await bundle.globalStorage.getActiveLibraryId();
@@ -1290,6 +1475,47 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           onboardingCompleted: startupPrefs.onboardingCompleted,
           seedBundledDemo: false,
         ),
+        // Keep `smbTransportProvider` unset (`null`) in production so
+        // `EchoShell` continues to treat production Windows as loopback-proxy
+        // eligible (`!isWindowsHost || injectedTransport == null`), while
+        // sharing one owned `CompositeSmbTransport` across all SMB adapters
+        // produced by `vfsAdapterFactoryProvider`.
+        if (smbTransport == null)
+          vfsAdapterFactoryProvider.overrideWith((ref) {
+            final client = ref.watch(vfsHttpClientProvider);
+            final isWindows = ref.watch(smbEnableWindowsUncProvider);
+            final transport = CompositeSmbTransport(
+              enableWindowsUnc: isWindows,
+              windowsUncFallback: TcpAndUncSmbTransport(
+                enableWindowsUnc: isWindows,
+              ),
+            );
+            ownedSmbTransport = transport;
+            ref.onDispose(() {
+              unawaited(transport.dispose());
+            });
+            return (config, credentials) {
+              if (config.protocol == VfsProtocol.smb) {
+                return SmbVfsAdapter(
+                  config: config,
+                  credentials: credentials,
+                  transport: transport,
+                  isWindows: isWindows,
+                );
+              }
+              return WebDavVfsAdapter(
+                config: config,
+                credentials: credentials,
+                httpClient: client,
+              );
+            };
+          }),
+        remoteConnectionStoreProvider.overrideWithValue(
+          SmbSessionEvictingConnectionStore(
+            inner: bundle.remoteConnections,
+            onEvictSmbEndpoint: evictActiveSmbEndpoint,
+          ),
+        ),
         if (transitionalDatabase == null)
           echoDatabaseProvider.overrideWith(
             (_) => throw StateError(
@@ -1317,6 +1543,9 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
               scraper: ref.read(coverScraperServiceProvider),
               scraperSettings: ref.read(coverScraperSettingsProvider),
               contentRegistry: ref.read(contentProviderRegistryProvider),
+              remoteConnectionStore: ref.read(remoteConnectionStoreProvider),
+              vfsAdapterFactory: ref.read(vfsAdapterFactoryProvider),
+              streamProxy: ref.read(localVfsStreamProxyProvider),
               logger: ref.read(echoLoggerProvider),
               cancelToken: cancelToken,
               onPartialUpdate: onPartialUpdate,
@@ -1381,9 +1610,21 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       container: container,
       activeLibraryId: activeLibraryId,
       startupPrefs: startupPrefs,
+      disposeOwnedSmbTransport: () async {
+        final owned = ownedSmbTransport;
+        ownedSmbTransport = null;
+        if (owned != null) {
+          await owned.dispose();
+        }
+      },
     );
   } catch (_) {
     container?.dispose();
+    final owned = ownedSmbTransport;
+    ownedSmbTransport = null;
+    if (owned != null) {
+      await owned.dispose();
+    }
     await bundle.closeAll();
     rethrow;
   }

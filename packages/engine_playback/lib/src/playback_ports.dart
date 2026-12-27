@@ -79,6 +79,7 @@ abstract interface class FrameThumbnailPort {
     MediaSourceHandle source, {
     required String mediaType,
     int maxThumbnailWidth = 720,
+    bool captureFrame = true,
     CancelToken? cancelToken,
   });
 

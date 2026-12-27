@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -81,15 +82,23 @@ final class PlatformAudioExtractor implements AudioExtractor {
   }
 }
 
+/// Injectable offline Silero VAD runner signature for [PlatformAudioEnvelopeExtractor].
+typedef SileroVadPcmRunner = Future<AudioSpeechEnvelope> Function({
+  required String pcmPath,
+  required int frameMs,
+  CancelToken? cancelToken,
+});
+
 /// Platform speech-activity extractor for automatic `audio <-> subtitle` sync.
 ///
 /// Pipeline:
 /// 1. Full-format 16 kHz mono s16le PCM decode via native `extractPcm16ToFile`
-///    (Windows `libmpv-2.dll` with MF fallback; iOS `AVAssetReader`), with
-///    optional desktop `ffmpeg` fallback.
+///    (Windows `libmpv-2.dll` with local MF fallback; iOS `Mpv.framework`
+///    `libmpv` with local `AVAssetReader` fallback), with optional desktop
+///    `ffmpeg` fallback.
 /// 2. Offline bundled **Silero VAD** (`sherpa_onnx` + `silero_vad.onnx`) run
 ///    in a background `Isolate` with disk caching keyed by
-///    `(path, size, mtime, frameMs, audioTrackId, delayMs, gainDb)`.
+///    `(algoVersion, path, size, mtime, frameMs, audioTrackId, delayMs, gainDb)`.
 /// 3. Zero energy-envelope fallback: PCM decode failures, Silero VAD load or
 ///    inference errors, and empty speech detections always return explicit [Err].
 final class PlatformAudioEnvelopeExtractor
@@ -98,14 +107,22 @@ final class PlatformAudioEnvelopeExtractor
     MethodChannel? channel,
     SecurityBookmarkService? bookmarkService,
     Directory? cacheDirectory,
+    SileroVadPcmRunner? vadRunner,
   })  : _channel =
             channel ?? const MethodChannel('app.echospeak/media_extractor'),
         _bookmarkService = bookmarkService,
-        _cacheDirectory = cacheDirectory;
+        _cacheDirectory = cacheDirectory,
+        _vadRunner = vadRunner;
+
+  /// Explicit algorithm compatibility version embedded in both the disk cache
+  /// filename hash and JSON payload so stale spans produced by pre-#278
+  /// unversioned 16384-sample Silero VAD caches naturally miss.
+  static const String kCacheAlgoVersion = 'vad512';
 
   final MethodChannel _channel;
   final SecurityBookmarkService? _bookmarkService;
   final Directory? _cacheDirectory;
+  final SileroVadPcmRunner? _vadRunner;
   static int _seq = 0;
 
   Directory _resolveCacheDir() {
@@ -125,18 +142,20 @@ final class PlatformAudioEnvelopeExtractor
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    String algoVersion = kCacheAlgoVersion,
   }) {
     final normalizedTrack =
         MpvAudioFilterBuilder.sanitizeAudioTrackId(audioTrackId) ?? 'default';
     final clampedDelay = AudioTrackConfig.clampDelayMs(delayMs);
     final clampedGain = AudioTrackConfig.clampGainDb(gainDb);
-    var sig = '$path|$frameMs|$normalizedTrack|$clampedDelay|$clampedGain';
+    var sig =
+        '$algoVersion|$path|$frameMs|$normalizedTrack|$clampedDelay|$clampedGain';
     try {
       final f = File(path);
       if (f.existsSync()) {
         final stat = f.statSync();
         sig =
-            '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs|'
+            '$algoVersion|$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}|$frameMs|'
             '$normalizedTrack|$clampedDelay|$clampedGain';
       }
     } catch (_) {}
@@ -157,6 +176,7 @@ final class PlatformAudioEnvelopeExtractor
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    String algoVersion = kCacheAlgoVersion,
   }) =>
       _cacheKeyFor(
         path,
@@ -164,6 +184,7 @@ final class PlatformAudioEnvelopeExtractor
         audioTrackId: audioTrackId,
         delayMs: delayMs,
         gainDb: gainDb,
+        algoVersion: algoVersion,
       );
 
   AudioSpeechEnvelope? _loadCachedEnvelope(File cacheFile, int frameMs) {
@@ -171,6 +192,7 @@ final class PlatformAudioEnvelopeExtractor
     try {
       final decoded = jsonDecode(cacheFile.readAsStringSync());
       if (decoded is! Map<String, dynamic>) return null;
+      if (decoded['algoVersion'] != kCacheAlgoVersion) return null;
       final durMs = (decoded['durationMs'] as num?)?.toInt() ?? 0;
       final rawSpans = decoded['spans'];
       if (durMs <= 0 || rawSpans is! List) return null;
@@ -192,6 +214,7 @@ final class PlatformAudioEnvelopeExtractor
   void _saveCachedEnvelope(File cacheFile, AudioSpeechEnvelope env) {
     try {
       final encoded = jsonEncode(<String, dynamic>{
+        'algoVersion': kCacheAlgoVersion,
         'durationMs': env.durationMs,
         'spans': env.speechSpans.map((s) => s.toJson()).toList(growable: false),
       });
@@ -304,20 +327,35 @@ final class PlatformAudioEnvelopeExtractor
 
       // Step 1: Full-format 16 kHz mono PCM decode + Step 2: Offline Silero VAD.
       File? tempPcm;
-      String? lastNativeError;
+      EchoError? lastNativeError;
       try {
         onProgress?.call(
           const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
         );
+        final seqId = _seq++;
+        final extractionId =
+            'align_pcm_${DateTime.now().microsecondsSinceEpoch}_$seqId';
         tempPcm = File(
-          '${cacheDir.path}${Platform.pathSeparator}'
-          'align_pcm_${DateTime.now().microsecondsSinceEpoch}_${_seq++}.pcm',
+          '${cacheDir.path}${Platform.pathSeparator}$extractionId.pcm',
         );
         var pcmReady = false;
+        void onCancelled() {
+          unawaited(
+            _channel
+                .invokeMethod<void>(
+                  'cancelExtraction',
+                  <String, Object?>{'extractionId': extractionId},
+                )
+                .catchError((_) {}),
+          );
+        }
+
+        cancelToken?.addListener(onCancelled);
         try {
           final pcmRes = await _channel.invokeMapMethod<String, Object?>(
             'extractPcm16ToFile',
             <String, Object?>{
+              'extractionId': extractionId,
               'sourcePath': effectivePath,
               'outputPath': tempPcm.path,
               'sampleRate': 16000,
@@ -333,8 +371,10 @@ final class PlatformAudioEnvelopeExtractor
         } on MissingPluginException {
           pcmReady = false;
         } on PlatformException catch (e) {
-          lastNativeError = _localizeNativeError(e);
+          lastNativeError = _mapNativeError(e, isRemoteHttp: isHttp);
           pcmReady = false;
+        } finally {
+          cancelToken?.removeListener(onCancelled);
         }
 
         if (cancelToken?.isCancelled ?? false) {
@@ -344,9 +384,16 @@ final class PlatformAudioEnvelopeExtractor
         }
 
         // Never silently fall back to an untargeted default stream when an
-        // explicit audio track or timeline delay/gain adjustment was requested (D9).
+        // explicit audio track or timeline delay/gain adjustment was requested
+        // (D9), or when native libmpv already reported a definitive failure
+        // (cancelled, no audio stream, or remote open/read error).
+        final definitiveError = lastNativeError != null &&
+            (lastNativeError.code == EchoErrorCode.cancelled ||
+                lastNativeError.code == EchoErrorCode.notFound ||
+                lastNativeError.code == EchoErrorCode.networkError);
         if (!pcmReady &&
             !hasExplicitTrackAdjustments &&
+            !definitiveError &&
             (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
           pcmReady = await _tryFfmpegPcm16File(
             effectivePath,
@@ -371,17 +418,27 @@ final class PlatformAudioEnvelopeExtractor
             ),
           );
           try {
-            final modelFile = await ensureSileroVadModelFile(
-              modelCacheDir: cacheDir,
-            );
-            final env = await runSileroVadOnPcm16File(
-              pcmPath: tempPcm.path,
-              modelPath: modelFile.path,
-              isWindows: Platform.isWindows,
-              sampleRate: 16000,
-              frameMs: frameMs,
-              cancelToken: cancelToken,
-            );
+            final customVad = _vadRunner;
+            final AudioSpeechEnvelope env;
+            if (customVad != null) {
+              env = await customVad(
+                pcmPath: tempPcm.path,
+                frameMs: frameMs,
+                cancelToken: cancelToken,
+              );
+            } else {
+              final modelFile = await ensureSileroVadModelFile(
+                modelCacheDir: cacheDir,
+              );
+              env = await runSileroVadOnPcm16File(
+                pcmPath: tempPcm.path,
+                modelPath: modelFile.path,
+                isWindows: Platform.isWindows,
+                sampleRate: 16000,
+                frameMs: frameMs,
+                cancelToken: cancelToken,
+              );
+            }
             if (cancelToken?.isCancelled ?? false) {
               return const Err(
                 EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
@@ -424,10 +481,11 @@ final class PlatformAudioEnvelopeExtractor
       }
 
       return Err(
-        EchoError(
-          code: EchoErrorCode.unknown,
-          message: lastNativeError ?? '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
-        ),
+        lastNativeError ??
+            const EchoError(
+              code: EchoErrorCode.unknown,
+              message: '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+            ),
       );
     } finally {
       if (bookmarkHandle != null) {
@@ -436,14 +494,65 @@ final class PlatformAudioEnvelopeExtractor
     }
   }
 
-  static String? _localizeNativeError(PlatformException e) => switch (e.code) {
-        'SOURCE_OPEN_FAILED' => '无法打开原视频文件以提取音轨特征',
-        'NO_AUDIO_STREAM' => '原视频文件中未检测到可用音轨',
-        'DECODE_TYPE_FAILED' => '当前视频音频编码暂不支持原生解码自动对齐',
-        'EMPTY_ENVELOPE' || 'EMPTY_PCM' => '未从原视频音轨中解码到有效音频帧',
-        'MF_INIT_FAILED' => '系统媒体解码组件初始化失败',
-        'INVALID_ARGS' => '音频特征提取参数无效',
-        _ => (e.message != null && e.message!.isNotEmpty) ? e.message : null,
+  static EchoError _mapNativeError(
+    PlatformException e, {
+    required bool isRemoteHttp,
+  }) =>
+      switch (e.code) {
+        'CANCELLED' => const EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '音频对齐已取消',
+          ),
+        'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' => EchoError(
+            code: isRemoteHttp
+                ? EchoErrorCode.networkError
+                : EchoErrorCode.storageError,
+            message: isRemoteHttp
+                ? '无法读取远程/SMB 媒体源以提取音轨，请检查网络连接'
+                : '无法打开原视频文件以提取音轨特征',
+            cause: e,
+          ),
+        'READ_FAILED' => EchoError(
+            code: isRemoteHttp
+                ? EchoErrorCode.networkError
+                : EchoErrorCode.storageError,
+            message: isRemoteHttp
+                ? '读取远程/SMB 音轨中途中断，请检查网络后重试'
+                : '读取原视频音轨中途失败',
+            cause: e,
+          ),
+        'NO_AUDIO_STREAM' => EchoError(
+            code: EchoErrorCode.notFound,
+            message: '原视频文件中未检测到可用音轨',
+            cause: e,
+          ),
+        'DECODE_TYPE_FAILED' => EchoError(
+            code: EchoErrorCode.unknown,
+            message: '当前视频音频编码暂不支持原生解码自动对齐',
+            cause: e,
+          ),
+        'EMPTY_ENVELOPE' || 'EMPTY_PCM' => EchoError(
+            code: EchoErrorCode.unknown,
+            message: '未从原视频音轨中解码到有效音频帧',
+            cause: e,
+          ),
+        'MF_INIT_FAILED' || 'MPV_NOT_FOUND' || 'MPV_INIT_FAILED' => EchoError(
+            code: EchoErrorCode.unknown,
+            message: '系统媒体解码组件初始化失败',
+            cause: e,
+          ),
+        'INVALID_ARGS' => EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '音频特征提取参数无效',
+            cause: e,
+          ),
+        _ => EchoError(
+            code: EchoErrorCode.unknown,
+            message: (e.message != null && e.message!.isNotEmpty)
+                ? e.message!
+                : '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+            cause: e,
+          ),
       };
 
   Future<bool> _tryFfmpegPcm16File(
