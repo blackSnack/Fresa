@@ -26,12 +26,16 @@ final class BatchImportSummaryVm {
     required this.duplicatePaths,
     this.autoBoundSubtitleCount = 0,
     this.matchPreviews = const <ImportTrackMatchPreviewVm>[],
+    this.pickerFailedCount = 0,
+    this.pickerFailureMessage,
   });
 
   final List<String> importedMediaIds;
   final List<String> duplicatePaths;
   final int autoBoundSubtitleCount;
   final List<ImportTrackMatchPreviewVm> matchPreviews;
+  final int pickerFailedCount;
+  final String? pickerFailureMessage;
 }
 
 /// UI-facing editable episode draft queued for series creation or append.

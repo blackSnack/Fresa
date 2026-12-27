@@ -18,6 +18,9 @@ import UIKit
     if let bookmarkRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "SecurityBookmarkPlugin") {
       SecurityBookmarkPlugin.register(with: bookmarkRegistrar)
     }
+    if let photoPickerRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "PhotoPickerPlugin") {
+      PhotoPickerPlugin.register(with: photoPickerRegistrar)
+    }
     if let audioRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "AudioSessionPlugin") {
       AudioSessionPlugin.register(with: audioRegistrar)
     }

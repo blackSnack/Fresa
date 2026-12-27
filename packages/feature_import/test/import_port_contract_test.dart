@@ -75,7 +75,7 @@ void main() {
   });
 
   testWidgets(
-      'ImportCenterView displays target library header, shared-source notice, zero language badges/NAS, and single top toast without Drift or persistent report card',
+      'ImportCenterView displays target library header without redundant shared-source notice, zero language badges/NAS, and single top toast without Drift or persistent report card',
       (tester) async {
     final port = FakeImportDataPort()
       ..nextBatchResult = const SingleBatchImportResult(
@@ -121,7 +121,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('导入到：西班牙语学习语库'), findsOneWidget);
-    expect(find.text('来源配置全局共享，导入内容仅加入当前学习语库'), findsOneWidget);
+    expect(find.text('来源配置全局共享，导入内容仅加入当前学习语库'), findsNothing);
+    expect(
+      find.byKey(const ValueKey<String>('import_target_library_hint')),
+      findsNothing,
+    );
 
     for (final label in const <String>[
       '导入视频',
