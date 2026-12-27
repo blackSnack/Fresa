@@ -131,6 +131,7 @@ final class FlashcardQueueItem {
     this.sourceTitle,
     this.clipStartMs,
     this.clipEndMs,
+    this.clipSegments = const <ClipTranscriptSegment>[],
   });
 
   final FlashcardRecord card;
@@ -143,4 +144,5 @@ final class FlashcardQueueItem {
   final String? sourceTitle;
   final int? clipStartMs;
   final int? clipEndMs;
+  final List<ClipTranscriptSegment> clipSegments;
 }

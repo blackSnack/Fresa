@@ -151,13 +151,24 @@ final class DriftFlashcardRepository implements FlashcardRepository {
         final detached = row.mediaId == null ||
             (media == null || media.isDeleted) ||
             (clip != null && clip.isSourceDetached);
+        final cardRecord = _toRecord(row);
+        final clipSegments = row.cardType == 'clip'
+            ? ClipTranscriptCodec.decodeSegments(
+                clip?.transcriptJson,
+                fallbackText: cardRecord.contextSentence,
+                fallbackTranslation: cardRecord.contextTrans,
+                fallbackStartMs: clip?.startMs ?? 0,
+                fallbackEndMs: clip?.endMs ?? 0,
+              )
+            : const <ClipTranscriptSegment>[];
         return FlashcardViewItem(
-          card: _toRecord(row),
+          card: cardRecord,
           isSourceDetached: detached,
           scheduleDisplay: _scheduler.describeState(_stateFromCard(row)),
           sourceTitle: (media != null && !media.isDeleted) ? media.title : null,
           clipStartMs: clip?.startMs,
           clipEndMs: clip?.endMs,
+          clipSegments: clipSegments,
         );
       }).toList(growable: false);
 

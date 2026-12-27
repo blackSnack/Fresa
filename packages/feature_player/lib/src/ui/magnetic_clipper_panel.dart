@@ -788,6 +788,23 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final trackConfig = ref.read(playerActiveAudioTrackConfigProvider);
     final activeTrackId =
         trackConfig?.trackId ?? _mediaEngine?.currentState.activeAudioTrackId;
+    final segments = collectIntersectingClipSegments(
+      cues: widget.request.cues,
+      startMs: _selection.startMs,
+      endMs: _selection.endMs,
+    );
+    final fallbackTranscript = widget.request.cues.isEmpty
+        ? (widget.activeCue?.text ?? '').trim()
+        : '';
+    final fallbackTranslation = widget.request.cues.isEmpty
+        ? (widget.activeCue?.translation ?? '').trim()
+        : '';
+    final transcriptText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinOriginalText(segments)
+        : fallbackTranscript;
+    final translationText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinTranslationText(segments)
+        : fallbackTranslation;
     final res = await useCase.createClip(
       CreateClipCommand(
         libraryId: _originLibraryId,
@@ -796,8 +813,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         title: title,
         startMs: _selection.startMs,
         endMs: _selection.endMs,
-        transcriptText: widget.activeCue?.text ?? '',
-        translationText: widget.activeCue?.translation ?? '',
+        transcriptText: transcriptText,
+        translationText: translationText,
+        segments: segments,
         audioTrackId: activeTrackId,
         delayMs: trackConfig?.delayMs ?? 0,
         gainDb: trackConfig?.gainDb ?? 0,
@@ -824,10 +842,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   Future<void> _openSaveModal() async {
-    final cueText = (widget.activeCue?.text ?? '').trim();
-    final initialName = cueText.isEmpty
-        ? '精听切片'
-        : (cueText.length > 28 ? '${cueText.substring(0, 28)}…' : cueText);
+    final segments = collectIntersectingClipSegments(
+      cues: widget.request.cues,
+      startMs: _selection.startMs,
+      endMs: _selection.endMs,
+    );
+    final initialName = buildDefaultClipTitle(
+      segments: segments,
+      fallbackText:
+          widget.request.cues.isEmpty ? widget.activeCue?.text : null,
+    );
     await showEchoModal<void>(
       context: context,
       maxWidth: 420,

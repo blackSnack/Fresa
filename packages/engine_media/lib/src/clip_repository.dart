@@ -15,6 +15,7 @@ abstract interface class ClipRepository {
     required int endMs,
     required String transcriptText,
     String translationText = '',
+    List<ClipTranscriptSegment> segments = const <ClipTranscriptSegment>[],
     Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,

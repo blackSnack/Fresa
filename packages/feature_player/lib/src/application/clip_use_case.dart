@@ -1,8 +1,63 @@
-import 'dart:convert';
-
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
+
+import 'player_models.dart';
+
+/// Collects every subtitle cue from [cues] that intersects the clip range
+/// `[startMs, endMs)` using half-open interval semantics (`cue.endMs > startMs`
+/// and `cue.startMs < endMs`, plus point cues inside `[startMs, endMs]`),
+/// deterministically ordered by `(startMs, endMs, index)` (#132 Part A).
+List<ClipTranscriptSegment> collectIntersectingClipSegments({
+  required List<PlayerCueItem> cues,
+  required int startMs,
+  required int endMs,
+}) {
+  if (cues.isEmpty || endMs <= startMs) {
+    return const <ClipTranscriptSegment>[];
+  }
+  final matches = <PlayerCueItem>[];
+  for (final cue in cues) {
+    final intersects = cue.endMs > cue.startMs
+        ? (cue.endMs > startMs && cue.startMs < endMs)
+        : (cue.startMs >= startMs && cue.startMs <= endMs);
+    if (!intersects) continue;
+    if (cue.text.trim().isEmpty && cue.translation.trim().isEmpty) continue;
+    matches.add(cue);
+  }
+  matches.sort((a, b) {
+    final cmpStart = a.startMs.compareTo(b.startMs);
+    if (cmpStart != 0) return cmpStart;
+    final cmpEnd = a.endMs.compareTo(b.endMs);
+    if (cmpEnd != 0) return cmpEnd;
+    return a.index.compareTo(b.index);
+  });
+  return List<ClipTranscriptSegment>.unmodifiable(
+    matches.map(
+      (cue) => ClipTranscriptSegment(
+        startMs: cue.startMs,
+        endMs: cue.endMs,
+        text: cue.text.trim(),
+        translation: cue.translation.trim(),
+      ),
+    ),
+  );
+}
+
+/// Builds the default clip title without hard-truncating cue text at 28 chars
+/// before database persistence (#132 Part A). Visual ellipsis belongs strictly
+/// in UI rendering.
+String buildDefaultClipTitle({
+  required List<ClipTranscriptSegment> segments,
+  String? fallbackText,
+}) {
+  for (final seg in segments) {
+    final text = seg.text.trim();
+    if (text.isNotEmpty) return text;
+  }
+  final fallback = (fallbackText ?? '').trim();
+  return fallback.isNotEmpty ? fallback : '精听切片';
+}
 
 /// Immutable command capturing the originating study library, resolved media
 /// source (including auth headers), active audio track adjustments, and cue
@@ -17,6 +72,7 @@ final class CreateClipCommand {
     required this.endMs,
     required this.transcriptText,
     this.translationText = '',
+    this.segments = const <ClipTranscriptSegment>[],
     this.audioTrackId,
     this.delayMs = 0,
     this.gainDb = 0,
@@ -34,6 +90,7 @@ final class CreateClipCommand {
   final int endMs;
   final String transcriptText;
   final String translationText;
+  final List<ClipTranscriptSegment> segments;
   final String? audioTrackId;
   final int delayMs;
   final int gainDb;
@@ -148,8 +205,14 @@ final class ClipUseCase {
       final clipId = UuidV7.generate();
       final cardId = UuidV7.generate();
       final dictationId = UuidV7.generate();
-      final transcript = command.transcriptText;
-      final translation = command.translationText;
+      final resolved = ClipTranscriptCodec.resolve(
+        segments: command.segments,
+        fallbackText: command.transcriptText,
+        fallbackTranslation: command.translationText,
+      );
+      final transcript = resolved.text;
+      final translation = resolved.translation;
+      final encodedTranscriptJson = resolved.json;
 
       final commitRes = await learningRecords.saveClipBundleAtomically(
         command.libraryId,
@@ -164,10 +227,7 @@ final class ClipUseCase {
             title: trimmedTitle,
             startMs: command.startMs,
             endMs: command.endMs,
-            transcriptJson: jsonEncode(<String, dynamic>{
-              'text': transcript,
-              'translation': translation,
-            }),
+            transcriptJson: encodedTranscriptJson,
             audioBlobHash: '',
             createdAt: timestamp,
             updatedAt: timestamp,

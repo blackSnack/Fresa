@@ -131,19 +131,32 @@ srs.FlashcardSettings _flashcardSettingsToEngine(FlashcardSettings settings) {
   );
 }
 
-FlashcardQueueItem _toQueueItem(srs.FlashcardViewItem item) =>
-    FlashcardQueueItem(
-      card: item.card,
-      isSourceDetached: item.isSourceDetached,
-      isNew: item.scheduleDisplay.isNew,
-      intervalDays: item.scheduleDisplay.intervalDays,
-      dueAtMs: item.scheduleDisplay.dueAtMs,
-      badgeLabel: item.scheduleDisplay.badgeLabel,
-      queueLabel: item.scheduleDisplay.queueLabel,
-      sourceTitle: item.sourceTitle,
-      clipStartMs: item.clipStartMs,
-      clipEndMs: item.clipEndMs,
-    );
+FlashcardQueueItem _toQueueItem(srs.FlashcardViewItem item) {
+  final clipSegments = item.card.cardType == 'clip'
+      ? (item.clipSegments.isNotEmpty
+          ? item.clipSegments
+          : ClipTranscriptCodec.decodeSegments(
+              null,
+              fallbackText: item.card.contextSentence,
+              fallbackTranslation: item.card.contextTrans,
+              fallbackStartMs: item.clipStartMs ?? 0,
+              fallbackEndMs: item.clipEndMs ?? 0,
+            ))
+      : const <ClipTranscriptSegment>[];
+  return FlashcardQueueItem(
+    card: item.card,
+    isSourceDetached: item.isSourceDetached,
+    isNew: item.scheduleDisplay.isNew,
+    intervalDays: item.scheduleDisplay.intervalDays,
+    dueAtMs: item.scheduleDisplay.dueAtMs,
+    badgeLabel: item.scheduleDisplay.badgeLabel,
+    queueLabel: item.scheduleDisplay.queueLabel,
+    sourceTitle: item.sourceTitle,
+    clipStartMs: item.clipStartMs,
+    clipEndMs: item.clipEndMs,
+    clipSegments: clipSegments,
+  );
+}
 
 /// UI-safe use-case facade shielding `lib/src/ui/` from direct `engine_*`
 /// imports and database writes (ADR-0007 Rules #1, #6).

@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
@@ -29,6 +27,7 @@ final class DriftClipRepository implements ClipRepository {
     required int endMs,
     required String transcriptText,
     String translationText = '',
+    List<ClipTranscriptSegment> segments = const <ClipTranscriptSegment>[],
     Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
@@ -88,6 +87,15 @@ final class DriftClipRepository implements ClipRepository {
       final cardId = UuidV7.generate();
       final dictationId = UuidV7.generate();
 
+      final resolved = ClipTranscriptCodec.resolve(
+        segments: segments,
+        fallbackText: transcriptText,
+        fallbackTranslation: translationText,
+      );
+      final effectiveTranscript = resolved.text;
+      final effectiveTranslation = resolved.translation;
+      final encodedTranscriptJson = resolved.json;
+
       await db.transaction(() async {
         await db.into(db.clips).insert(
               ClipsCompanion.insert(
@@ -97,10 +105,7 @@ final class DriftClipRepository implements ClipRepository {
                 title: trimmedTitle,
                 startMs: startMs,
                 endMs: endMs,
-                transcriptJson: jsonEncode(<String, dynamic>{
-                  'text': transcriptText,
-                  'translation': translationText,
-                }),
+                transcriptJson: encodedTranscriptJson,
                 audioBlobHash: blob.sha256,
                 createdAt: now,
                 updatedAt: now,
@@ -113,10 +118,12 @@ final class DriftClipRepository implements ClipRepository {
                 cardType: 'clip',
                 frontText: trimmedTitle,
                 backMeaning: Value(
-                  translationText.isNotEmpty ? translationText : transcriptText,
+                  effectiveTranslation.isNotEmpty
+                      ? effectiveTranslation
+                      : effectiveTranscript,
                 ),
-                contextSentence: Value(transcriptText),
-                contextTrans: Value(translationText),
+                contextSentence: Value(effectiveTranscript),
+                contextTrans: Value(effectiveTranslation),
                 mediaId: Value(mediaId),
                 clipId: Value(clipId),
                 timestampMs: Value(startMs),
@@ -132,9 +139,10 @@ final class DriftClipRepository implements ClipRepository {
                 sourceKind: 'intensive',
                 mediaId: Value(mediaId),
                 clipId: Value(clipId),
-                sentenceText:
-                    transcriptText.isNotEmpty ? transcriptText : trimmedTitle,
-                translationText: Value(translationText),
+                sentenceText: effectiveTranscript.isNotEmpty
+                    ? effectiveTranscript
+                    : trimmedTitle,
+                translationText: Value(effectiveTranslation),
                 audioBlobHash: Value(blob.sha256),
                 updatedAt: now,
               ),

@@ -93,12 +93,21 @@ final class InMemoryFlashcardRepository implements srs.FlashcardRepository {
   final Map<String, DictationItemRecord> mistakeItems =
       <String, DictationItemRecord>{};
   final Set<String> detachedClipIds = <String>{};
+  final Map<String, List<ClipTranscriptSegment>> clipSegmentsByCardId =
+      <String, List<ClipTranscriptSegment>>{};
   srs.FlashcardSettings savedSettings = const srs.FlashcardSettings();
 
-  void seedCard(FlashcardRecord card, {bool isSourceDetached = false}) {
+  void seedCard(
+    FlashcardRecord card, {
+    bool isSourceDetached = false,
+    List<ClipTranscriptSegment> clipSegments = const <ClipTranscriptSegment>[],
+  }) {
     cards[card.id] = card;
     if (isSourceDetached && card.clipId != null) {
       detachedClipIds.add(card.clipId!);
+    }
+    if (clipSegments.isNotEmpty) {
+      clipSegmentsByCardId[card.id] = clipSegments;
     }
   }
 
@@ -150,6 +159,8 @@ final class InMemoryFlashcardRepository implements srs.FlashcardRepository {
         isSourceDetached:
             card.clipId != null && detachedClipIds.contains(card.clipId),
         scheduleDisplay: scheduler.describeState(state),
+        clipSegments:
+            clipSegmentsByCardId[card.id] ?? const <ClipTranscriptSegment>[],
       );
     }).toList(growable: false);
     return Ok<List<srs.FlashcardViewItem>, EchoError>(items);
