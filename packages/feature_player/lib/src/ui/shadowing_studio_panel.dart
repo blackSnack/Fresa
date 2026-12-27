@@ -1,21 +1,27 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/cue_audio_playback.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import 'echo_audio_wave_widgets.dart';
 
-/// Compact Anti-HFP Echo Shadowing Studio featuring live PCM waveform display,
-/// original vs self-recording comparison, repeat N, echo auto-pause, and silence skipping.
+/// Streamlined shadowing control panel reusing the main player's circular
+/// record button and 3-bar [EchoLiveWaveBars] (#272).
+///
+/// Advanced knobs (repeat count, echo auto-pause, skip silence, Bluetooth
+/// anti-HFP protection) live exclusively in Settings -> 跟读体验 so the active
+/// study sheet stays focused on the core loop: 原声对比 / 录音 / 自录回放.
 class ShadowingStudioPanel extends ConsumerStatefulWidget {
   const ShadowingStudioPanel({
     super.key,
     required this.cueIndex,
     required this.cueText,
+    this.originalAudioState,
     this.onToggleRecording,
     this.onPlayOriginal,
     this.onPlaySelfRecording,
@@ -25,6 +31,11 @@ class ShadowingStudioPanel extends ConsumerStatefulWidget {
 
   final int cueIndex;
   final String cueText;
+
+  /// Real playback state for the isolated current-cue original audio (#270).
+  /// When provided, `原声对比` reflects live loading/playing/paused/completed/error
+  /// states without starting or moving the main player.
+  final CueAudioPlaybackState? originalAudioState;
   final Future<void> Function()? onToggleRecording;
   final Future<void> Function()? onPlayOriginal;
   final Future<void> Function()? onPlaySelfRecording;
@@ -65,14 +76,6 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
     super.dispose();
   }
 
-  List<double> _buildReferenceEnvelope() {
-    final seed = widget.cueText.codeUnits.fold<int>(17, (a, b) => (a * 31 + b) & 0x7fff);
-    return List<double>.generate(32, (i) {
-      final wave = 0.28 + 0.58 * math.sin((i + 1) * 0.43 + seed % 11).abs();
-      return wave.clamp(0.12, 0.95);
-    }, growable: false);
-  }
-
   Future<void> _handleToggleRecord() async {
     if (widget.onToggleRecording != null) {
       await widget.onToggleRecording!();
@@ -86,411 +89,323 @@ class _ShadowingStudioPanelState extends ConsumerState<ShadowingStudioPanel> {
     }
   }
 
+  Future<void> _handlePlayOriginal() async {
+    if (widget.onPlayOriginal != null) {
+      await widget.onPlayOriginal!();
+      return;
+    }
+    ref.read(playerShadowFacadeProvider).playOriginal(widget.cueIndex);
+  }
+
+  Future<void> _handlePlaySelfRecording() async {
+    if (widget.onPlaySelfRecording != null) {
+      await widget.onPlaySelfRecording!();
+      return;
+    }
+    ref.read(playerShadowFacadeProvider).playSelfRecording(widget.cueIndex);
+  }
+
+  String _statusLabel({
+    required bool isRecording,
+    required bool isOriginalPlaying,
+    required bool isOriginalLoading,
+    required bool isOriginalPaused,
+    required bool isSelfPlaying,
+    required bool hasTake,
+  }) {
+    if (isRecording) return '录音中，点击按钮停止';
+    if (isOriginalLoading) return '正在加载当前句原声…';
+    if (isOriginalPlaying) return '正在播放原声，点击暂停';
+    if (isSelfPlaying) return '正在回放你的录音';
+    if (isOriginalPaused) return '原声已暂停，点击继续播放';
+    if (hasTake) return '已录好，可点右侧回放对比';
+    return '点击麦克风开始跟读';
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final engine = ref.watch(playerShadowFacadeProvider);
     final take = _shadowState.takeForCue(widget.cueIndex);
-    final route = _shadowState.routeState;
-    final refBars = _buildReferenceEnvelope();
-    final selfBars = _shadowState.isRecording
-        ? _shadowState.liveBars
-        : (take?.waveformBars ?? const <double>[]);
+    final isRecording = _shadowState.isRecording;
+    final isComparingSelf =
+        _shadowState.comparisonTarget == ShadowComparisonTarget.selfRecording;
+    final isComparingOriginalLegacy =
+        _shadowState.comparisonTarget == ShadowComparisonTarget.originalCue;
 
-    final routeText = route.hasHfpWarning
-        ? '注意：当前麦克风 (${route.inputDeviceName}) 可能触发蓝牙 HFP 降质'
-        : (route.isHfpProtected
-            ? '蓝牙防降质 · ${route.inputDeviceName}'
-            : route.mode.label);
+    final originalState = widget.originalAudioState;
+    final isOriginalLoading = originalState?.isLoading ?? false;
+    final isOriginalPlaying =
+        (originalState?.isPlaying ?? false) || isComparingOriginalLegacy;
+    final isOriginalPaused = originalState?.isPaused ?? false;
+    final originalError = originalState?.hasError == true
+        ? originalState?.errorMessage
+        : null;
 
-    return Card(
-      key: const ValueKey<String>('shadowing_studio_panel'),
-      color: tokens.bgSurface,
+    final errorMessage = _shadowState.lastErrorMessage ?? originalError;
+    final waveBars = isComparingSelf
+        ? (take?.waveformBars ?? const <double>[])
+        : (isRecording ? _shadowState.liveBars : const <double>[]);
+    final micShowsWave = isRecording || isComparingSelf;
+    final micBackground = isRecording
+        ? tokens.danger
+        : (isComparingSelf ? tokens.danger : tokens.accentPrimary);
+
+    final statusText = _statusLabel(
+      isRecording: isRecording,
+      isOriginalPlaying: isOriginalPlaying,
+      isOriginalLoading: isOriginalLoading,
+      isOriginalPaused: isOriginalPaused,
+      isSelfPlaying: isComparingSelf,
+      hasTake: take != null,
+    );
+
+    final pillStyle = OutlinedButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      minimumSize: const Size(0, 40),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: tokens.subtleBorderSide,
+        borderRadius: BorderRadius.circular(tokens.pillRadius),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    EchoV6Icon(
-                      EchoV6IconKind.wave,
-                      color: tokens.accentAcoustic,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '回声影子跟读',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    DecoratedBox(
-                      key: const ValueKey<String>('shadow_route_badge'),
-                      decoration: BoxDecoration(
-                        color: route.hasHfpWarning
-                            ? tokens.bgElevated
-                            : tokens.accentPrimarySoft,
-                        borderRadius: BorderRadius.circular(tokens.pillRadius),
-                        border: Border.all(
-                          color: route.hasHfpWarning
-                              ? tokens.danger
-                              : tokens.borderSubtle,
-                          width: tokens.borderWidth,
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            EchoV6Icon(
-                              route.hasHfpWarning
-                                  ? EchoV6IconKind.info
-                                  : EchoV6IconKind.wave,
-                              size: 15,
-                              color: route.hasHfpWarning
-                                  ? tokens.danger
-                                  : tokens.accentPrimary,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              routeText,
-                              style: TextStyle(
-                                color: route.hasHfpWarning
-                                    ? tokens.danger
-                                    : tokens.textSecondary,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (widget.onClose != null)
-                      IconButton(
-                        key: const ValueKey<String>('shadow_close_btn'),
-                        tooltip: '收起跟读台',
-                        onPressed: widget.onClose,
-                        icon: EchoV6Icon(
-                          EchoV6IconKind.close,
-                          size: 18,
-                          color: tokens.textPrimary,
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-            if (_shadowState.lastErrorMessage != null) ...<Widget>[
-              const SizedBox(height: 6),
-              Container(
-                key: const ValueKey<String>('shadow_error_banner'),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: tokens.bgElevated,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: tokens.danger,
-                    width: tokens.borderWidth,
-                  ),
-                ),
-                child: Text(
-                  _shadowState.lastErrorMessage!,
-                  style: TextStyle(color: tokens.danger, fontSize: 12),
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
+      side: tokens.subtleBorderSide,
+      foregroundColor: tokens.textPrimary,
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+    );
+
+    return Padding(
+      key: const ValueKey<String>('shadowing_studio_panel'),
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (errorMessage != null && errorMessage.isNotEmpty) ...<Widget>[
             Container(
-              height: 76,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              key: const ValueKey<String>('shadow_error_banner'),
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: tokens.bgElevated,
-                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                borderRadius: BorderRadius.circular(tokens.controlRadius),
                 border: Border.all(
-                  color: tokens.borderSubtle,
+                  color: tokens.danger,
                   width: tokens.borderWidth,
                 ),
               ),
-              child: CustomPaint(
-                key: const ValueKey<String>('shadow_waveform_canvas'),
-                painter: _DualWaveformPainter(
-                  referenceBars: refBars,
-                  selfBars: selfBars,
-                  referenceColor: tokens.accentPrimary,
-                  selfColor: tokens.accentAcoustic,
-                  idleColor: tokens.borderSubtle,
-                   lineWidth: tokens.borderWidth,
-                ),
-                child: const SizedBox.expand(),
+              child: Text(
+                errorMessage,
+                style: TextStyle(color: tokens.danger, fontSize: 12, height: 1.35),
               ),
             ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('shadow_play_original_btn'),
-                  onPressed: () {
-                    if (widget.onPlayOriginal != null) {
-                      unawaited(widget.onPlayOriginal!());
-                    } else {
-                      engine.playOriginal(widget.cueIndex);
-                    }
-                  },
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: _shadowState.comparisonTarget ==
-                            ShadowComparisonTarget.originalCue
-                        ? tokens.accentPrimarySoft
-                        : null,
-                  ),
-                  icon: EchoV6Icon(
-                    EchoV6IconKind.vol,
-                    size: 17,
-                    color: tokens.textPrimary,
-                  ),
-                  label: const Text('原声对比'),
-                ),
-                FilledButton(
-                  key: const ValueKey<String>('shadow_record_btn'),
-                  onPressed: () => unawaited(_handleToggleRecord()),
-                  style: FilledButton.styleFrom(
-                    shape: const CircleBorder(),
-                    padding: const EdgeInsets.all(16),
-                    backgroundColor: _shadowState.isRecording
-                        ? tokens.danger
-                        : tokens.accentAcoustic,
-                    foregroundColor: tokens.onAccentPrimary,
-                  ),
-                  child: EchoV6Icon(
-                    _shadowState.isRecording
-                        ? EchoV6IconKind.close
-                        : EchoV6IconKind.mic,
-                    size: 24,
-                    color: tokens.onAccentPrimary,
-                  ),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('shadow_play_recording_btn'),
-                  onPressed: take == null
-                      ? null
-                      : () {
-                          if (widget.onPlaySelfRecording != null) {
-                            unawaited(widget.onPlaySelfRecording!());
-                          } else {
-                            engine.playSelfRecording(widget.cueIndex);
-                          }
-                        },
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: _shadowState.comparisonTarget ==
-                            ShadowComparisonTarget.selfRecording
-                        ? tokens.accentAcousticSoft
-                        : null,
-                  ),
-                  icon: EchoV6Icon(
-                    EchoV6IconKind.play,
-                    size: 17,
-                    color: tokens.textPrimary,
-                  ),
-                  label: Text(
-                    take == null
-                        ? '自录回放'
-                        : '自录回放 (${(take.durationMs / 1000).toStringAsFixed(1)}s)',
-                  ),
-                ),
-                if (_shadowState.isWaitingForEcho)
-                  FilledButton.tonalIcon(
-                    key: const ValueKey<String>('shadow_resume_echo_btn'),
-                    onPressed: () {
-                      if (widget.onResumeEcho != null) {
-                        unawaited(widget.onResumeEcho!());
-                      } else {
-                        engine.resumeAfterEcho();
-                      }
-                    },
-                    icon: EchoV6Icon(
-                      EchoV6IconKind.chev,
-                      size: 17,
-                      color: tokens.onAccentPrimary,
+          ],
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Flexible(
+                child: Semantics(
+                  button: true,
+                  label: isOriginalPlaying
+                      ? '暂停原声对比'
+                      : (isOriginalPaused ? '继续原声对比' : '原声对比'),
+                  child: OutlinedButton(
+                    key: const ValueKey<String>('shadow_play_original_btn'),
+                    onPressed: () => unawaited(_handlePlayOriginal()),
+                    style: pillStyle.copyWith(
+                      backgroundColor: WidgetStatePropertyAll<Color?>(
+                        isOriginalPlaying ? tokens.accentPrimarySoft : tokens.bgSurface,
+                      ),
                     ),
-                    label: const Text('继续下一句'),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (isOriginalLoading)
+                          SizedBox.square(
+                            dimension: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                tokens.accentPrimary,
+                              ),
+                            ),
+                          )
+                        else if (isOriginalPlaying)
+                          EchoLiveWaveBars(
+                            key: const ValueKey<String>(
+                              'shadow_original_waveform',
+                            ),
+                            color: tokens.accentPrimary,
+                            isPlaybackPulse: true,
+                            barWidth: 2.5,
+                            barSpacing: 2.5,
+                            minSideHeight: 5,
+                            minCenterHeight: 7,
+                            maxSideHeight: 12,
+                            maxCenterHeight: 15,
+                          )
+                        else
+                          EchoV6Icon(
+                            EchoV6IconKind.vol,
+                            size: 16,
+                            color: tokens.textPrimary,
+                          ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            isOriginalPlaying ? '暂停原声' : '原声对比',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-              ],
+                ),
+              ),
+              const SizedBox(width: 14),
+              Semantics(
+                button: true,
+                label: isRecording
+                    ? '停止跟读录音'
+                    : (isComparingSelf ? '停止自录回放' : '开始跟读录音'),
+                child: Material(
+                  color: micBackground,
+                  shape: const CircleBorder(),
+                  elevation: 0,
+                  child: InkWell(
+                    key: const ValueKey<String>('shadow_record_btn'),
+                    customBorder: const CircleBorder(),
+                    onTap: () => unawaited(_handleToggleRecord()),
+                    child: SizedBox.square(
+                      dimension: 56,
+                      child: Center(
+                        child: micShowsWave
+                            ? EchoLiveWaveBars(
+                                key: const ValueKey<String>(
+                                  'shadow_recording_waveform',
+                                ),
+                                color: tokens.onAccentPrimary,
+                                bars: waveBars,
+                                isPlaybackPulse: isComparingSelf,
+                                barWidth: 3.5,
+                                barSpacing: 4.0,
+                                minSideHeight: 6.0,
+                                minCenterHeight: 8.0,
+                                maxSideHeight: 18.0,
+                                maxCenterHeight: 23.0,
+                              )
+                            : EchoV6Icon(
+                                EchoV6IconKind.mic,
+                                size: 22,
+                                color: tokens.onAccentPrimary,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Flexible(
+                child: Semantics(
+                  button: true,
+                  enabled: take != null,
+                  label: take == null ? '暂无自录回放' : '播放自录回放',
+                  child: OutlinedButton(
+                    key: const ValueKey<String>('shadow_play_recording_btn'),
+                    onPressed: take == null
+                        ? null
+                        : () => unawaited(_handlePlaySelfRecording()),
+                    style: pillStyle.copyWith(
+                      backgroundColor: WidgetStatePropertyAll<Color?>(
+                        isComparingSelf
+                            ? tokens.accentAcousticSoft
+                            : tokens.bgSurface,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (isComparingSelf)
+                          EchoLiveWaveBars(
+                            key: const ValueKey<String>(
+                              'shadow_self_waveform',
+                            ),
+                            color: tokens.accentAcoustic,
+                            bars: take?.waveformBars ?? const <double>[],
+                            isPlaybackPulse: true,
+                            barWidth: 2.5,
+                            barSpacing: 2.5,
+                            minSideHeight: 5,
+                            minCenterHeight: 7,
+                            maxSideHeight: 12,
+                            maxCenterHeight: 15,
+                          )
+                        else
+                          EchoV6Icon(
+                            EchoV6IconKind.play,
+                            size: 15,
+                            color: take == null
+                                ? tokens.textSecondary
+                                : tokens.textPrimary,
+                          ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            take == null
+                                ? '自录回放'
+                                : '回放 ${(take.durationMs / 1000).toStringAsFixed(1)}s',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            statusText,
+            key: const ValueKey<String>('shadow_status_caption'),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: tokens.textSecondary,
+              fontSize: 11.5,
+              height: 1.3,
             ),
-            const SizedBox(height: 10),
-            Divider(height: tokens.borderWidth, color: tokens.borderSubtle),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Text(
-                  '单句连读:',
-                  style: TextStyle(
-                    color: tokens.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
+          ),
+          if (_shadowState.isWaitingForEcho) ...<Widget>[
+            const SizedBox(height: 14),
+            Center(
+              child: FilledButton.tonalIcon(
+                key: const ValueKey<String>('shadow_resume_echo_btn'),
+                onPressed: () {
+                  if (widget.onResumeEcho != null) {
+                    unawaited(widget.onResumeEcho!());
+                  } else {
+                    engine.resumeAfterEcho();
+                  }
+                },
+                icon: EchoV6Icon(
+                  EchoV6IconKind.chev,
+                  size: 16,
+                  color: tokens.onAccentPrimary,
                 ),
-                for (final count in const <int>[1, 2, 3, 5])
-                  ChoiceChip(
-                    key: ValueKey<String>('shadow_repeat_$count'),
-                    label: Text('${count}x'),
-                    selected: _shadowState.config.repeatCount == count,
-                    onSelected: (_) => engine.updateConfig(
-                      _shadowState.config.copyWith(repeatCount: count),
-                    ),
-                  ),
-                FilterChip(
-                  key: const ValueKey<String>('shadow_autopause_switch'),
-                  label: const Text('回声自动暂停'),
-                  selected: _shadowState.config.echoAutoPause,
-                  onSelected: (v) => engine.updateConfig(
-                    _shadowState.config.copyWith(echoAutoPause: v),
-                  ),
-                ),
-                FilterChip(
-                  key: const ValueKey<String>('shadow_skip_silence_switch'),
-                  label: const Text('跳过静音空白'),
-                  selected: _shadowState.config.skipSilence,
-                  onSelected: (v) => engine.updateConfig(
-                    _shadowState.config.copyWith(skipSilence: v),
-                  ),
-                ),
-                FilterChip(
-                  key: const ValueKey<String>('shadow_antihfp_switch'),
-                  label: const Text('蓝牙防降质'),
-                  selected: _shadowState.config.antiHfpEnabled,
-                  onSelected: (v) => engine.updateConfig(
-                    _shadowState.config.copyWith(antiHfpEnabled: v),
-                  ),
-                ),
-              ],
+                label: const Text('继续下一句'),
+              ),
             ),
           ],
-        ),
+          if (widget.onClose != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton(
+                key: const ValueKey<String>('shadow_close_btn'),
+                onPressed: widget.onClose,
+                child: const Text('收起'),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
-}
-
-class _DualWaveformPainter extends CustomPainter {
-  const _DualWaveformPainter({
-    required this.referenceBars,
-    required this.selfBars,
-    required this.referenceColor,
-    required this.selfColor,
-    required this.idleColor,
-    required this.lineWidth,
-  });
-
-  final List<double> referenceBars;
-  final List<double> selfBars;
-  final Color referenceColor;
-  final Color selfColor;
-  final Color idleColor;
-  final double lineWidth;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final midY = size.height / 2;
-    final dividerPaint = Paint()
-      ..color = idleColor
-      ..strokeWidth = lineWidth;
-    canvas.drawLine(Offset(0, midY), Offset(size.width, midY), dividerPaint);
-
-    _paintBars(
-      canvas: canvas,
-      width: size.width,
-      baseY: midY - 3,
-      maxBarHeight: midY - 6,
-      bars: referenceBars,
-      upward: true,
-      color: referenceColor,
-    );
-
-    if (selfBars.isNotEmpty) {
-      _paintBars(
-        canvas: canvas,
-        width: size.width,
-        baseY: midY + 3,
-        maxBarHeight: midY - 6,
-        bars: selfBars,
-        upward: false,
-        color: selfColor,
-      );
-    } else {
-      _paintBars(
-        canvas: canvas,
-        width: size.width,
-        baseY: midY + 3,
-        maxBarHeight: 4,
-        bars: const <double>[0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25],
-        upward: false,
-        color: idleColor,
-      );
-    }
-  }
-
-  void _paintBars({
-    required Canvas canvas,
-    required double width,
-    required double baseY,
-    required double maxBarHeight,
-    required List<double> bars,
-    required bool upward,
-    required Color color,
-  }) {
-    if (bars.isEmpty || width <= 0 || maxBarHeight <= 0) return;
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = (width / (bars.length * 1.6))
-          .clamp(lineWidth * 2, lineWidth * 6)
-          .toDouble()
-      ..strokeCap = StrokeCap.round;
-
-    final step = width / bars.length;
-    for (var i = 0; i < bars.length; i++) {
-      final x = step * (i + 0.5);
-      final h = (bars[i].clamp(0.05, 1.0)) * maxBarHeight;
-      final endY = upward ? baseY - h : baseY + h;
-      canvas.drawLine(Offset(x, baseY), Offset(x, endY), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DualWaveformPainter oldDelegate) =>
-      oldDelegate.referenceBars != referenceBars ||
-      oldDelegate.selfBars != selfBars ||
-      oldDelegate.referenceColor != referenceColor ||
-      oldDelegate.selfColor != selfColor;
 }

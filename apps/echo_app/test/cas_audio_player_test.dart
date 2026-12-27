@@ -14,6 +14,8 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
   int setVolumeCalls = 0;
   int setRateCalls = 0;
   int stopCalls = 0;
+  Result<void, EchoError> setDeviceResult = const Ok<void, EchoError>(null);
+  Object? throwOnOpen;
 
   @override
   Stream<bool> get completedStream => _completed.stream;
@@ -27,8 +29,17 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
 
   @override
   Future<void> openAndPlay(String filePath) async {
+    if (throwOnOpen != null) {
+      throw throwOnOpen!;
+    }
     openedPaths.add(filePath);
   }
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> resume() async {}
 
   @override
   Future<void> setPitch(double pitch) async {}
@@ -50,7 +61,7 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
     String? deviceId, {
     String? deviceName,
   }) async =>
-      const Ok<void, EchoError>(null);
+      setDeviceResult;
 
   @override
   Future<void> stop() async {
@@ -186,6 +197,68 @@ void main() {
         // dispose() removes the active temp file cleanly.
         await player.dispose();
         expect(File(thirdPath).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'playBytesWithResult returns explicit Err for missing backend, unavailable device, and open failure while preserving playBytes compatibility',
+      () async {
+        final tempRoot = Directory.systemTemp.createTempSync('cas_err_test_');
+        addTearDown(() {
+          if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+        });
+
+        // 1. Missing backend
+        final noBackendPlayer = CasAudioBytesPlayer(
+          storageRoot: tempRoot,
+          backendFactory: () => throw StateError('MediaKit not initialized'),
+        );
+        addTearDown(noBackendPlayer.dispose);
+        final noBackendRes =
+            await noBackendPlayer.playBytesWithResult(sampleWav(), 1.0);
+        expect(noBackendRes.isErr, isTrue);
+        expect(
+          noBackendRes.errorOrNull!.code,
+          EchoErrorCode.resourceUnavailable,
+        );
+        // Legacy playBytes stays non-throwing.
+        await noBackendPlayer.playBytes(sampleWav(), 1.0);
+
+        // 2. Unavailable preferred output device
+        final deviceBackend = _FakeCasBackend()
+          ..setDeviceResult = const Err<void, EchoError>(
+            EchoError(
+              code: EchoErrorCode.notFound,
+              message: '找不到指定的输出设备',
+            ),
+          );
+        final devicePlayer = CasAudioBytesPlayer(
+          storageRoot: tempRoot,
+          backendFactory: () => deviceBackend,
+        );
+        addTearDown(devicePlayer.dispose);
+        final setDevRes = await devicePlayer.setPreferredOutputDevice(
+          'missing-id',
+          deviceName: 'Missing Headset',
+        );
+        expect(setDevRes.isErr, isTrue);
+        final devPlayRes =
+            await devicePlayer.playBytesWithResult(sampleWav(), 1.0);
+        expect(devPlayRes.isErr, isTrue);
+        expect(devPlayRes.errorOrNull!.code, EchoErrorCode.notFound);
+        expect(devicePlayer.playingListenable.value, isFalse);
+
+        // 3. openAndPlay failure
+        final openBackend = _FakeCasBackend()
+          ..throwOnOpen = StateError('mpv open failed');
+        final openPlayer = CasAudioBytesPlayer(
+          storageRoot: tempRoot,
+          backendFactory: () => openBackend,
+        );
+        addTearDown(openPlayer.dispose);
+        final openRes = await openPlayer.playBytesWithResult(sampleWav(), 1.0);
+        expect(openRes.isErr, isTrue);
+        expect(openPlayer.playingListenable.value, isFalse);
       },
     );
   });

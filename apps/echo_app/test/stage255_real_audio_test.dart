@@ -68,6 +68,12 @@ final class _FakeCasPlaybackBackend implements CasAudioPlaybackBackend {
   }
 
   @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
   Future<void> stop() async {
     stopCount++;
   }

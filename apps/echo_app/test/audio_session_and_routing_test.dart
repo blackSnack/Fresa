@@ -46,6 +46,12 @@ final class _FakeCasBackend implements CasAudioPlaybackBackend {
   Future<void> setVolume(double volume) async {}
 
   @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
   Future<Result<void, EchoError>> setPreferredOutputDevice(
     String? deviceId, {
     String? deviceName,
