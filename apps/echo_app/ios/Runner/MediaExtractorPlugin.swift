@@ -1,7 +1,202 @@
 import AVFoundation
 import CoreMedia
+import Darwin
 import Flutter
 import Foundation
+
+private final class LibmpvBridge {
+  typealias MpvCreateFn = @convention(c) () -> OpaquePointer?
+  typealias MpvSetOptionStringFn =
+    @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Int32
+  typealias MpvSetOptionFn =
+    @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, Int32, UnsafeMutableRawPointer?) -> Int32
+  typealias MpvInitializeFn = @convention(c) (OpaquePointer?) -> Int32
+  typealias MpvCommandFn =
+    @convention(c) (OpaquePointer?, UnsafePointer<UnsafePointer<CChar>?>?) -> Int32
+  typealias MpvWaitEventFn =
+    @convention(c) (OpaquePointer?, Double) -> UnsafePointer<echo_mpv_event>?
+  typealias MpvTerminateDestroyFn = @convention(c) (OpaquePointer?) -> Void
+  typealias MpvGetPropertyFn =
+    @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, Int32, UnsafeMutableRawPointer?) -> Int32
+  typealias MpvGetPropertyStringFn =
+    @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+  typealias MpvObservePropertyFn =
+    @convention(c) (OpaquePointer?, UInt64, UnsafePointer<CChar>?, Int32) -> Int32
+  typealias MpvFreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+  typealias MpvWakeupFn = @convention(c) (OpaquePointer?) -> Void
+
+  static let shared: LibmpvBridge? = LibmpvBridge()
+
+  private let dlHandle: UnsafeMutableRawPointer?
+  let create: MpvCreateFn
+  let setOptionString: MpvSetOptionStringFn
+  let setOption: MpvSetOptionFn
+  let initialize: MpvInitializeFn
+  let command: MpvCommandFn
+  let waitEvent: MpvWaitEventFn
+  let terminateDestroy: MpvTerminateDestroyFn
+  let getProperty: MpvGetPropertyFn?
+  let getPropertyString: MpvGetPropertyStringFn?
+  let observeProperty: MpvObservePropertyFn?
+  let mpvFree: MpvFreeFn?
+  let wakeup: MpvWakeupFn?
+
+  private static func resolveSymbols(
+    from handle: UnsafeMutableRawPointer?
+  ) -> (
+    MpvCreateFn,
+    MpvSetOptionStringFn,
+    MpvSetOptionFn,
+    MpvInitializeFn,
+    MpvCommandFn,
+    MpvWaitEventFn,
+    MpvTerminateDestroyFn,
+    MpvGetPropertyFn?,
+    MpvGetPropertyStringFn?,
+    MpvObservePropertyFn?,
+    MpvFreeFn?,
+    MpvWakeupFn?
+  )? {
+    guard let sCreate = dlsym(handle, "mpv_create"),
+          let sSetOptStr = dlsym(handle, "mpv_set_option_string"),
+          let sSetOpt = dlsym(handle, "mpv_set_option"),
+          let sInit = dlsym(handle, "mpv_initialize"),
+          let sCmd = dlsym(handle, "mpv_command"),
+          let sWait = dlsym(handle, "mpv_wait_event"),
+          let sDestroy = dlsym(handle, "mpv_terminate_destroy") else {
+      return nil
+    }
+    let sGetProp = dlsym(handle, "mpv_get_property")
+    let sGetPropStr = dlsym(handle, "mpv_get_property_string")
+    let sObserve = dlsym(handle, "mpv_observe_property")
+    let sFree = dlsym(handle, "mpv_free")
+    let sWakeup = dlsym(handle, "mpv_wakeup")
+    return (
+      unsafeBitCast(sCreate, to: MpvCreateFn.self),
+      unsafeBitCast(sSetOptStr, to: MpvSetOptionStringFn.self),
+      unsafeBitCast(sSetOpt, to: MpvSetOptionFn.self),
+      unsafeBitCast(sInit, to: MpvInitializeFn.self),
+      unsafeBitCast(sCmd, to: MpvCommandFn.self),
+      unsafeBitCast(sWait, to: MpvWaitEventFn.self),
+      unsafeBitCast(sDestroy, to: MpvTerminateDestroyFn.self),
+      sGetProp.map { unsafeBitCast($0, to: MpvGetPropertyFn.self) },
+      sGetPropStr.map { unsafeBitCast($0, to: MpvGetPropertyStringFn.self) },
+      sObserve.map { unsafeBitCast($0, to: MpvObservePropertyFn.self) },
+      sFree.map { unsafeBitCast($0, to: MpvFreeFn.self) },
+      sWakeup.map { unsafeBitCast($0, to: MpvWakeupFn.self) }
+    )
+  }
+
+  private init?() {
+    let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+    if let resolved = Self.resolveSymbols(from: rtldDefault) {
+      self.dlHandle = nil
+      self.create = resolved.0
+      self.setOptionString = resolved.1
+      self.setOption = resolved.2
+      self.initialize = resolved.3
+      self.command = resolved.4
+      self.waitEvent = resolved.5
+      self.terminateDestroy = resolved.6
+      self.getProperty = resolved.7
+      self.getPropertyString = resolved.8
+      self.observeProperty = resolved.9
+      self.mpvFree = resolved.10
+      self.wakeup = resolved.11
+      return
+    }
+
+    var candidates: [String] = []
+    if let frameworksDir = Bundle.main.privateFrameworksPath {
+      candidates.append("\(frameworksDir)/Mpv.framework/Mpv")
+    }
+    candidates.append("Mpv.framework/Mpv")
+    candidates.append("@rpath/Mpv.framework/Mpv")
+
+    for path in candidates {
+      guard let handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else { continue }
+      if let resolved = Self.resolveSymbols(from: handle) {
+        self.dlHandle = handle
+        self.create = resolved.0
+        self.setOptionString = resolved.1
+        self.setOption = resolved.2
+        self.initialize = resolved.3
+        self.command = resolved.4
+        self.waitEvent = resolved.5
+        self.terminateDestroy = resolved.6
+        self.getProperty = resolved.7
+        self.getPropertyString = resolved.8
+        self.observeProperty = resolved.9
+        self.mpvFree = resolved.10
+        self.wakeup = resolved.11
+        return
+      }
+      dlclose(handle)
+    }
+    return nil
+  }
+
+  func setOption(_ handle: OpaquePointer, _ name: String, _ value: String) -> Int32 {
+    return name.withCString { cName in
+      value.withCString { cVal in
+        setOptionString(handle, cName, cVal)
+      }
+    }
+  }
+
+  func getPropertyStringValue(_ handle: OpaquePointer, _ name: String) -> String? {
+    guard let getter = getPropertyString, let freeFn = mpvFree else { return nil }
+    guard let raw = name.withCString({ getter(handle, $0) }) else { return nil }
+    defer { freeFn(raw) }
+    return String(cString: raw)
+  }
+
+  func applyHttpHeaders(_ handle: OpaquePointer, headers: [String: String]) {
+    if headers.isEmpty { return }
+    var dupStrings: [UnsafeMutablePointer<CChar>] = []
+    defer {
+      for ptr in dupStrings { free(ptr) }
+    }
+    for (k, v) in headers {
+      let field = "\(k): \(v)"
+      if let cstr = strdup(field) {
+        dupStrings.append(cstr)
+      }
+    }
+    if dupStrings.isEmpty { return }
+    var nodes: [echo_mpv_node] = dupStrings.map { cstr in
+      var n = echo_mpv_node()
+      n.format = ECHO_MPV_FORMAT_STRING
+      n.u.string = cstr
+      return n
+    }
+    nodes.withUnsafeMutableBufferPointer { buf in
+      var list = echo_mpv_node_list(
+        num: Int32(buf.count),
+        values: buf.baseAddress,
+        keys: nil
+      )
+      withUnsafeMutablePointer(to: &list) { listPtr in
+        var root = echo_mpv_node()
+        root.format = ECHO_MPV_FORMAT_NODE_ARRAY
+        root.u.list = listPtr
+        withUnsafeMutablePointer(to: &root) { rootPtr in
+          _ = "http-header-fields".withCString { opt in
+            setOption(handle, opt, Int32(ECHO_MPV_FORMAT_NODE.rawValue), rootPtr)
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct LibmpvDecodeOutcome {
+  let ok: Bool
+  let byteLength: Int64
+  let errorCode: String
+  let errorMessage: String
+  let libmpvUnavailable: Bool
+}
 
 public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   private static let minDelayMs: Int64 = -10000
@@ -12,15 +207,22 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   private static let limiterCeiling: Double = 0.95
   private static let limiterHeadroom: Double = 0.15
 
+  private struct ActiveHandles {
+    var reader: AVAssetReader?
+    var writer: AVAssetWriter?
+    var mpvHandle: OpaquePointer?
+    var mpvWakeup: LibmpvBridge.MpvWakeupFn?
+  }
+
   private let extractionLock = NSLock()
   private var cancelledExtractionIds = Set<String>()
-  private var activeExtractions: [String: (reader: AVAssetReader?, writer: AVAssetWriter?)] = [:]
+  private var activeExtractions: [String: ActiveHandles] = [:]
 
   private func registerExtraction(_ id: String?) {
     guard let id = id, !id.isEmpty else { return }
     extractionLock.lock()
     cancelledExtractionIds.remove(id)
-    activeExtractions[id] = (reader: nil, writer: nil)
+    activeExtractions[id] = ActiveHandles()
     extractionLock.unlock()
   }
 
@@ -33,13 +235,45 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     extractionLock.lock()
     let alreadyCancelled = cancelledExtractionIds.contains(id)
     if !alreadyCancelled {
-      activeExtractions[id] = (reader: reader, writer: writer)
+      var handles = activeExtractions[id] ?? ActiveHandles()
+      handles.reader = reader
+      handles.writer = writer
+      activeExtractions[id] = handles
     }
     extractionLock.unlock()
     if alreadyCancelled {
       reader?.cancelReading()
       writer?.cancelWriting()
     }
+  }
+
+  private func attachMpvHandle(
+    _ id: String?,
+    handle: OpaquePointer,
+    wakeup: LibmpvBridge.MpvWakeupFn?
+  ) -> Bool {
+    guard let id = id, !id.isEmpty else { return true }
+    extractionLock.lock()
+    let alreadyCancelled = cancelledExtractionIds.contains(id)
+    if !alreadyCancelled {
+      var handles = activeExtractions[id] ?? ActiveHandles()
+      handles.mpvHandle = handle
+      handles.mpvWakeup = wakeup
+      activeExtractions[id] = handles
+    }
+    extractionLock.unlock()
+    return !alreadyCancelled
+  }
+
+  private func detachMpvHandle(_ id: String?) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    if var handles = activeExtractions[id] {
+      handles.mpvHandle = nil
+      handles.mpvWakeup = nil
+      activeExtractions[id] = handles
+    }
+    extractionLock.unlock()
   }
 
   private func finishExtraction(_ id: String?) {
@@ -55,6 +289,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     extractionLock.lock()
     cancelledExtractionIds.insert(id)
     let handles = activeExtractions[id]
+    if let mpvHandle = handles?.mpvHandle {
+      handles?.mpvWakeup?(mpvHandle)
+    }
     extractionLock.unlock()
     handles?.reader?.cancelReading()
     handles?.writer?.cancelWriting()
@@ -105,7 +342,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         max: 48000
       )
       let maxMs = max(0, (args["maxDurationMs"] as? NSNumber)?.int64Value ?? 0)
+      let extractionId = args["extractionId"] as? String
       extractPcm16(
+        extractionId: extractionId,
         sourcePath: srcPath,
         outputPath: outPath,
         sampleRate: sampleRate,
@@ -206,6 +445,31 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     return Swift.max(lower, Swift.min(upper, value))
   }
 
+  private static func isHttpSource(_ sourcePath: String) -> Bool {
+    return sourcePath.hasPrefix("http://") || sourcePath.hasPrefix("https://")
+  }
+
+  private static func sanitizeTrackId(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty,
+          trimmed != "auto",
+          trimmed != "no" else {
+      return nil
+    }
+    for scalar in trimmed.unicodeScalars {
+      let ok = (scalar.value >= 65 && scalar.value <= 90) ||
+        (scalar.value >= 97 && scalar.value <= 122) ||
+        (scalar.value >= 48 && scalar.value <= 57) ||
+        scalar == "." || scalar == "_" || scalar == "-"
+      if !ok { return nil }
+    }
+    return trimmed
+  }
+
+  private static func formatSecondsPosix(_ ms: Int64) -> String {
+    return String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1000.0)
+  }
+
   private static func parseHeaders(_ raw: Any?) -> [String: String] {
     guard let map = raw as? [String: Any] else { return [:] }
     var out: [String: String] = [:]
@@ -226,11 +490,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   }
 
   private static func makeAsset(sourcePath: String, headers: [String: String]) -> AVURLAsset? {
-    let url = (sourcePath.hasPrefix("http://") || sourcePath.hasPrefix("https://"))
+    let url = Self.isHttpSource(sourcePath)
       ? URL(string: sourcePath)
       : URL(fileURLWithPath: sourcePath)
     guard let srcUrl = url else { return nil }
-    if !headers.isEmpty && (sourcePath.hasPrefix("http://") || sourcePath.hasPrefix("https://")) {
+    if !headers.isEmpty && Self.isHttpSource(sourcePath) {
       return AVURLAsset(url: srcUrl, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     }
     return AVURLAsset(url: srcUrl)
@@ -257,6 +521,313 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       return nil
     }
     return nil
+  }
+
+  private func decodeRangeToRawPcmWithLibmpv(
+    extractionId: String?,
+    sourcePath: String,
+    pcmOutputPath: String,
+    sampleRate: Double,
+    channels: Int,
+    startMs: Int64,
+    endMs: Int64?,
+    headers: [String: String],
+    audioTrackId: String?
+  ) -> LibmpvDecodeOutcome {
+    guard let bridge = LibmpvBridge.shared else {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_NOT_FOUND",
+        errorMessage: "Mpv.framework is unavailable",
+        libmpvUnavailable: true
+      )
+    }
+
+    if isExtractionCancelled(extractionId) {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "CANCELLED",
+        errorMessage: "音频提取已取消",
+        libmpvUnavailable: false
+      )
+    }
+
+    guard let handle = bridge.create() else {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_CREATE_FAILED",
+        errorMessage: "Failed to create libmpv decoder handle",
+        libmpvUnavailable: false
+      )
+    }
+
+    let srStr = String(Int64(sampleRate.rounded()))
+    let chStr = channels == 2 ? "stereo" : "mono"
+    _ = bridge.setOption(handle, "vid", "no")
+    _ = bridge.setOption(handle, "sub", "no")
+    _ = bridge.setOption(handle, "ao", "pcm")
+    _ = bridge.setOption(handle, "ao-pcm-file", pcmOutputPath)
+    _ = bridge.setOption(handle, "ao-pcm-waveheader", "no")
+    _ = bridge.setOption(handle, "ao-pcm-append", "no")
+    _ = bridge.setOption(handle, "untimed", "yes")
+    _ = bridge.setOption(handle, "cache-on-disk", "no")
+    _ = bridge.setOption(handle, "hr-seek", "yes")
+    _ = bridge.setOption(handle, "audio-samplerate", srStr)
+    _ = bridge.setOption(handle, "audio-channels", chStr)
+    _ = bridge.setOption(handle, "audio-format", "s16")
+    _ = bridge.setOption(handle, "audio-normalize-downmix", "yes")
+
+    let safeAid = Self.sanitizeTrackId(audioTrackId)
+    if let aid = safeAid {
+      _ = bridge.setOption(handle, "aid", aid)
+    }
+
+    if startMs > 0 {
+      _ = bridge.setOption(handle, "start", Self.formatSecondsPosix(startMs))
+    }
+    if let endMs = endMs, endMs > 0 {
+      _ = bridge.setOption(handle, "end", Self.formatSecondsPosix(endMs))
+    }
+
+    bridge.applyHttpHeaders(handle, headers: headers)
+
+    if bridge.initialize(handle) < 0 {
+      bridge.terminateDestroy(handle)
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_INIT_FAILED",
+        errorMessage: "Failed to initialize libmpv decoder",
+        libmpvUnavailable: false
+      )
+    }
+
+    if !attachMpvHandle(extractionId, handle: handle, wakeup: bridge.wakeup) {
+      bridge.terminateDestroy(handle)
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "CANCELLED",
+        errorMessage: "音频提取已取消",
+        libmpvUnavailable: false
+      )
+    }
+
+    if let obs = bridge.observeProperty {
+      _ = "track-list".withCString { prop in
+        obs(handle, 1, prop, Int32(ECHO_MPV_FORMAT_NODE.rawValue))
+      }
+    }
+
+    let loadStatus: Int32 = "loadfile".withCString { cmd0 in
+      sourcePath.withCString { cmd1 in
+        var argv: [UnsafePointer<CChar>?] = [cmd0, cmd1, nil]
+        return argv.withUnsafeBufferPointer { buf in
+          bridge.command(handle, buf.baseAddress)
+        }
+      }
+    }
+    if loadStatus < 0 {
+      detachMpvHandle(extractionId)
+      bridge.terminateDestroy(handle)
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_LOAD_FAILED",
+        errorMessage: "libmpv failed to open media source",
+        libmpvUnavailable: false
+      )
+    }
+
+    var fileLoaded = false
+    var sawNonEmptyTrackList = false
+    var audioTrackCount: Int64 = 0
+    var requestedTrackFound = (safeAid == nil)
+    var endFileError = false
+    var mpvErr: Int32 = 0
+
+    while !isExtractionCancelled(extractionId) {
+      guard let evPtr = bridge.waitEvent(handle, 0.25) else { continue }
+      let eventId = evPtr.pointee.event_id
+      if eventId == Int32(ECHO_MPV_EVENT_PROPERTY_CHANGE.rawValue),
+         evPtr.pointee.reply_userdata == 1,
+         let rawProp = evPtr.pointee.data {
+        let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
+        if prop.format == ECHO_MPV_FORMAT_NODE, let rawNode = prop.data {
+          let node = rawNode.assumingMemoryBound(to: echo_mpv_node.self).pointee
+          if node.format == ECHO_MPV_FORMAT_NODE_ARRAY,
+             let listPtr = node.u.list,
+             listPtr.pointee.num > 0,
+             let values = listPtr.pointee.values {
+            sawNonEmptyTrackList = true
+            var countInSnapshot: Int64 = 0
+            for i in 0..<Int(listPtr.pointee.num) {
+              let item = values[i]
+              guard item.format == ECHO_MPV_FORMAT_NODE_MAP,
+                    let mapPtr = item.u.list,
+                    let mapKeys = mapPtr.pointee.keys,
+                    let mapVals = mapPtr.pointee.values else { continue }
+              var isAudio = false
+              var idStr: String?
+              for j in 0..<Int(mapPtr.pointee.num) {
+                guard let kPtr = mapKeys[j] else { continue }
+                let key = String(cString: kPtr)
+                let val = mapVals[j]
+                if key == "type" && val.format == ECHO_MPV_FORMAT_STRING,
+                   let sPtr = val.u.string {
+                  if String(cString: sPtr) == "audio" {
+                    isAudio = true
+                  }
+                } else if key == "id" {
+                  if val.format == ECHO_MPV_FORMAT_INT64 {
+                    idStr = String(val.u.int64)
+                  } else if val.format == ECHO_MPV_FORMAT_STRING,
+                            let sPtr = val.u.string {
+                    idStr = String(cString: sPtr)
+                  }
+                }
+              }
+              if isAudio {
+                countInSnapshot += 1
+                if let wantAid = safeAid, idStr == wantAid {
+                  requestedTrackFound = true
+                }
+              }
+            }
+            if countInSnapshot > audioTrackCount {
+              audioTrackCount = countInSnapshot
+            }
+          }
+        }
+      } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
+        fileLoaded = true
+      } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
+        if let rawData = evPtr.pointee.data {
+          let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
+          if ef.reason == Int32(ECHO_MPV_END_FILE_REASON_ERROR.rawValue) {
+            endFileError = true
+            mpvErr = ef.error
+          }
+        }
+        break
+      } else if eventId == Int32(ECHO_MPV_EVENT_SHUTDOWN.rawValue) {
+        break
+      }
+    }
+
+    detachMpvHandle(extractionId)
+    bridge.terminateDestroy(handle)
+
+    if isExtractionCancelled(extractionId) {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "CANCELLED",
+        errorMessage: "音频提取已取消",
+        libmpvUnavailable: false
+      )
+    }
+
+    if endFileError {
+      let nothingToPlay = (mpvErr == Int32(ECHO_MPV_ERROR_NOTHING_TO_PLAY))
+      if (sawNonEmptyTrackList || nothingToPlay) && audioTrackCount == 0 {
+        return LibmpvDecodeOutcome(
+          ok: false,
+          byteLength: 0,
+          errorCode: "NO_AUDIO_STREAM",
+          errorMessage: "原视频文件中未检测到可用音轨",
+          libmpvUnavailable: false
+        )
+      }
+      if (sawNonEmptyTrackList || nothingToPlay) && safeAid != nil && !requestedTrackFound {
+        return LibmpvDecodeOutcome(
+          ok: false,
+          byteLength: 0,
+          errorCode: "NO_AUDIO_STREAM",
+          errorMessage: "未找到指定的音轨（ID: \(safeAid!)）",
+          libmpvUnavailable: false
+        )
+      }
+      if nothingToPlay && audioTrackCount > 0 {
+        return LibmpvDecodeOutcome(
+          ok: false,
+          byteLength: 0,
+          errorCode: "DECODE_TYPE_FAILED",
+          errorMessage: "检测到音轨但未能解码出有效音频帧",
+          libmpvUnavailable: false
+        )
+      }
+      let code = fileLoaded ? "READ_FAILED" : "SOURCE_OPEN_FAILED"
+      let msg = fileLoaded
+        ? "读取源媒体音轨中途失败 (mpv=\(mpvErr))"
+        : "无法打开源媒体文件 (mpv=\(mpvErr))"
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: code,
+        errorMessage: msg,
+        libmpvUnavailable: false
+      )
+    }
+
+    let attrs = try? FileManager.default.attributesOfItem(atPath: pcmOutputPath)
+    let byteLength = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    if byteLength > 0 {
+      return LibmpvDecodeOutcome(
+        ok: true,
+        byteLength: byteLength,
+        errorCode: "",
+        errorMessage: "",
+        libmpvUnavailable: false
+      )
+    }
+
+    if (fileLoaded || sawNonEmptyTrackList) && audioTrackCount == 0 {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "NO_AUDIO_STREAM",
+        errorMessage: "原视频文件中未检测到可用音轨",
+        libmpvUnavailable: false
+      )
+    }
+    if (fileLoaded || sawNonEmptyTrackList) && safeAid != nil && !requestedTrackFound {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "NO_AUDIO_STREAM",
+        errorMessage: "未找到指定的音轨（ID: \(safeAid!)）",
+        libmpvUnavailable: false
+      )
+    }
+    if (fileLoaded || sawNonEmptyTrackList) && audioTrackCount > 0 {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "DECODE_TYPE_FAILED",
+        errorMessage: "检测到音轨但未能解码出有效音频帧",
+        libmpvUnavailable: false
+      )
+    }
+    if !fileLoaded {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "SOURCE_OPEN_FAILED",
+        errorMessage: "无法打开源媒体文件以提取音轨",
+        libmpvUnavailable: false
+      )
+    }
+    return LibmpvDecodeOutcome(
+      ok: false,
+      byteLength: 0,
+      errorCode: "EMPTY_PCM",
+      errorMessage: "未从源音轨中解码到有效音频帧",
+      libmpvUnavailable: false
+    )
   }
 
   private static func applyGainAndLimiter(
@@ -400,6 +971,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     headers: [String: String],
     audioTrackId: String?
   ) -> (AVAssetReader, AVAssetReaderTrackOutput)? {
+    if Self.isHttpSource(sourcePath) {
+      return nil
+    }
     guard let asset = Self.makeAsset(sourcePath: sourcePath, headers: headers),
           let track = Self.selectAudioTrack(in: asset, trackId: audioTrackId),
           let reader = try? AVAssetReader(asset: asset) else {
@@ -494,6 +1068,44 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       } else {
         decodeStartMs = shiftedStartMs
         decodeEndMs = shiftedEndMs
+      }
+
+      // Decode requested span via stock bundled Mpv.framework first so MKV,
+      // AC-3/DD5.1, multi-audio tracks, and SMB/HTTP proxy streams all work.
+      let tempPcmPath = "\(outputPath).\(UUID().uuidString).raw.pcm"
+      let tempPcmUrl = URL(fileURLWithPath: tempPcmPath)
+      defer {
+        try? FileManager.default.removeItem(at: tempPcmUrl)
+      }
+
+      var useDecodedPcmFile = false
+      if shouldDecode {
+        let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
+          extractionId: extractionId,
+          sourcePath: sourcePath,
+          pcmOutputPath: tempPcmPath,
+          sampleRate: sampleRate,
+          channels: channels,
+          startMs: decodeStartMs,
+          endMs: decodeEndMs,
+          headers: headers,
+          audioTrackId: audioTrackId
+        )
+        if mpvRes.ok {
+          useDecodedPcmFile = true
+        } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
+          DispatchQueue.main.async {
+            result(FlutterError(code: mpvRes.errorCode, message: mpvRes.errorMessage, details: nil))
+          }
+          return
+        }
+      }
+
+      if self.isExtractionCancelled(extractionId) {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "CANCELLED", message: "音频剥离已取消", details: nil))
+        }
+        return
       }
 
       guard let formatDesc = Self.makePcmFormatDescription(
@@ -601,58 +1213,99 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       if !writeFailed && shouldDecode && cursorFrames < maxTotalFrames {
-        guard let (reader, out) = self.openPcmReader(
-          sourcePath: sourcePath,
-          sampleRate: sampleRate,
-          channels: channels,
-          startMs: decodeStartMs,
-          endMs: decodeEndMs,
-          headers: headers,
-          audioTrackId: audioTrackId
-        ) else {
-          writer.cancelWriting()
-          try? FileManager.default.removeItem(at: outUrl)
-          DispatchQueue.main.async {
-            result(FlutterError(code: "NO_AUDIO_STREAM", message: "无法打开指定的音轨进行提取", details: nil))
+        if useDecodedPcmFile {
+          guard let inFh = try? FileHandle(forReadingFrom: tempPcmUrl) else {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "EMPTY_PCM", message: "无法读取解码后的临时 PCM", details: nil))
+            }
+            return
           }
-          return
-        }
-        self.attachExtractionHandles(extractionId, reader: reader, writer: writer)
-        var stoppedEarly = false
-        while cursorFrames < maxTotalFrames, let sb = out.copyNextSampleBuffer() {
-          if self.isExtractionCancelled(extractionId) {
-            stoppedEarly = true
-            break
-          }
-          var samples = Self.copySamples(from: sb)
-          if samples.isEmpty { continue }
-          Self.applyGainAndLimiter(
-            samples: &samples,
-            gainDb: gainDb,
-            preventClipping: preventClipping,
-            peakLimited: &peakLimited
-          )
-          if !appendSamples(samples) {
-            stoppedEarly = true
-            break
-          }
-        }
-        let readerFailed = !stoppedEarly && reader.status == .failed
-        let readerErrorMsg = reader.error?.localizedDescription
-        reader.cancelReading()
-        if readerFailed {
-          writer.cancelWriting()
-          try? FileManager.default.removeItem(at: outUrl)
-          DispatchQueue.main.async {
-            result(
-              FlutterError(
-                code: "READ_FAILED",
-                message: readerErrorMsg ?? "读取源音轨中途失败",
-                details: nil
+          defer { try? inFh.close() }
+          let frameBytes = channels * 2
+          let chunkBytes = 4096 * frameBytes
+          var carry = Data()
+          while cursorFrames < maxTotalFrames {
+            if self.isExtractionCancelled(extractionId) { break }
+            let raw = inFh.readData(ofLength: chunkBytes)
+            if raw.isEmpty { break }
+            var combined = carry
+            combined.append(raw)
+            let usableFrames = combined.count / frameBytes
+            let usableBytes = usableFrames * frameBytes
+            carry = usableBytes < combined.count ? combined.subdata(in: usableBytes..<combined.count) : Data()
+            if usableFrames == 0 { continue }
+            let sampleCount = usableFrames * channels
+            var samples = [Int16](repeating: 0, count: sampleCount)
+            _ = samples.withUnsafeMutableBufferPointer { dst in
+              combined.copyBytes(
+                to: dst,
+                from: combined.startIndex..<(combined.startIndex + usableBytes)
               )
+            }
+            Self.applyGainAndLimiter(
+              samples: &samples,
+              gainDb: gainDb,
+              preventClipping: preventClipping,
+              peakLimited: &peakLimited
             )
+            if !appendSamples(samples) { break }
           }
-          return
+        } else {
+          guard let (reader, out) = self.openPcmReader(
+            sourcePath: sourcePath,
+            sampleRate: sampleRate,
+            channels: channels,
+            startMs: decodeStartMs,
+            endMs: decodeEndMs,
+            headers: headers,
+            audioTrackId: audioTrackId
+          ) else {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "NO_AUDIO_STREAM", message: "无法打开指定的音轨进行提取", details: nil))
+            }
+            return
+          }
+          self.attachExtractionHandles(extractionId, reader: reader, writer: writer)
+          var stoppedEarly = false
+          while cursorFrames < maxTotalFrames, let sb = out.copyNextSampleBuffer() {
+            if self.isExtractionCancelled(extractionId) {
+              stoppedEarly = true
+              break
+            }
+            var samples = Self.copySamples(from: sb)
+            if samples.isEmpty { continue }
+            Self.applyGainAndLimiter(
+              samples: &samples,
+              gainDb: gainDb,
+              preventClipping: preventClipping,
+              peakLimited: &peakLimited
+            )
+            if !appendSamples(samples) {
+              stoppedEarly = true
+              break
+            }
+          }
+          let readerFailed = !stoppedEarly && reader.status == .failed
+          let readerErrorMsg = reader.error?.localizedDescription
+          reader.cancelReading()
+          if readerFailed {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(
+                FlutterError(
+                  code: "READ_FAILED",
+                  message: readerErrorMsg ?? "读取源音轨中途失败",
+                  details: nil
+                )
+              )
+            }
+            return
+          }
         }
       }
 
@@ -716,6 +1369,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   }
 
   private func extractPcm16(
+    extractionId: String?,
     sourcePath: String,
     outputPath: String,
     sampleRate: Double,
@@ -727,7 +1381,56 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     preventClipping: Bool,
     result: @escaping FlutterResult
   ) {
+    registerExtraction(extractionId)
     DispatchQueue.global(qos: .userInitiated).async {
+      defer {
+        self.finishExtraction(extractionId)
+      }
+      if self.isExtractionCancelled(extractionId) {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "CANCELLED", message: "音频提取已取消", details: nil))
+        }
+        return
+      }
+
+      let needsDsp = (delayMs != 0) || (gainDb != 0)
+      let outUrl = URL(fileURLWithPath: outputPath)
+
+      // Fast path: decode directly to outputPath via stock Mpv.framework when no
+      // sample-domain delay/gain rewrite is required.
+      if !needsDsp {
+        try? FileManager.default.removeItem(at: outUrl)
+        let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
+          extractionId: extractionId,
+          sourcePath: sourcePath,
+          pcmOutputPath: outputPath,
+          sampleRate: sampleRate,
+          channels: 1,
+          startMs: 0,
+          endMs: maxMs > 0 ? maxMs : nil,
+          headers: headers,
+          audioTrackId: audioTrackId
+        )
+        if mpvRes.ok {
+          DispatchQueue.main.async {
+            result([
+              "outputPath": outputPath,
+              "sampleRate": Int64(sampleRate),
+              "byteLength": mpvRes.byteLength,
+              "peakLimited": false,
+            ])
+          }
+          return
+        }
+        try? FileManager.default.removeItem(at: outUrl)
+        if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
+          DispatchQueue.main.async {
+            result(FlutterError(code: mpvRes.errorCode, message: mpvRes.errorMessage, details: nil))
+          }
+          return
+        }
+      }
+
       let maxFrames: Int64 = maxMs > 0 ? Int64(Double(maxMs) * sampleRate / 1000.0) : Int64.max
       var leadingSilenceFrames: Int64 = 0
       var decodeStartMs: Int64 = 0
@@ -753,7 +1456,35 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         decodeEndMs = maxMs
       }
 
-      let outUrl = URL(fileURLWithPath: outputPath)
+      let tempRawPcmPath = "\(outputPath).\(UUID().uuidString).raw.pcm"
+      let tempRawPcmUrl = URL(fileURLWithPath: tempRawPcmPath)
+      defer {
+        try? FileManager.default.removeItem(at: tempRawPcmUrl)
+      }
+
+      var useDecodedPcmFile = false
+      if shouldDecode && needsDsp {
+        let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
+          extractionId: extractionId,
+          sourcePath: sourcePath,
+          pcmOutputPath: tempRawPcmPath,
+          sampleRate: sampleRate,
+          channels: 1,
+          startMs: decodeStartMs,
+          endMs: decodeEndMs,
+          headers: headers,
+          audioTrackId: audioTrackId
+        )
+        if mpvRes.ok {
+          useDecodedPcmFile = true
+        } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
+          DispatchQueue.main.async {
+            result(FlutterError(code: mpvRes.errorCode, message: mpvRes.errorMessage, details: nil))
+          }
+          return
+        }
+      }
+
       FileManager.default.createFile(atPath: outputPath, contents: nil)
       guard let fh = try? FileHandle(forWritingTo: outUrl) else {
         DispatchQueue.main.async {
@@ -768,6 +1499,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       var remSilence = min(maxFrames, leadingSilenceFrames)
       do {
         while remSilence > 0 {
+          if self.isExtractionCancelled(extractionId) {
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "CANCELLED", message: "音频提取已取消", details: nil))
+            }
+            return
+          }
           let take = Int(min(remSilence, Int64(2048)))
           let zeros = Data(count: take * 2)
           try fh.write(contentsOf: zeros)
@@ -784,65 +1523,135 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       if shouldDecode && writtenFrames < maxFrames {
-        guard let (reader, out) = self.openPcmReader(
-          sourcePath: sourcePath,
-          sampleRate: sampleRate,
-          channels: 1,
-          startMs: decodeStartMs,
-          endMs: decodeEndMs,
-          headers: headers,
-          audioTrackId: audioTrackId
-        ) else {
-          try? fh.close()
-          try? FileManager.default.removeItem(at: outUrl)
-          DispatchQueue.main.async {
-            result(FlutterError(code: "NO_AUDIO_STREAM", message: "未找到可用音轨", details: nil))
-          }
-          return
-        }
-        do {
-          while writtenFrames < maxFrames, let sb = out.copyNextSampleBuffer() {
-            var samples = Self.copySamples(from: sb)
-            if samples.isEmpty { continue }
-            let remaining = Int(min(Int64(samples.count), maxFrames - writtenFrames))
-            if remaining < samples.count {
-              samples = Array(samples.prefix(remaining))
+        if useDecodedPcmFile {
+          guard let inFh = try? FileHandle(forReadingFrom: tempRawPcmUrl) else {
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "EMPTY_PCM", message: "无法读取解码后的临时 PCM", details: nil))
             }
-            Self.applyGainAndLimiter(
-              samples: &samples,
-              gainDb: gainDb,
-              preventClipping: preventClipping,
-              peakLimited: &peakLimited
-            )
-            let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
-            try fh.write(contentsOf: data)
-            writtenFrames += Int64(samples.count)
+            return
           }
-        } catch {
-          reader.cancelReading()
-          try? fh.close()
-          try? FileManager.default.removeItem(at: outUrl)
-          DispatchQueue.main.async {
-            result(FlutterError(code: "OUTPUT_WRITE_FAILED", message: error.localizedDescription, details: nil))
-          }
-          return
-        }
-        let readerFailed = writtenFrames < maxFrames && reader.status == .failed
-        let readerErrorMsg = reader.error?.localizedDescription
-        reader.cancelReading()
-        if readerFailed {
-          try? fh.close()
-          try? FileManager.default.removeItem(at: outUrl)
-          DispatchQueue.main.async {
-            result(
-              FlutterError(
-                code: "READ_FAILED",
-                message: readerErrorMsg ?? "解码 PCM 中途失败",
-                details: nil
+          defer { try? inFh.close() }
+          do {
+            var carry = Data()
+            while writtenFrames < maxFrames {
+              if self.isExtractionCancelled(extractionId) {
+                try? fh.close()
+                try? FileManager.default.removeItem(at: outUrl)
+                DispatchQueue.main.async {
+                  result(FlutterError(code: "CANCELLED", message: "音频提取已取消", details: nil))
+                }
+                return
+              }
+              let raw = inFh.readData(ofLength: 8192)
+              if raw.isEmpty { break }
+              var combined = carry
+              combined.append(raw)
+              let usableSamples = combined.count / 2
+              let usableBytes = usableSamples * 2
+              carry = usableBytes < combined.count ? combined.subdata(in: usableBytes..<combined.count) : Data()
+              if usableSamples == 0 { continue }
+              var samples = [Int16](repeating: 0, count: usableSamples)
+              _ = samples.withUnsafeMutableBufferPointer { dst in
+                combined.copyBytes(
+                  to: dst,
+                  from: combined.startIndex..<(combined.startIndex + usableBytes)
+                )
+              }
+              let remaining = Int(min(Int64(samples.count), maxFrames - writtenFrames))
+              if remaining < samples.count {
+                samples = Array(samples.prefix(remaining))
+              }
+              Self.applyGainAndLimiter(
+                samples: &samples,
+                gainDb: gainDb,
+                preventClipping: preventClipping,
+                peakLimited: &peakLimited
               )
-            )
+              let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+              try fh.write(contentsOf: data)
+              writtenFrames += Int64(samples.count)
+            }
+          } catch {
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "OUTPUT_WRITE_FAILED", message: error.localizedDescription, details: nil))
+            }
+            return
           }
-          return
+        } else {
+          guard let (reader, out) = self.openPcmReader(
+            sourcePath: sourcePath,
+            sampleRate: sampleRate,
+            channels: 1,
+            startMs: decodeStartMs,
+            endMs: decodeEndMs,
+            headers: headers,
+            audioTrackId: audioTrackId
+          ) else {
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "NO_AUDIO_STREAM", message: "未找到可用音轨", details: nil))
+            }
+            return
+          }
+          self.attachExtractionHandles(extractionId, reader: reader, writer: nil)
+          do {
+            while writtenFrames < maxFrames, let sb = out.copyNextSampleBuffer() {
+              if self.isExtractionCancelled(extractionId) {
+                reader.cancelReading()
+                try? fh.close()
+                try? FileManager.default.removeItem(at: outUrl)
+                DispatchQueue.main.async {
+                  result(FlutterError(code: "CANCELLED", message: "音频提取已取消", details: nil))
+                }
+                return
+              }
+              var samples = Self.copySamples(from: sb)
+              if samples.isEmpty { continue }
+              let remaining = Int(min(Int64(samples.count), maxFrames - writtenFrames))
+              if remaining < samples.count {
+                samples = Array(samples.prefix(remaining))
+              }
+              Self.applyGainAndLimiter(
+                samples: &samples,
+                gainDb: gainDb,
+                preventClipping: preventClipping,
+                peakLimited: &peakLimited
+              )
+              let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+              try fh.write(contentsOf: data)
+              writtenFrames += Int64(samples.count)
+            }
+          } catch {
+            reader.cancelReading()
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(FlutterError(code: "OUTPUT_WRITE_FAILED", message: error.localizedDescription, details: nil))
+            }
+            return
+          }
+          let readerFailed = writtenFrames < maxFrames && reader.status == .failed
+          let readerErrorMsg = reader.error?.localizedDescription
+          reader.cancelReading()
+          if readerFailed {
+            try? fh.close()
+            try? FileManager.default.removeItem(at: outUrl)
+            DispatchQueue.main.async {
+              result(
+                FlutterError(
+                  code: "READ_FAILED",
+                  message: readerErrorMsg ?? "解码 PCM 中途失败",
+                  details: nil
+                )
+              )
+            }
+            return
+          }
         }
       }
 
@@ -850,6 +1659,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       let byteLength = writtenFrames * 2
       DispatchQueue.main.async {
         if byteLength <= 0 {
+          try? FileManager.default.removeItem(at: outUrl)
           result(FlutterError(code: "EMPTY_PCM", message: "无可用音频帧", details: nil))
         } else {
           result([

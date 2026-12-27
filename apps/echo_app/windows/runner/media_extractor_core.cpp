@@ -128,6 +128,12 @@ struct MpvEventEndFile {
   int error;
 };
 
+struct MpvEventProperty {
+  const char* name;
+  int format;
+  void* data;
+};
+
 struct MpvNode;
 struct MpvNodeList {
   int num;
@@ -149,10 +155,15 @@ struct MpvNode {
 
 constexpr int kMpvEventShutdown = 1;
 constexpr int kMpvEventEndFile = 7;
+constexpr int kMpvEventFileLoaded = 8;
+constexpr int kMpvEventPropertyChange = 22;
 constexpr int kMpvEndFileReasonError = 4;
+constexpr int kMpvErrorNothingToPlay = -16;
 constexpr int kMpvFormatString = 1;
+constexpr int kMpvFormatInt64 = 4;
 constexpr int kMpvFormatNode = 6;
 constexpr int kMpvFormatNodeArray = 7;
+constexpr int kMpvFormatNodeMap = 8;
 
 struct LibmpvApi {
   HMODULE module = nullptr;
@@ -165,6 +176,8 @@ struct LibmpvApi {
   int (*command)(void*, const char**) = nullptr;
   MpvEvent* (*wait_event)(void*, double) = nullptr;
   void (*terminate_destroy)(void*) = nullptr;
+  int (*observe_property)(void*, uint64_t, const char*, int) = nullptr;
+  void (*wakeup)(void*) = nullptr;
 
   ~LibmpvApi() {
     if (owns_module && module != nullptr) {
@@ -208,6 +221,11 @@ bool LoadLibmpv(const std::wstring& override_path,
       GetProcAddress(api->module, "mpv_wait_event"));
   api->terminate_destroy = reinterpret_cast<void (*)(void*)>(
       GetProcAddress(api->module, "mpv_terminate_destroy"));
+  api->observe_property =
+      reinterpret_cast<int (*)(void*, uint64_t, const char*, int)>(
+          GetProcAddress(api->module, "mpv_observe_property"));
+  api->wakeup = reinterpret_cast<void (*)(void*)>(
+      GetProcAddress(api->module, "mpv_wakeup"));
 
   if (!api->create || !api->set_option_string || !api->set_option ||
       !api->initialize || !api->command || !api->wait_event ||
@@ -321,6 +339,10 @@ bool DecodeRangeToRawPcmWithLibmpv(
     return false;
   }
 
+  if (api.observe_property != nullptr) {
+    api.observe_property(handle, 1, "track-list", kMpvFormatNode);
+  }
+
   const char* cmd[] = {"loadfile", params.source_path.c_str(), nullptr};
   if (api.command(handle, cmd) < 0) {
     api.terminate_destroy(handle);
@@ -329,11 +351,69 @@ bool DecodeRangeToRawPcmWithLibmpv(
     return false;
   }
 
+  bool file_loaded = false;
+  bool saw_non_empty_track_list = false;
+  int64_t audio_track_count = 0;
+  bool requested_track_found = safe_aid.empty();
   bool end_file_error = false;
   int mpv_err = 0;
   while (alive->load()) {
-    MpvEvent* ev = api.wait_event(handle, 0.25);
+    MpvEvent* ev = api.wait_event(handle, 0.15);
     if (ev == nullptr) continue;
+    if (ev->event_id == kMpvEventPropertyChange && ev->reply_userdata == 1 &&
+        ev->data != nullptr) {
+      const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
+      if (prop->format == kMpvFormatNode && prop->data != nullptr) {
+        const auto* node = static_cast<const MpvNode*>(prop->data);
+        if (node->format == kMpvFormatNodeArray && node->u.list != nullptr &&
+            node->u.list->num > 0 && node->u.list->values != nullptr) {
+          saw_non_empty_track_list = true;
+          int64_t count_in_snapshot = 0;
+          for (int i = 0; i < node->u.list->num; ++i) {
+            const MpvNode& item = node->u.list->values[i];
+            if (item.format != kMpvFormatNodeMap || item.u.list == nullptr ||
+                item.u.list->keys == nullptr ||
+                item.u.list->values == nullptr) {
+              continue;
+            }
+            bool is_audio = false;
+            std::string id_str;
+            for (int j = 0; j < item.u.list->num; ++j) {
+              const char* key = item.u.list->keys[j];
+              if (key == nullptr) continue;
+              const MpvNode& val = item.u.list->values[j];
+              if (std::strcmp(key, "type") == 0 &&
+                  val.format == kMpvFormatString && val.u.string != nullptr) {
+                if (std::strcmp(val.u.string, "audio") == 0) {
+                  is_audio = true;
+                }
+              } else if (std::strcmp(key, "id") == 0) {
+                if (val.format == kMpvFormatInt64) {
+                  id_str = std::to_string(val.u.int64);
+                } else if (val.format == kMpvFormatString &&
+                           val.u.string != nullptr) {
+                  id_str = val.u.string;
+                }
+              }
+            }
+            if (is_audio) {
+              ++count_in_snapshot;
+              if (!safe_aid.empty() && id_str == safe_aid) {
+                requested_track_found = true;
+              }
+            }
+          }
+          if (count_in_snapshot > audio_track_count) {
+            audio_track_count = count_in_snapshot;
+          }
+        }
+      }
+      continue;
+    }
+    if (ev->event_id == kMpvEventFileLoaded) {
+      file_loaded = true;
+      continue;
+    }
     if (ev->event_id == kMpvEventEndFile) {
       if (ev->data != nullptr) {
         const auto* ef = static_cast<const MpvEventEndFile*>(ev->data);
@@ -357,30 +437,70 @@ bool DecodeRangeToRawPcmWithLibmpv(
   }
 
   if (end_file_error) {
-    *error_code = "SOURCE_OPEN_FAILED";
+    const bool nothing_to_play = (mpv_err == kMpvErrorNothingToPlay);
+    if ((saw_non_empty_track_list || nothing_to_play) &&
+        audio_track_count == 0) {
+      *error_code = "NO_AUDIO_STREAM";
+      *error_message = "Media source contains no audio stream";
+      return false;
+    }
+    if ((saw_non_empty_track_list || nothing_to_play) && !safe_aid.empty() &&
+        !requested_track_found) {
+      *error_code = "NO_AUDIO_STREAM";
+      *error_message = "Requested audio track not found: " + safe_aid;
+      return false;
+    }
+    if (nothing_to_play && audio_track_count > 0) {
+      *error_code = "DECODE_TYPE_FAILED";
+      *error_message = "Audio track present but produced no decodable frames";
+      return false;
+    }
+    *error_code = file_loaded ? "READ_FAILED" : "SOURCE_OPEN_FAILED";
     *error_message =
-        "libmpv failed while reading media source (error=" +
+        std::string(file_loaded
+                        ? "libmpv failed while reading audio track (error="
+                        : "libmpv failed while opening media source (error=") +
         std::to_string(mpv_err) + ")";
     return false;
   }
 
   WIN32_FILE_ATTRIBUTE_DATA info{};
   const std::wstring w_out = Utf8ToWide(params.pcm_output_path);
-  if (!GetFileAttributesExW(w_out.c_str(), GetFileExInfoStandard, &info)) {
-    *error_code = "EMPTY_PCM";
-    *error_message = "libmpv produced no PCM output";
-    return false;
+  int64_t decoded_bytes = 0;
+  if (GetFileAttributesExW(w_out.c_str(), GetFileExInfoStandard, &info)) {
+    LARGE_INTEGER sz{};
+    sz.HighPart = static_cast<LONG>(info.nFileSizeHigh);
+    sz.LowPart = info.nFileSizeLow;
+    decoded_bytes = static_cast<int64_t>(sz.QuadPart);
   }
-  LARGE_INTEGER sz{};
-  sz.HighPart = static_cast<LONG>(info.nFileSizeHigh);
-  sz.LowPart = info.nFileSizeLow;
-  if (sz.QuadPart <= 0) {
+  if (decoded_bytes > 0) {
+    *out_byte_length = decoded_bytes;
+    return true;
+  }
+  if ((file_loaded || saw_non_empty_track_list) && audio_track_count == 0) {
     *error_code = "NO_AUDIO_STREAM";
-    *error_message = "Media source produced no decodable audio frames";
+    *error_message = "Media source contains no audio stream";
     return false;
   }
-  *out_byte_length = static_cast<int64_t>(sz.QuadPart);
-  return true;
+  if ((file_loaded || saw_non_empty_track_list) && !safe_aid.empty() &&
+      !requested_track_found) {
+    *error_code = "NO_AUDIO_STREAM";
+    *error_message = "Requested audio track not found: " + safe_aid;
+    return false;
+  }
+  if ((file_loaded || saw_non_empty_track_list) && audio_track_count > 0) {
+    *error_code = "DECODE_TYPE_FAILED";
+    *error_message = "Audio track present but produced no decodable frames";
+    return false;
+  }
+  if (!file_loaded) {
+    *error_code = "SOURCE_OPEN_FAILED";
+    *error_message = "libmpv could not open media source";
+    return false;
+  }
+  *error_code = "EMPTY_PCM";
+  *error_message = "libmpv produced no PCM output";
+  return false;
 }
 
 void ApplyGainAndLimiter(int16_t* samples,

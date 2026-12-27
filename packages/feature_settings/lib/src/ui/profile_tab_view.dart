@@ -1,3 +1,4 @@
+import 'package:core_style/core_style.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'profile_home_view.dart';
@@ -35,21 +36,40 @@ class _ProfileTabViewState extends State<ProfileTabView> {
     }
   }
 
+  void _backToHome() {
+    if (!mounted) return;
+    setState(() => _page = _ProfileSubPage.home);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return switch (_page) {
-      _ProfileSubPage.settings => SettingsView(
-          onBack: () => setState(() => _page = _ProfileSubPage.home),
-        ),
-      _ProfileSubPage.taskCenter => TaskCenterView(
-          onBack: () => setState(() => _page = _ProfileSubPage.home),
-        ),
-      _ProfileSubPage.home => ProfileHomeView(
+    final pages = <EchoNavPage>[
+      EchoNavPage(
+        key: const ValueKey<String>('profile_route_home'),
+        name: '/profile',
+        child: ProfileHomeView(
           onOpenSettings: () =>
               setState(() => _page = _ProfileSubPage.settings),
           onOpenTaskCenter: () =>
               setState(() => _page = _ProfileSubPage.taskCenter),
         ),
-    };
+      ),
+      if (_page == _ProfileSubPage.settings)
+        EchoNavPage(
+          key: const ValueKey<String>('profile_route_settings'),
+          name: '/profile/settings',
+          onPop: _backToHome,
+          child: SettingsView(onBack: _backToHome),
+        ),
+      if (_page == _ProfileSubPage.taskCenter)
+        EchoNavPage(
+          key: const ValueKey<String>('profile_route_task_center'),
+          name: '/profile/task-center',
+          onPop: _backToHome,
+          child: TaskCenterView(onBack: _backToHome),
+        ),
+    ];
+
+    return EchoNavigationStack(pages: pages);
   }
 }

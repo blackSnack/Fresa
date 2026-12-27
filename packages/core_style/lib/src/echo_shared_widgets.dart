@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -71,6 +72,129 @@ class EchoNavButton extends StatelessWidget {
     );
     if (tooltip == null || tooltip!.isEmpty) return button;
     return Tooltip(message: tooltip!, child: button);
+  }
+}
+
+/// Standardized top header bar for sibling secondary/detail pages (Level 2/3)
+/// enforcing consistent height, typography, horizontal padding, horizontal
+/// safe-area insets, and [EchoNavButton.back] alignment across features.
+///
+/// Intentionally distinct from Level 1 tab headers, [EchoModalHeader] (40px
+/// modal chrome), compact player chrome, and dictation Zen Mode.
+class EchoPageHeader extends StatelessWidget {
+  const EchoPageHeader({
+    super.key,
+    required this.title,
+    this.titleWidget,
+    this.leadingKey,
+    this.onBack,
+    this.backTooltip = '返回',
+    this.trailing,
+    this.centered = true,
+    this.showSurface = true,
+    this.showBottomBorder = true,
+    this.respectSafeAreaHorizontal = true,
+  });
+
+  static const double defaultHeight = 52.0;
+  static const double horizontalPadding = 16.0;
+  static const double backSlotWidth = 34.0;
+  static const double titleFontSize = 15.0;
+  static const FontWeight titleFontWeight = FontWeight.w600;
+
+  final String title;
+  final Widget? titleWidget;
+  final Key? leadingKey;
+  final VoidCallback? onBack;
+  final String backTooltip;
+  final Widget? trailing;
+  final bool centered;
+  final bool showSurface;
+  final bool showBottomBorder;
+  final bool respectSafeAreaHorizontal;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final effectiveTitle = titleWidget ??
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: centered ? TextAlign.center : TextAlign.start,
+          style: TextStyle(
+            color: tokens.textPrimary,
+            fontSize: titleFontSize,
+            fontWeight: titleFontWeight,
+            height: 1.2,
+          ),
+        );
+
+    final leadingWidget = onBack != null
+        ? Center(
+            widthFactor: 1.0,
+            child: EchoNavButton.back(
+              key: leadingKey,
+              tooltip: backTooltip,
+              onPressed: onBack,
+            ),
+          )
+        : (centered ? const SizedBox(width: backSlotWidth) : null);
+
+    final scaledTitleHeight = MediaQuery.textScalerOf(context).scale(
+      titleWidget != null ? 32.0 : titleFontSize * 1.25,
+    );
+    final barHeight = math.max(
+      defaultHeight,
+      math.max(backSlotWidth, scaledTitleHeight) + 18.0,
+    );
+
+    final inner = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPadding,
+        vertical: titleWidget != null ? 6 : 8,
+      ),
+      child: centered
+          ? NavigationToolbar(
+              centerMiddle: true,
+              middleSpacing: 12,
+              leading: leadingWidget,
+              middle: effectiveTitle,
+              trailing: trailing != null
+                  ? Center(widthFactor: 1.0, child: trailing)
+                  : (onBack != null
+                      ? const SizedBox(width: backSlotWidth)
+                      : null),
+            )
+          : Row(
+              children: <Widget>[
+                if (leadingWidget != null) ...<Widget>[
+                  leadingWidget,
+                  const SizedBox(width: 10),
+                ],
+                Expanded(child: effectiveTitle),
+                if (trailing != null) ...<Widget>[
+                  const SizedBox(width: 10),
+                  trailing!,
+                ],
+              ],
+            ),
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: showSurface ? tokens.bgSurface : Colors.transparent,
+        border: showBottomBorder
+            ? Border(bottom: tokens.subtleBorderSide)
+            : null,
+      ),
+      child: SizedBox(
+        height: barHeight,
+        child: respectSafeAreaHorizontal
+            ? SafeArea(top: false, bottom: false, child: inner)
+            : inner,
+      ),
+    );
   }
 }
 
@@ -540,8 +664,12 @@ VoidCallback? showEchoToast(
       if (identical(_activeEchoToastEntry, entry)) {
         _activeEchoToastEntry = null;
       }
-      if (entry.mounted) {
-        entry.remove();
+      if (entry.mounted && overlay.mounted) {
+        try {
+          entry.remove();
+        } on AssertionError {
+          // Overlay may already be tearing down during Navigator unmount.
+        }
       }
     };
   }

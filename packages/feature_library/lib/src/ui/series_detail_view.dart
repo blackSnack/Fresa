@@ -236,48 +236,24 @@ class _SeriesDetailBodyState extends State<_SeriesDetailBody> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SizedBox(
-            height: 52,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: <Widget>[
-                  EchoNavButton.back(
-                    key: const ValueKey<String>('series_detail_back_btn'),
-                    onPressed: widget.onBack,
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: Text(
-                        series.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
+          EchoPageHeader(
+            title: series.title,
+            leadingKey: const ValueKey<String>('series_detail_back_btn'),
+            onBack: widget.onBack,
+            trailing: widget.onSmartDelete != null
+                ? Container(
+                    key: const ValueKey<String>('series_delete_btn'),
+                    child: TextButton(
+                      key: const ValueKey<String>('detail_delete_btn'),
+                      onPressed: () => widget.onSmartDelete!(series.id),
+                      style: TextButton.styleFrom(
+                        foregroundColor: tokens.danger,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
+                      child: const Text('删除'),
                     ),
-                  ),
-                  if (widget.onSmartDelete != null)
-                    Container(
-                      key: const ValueKey<String>('series_delete_btn'),
-                      child: TextButton(
-                        key: const ValueKey<String>('detail_delete_btn'),
-                        onPressed: () => widget.onSmartDelete!(series.id),
-                        style: TextButton.styleFrom(
-                          foregroundColor: tokens.danger,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
-                        child: const Text('删除'),
-                      ),
-                    )
-                  else
-                    const SizedBox(width: 32),
-                ],
-              ),
-            ),
+                  )
+                : null,
           ),
           Expanded(
             child: Column(
