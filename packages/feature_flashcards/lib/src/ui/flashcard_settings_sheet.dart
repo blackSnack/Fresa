@@ -51,9 +51,7 @@ class _FlashcardSettingsSheetState
             next.defaultViewMode == FlashcardViewMode.card;
         ref.read(flashcardRefreshTickProvider.notifier).state++;
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
     setState(() => _saving = false);
   }

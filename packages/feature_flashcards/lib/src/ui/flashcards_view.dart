@@ -187,9 +187,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
         });
         ref.read(flashcardRefreshTickProvider.notifier).state++;
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -216,9 +214,7 @@ class _FlashcardsViewState extends ConsumerState<FlashcardsView>
         });
         ref.read(flashcardRefreshTickProvider.notifier).state++;
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 

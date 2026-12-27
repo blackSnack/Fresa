@@ -127,9 +127,10 @@ void main() {
 
     expectSingleTopToastOnly();
     expect(find.byIcon(Icons.check_circle_outline_rounded), findsOneWidget);
-    expect(find.textContaining('Madrid'), findsOneWidget);
-    expect(find.textContaining('Madrid.es.srt'), findsOneWidget);
-    expect(find.textContaining('es'), findsOneWidget);
+    expect(find.text('已导入「Madrid」'), findsOneWidget);
+    expect(find.textContaining('Madrid.es.srt'), findsNothing);
+    expect(find.textContaining('主字幕'), findsNothing);
+    expect(find.textContaining('自动绑定'), findsNothing);
     expect(tester.getTopLeft(videoCardFinder), beforeTopLeft);
 
     // Dismissing manually restores clean view with zero layout shift.
@@ -195,8 +196,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expectSingleTopToastOnly();
-    expect(find.textContaining('PodcastEp1'), findsOneWidget);
-    expect(find.textContaining('暂未匹配字幕'), findsOneWidget);
+    expect(find.text('已导入「PodcastEp1」'), findsOneWidget);
+    expect(find.textContaining('暂未匹配字幕'), findsNothing);
     expect(tester.getTopLeft(audioCardFinder), beforeTopLeft);
 
     await tester.pump(const Duration(seconds: 4));
@@ -315,6 +316,7 @@ void main() {
     expectSingleTopToastOnly();
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
     expect(find.textContaining('已导入 1 个媒体'), findsOneWidget);
+    expect(find.textContaining('自动绑定'), findsNothing);
     expect(find.textContaining('跳过 1 个重复'), findsOneWidget);
 
     // 2. All duplicates — replaces prior toast, does not claim success
@@ -493,10 +495,11 @@ void main() {
     expect(
       find.descendant(
         of: overlayToastFinder,
-        matching: find.textContaining('Clip.mp4'),
+        matching: find.text('已导入「Clip.mp4」'),
       ),
       findsOneWidget,
     );
+    expect(find.textContaining('已绑定'), findsNothing);
     expect(find.textContaining('已从远程目录导入媒体至资料库'), findsNothing);
 
     // Navigating back out of RemoteBrowserView clears its own toast.
@@ -690,6 +693,8 @@ void main() {
       expect(overlayToastFinder, findsNothing);
     }
   });
+
+  _registerBuildBatchImportToastTests();
 }
 
 final class _ScriptedImportDataPort implements ImportDataPort {
@@ -871,4 +876,177 @@ final class _SingleFileWebDavAdapter implements VfsAdapter {
       const Err<Uint8List, EchoError>(
         EchoError(code: EchoErrorCode.notFound, message: 'not found'),
       );
+}
+
+void _registerBuildBatchImportToastTests() {
+  test('#224 buildBatchImportToast keeps normal success concise and preserves partial/error semantics', () {
+    // Normal single matched subtitle: silent auto-match, filename only.
+    final singleMatched = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 1,
+        matchPreviews: <ImportTrackMatchPreviewVm>[
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Demo.mp4',
+            selectedAudioLabel: 'English',
+            audioMatchedLanguage: true,
+            primarySubtitleLabel: 'Demo.en.srt',
+            primarySubtitleLanguageCode: 'en',
+            primarySubtitleMatched: true,
+          ),
+        ],
+      ),
+    );
+    expect(singleMatched.message, '已导入「Demo.mp4」');
+    expect(singleMatched.tone, EchoToastTone.success);
+
+    // Single import without preview but with auto-bound count: silent match.
+    final singleNoPreview = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 1,
+      ),
+    );
+    expect(singleNoPreview.message, '已导入 1 个媒体');
+    expect(singleNoPreview.tone, EchoToastTone.success);
+
+    // Single import with unmatched subtitle: warning preserved.
+    final singleUnmatched = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m2'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 1,
+        matchPreviews: <ImportTrackMatchPreviewVm>[
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Clip.mp4',
+            selectedAudioLabel: 'default',
+            audioMatchedLanguage: false,
+            primarySubtitleLabel: 'Clip.srt',
+            primarySubtitleLanguageCode: 'und',
+            primarySubtitleMatched: false,
+          ),
+        ],
+      ),
+    );
+    expect(
+      singleUnmatched.message,
+      '已导入「Clip.mp4」· 外挂字幕语种未匹配，可在字幕管理确认',
+    );
+    expect(singleUnmatched.tone, EchoToastTone.warning);
+
+    // Multi import all normal matched: silent auto-match.
+    final multiMatched = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1', 'm2'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 2,
+      ),
+    );
+    expect(multiMatched.message, '已导入 2 个媒体');
+    expect(multiMatched.tone, EchoToastTone.success);
+
+    // Multi import with duplicates and unmatched: both reported accurately.
+    final multiPartial = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1', 'm2'],
+        duplicatePaths: <String>['/dup.mp4'],
+        autoBoundSubtitleCount: 2,
+        matchPreviews: <ImportTrackMatchPreviewVm>[
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Ep1',
+            selectedAudioLabel: 'en',
+            audioMatchedLanguage: true,
+            primarySubtitleLabel: 'Ep1.en.srt',
+            primarySubtitleLanguageCode: 'en',
+            primarySubtitleMatched: true,
+          ),
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Ep2',
+            selectedAudioLabel: 'default',
+            audioMatchedLanguage: false,
+            primarySubtitleLabel: 'Ep2.srt',
+            primarySubtitleLanguageCode: 'und',
+            primarySubtitleMatched: false,
+          ),
+        ],
+      ),
+    );
+    expect(multiPartial.message, '已导入 2 个媒体（跳过 1 个重复），1 条字幕语种未匹配');
+    expect(multiPartial.tone, EchoToastTone.warning);
+
+    // All duplicates and unrecognized format keep warning/error semantics.
+    final allDup = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>['/a.mp4', '/b.mp4'],
+      ),
+    );
+    expect(allDup.message, '已跳过 2 个重复文件，未导入新内容');
+    expect(allDup.tone, EchoToastTone.warning);
+
+    final empty = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>[],
+      ),
+    );
+    expect(empty.message, '导入失败：未识别到受支持的媒体文件格式');
+    expect(empty.tone, EchoToastTone.error);
+
+    // #280 pickerFailedCount partial & total failure semantics preserved.
+    final singleWithPickerFail = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>['m1'],
+        duplicatePaths: <String>[],
+        autoBoundSubtitleCount: 1,
+        matchPreviews: <ImportTrackMatchPreviewVm>[
+          ImportTrackMatchPreviewVm(
+            mediaTitle: 'Photo1.mov',
+            selectedAudioLabel: 'en',
+            audioMatchedLanguage: true,
+            primarySubtitleLabel: 'Photo1.en.srt',
+            primarySubtitleLanguageCode: 'en',
+            primarySubtitleMatched: true,
+          ),
+        ],
+        pickerFailedCount: 1,
+        pickerFailureMessage: 'iCloud video download failed',
+      ),
+    );
+    expect(singleWithPickerFail.message, '已导入 1 个媒体，1 个读取失败');
+    expect(singleWithPickerFail.tone, EchoToastTone.warning);
+
+    final dupWithPickerFail = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>['/a.mov'],
+        pickerFailedCount: 2,
+      ),
+    );
+    expect(dupWithPickerFail.message, '已跳过 1 个重复文件，未导入新内容，2 个读取失败');
+    expect(dupWithPickerFail.tone, EchoToastTone.warning);
+
+    final allPickerFailCustom = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>[],
+        pickerFailedCount: 2,
+        pickerFailureMessage: 'iCloud unavailable',
+      ),
+    );
+    expect(allPickerFailCustom.message, 'iCloud unavailable');
+    expect(allPickerFailCustom.tone, EchoToastTone.error);
+
+    final allPickerFailDefault = buildBatchImportToast(
+      const BatchImportSummaryVm(
+        importedMediaIds: <String>[],
+        duplicatePaths: <String>[],
+        pickerFailedCount: 2,
+      ),
+    );
+    expect(allPickerFailDefault.message, '导入失败：2 个所选文件读取失败');
+    expect(allPickerFailDefault.tone, EchoToastTone.error);
+  });
 }

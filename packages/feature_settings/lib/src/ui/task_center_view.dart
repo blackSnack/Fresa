@@ -30,9 +30,7 @@ class _TaskCenterViewState extends ConsumerState<TaskCenterView> {
   void _runAction(Result<void, EchoError> Function() action) {
     final res = action();
     if (res.isErr && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(res.errorOrNull!.message)),
-      );
+      showEchoToast(context, res.errorOrNull!.message, isError: true);
     }
   }
 

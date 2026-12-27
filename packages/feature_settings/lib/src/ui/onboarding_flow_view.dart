@@ -51,9 +51,7 @@ class _OnboardingFlowViewState extends ConsumerState<OnboardingFlowView> {
     if (!mounted) return;
     result.fold(
       onOk: (_) {},
-      onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      ),
+      onErr: (error) => showEchoToast(context, error.message, isError: true),
     );
   }
 

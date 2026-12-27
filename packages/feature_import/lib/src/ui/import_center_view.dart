@@ -642,30 +642,17 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   if (importedCount == 1 && duplicateCount == 0 && pickerFailedCount == 0) {
     final preview =
         summary.matchPreviews.length == 1 ? summary.matchPreviews.first : null;
-    if (preview != null && preview.primarySubtitleLabel != null) {
-      if (preview.primarySubtitleMatched) {
-        final lang = preview.primarySubtitleLanguageCode;
-        final langNote = lang != null && lang.isNotEmpty ? '（$lang）' : '';
-        return (
-          message:
-              '已导入「${preview.mediaTitle}」· 主字幕：${preview.primarySubtitleLabel}$langNote',
-          tone: EchoToastTone.success,
-        );
-      }
+    if (preview != null &&
+        preview.primarySubtitleLabel != null &&
+        !preview.primarySubtitleMatched) {
       return (
         message: '已导入「${preview.mediaTitle}」· 外挂字幕语种未匹配，可在字幕管理确认',
         tone: EchoToastTone.warning,
       );
     }
-    if (preview == null && summary.autoBoundSubtitleCount > 0) {
-      return (
-        message: '已导入 1 个媒体 · 自动绑定 ${summary.autoBoundSubtitleCount} 条字幕',
-        tone: EchoToastTone.success,
-      );
-    }
     final target = preview != null ? '「${preview.mediaTitle}」' : ' 1 个媒体';
     return (
-      message: '已导入$target · 暂未匹配字幕，稍后可添加',
+      message: '已导入$target',
       tone: EchoToastTone.success,
     );
   }
@@ -674,9 +661,6 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
       .where((p) => p.primarySubtitleLabel != null && !p.primarySubtitleMatched)
       .length;
   final buffer = StringBuffer('已导入 $importedCount 个媒体');
-  if (summary.autoBoundSubtitleCount > 0) {
-    buffer.write('，自动绑定 ${summary.autoBoundSubtitleCount} 条字幕');
-  }
   if (duplicateCount > 0) {
     buffer.write('（跳过 $duplicateCount 个重复）');
   }

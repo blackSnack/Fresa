@@ -227,23 +227,32 @@ void main() {
           find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('sub_auto_align_btn')),
+        // #265: secondary slot MUST NOT show standalone estimate button.
+        expect(
+          find.byKey(
+            const ValueKey<String>('sub_estimate_secondary_from_primary_btn'),
+          ),
+          findsNothing,
         );
+        final secAlignBtn =
+            find.byKey(const ValueKey<String>('sub_auto_align_btn'));
+        final secImportBtn =
+            find.byKey(const ValueKey<String>('sub_import_local_btn'));
+        final secBeforeTopLeft = tester.getTopLeft(secImportBtn);
+        await tester.tap(secAlignBtn);
         await tester.pumpAndSettle();
 
+        // #264: single top toast only, no duplicate inline status caption.
         expect(
           find.byKey(const ValueKey<String>('sub_align_status_text')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
-          tester
-              .widget<Text>(
-                find.byKey(const ValueKey<String>('sub_align_status_text')),
-              )
-              .data,
-          '测试音频提取失败',
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
         );
+        expect(find.text('测试音频提取失败'), findsOneWidget);
+        expect(tester.getTopLeft(secImportBtn), secBeforeTopLeft);
         expect(updatedCount, 0);
         final afterErrBinding = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
@@ -291,29 +300,31 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(
-          tester
-              .widget<Text>(
-                find.byKey(const ValueKey<String>('sub_align_status_text')),
-              )
-              .data,
-          '音频特征不足以自动对齐，请手动微调',
+          find.byKey(const ValueKey<String>('sub_align_status_text')),
+          findsNothing,
         );
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(find.text('音频特征不足以自动对齐，请手动微调'), findsOneWidget);
         expect(updatedCount, 0);
         final afterUnreliable = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
         expect(afterUnreliable.offsetMs, 400);
         expect(repo.settings[timelineKey], isNotNull);
 
-        // Explicit secondary-from-primary button runs directly & clears stale timeline_map.
-        final estimateBtn = find.byKey(
-          const ValueKey<String>('sub_estimate_secondary_from_primary_btn'),
+        // #265 / #153: standalone UI button is removed, while the underlying
+        // repository port capability remains intact and clears stale timeline_map.
+        expect(
+          find.byKey(
+            const ValueKey<String>('sub_estimate_secondary_from_primary_btn'),
+          ),
+          findsNothing,
         );
-        expect(estimateBtn, findsOneWidget);
-        expect(tester.widget<OutlinedButton>(estimateBtn).onPressed, isNotNull);
-        await tester.tap(estimateBtn);
-        await tester.pumpAndSettle();
-
-        expect(updatedCount, 1);
+        final directEstimate =
+            await repo.autoAlignSecondaryTrack('m-align-explicit');
+        expect(directEstimate.isOk, isTrue);
         expect(repo.settings[timelineKey], isNull);
         final afterEstimate = repo.bindings
             .singleWhere((b) => b.id == secondaryBinding.id);
