@@ -102,45 +102,21 @@ class _DetailBody extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          SizedBox(
-            height: 52,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: <Widget>[
-                  EchoNavButton.back(
-                    key: const ValueKey<String>('detail_back_btn'),
-                    onPressed: onBack,
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: Text(
-                        detail.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+          EchoPageHeader(
+            title: detail.title,
+            leadingKey: const ValueKey<String>('detail_back_btn'),
+            onBack: onBack,
+            trailing: onSmartDelete != null
+                ? TextButton(
+                    key: const ValueKey<String>('detail_delete_btn'),
+                    onPressed: () => onSmartDelete!(detail.id),
+                    style: TextButton.styleFrom(
+                      foregroundColor: tokens.danger,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                  ),
-                  if (onSmartDelete != null)
-                    TextButton(
-                      key: const ValueKey<String>('detail_delete_btn'),
-                      onPressed: () => onSmartDelete!(detail.id),
-                      style: TextButton.styleFrom(
-                        foregroundColor: tokens.danger,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      child: const Text('删除'),
-                    )
-                  else
-                    const SizedBox(width: 32),
-                ],
-              ),
-            ),
+                    child: const Text('删除'),
+                  )
+                : null,
           ),
           Expanded(
             child: Column(

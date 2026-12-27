@@ -337,32 +337,10 @@ class _RssPodcastImportViewState extends ConsumerState<RssPodcastImportView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(
-          height: 52,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: <Widget>[
-                EchoNavButton.back(
-                  key: const ValueKey<String>('rss_back_btn'),
-                  onPressed: widget.onBack,
-                ),
-                Expanded(
-                  child: Center(
-                    child: Text(
-                      'RSS 播客',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 32),
-              ],
-            ),
-          ),
+        EchoPageHeader(
+          title: 'RSS 播客',
+          leadingKey: const ValueKey<String>('rss_back_btn'),
+          onBack: widget.onBack,
         ),
         Expanded(
           child: Center(

@@ -1934,80 +1934,99 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       },
     );
 
-    if (_activePlayerRequest != null) {
-      final activeReq = _activePlayerRequest!;
-      return IntensivePlayerView(
-        key: ValueKey<String>('${activeReq.mediaId}::${activeReq.sourceUri}'),
-        request: activeReq,
-        onBack: _handlePlayerBack,
-        onTrackUpdated: (_) =>
-            ref.read(libraryRefreshTickProvider.notifier).state++,
-        onAdvanceToNextEpisode: activeReq.hasNextEpisode
-            ? () => unawaited(
-                  _openMediaInPlayer(
-                    activeReq.nextEpisodeId!,
-                    autoAdvanceFromPreviousOutro: true,
-                  ),
-                )
-            : null,
-      );
-    }
-
-    if (_selectedMediaId != null) {
-      return MediaDetailView(
-        mediaId: _selectedMediaId!,
-        onBack: () => setState(() => _selectedMediaId = null),
-        onRelinkSource: _relinkMediaSource,
-        onSmartDelete: _handleSmartDeleteMedia,
-        onOpenPlayer: (mediaId, {initialPositionMs = 0}) => _openMediaInPlayer(
-          mediaId,
-          initialPositionMs: initialPositionMs,
+    final pages = <EchoNavPage>[
+      EchoNavPage(
+        key: const ValueKey<String>('library_route_home'),
+        name: '/library',
+        child: LibraryHomeView(
+          onOpenMedia: (entry) {
+            if (entry.isContainer) {
+              setState(() => _selectedContainerId = entry.id);
+            } else {
+              setState(() => _selectedMediaId = entry.id);
+            }
+          },
+          onNavigateImport: () => ref.read(activeTabProvider.notifier).state =
+              EchoNavTab.importCenter,
         ),
-      );
-    }
-
-    if (_selectedContainerId != null) {
-      return SeriesDetailView(
-        containerId: _selectedContainerId!,
-        onBack: () => setState(() => _selectedContainerId = null),
-        onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
-        onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
-        onScrapeCover: () => unawaited(
-          showSeriesCoverScraperDialog(
-            context: context,
-            ref: ref,
+      ),
+      if (_selectedContainerId != null)
+        EchoNavPage(
+          key: ValueKey<String>('library_route_series_$_selectedContainerId'),
+          name: '/library/series/$_selectedContainerId',
+          onPop: () => setState(() => _selectedContainerId = null),
+          child: SeriesDetailView(
             containerId: _selectedContainerId!,
+            onBack: () => setState(() => _selectedContainerId = null),
+            onOpenEpisode: (epId) => setState(() => _selectedMediaId = epId),
+            onAddEpisodes: () => _openAddEpisodes(_selectedContainerId!),
+            onScrapeCover: () => unawaited(
+              showSeriesCoverScraperDialog(
+                context: context,
+                ref: ref,
+                containerId: _selectedContainerId!,
+              ),
+            ),
+            onRefreshPodcast: (containerId) async {
+              final res = await ref
+                  .read(rssPodcastServiceProvider)
+                  .refreshPodcastContainer(containerId);
+              if (!mounted) {
+                return const Err<int, EchoError>(
+                  EchoError(code: EchoErrorCode.cancelled, message: '页面已关闭'),
+                );
+              }
+              if (res.isOk) {
+                ref.read(libraryRefreshTickProvider.notifier).state++;
+              }
+              return res.map((r) => r.addedCount);
+            },
+            onRelinkRssConnection: _relinkPodcastConnection,
+            onSmartDelete: _handleSmartDeleteSeries,
           ),
         ),
-        onRefreshPodcast: (containerId) async {
-          final res = await ref
-              .read(rssPodcastServiceProvider)
-              .refreshPodcastContainer(containerId);
-          if (!mounted) {
-            return const Err<int, EchoError>(
-              EchoError(code: EchoErrorCode.cancelled, message: '页面已关闭'),
-            );
-          }
-          if (res.isOk) {
-            ref.read(libraryRefreshTickProvider.notifier).state++;
-          }
-          return res.map((r) => r.addedCount);
-        },
-        onRelinkRssConnection: _relinkPodcastConnection,
-        onSmartDelete: _handleSmartDeleteSeries,
-      );
-    }
+      if (_selectedMediaId != null)
+        EchoNavPage(
+          key: ValueKey<String>('library_route_media_$_selectedMediaId'),
+          name: '/library/media/$_selectedMediaId',
+          onPop: () => setState(() => _selectedMediaId = null),
+          child: MediaDetailView(
+            mediaId: _selectedMediaId!,
+            onBack: () => setState(() => _selectedMediaId = null),
+            onRelinkSource: _relinkMediaSource,
+            onSmartDelete: _handleSmartDeleteMedia,
+            onOpenPlayer: (mediaId, {initialPositionMs = 0}) =>
+                _openMediaInPlayer(
+              mediaId,
+              initialPositionMs: initialPositionMs,
+            ),
+          ),
+        ),
+      if (_activePlayerRequest != null)
+        EchoNavPage(
+          key: const ValueKey<String>('library_route_player'),
+          name: '/library/player/${_activePlayerRequest!.mediaId}',
+          onPop: _handlePlayerBack,
+          child: IntensivePlayerView(
+            key: ValueKey<String>(
+              '${_activePlayerRequest!.mediaId}::${_activePlayerRequest!.sourceUri}',
+            ),
+            request: _activePlayerRequest!,
+            onBack: _handlePlayerBack,
+            onTrackUpdated: (_) =>
+                ref.read(libraryRefreshTickProvider.notifier).state++,
+            onAdvanceToNextEpisode: _activePlayerRequest!.hasNextEpisode
+                ? () => unawaited(
+                      _openMediaInPlayer(
+                        _activePlayerRequest!.nextEpisodeId!,
+                        autoAdvanceFromPreviousOutro: true,
+                      ),
+                    )
+                : null,
+          ),
+        ),
+    ];
 
-    return LibraryHomeView(
-      onOpenMedia: (entry) {
-        if (entry.isContainer) {
-          setState(() => _selectedContainerId = entry.id);
-        } else {
-          setState(() => _selectedMediaId = entry.id);
-        }
-      },
-      onNavigateImport: () =>
-          ref.read(activeTabProvider.notifier).state = EchoNavTab.importCenter,
-    );
+    return EchoNavigationStack(pages: pages);
   }
 }

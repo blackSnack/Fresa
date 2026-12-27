@@ -46,8 +46,9 @@ class _TaskCenterViewState extends ConsumerState<TaskCenterView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _TaskCenterHeader(
-            tokens: tokens,
+          EchoPageHeader(
+            title: '任务中心',
+            leadingKey: const ValueKey<String>('task_center_back_btn'),
             onBack: widget.onBack,
           ),
           Padding(
@@ -134,50 +135,6 @@ class _TaskCenterViewState extends ConsumerState<TaskCenterView> {
                   ),
                 );
               },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TaskCenterHeader extends StatelessWidget {
-  const _TaskCenterHeader({
-    required this.tokens,
-    required this.onBack,
-  });
-
-  final EchoStyleTokens tokens;
-  final VoidCallback onBack;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        border: Border(bottom: tokens.subtleBorderSide),
-      ),
-      child: Row(
-        children: <Widget>[
-          IconButton(
-            key: const ValueKey<String>('task_center_back_btn'),
-            onPressed: onBack,
-            tooltip: '返回',
-            icon: EchoV6Icon(
-              EchoV6IconKind.back,
-              size: 18,
-              color: tokens.textPrimary,
-            ),
-          ),
-          const SizedBox(width: 4),
-          Text(
-            '任务中心',
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
             ),
           ),
         ],

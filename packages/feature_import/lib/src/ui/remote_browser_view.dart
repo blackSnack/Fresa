@@ -277,106 +277,97 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(
-          height: 54,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: <Widget>[
-                EchoNavButton.back(
-                  key: const ValueKey<String>('remote_browser_back_btn'),
-                  onPressed: () {
-                    _clearRemoteToast();
-                    widget.onBack();
-                  },
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      if (canSwitchConn)
-                        DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            key: const ValueKey<String>(
-                              'remote_browser_conn_switcher',
-                            ),
-                            value: siblingConns
-                                    .any((c) => c.id == widget.connection.id)
-                                ? widget.connection.id
-                                : null,
-                            isDense: true,
-                            dropdownColor: tokens.bgSurface,
-                            borderRadius: BorderRadius.circular(
-                              tokens.controlRadius,
-                            ),
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                            items: <DropdownMenuItem<String>>[
-                              for (final conn in siblingConns)
-                                DropdownMenuItem<String>(
-                                  value: conn.id,
-                                  child: Text(
-                                    conn.name,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                            ],
-                            onChanged: (nextId) {
-                              if (nextId == null ||
-                                  nextId == widget.connection.id) {
-                                return;
-                              }
-                              for (final c in siblingConns) {
-                                if (c.id == nextId) {
-                                  widget.onSwitchConnection?.call(c);
-                                  break;
-                                }
-                              }
-                            },
-                          ),
-                        )
-                      else
-                        Text(
-                          widget.connection.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: tokens.textPrimary,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+        EchoPageHeader(
+          title: widget.connection.name,
+          leadingKey: const ValueKey<String>('remote_browser_back_btn'),
+          centered: false,
+          onBack: () {
+            _clearRemoteToast();
+            widget.onBack();
+          },
+          titleWidget: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (canSwitchConn)
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    key: const ValueKey<String>(
+                      'remote_browser_conn_switcher',
+                    ),
+                    value: siblingConns
+                            .any((c) => c.id == widget.connection.id)
+                        ? widget.connection.id
+                        : null,
+                    isDense: true,
+                    dropdownColor: tokens.bgSurface,
+                    borderRadius: BorderRadius.circular(
+                      tokens.controlRadius,
+                    ),
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: EchoPageHeader.titleFontSize,
+                      fontWeight: EchoPageHeader.titleFontWeight,
+                    ),
+                    items: <DropdownMenuItem<String>>[
+                      for (final conn in siblingConns)
+                        DropdownMenuItem<String>(
+                          value: conn.id,
+                          child: Text(
+                            conn.name,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      Text(
-                        '$_protocolLabel 远程浏览',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
                     ],
+                    onChanged: (nextId) {
+                      if (nextId == null || nextId == widget.connection.id) {
+                        return;
+                      }
+                      for (final c in siblingConns) {
+                        if (c.id == nextId) {
+                          widget.onSwitchConnection?.call(c);
+                          break;
+                        }
+                      }
+                    },
+                  ),
+                )
+              else
+                Text(
+                  widget.connection.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: EchoPageHeader.titleFontSize,
+                    fontWeight: EchoPageHeader.titleFontWeight,
+                    height: 1.2,
                   ),
                 ),
-                EchoPillButton(
-                  key: const ValueKey<String>('remote_browser_multiselect_btn'),
-                  label: _multiSelect ? '取消多选' : '多选',
-                  primary: _multiSelect,
-                  compact: true,
-                  onTap: _busyAction
-                      ? null
-                      : () => setState(() {
-                            _multiSelect = !_multiSelect;
-                            _selectedPaths.clear();
-                          }),
+              Text(
+                '$_protocolLabel 远程浏览',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 11,
+                  height: 1.2,
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          trailing: EchoPillButton(
+            key: const ValueKey<String>('remote_browser_multiselect_btn'),
+            label: _multiSelect ? '取消多选' : '多选',
+            primary: _multiSelect,
+            compact: true,
+            onTap: _busyAction
+                ? null
+                : () => setState(() {
+                      _multiSelect = !_multiSelect;
+                      _selectedPaths.clear();
+                    }),
           ),
         ),
         if (_busyAction && _busyEntryPath == null)
