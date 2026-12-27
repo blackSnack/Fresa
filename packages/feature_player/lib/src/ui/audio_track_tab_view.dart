@@ -6,9 +6,9 @@ import '../application/track_and_skip_models.dart';
 /// Primary tab list for audio tracks inside unified Track Manager (D30, D31).
 ///
 /// Intentionally hides delay/gain values, controls, language tags, codecs,
-/// channels, and sample rates at level 1. Tapping a track radio/row switches
-/// playback immediately; tapping the settings icon opens level 2 without
-/// switching the active track.
+/// channels, sample rates, and redundant instructional copy at level 1.
+/// Tapping a track radio/row switches playback immediately; tapping the
+/// settings icon opens level 2 without switching the active track.
 class AudioTrackTabView extends StatelessWidget {
   const AudioTrackTabView({
     super.key,
@@ -19,6 +19,7 @@ class AudioTrackTabView extends StatelessWidget {
     this.isSeriesEpisode = false,
     this.isApplyingBatch = false,
     this.onApplyToSeries,
+    this.showSeriesFooter = true,
   });
 
   final List<AudioTrackDescriptor> tracks;
@@ -29,14 +30,10 @@ class AudioTrackTabView extends StatelessWidget {
   final bool isApplyingBatch;
   final VoidCallback? onApplyToSeries;
 
-  Future<void> _confirmAndApplyToSeries(BuildContext context) async {
-    final onApply = onApplyToSeries;
-    if (onApply == null) return;
-    final confirmed = await showEchoApplyTrackToSeriesDialog(context);
-    if (confirmed && context.mounted) {
-      onApply();
-    }
-  }
+  /// When `false`, the host (e.g. [TrackManagerShell]) renders
+  /// [AudioSeriesApplySwitchRow] pinned outside the scrollable list so it
+  /// stays reachable with long multi-track lists (#266).
+  final bool showSeriesFooter;
 
   @override
   Widget build(BuildContext context) {
@@ -79,62 +76,102 @@ class AudioTrackTabView extends StatelessWidget {
               ],
             ),
           ),
-        if (isSeriesEpisode && onApplyToSeries != null && tracks.isNotEmpty) ...<Widget>[
+        if (showSeriesFooter &&
+            isSeriesEpisode &&
+            onApplyToSeries != null &&
+            tracks.isNotEmpty) ...<Widget>[
           const SizedBox(height: 14),
-          EchoSectionCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '应用到整个剧集',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '默认仅对当前集生效，同步选轨、延迟与增益',
-                        style: TextStyle(
-                          color: tokens.textSecondary,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                EchoPillButton(
-                  key: const ValueKey<String>('audio_apply_series_btn'),
-                  label: '应用到整个剧集',
-                  compact: true,
-                  loading: isApplyingBatch,
-                  onTap: isApplyingBatch
-                      ? null
-                      : () => _confirmAndApplyToSeries(context),
-                ),
-              ],
-            ),
+          AudioSeriesApplySwitchRow(
+            isApplyingBatch: isApplyingBatch,
+            onConfirmedApply: onApplyToSeries!,
           ),
         ],
-        const SizedBox(height: 10),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          child: Text(
-            '点选即刻切换播放音轨；点击右侧设置图标可调整延迟与增益，不影响当前选轨。',
-            style: TextStyle(
-              color: tokens.textTertiary,
-              fontSize: 11.5,
-              height: 1.45,
-            ),
+      ],
+    );
+  }
+}
+
+/// Compact single-row series-wide apply switch (#266).
+///
+/// Defaults to OFF (current episode only). Flipping the switch ON opens
+/// [showEchoApplyTrackToSeriesDialog] for explicit confirmation; cancelling
+/// snaps the switch back OFF without writing to any other episode. After a
+/// confirmed one-shot batch apply completes, the switch returns to OFF so
+/// subsequent edits never imply or trigger silent series-wide overwrites.
+class AudioSeriesApplySwitchRow extends StatefulWidget {
+  const AudioSeriesApplySwitchRow({
+    super.key,
+    required this.isApplyingBatch,
+    required this.onConfirmedApply,
+  });
+
+  final bool isApplyingBatch;
+  final VoidCallback onConfirmedApply;
+
+  @override
+  State<AudioSeriesApplySwitchRow> createState() =>
+      _AudioSeriesApplySwitchRowState();
+}
+
+class _AudioSeriesApplySwitchRowState extends State<AudioSeriesApplySwitchRow> {
+  bool _pendingConfirm = false;
+
+  Future<void> _handleToggle(bool nextValue) async {
+    if (!nextValue || _pendingConfirm || widget.isApplyingBatch) return;
+    setState(() => _pendingConfirm = true);
+    final confirmed = await showEchoApplyTrackToSeriesDialog(context);
+    if (!mounted) return;
+    if (confirmed) {
+      widget.onConfirmedApply();
+    }
+    setState(() => _pendingConfirm = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final busy = widget.isApplyingBatch;
+    final switchOn = _pendingConfirm || busy;
+
+    return EchoSectionCard(
+      child: InkWell(
+        onTap: busy ? null : () => _handleToggle(true),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '应用到整个剧集',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (busy) ...<Widget>[
+                const SizedBox(width: 8),
+                SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: tokens.accentPrimary,
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
+              Switch(
+                key: const ValueKey<String>('audio_apply_series_switch'),
+                value: switchOn,
+                onChanged: busy ? null : _handleToggle,
+              ),
+            ],
           ),
         ),
-      ],
+      ),
     );
   }
 }
