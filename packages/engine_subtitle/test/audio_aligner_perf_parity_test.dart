@@ -120,5 +120,81 @@ void main() {
       expect(res.timelineMap.segments.first.offsetMs, closeTo(1200, 300));
       expect(res.timelineMap.segments.last.offsetMs, closeTo(10200, 300));
     });
+
+    test('eliminates negative bias on rolling overlapping captions with trailing display hold (#275)', () {
+      // Simulate YouTube-style rolling captions: every cue overlaps the next by
+      // ~2200ms and displays ~1600ms of trailing hold after speech ends.
+      final spans = <AudioSpeechSpan>[];
+      final cues = <ParsedSubtitleCue>[];
+      var seed = 0x51a7c3;
+      int nextRand(int max) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % max;
+      }
+
+      var cursor = 3000;
+      const totalDur = 8 * 60 * 1000;
+      for (var i = 0; i < 120; i++) {
+        final speechDur = 700 + nextRand(900); // 700..1600ms real speech
+        final speechStart = cursor;
+        final speechEnd = speechStart + speechDur;
+        final pause = 400 + nextRand(1800);
+        if (speechEnd + 10000 >= totalDur) break;
+
+        spans.add(AudioSpeechSpan(startMs: speechStart, endMs: speechEnd));
+        // Rolling caption carries a +2300ms display hold that overlaps next cue.
+        cues.add(
+          ParsedSubtitleCue(
+            index: i,
+            startMs: speechStart,
+            endMs: speechEnd + 2300,
+            text: i.isEven ? 'Okay, let us keep walking now.' : 'Short line.',
+          ),
+        );
+        cursor = speechEnd + pause;
+      }
+
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: totalDur,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+
+      // Synced rolling track must stay near 0ms (not biased to -1000..-1500ms).
+      final syncedRes = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cues,
+      );
+      expect(syncedRes.isReliable, isTrue, reason: 'conf=${syncedRes.confidence}');
+      expect(syncedRes.globalOffsetMs.abs(), lessThanOrEqualTo(200));
+
+      // Shifted +3500ms rolling track must recover +3500ms accurately.
+      final earlyCues = cues
+          .map(
+            (c) => c.copyWith(
+              startMs: c.startMs - 3500 >= 0 ? c.startMs - 3500 : 0,
+              endMs: c.endMs - 3500 >= 500 ? c.endMs - 3500 : 500,
+            ),
+          )
+          .toList(growable: false);
+      final shiftedRes = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: earlyCues,
+      );
+      expect(shiftedRes.isReliable, isTrue);
+      expect((shiftedRes.globalOffsetMs - 3500).abs(), lessThanOrEqualTo(200));
+    });
+
+    test('script-aware speech duration cap preserves full duration for CJK captions (#275)', () {
+      final zhCap = AudioSubtitleAligner.estimateSpeechDurationCapMs(
+        '欢迎回到五分钟田野笔记，今天我们沿着河边散步。',
+      );
+      final enCap = AudioSubtitleAligner.estimateSpeechDurationCapMs(
+        'Okay, now it is.',
+      );
+      expect(zhCap, greaterThanOrEqualTo(4500));
+      expect(enCap, inInclusiveRange(1000, 1800));
+    });
   });
 }
