@@ -15,6 +15,8 @@ abstract interface class CasAudioPlaybackBackend {
     String? deviceName,
   });
   Future<void> openAndPlay(String filePath);
+  Future<void> pause();
+  Future<void> resume();
   Future<void> stop();
   Future<void> dispose();
 }
@@ -43,9 +45,12 @@ final class CasAudioBytesPlayer {
   double? _lastAppliedRate;
   Timer? _safetyCleanupTimer;
   final ValueNotifier<bool> _playingNotifier = ValueNotifier<bool>(false);
+  final StreamController<bool> _completedController =
+      StreamController<bool>.broadcast();
   bool _disposed = false;
   bool _acceptingCompletion = false;
   bool _isBackendActive = false;
+  bool _isPaused = false;
   int _playGeneration = 0;
   int _counter = 0;
   String? _preferredOutputDeviceId;
@@ -53,6 +58,10 @@ final class CasAudioBytesPlayer {
   bool _deviceApplyPending = false;
 
   ValueListenable<bool> get playingListenable => _playingNotifier;
+
+  /// Emits `true` strictly when the active isolated audio track reaches its
+  /// real end (stale `completed` events emitted after `stop()` are ignored).
+  Stream<bool> get completedStream => _completedController.stream;
 
   /// Detects whether [bytes] carry a RIFF/WAVE header so temporary playback
   /// files use `.wav` instead of mislabeling uncompressed PCM as `.m4a`.
@@ -93,8 +102,12 @@ final class CasAudioBytesPlayer {
         if (!completed || !_acceptingCompletion || _disposed) return;
         _acceptingCompletion = false;
         _isBackendActive = false;
+        _isPaused = false;
         _playingNotifier.value = false;
         _deleteActiveTempFile();
+        if (!_completedController.isClosed) {
+          _completedController.add(true);
+        }
       });
       return created;
     } catch (_) {
@@ -180,12 +193,35 @@ final class CasAudioBytesPlayer {
   /// Writes [audioBytes] into a temporary cache file (`.wav` for RIFF/WAVE or
   /// `.m4a` otherwise), plays at [speed] with [volume] (`0..100`), and cleans
   /// up the previous temp file safely without racing stale `completed` events.
+  ///
+  /// Preserves non-throwing `Future<void>` compatibility for existing CAS
+  /// consumers (dictation, flashcards, settings self-test). Callers that need
+  /// explicit start failure reporting should use [playBytesWithResult].
   Future<void> playBytes(
     Uint8List audioBytes,
     double speed, {
     double volume = 100.0,
   }) async {
-    if (_disposed || audioBytes.isEmpty) return;
+    await playBytesWithResult(audioBytes, speed, volume: volume);
+  }
+
+  /// Same as [playBytes], returning an explicit [Result] instead of suppressing
+  /// missing-backend, unavailable-device, or open/playback errors.
+  Future<Result<void, EchoError>> playBytesWithResult(
+    Uint8List audioBytes,
+    double speed, {
+    double volume = 100.0,
+  }) async {
+    if (_disposed) {
+      return const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '独立音频播放器已释放'),
+      );
+    }
+    if (audioBytes.isEmpty) {
+      return const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.invalidInput, message: '音频数据为空，无法播放'),
+      );
+    }
 
     final gen = ++_playGeneration;
     _acceptingCompletion = false;
@@ -205,7 +241,12 @@ final class CasAudioBytesPlayer {
       if (!canReuse) {
         _deleteActiveTempFile();
       }
-      return;
+      const err = EchoError(
+        code: EchoErrorCode.resourceUnavailable,
+        message: '独立音频引擎尚未就绪',
+      );
+      onError?.call(err);
+      return const Err<void, EchoError>(err);
     }
 
     // Skip backend.stop() when already idle/completed or when replaying the
@@ -214,11 +255,18 @@ final class CasAudioBytesPlayer {
       try {
         await backend.stop();
       } catch (_) {}
+      if (_disposed || gen != _playGeneration) {
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+        );
+      }
       _isBackendActive = false;
     }
 
     if (_disposed || gen != _playGeneration) {
-      return;
+      return const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+      );
     }
 
     final File tempFile;
@@ -236,10 +284,23 @@ final class CasAudioBytesPlayer {
         '${cacheDir.path}${Platform.pathSeparator}'
         'cas_play_${DateTime.now().microsecondsSinceEpoch}_${_counter++}.$ext',
       );
-      await newFile.writeAsBytes(audioBytes, flush: true);
+      try {
+        await newFile.writeAsBytes(audioBytes, flush: true);
+      } catch (e) {
+        _safeDeleteFile(newFile);
+        final err = EchoError(
+          code: EchoErrorCode.storageError,
+          message: '写入临时音频文件失败：$e',
+          cause: e,
+        );
+        onError?.call(err);
+        return Err<void, EchoError>(err);
+      }
       if (_disposed || gen != _playGeneration) {
         _safeDeleteFile(newFile);
-        return;
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+        );
       }
       _activeTempFile = newFile;
       _activeBytes = Uint8List.fromList(audioBytes);
@@ -257,13 +318,15 @@ final class CasAudioBytesPlayer {
           deviceName: _preferredOutputDeviceName,
         );
         if (devRes.isErr) {
-          onError?.call(devRes.errorOrNull!);
+          final err = devRes.errorOrNull!;
+          onError?.call(err);
           if (gen == _playGeneration) {
             _isBackendActive = false;
+            _isPaused = false;
             _playingNotifier.value = false;
             _deleteActiveTempFile();
           }
-          return;
+          return Err<void, EchoError>(err);
         }
         _deviceApplyPending = false;
       }
@@ -273,7 +336,9 @@ final class CasAudioBytesPlayer {
           if (!canReuse && identical(_activeTempFile, tempFile)) {
             _deleteActiveTempFile();
           }
-          return;
+          return const Err<void, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+          );
         }
         _lastAppliedVolume = clampedVolume;
       }
@@ -283,42 +348,92 @@ final class CasAudioBytesPlayer {
           if (!canReuse && identical(_activeTempFile, tempFile)) {
             _deleteActiveTempFile();
           }
-          return;
+          return const Err<void, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+          );
         }
         _lastAppliedRate = clampedSpeed;
       }
+      // Accept completion events BEFORE awaiting openAndPlay so very short
+      // clips or synchronous backends cannot drop early completion events.
+      _acceptingCompletion = true;
       await backend.openAndPlay(tempFile.path);
       if (_disposed || gen != _playGeneration) {
         if (!canReuse && identical(_activeTempFile, tempFile)) {
           _deleteActiveTempFile();
         }
-        return;
+        return const Err<void, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '播放请求已取消'),
+        );
       }
-      _isBackendActive = true;
-      _playingNotifier.value = true;
-      _acceptingCompletion = true;
-      _safetyCleanupTimer = Timer(const Duration(minutes: 5), () {
-        if (identical(_activeTempFile, tempFile)) {
-          _deleteActiveTempFile();
-        }
-      });
-    } catch (_) {
+      if (_acceptingCompletion) {
+        _isBackendActive = true;
+        _isPaused = false;
+        _playingNotifier.value = true;
+        _safetyCleanupTimer = Timer(const Duration(minutes: 5), () {
+          if (identical(_activeTempFile, tempFile)) {
+            _deleteActiveTempFile();
+          }
+        });
+      }
+      return const Ok<void, EchoError>(null);
+    } catch (e) {
       if (gen == _playGeneration) {
+        _acceptingCompletion = false;
         _isBackendActive = false;
+        _isPaused = false;
         _playingNotifier.value = false;
         _deleteActiveTempFile();
+      }
+      final err = EchoError(
+        code: EchoErrorCode.unknown,
+        message: '播放音频失败：$e',
+        cause: e,
+      );
+      onError?.call(err);
+      return Err<void, EchoError>(err);
+    }
+  }
+
+  Future<void> pause() async {
+    if (_disposed || !_isBackendActive || _isPaused) return;
+    final gen = _playGeneration;
+    _isPaused = true;
+    _acceptingCompletion = false;
+    _playingNotifier.value = false;
+    try {
+      await _backend?.pause();
+    } catch (_) {}
+    if (_disposed || gen != _playGeneration) return;
+  }
+
+  Future<void> resume() async {
+    if (_disposed || !_isBackendActive || !_isPaused) return;
+    final gen = _playGeneration;
+    _isPaused = false;
+    _acceptingCompletion = true;
+    _playingNotifier.value = true;
+    try {
+      await _backend?.resume();
+    } catch (_) {
+      if (!_disposed && gen == _playGeneration) {
+        _isPaused = true;
+        _acceptingCompletion = false;
+        _playingNotifier.value = false;
       }
     }
   }
 
   Future<void> stop() async {
-    ++_playGeneration;
+    final gen = ++_playGeneration;
     _acceptingCompletion = false;
     _isBackendActive = false;
+    _isPaused = false;
     _playingNotifier.value = false;
     try {
       await _backend?.stop();
     } catch (_) {}
+    if (_disposed || gen != _playGeneration) return;
     _deleteActiveTempFile();
   }
 
@@ -328,6 +443,7 @@ final class CasAudioBytesPlayer {
     ++_playGeneration;
     _acceptingCompletion = false;
     _isBackendActive = false;
+    _isPaused = false;
     _playingNotifier.value = false;
     await _completedSub?.cancel();
     _completedSub = null;
@@ -337,6 +453,7 @@ final class CasAudioBytesPlayer {
     } catch (_) {}
     _backend = null;
     _deleteActiveTempFile();
+    await _completedController.close();
     _playingNotifier.dispose();
   }
 }

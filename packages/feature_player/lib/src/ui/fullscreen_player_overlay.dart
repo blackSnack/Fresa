@@ -13,6 +13,7 @@ import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
 import 'blind_gloss_hint.dart';
+import 'echo_audio_wave_widgets.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
 import 'track_manager_shell.dart';
@@ -364,12 +365,14 @@ class _FullscreenPlayerOverlayState
         mediaId: uiState.launchRequest.mediaId,
         languageCode: originLibraryId.value,
         libraryId: originLibraryId,
+        sourceScheme: uiState.launchRequest.sourceScheme,
+        sourceUri: uiState.launchRequest.sourceUri,
+        httpHeaders: uiState.launchRequest.httpHeaders,
+        audioTrackConfig: ref.read(playerActiveAudioTrackConfigProvider),
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
-        onPlayCue: () => controller.playCueFromStart(cue),
         onToggleShadowRecording: controller.toggleShadowRecording,
-        onPlayOriginal: controller.playOriginalForShadowComparison,
         onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
         onResumeEcho: controller.resumeAfterEchoPause,
       ),
@@ -1210,7 +1213,7 @@ class _FullscreenPlayerOverlayState
                   ),
                   alignment: Alignment.center,
                   child: micActive
-                      ? _FullscreenWaveBars(
+                      ? EchoLiveWaveBars(
                           bars: isComparingSelf
                               ? (shadow
                                       .takeForCue(uiState.activeCueIndex)
@@ -1218,7 +1221,13 @@ class _FullscreenPlayerOverlayState
                                   const <double>[])
                               : shadow.liveBars,
                           color: tokens.mediaOverlayForeground,
-                          isPulse: isComparing,
+                          isPlaybackPulse: isComparing,
+                          barWidth: 3.0,
+                          barSpacing: 2.5,
+                          minSideHeight: 6.0,
+                          minCenterHeight: 8.0,
+                          maxSideHeight: 16.0,
+                          maxCenterHeight: 19.0,
                         )
                       : EchoV6Icon(
                           EchoV6IconKind.mic,
@@ -2782,88 +2791,4 @@ class _FullscreenPlayerOverlayState
   }
 }
 
-class _FullscreenWaveBars extends StatefulWidget {
-  const _FullscreenWaveBars({
-    required this.bars,
-    required this.color,
-    required this.isPulse,
-  });
 
-  final List<double> bars;
-  final Color color;
-  final bool isPulse;
-
-  @override
-  State<_FullscreenWaveBars> createState() => _FullscreenWaveBarsState();
-}
-
-class _FullscreenWaveBarsState extends State<_FullscreenWaveBars> {
-  Timer? _timer;
-  int _phase = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(covariant _FullscreenWaveBars oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isPulse != widget.isPulse) _sync();
-  }
-
-  void _sync() {
-    _timer?.cancel();
-    _timer = null;
-    if (widget.isPulse) {
-      _timer = Timer.periodic(const Duration(milliseconds: 95), (_) {
-        if (!mounted) return;
-        setState(() => _phase++);
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    List<double> heights;
-    if (widget.isPulse) {
-      heights = <double>[
-        6.0 + 10.0 * ((_phase % 3) == 0 ? 1.0 : 0.45),
-        8.0 + 11.0 * ((_phase % 3) == 1 ? 1.0 : 0.55),
-        6.0 + 10.0 * ((_phase % 3) == 2 ? 1.0 : 0.45),
-      ];
-    } else if (widget.bars.length >= 3) {
-      final tail = widget.bars.sublist(widget.bars.length - 3);
-      heights = tail
-          .map((v) => 6.0 + v.clamp(0.0, 1.0) * 14.0)
-          .toList(growable: false);
-    } else {
-      heights = const <double>[6.0, 12.0, 6.0];
-    }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        for (var i = 0; i < 3; i++) ...<Widget>[
-          if (i > 0) const SizedBox(width: 2.5),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 80),
-            width: 3,
-            height: heights[i],
-            decoration: BoxDecoration(
-              color: widget.color,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
