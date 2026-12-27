@@ -320,6 +320,86 @@ SqliteBaseEnLexiconBackend openBaseEnLexiconHeadwordSnapshotReadOnly(
       isolatedOctanoveCsvPath: isolatedOctanoveCsvPath,
     );
 
+final RegExp _glossWhitespace = RegExp(r'\s+');
+final RegExp _glossEdgePunct = RegExp(
+  r'''^[\s。；;，,、.!?！？:：'"“”‘’]+|[\s。；;，,、.!?！？:：'"“”‘’]+$''',
+);
+
+String _normalizeGlossTerm(String raw) {
+  final stripped = raw.trim().replaceAll(_glossEdgePunct, '');
+  if (stripped.isEmpty) return '';
+  return stripped.replaceAll(_glossWhitespace, ' ').toLowerCase();
+}
+
+List<String> _splitTopLevelGlossTerms(String raw) {
+  final terms = <String>[];
+  final buf = StringBuffer();
+  var parenDepth = 0;
+  for (final rune in raw.runes) {
+    final ch = String.fromCharCode(rune);
+    if (ch == '(' || ch == '（') {
+      parenDepth++;
+      buf.write(ch);
+      continue;
+    }
+    if ((ch == ')' || ch == '）') && parenDepth > 0) {
+      parenDepth--;
+      buf.write(ch);
+      continue;
+    }
+    if (parenDepth == 0 &&
+        (ch == '；' || ch == ';' || ch == '，' || ch == ',' || ch == '、')) {
+      final token = buf.toString().trim();
+      if (token.isNotEmpty) terms.add(token);
+      buf.clear();
+      continue;
+    }
+    buf.write(ch);
+  }
+  final tail = buf.toString().trim();
+  if (tail.isNotEmpty) terms.add(tail);
+  return terms;
+}
+
+/// Normalizes and deduplicates ordered dictionary gloss strings while
+/// preserving first-sense order, genuinely distinct meanings, and verbatim
+/// formatting for non-overlapping senses.
+List<String> dedupeDictionaryMeanings(Iterable<String> rawMeanings) {
+  final result = <String>[];
+  final seenTerms = <String>{};
+
+  for (final raw in rawMeanings) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+
+    final rawTerms = _splitTopLevelGlossTerms(trimmed);
+    if (rawTerms.isEmpty) continue;
+
+    final novelTerms = <String>[];
+    var removedAny = false;
+    var hasValidTerm = false;
+
+    for (final term in rawTerms) {
+      final key = _normalizeGlossTerm(term);
+      if (key.isEmpty) {
+        removedAny = true;
+        continue;
+      }
+      hasValidTerm = true;
+      if (seenTerms.add(key)) {
+        novelTerms.add(term);
+      } else {
+        removedAny = true;
+      }
+    }
+
+    if (!hasValidTerm || novelTerms.isEmpty) continue;
+    result.add(removedAny ? novelTerms.join('；') : trimmed);
+  }
+
+  return result;
+}
+
 /// `adapter_storage`-owned implementation of [DictionaryPort] backed by the
 /// standalone permissive Base English Lexicon pack (`en_base_lexicon.sqlite`).
 ///
@@ -388,18 +468,10 @@ final class BaseEnLexiconPortAdapter implements DictionaryPort {
     }
 
     final senses = _lexicon.lookupSenses(headword.lemma);
-    final meanings = <String>[];
-    final seenMeanings = <String>{};
-    final primaryZh = headword.meaningZh.trim();
-    if (primaryZh.isNotEmpty && seenMeanings.add(primaryZh)) {
-      meanings.add(primaryZh);
-    }
-    for (final s in senses) {
-      final zh = s.meaningZh.trim();
-      if (zh.isNotEmpty && seenMeanings.add(zh)) {
-        meanings.add(zh);
-      }
-    }
+    final meanings = dedupeDictionaryMeanings(<String>[
+      headword.meaningZh,
+      for (final s in senses) s.meaningZh,
+    ]);
 
     final examples = <String>[];
     final seenExamples = <String>{};
