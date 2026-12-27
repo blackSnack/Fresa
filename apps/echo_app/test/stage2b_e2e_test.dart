@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 void main() {
   late Directory tempDir;
@@ -39,6 +40,7 @@ void main() {
   }) {
     return ProviderScope(
       overrides: buildRootProviderOverrides(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         database: db,
         storageBundle: storageBundle,
         storageRoot: tempDir,

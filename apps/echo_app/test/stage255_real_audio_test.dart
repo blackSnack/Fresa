@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 final class _FakeCasPlaybackBackend implements CasAudioPlaybackBackend {
   final StreamController<bool> _completedController =
@@ -110,6 +111,7 @@ void main() {
     test('buildRootProviderOverrides uses real platform audio/TTS/extractor/recorder implementations in production', () {
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageRoot: tempDir,
         ),
@@ -434,6 +436,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: buildRootProviderOverrides(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
             database: db,
             storageBundle: bundle,
             initialActiveLibraryId: StudyLibraryId.en,

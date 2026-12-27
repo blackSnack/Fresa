@@ -1,0 +1,108 @@
+Echo Speak Base English Lexicon Pack (v1.0.0) — Third-Party Attribution & NOTICE
+================================================================================
+
+Permissive Payload (en_base_lexicon.sqlite):
+  Contains data derived from Princeton WordNet 3.0, Chinese Open Wordnet (COW) v1.1
+  (with ALL CC-CEDICT <Pronunciation> pinyin elements stripped and ALL 1,078 rescued
+  senses quarantined/excluded), CEFR-J Vocabulary Profile v1.5 (A1-B2 reference only),
+  CMU Pronouncing Dictionary (US IPA), and Britfone v3.0.1 (UK RP IPA).
+
+Isolated CC BY-SA 4.0 Sidecar (NOT merged into en_base_lexicon.sqlite):
+  Octanove Vocabulary Profile C1/C2 (ver 1.0) is distributed separately ONLY under
+  isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv and is NOT
+  merged into en_base_lexicon.sqlite or App source code.
+
+--- Princeton WordNet 3.0 Database (pwn-3.0) ---
+License: Princeton WordNet 3.0 License (WordNet)
+Source: https://wordnetcode.princeton.edu/3.0/
+SHA-256: 658b1ba191f5f98c2e9bae3e25c186013158f30ef779f191d2a44e5d25046dc8
+Attribution: WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved. The name of Princeton University or Princeton may not be used in advertising or publicity pertaining to distribution of the software and/or database.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY OF EXAMPLE, BUT NOT LIMITATION, PRINCETON UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS. The name of Princeton University or Princeton may not be used in advertising or publicity pertaining to distribution of the software and/or database. Title to copyright in this software, database and any associated documentation shall at all times remain with Princeton University and LICENSEE agrees to preserve same.
+
+--- Chinese Open Wordnet (COW) v1.1 (cow-1.1) ---
+License: WordNet-style permissive license (COW docs/LICENSE) (WordNet)
+Source: https://github.com/bond-lab/cow
+SHA-256: 93e9357dda50a38ce626904c2229479afa177df74d9c504aebfeba06ff2f241e
+Attribution: Chinese Open Wordnet Copyright 2013,2014 by Francis Bond and Shan Wang; 2015-2022 by Francis Bond and Luís Morgado da Costa; 2023-2026 by Francis Bond. All rights reserved. Citation: Shan Wang and Francis Bond (2013), Building the Chinese Open Wordnet (COW): Starting from Core Synsets, ALR-11, IJCNLP 2013, pp 10-18.
+
+THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND WE MAKE NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY OF EXAMPLE, BUT NOT LIMITATION, WE MAKE NO REPRESENTATIONS OR WARRANTIES OF MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS. Title to copyright in this software, database and any associated documentation shall at all times remain with the copyright holders and LICENSEE agrees to preserve same.
+
+--- CEFR-J Wordlist / Vocabulary Profile v1.5 (A1-B2) (cefrj-vocabulary-profile-1.5) ---
+License: CEFR-J Terms of Use (free for research and commercial use with attribution) (LicenseRef-CEFR-J-Free-Commercial)
+Source: https://github.com/openlanguageprofiles/olp-en-cefrj
+SHA-256: b0dd3c635f1c9a4fdf1490c7e5b7c48e8bbe55b652ad0c9860a95f98e10ae498
+Attribution: The CEFR-J Wordlist Version 1.5. Compiled by Yukio Tono, Tokyo University of Foreign Studies. © Tono Laboratory, TUFS. Retrieved via openlanguageprofiles/olp-en-cefrj (commit d4e45b75b38f27b30dfc5c44d8c571aec7e7092f).
+
+Neither CEFR-J nor Open Language Profiles is responsible or liable for any inaccuracies in the dataset or any damage resulting from using the dataset.
+
+--- Octanove Vocabulary Profile C1/C2 v1.0 (octanove-vocabulary-profile-c1c2-1.0) ---
+License: Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0) (CC-BY-SA-4.0)
+Source: https://github.com/openlanguageprofiles/olp-en-cefrj
+SHA-256: 18c33a407f2f89f7b8de9671c6d45fe3ea0bce45e7d2d7dcaab48d73e0f7b380
+Attribution: Octanove Vocabulary Profile C1/C2 (ver 1.0), created by Octanove Labs (http://www.octanove.com/), distributed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/) as a strictly separate standalone data file.
+
+--- CMU Pronouncing Dictionary (cmusphinx/cmudict) ---
+License: BSD-2-Clause
+Commit: 74790861f652b15e4ac49015a90074ad62a27690
+Source: https://github.com/cmusphinx/cmudict
+
+Copyright (C) 1993-2015 Carnegie Mellon University. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+   The contents of this file are deemed to be source code.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the
+   distribution.
+
+This work was supported in part by funding from the Defense Advanced
+Research Projects Agency, the Office of Naval Research and the National
+Science Foundation of the United States of America, and by member
+companies of the Carnegie Mellon Sphinx Speech Consortium. We acknowledge
+the contributions of many volunteers to the expansion and improvement of
+this dictionary.
+
+THIS SOFTWARE IS PROVIDED BY CARNEGIE MELLON UNIVERSITY ``AS IS'' AND
+ANY EXPRESSED OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL CARNEGIE MELLON UNIVERSITY
+NOR ITS EMPLOYEES BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--- Britfone v3.0.1 (JoseLlarena/Britfone) ---
+License: MIT License
+Commit: 1062be14adc96c358f2087ac5449d72130c7a6f4
+Source: https://github.com/JoseLlarena/Britfone
+
+The MIT License (MIT)
+
+Copyright (c) by 2017 Jose Llarena
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

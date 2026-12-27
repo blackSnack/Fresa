@@ -88,6 +88,7 @@ final class DictEntry {
     required this.meaningZh,
     required this.meaningEn,
     this.example = '',
+    this.hasAuthoritativeCefr = true,
   });
 
   final String lemma;
@@ -98,6 +99,10 @@ final class DictEntry {
   final String meaningZh;
   final String meaningEn;
   final String example;
+
+  /// Whether [cefr] comes from an authoritative reference level rather than a
+  /// fallback placeholder for an unrated headword.
+  final bool hasAuthoritativeCefr;
 }
 
 /// Token emitted by cue analysis preserving raw surface spelling.

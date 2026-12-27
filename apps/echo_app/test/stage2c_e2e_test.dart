@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 Future<void> _openTrackManagerFromStage(WidgetTester tester) async {
   final stage = find.byKey(const ValueKey<String>('player_subtitle_stage'));
@@ -173,6 +174,7 @@ void main() {
           ProviderScope(
             overrides: <Override>[
               ...buildRootProviderOverrides(
+                  dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 database: db,
                 storageBundle: bundle,
                 storageRoot: tempDir,

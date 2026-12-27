@@ -12,6 +12,7 @@ import 'package:feature_dictation/feature_dictation.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'support/test_dictionary_port.dart';
 
 final class _FixedAudioExtractionPort implements AudioExtractionPort {
   _FixedAudioExtractionPort(this.bytes);
@@ -77,6 +78,7 @@ void main() {
     'composition root wires clipUseCaseProvider to real SqliteStorageBundle and syncs dictationLanguagePackProvider across library switch',
     () async {
       final root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -124,6 +126,7 @@ void main() {
       final extractor = _FixedAudioExtractionPort(_sampleM4a(19));
       final overrideContainer = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           storageBundle: root.bundle,
           initialActiveLibraryId: StudyLibraryId.ja,
           audioExtractionPort: extractor,

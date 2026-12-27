@@ -15,6 +15,7 @@ import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 /// Test-only synthetic 6th base language pack proving Dimension 9
 /// substitutability (#157) with zero edits to player, dictation, flashcards,
@@ -106,6 +107,7 @@ void main() {
       // 3. Composition root wires the extended registry cleanly with zero core edits.
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,
           eventBus: bus,
@@ -178,6 +180,7 @@ void main() {
           LanguagePackRegistry.defaults().withPack(_syntheticFrenchPack);
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           eventBus: bus,
           languagePackRegistry: extendedRegistry,
@@ -278,6 +281,7 @@ void main() {
       final frId = StudyLibraryId('fr');
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,
           eventBus: bus,

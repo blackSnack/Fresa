@@ -16,6 +16,7 @@ import 'package:feature_flashcards/feature_flashcards.dart'
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 void main() {
   late Directory tempDir;
@@ -34,6 +35,7 @@ void main() {
     'composition root defaults to FsrsReviewScheduler and passes port verification',
     () async {
       final root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -59,6 +61,7 @@ void main() {
     'swapping ReviewSchedulerPort switches flashcards & dictation over real SqliteStorageBundle with zero feature changes and zero fake anchor rows',
     () async {
       final root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: FakeMediaEngine(),
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -169,6 +172,7 @@ void main() {
 
         final overrides = <Override>[
           ...buildRootProviderOverrides(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
             database: legacyDb,
             storageBundle: bundle,
             initialActiveLibraryId: StudyLibraryId.en,
@@ -321,6 +325,7 @@ void main() {
         ProviderScope(
           overrides: <Override>[
             ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
               database: legacyDb,
               reviewScheduler: const FixedIntervalReviewScheduler(),
               hostOs: HostOperatingSystem.windows,
