@@ -90,6 +90,16 @@ final class SqliteSubtitlePayloadStoreAdapter implements SubtitlePayloadStore {
   }
 }
 
+/// Function signature for executing CPU-intensive timeline alignment in
+/// [SqliteSubtitleRepositoryAdapter.autoAlignTrackWithAudio]. Defaults to a
+/// background [Isolate.run] and may be overridden in tests for deterministic
+/// concurrency barriers.
+typedef AutoAlignTimelineRunner = Future<AudioTimelineAlignResult> Function({
+  required AudioSpeechEnvelope envelope,
+  required List<ParsedSubtitleCue> cues,
+  required int maxShiftMs,
+});
+
 /// Split-DB [SubtitleRepository] storing bindings, normalized payloads,
 /// timeline maps, non-destructive cue patches, FTS5 entries, candidate lists,
 /// and smart-translation caches strictly inside `study_<lang>.sqlite` with
@@ -100,12 +110,20 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
     required this.pool,
     required this.libraryId,
     this.persistFiles = true,
-  }) : _snapshotAdapter = SqliteSubtitleSnapshotAdapter(pool: pool);
+    AutoAlignTimelineRunner? alignTimelineRunner,
+    int Function()? nowMs,
+  })  : _snapshotAdapter = SqliteSubtitleSnapshotAdapter(pool: pool),
+        _alignTimelineRunner = alignTimelineRunner ?? _alignTimelineInBackground,
+        _nowMs = nowMs ?? _defaultNowMs;
 
   final StorageDatabasePool pool;
   final StudyLibraryId libraryId;
   final bool persistFiles;
   final SqliteSubtitleSnapshotAdapter _snapshotAdapter;
+  final AutoAlignTimelineRunner _alignTimelineRunner;
+  final int Function() _nowMs;
+
+  static int _defaultNowMs() => DateTime.now().toUtc().millisecondsSinceEpoch;
 
   static String slotCandidatesKey(String mediaId, SubtitleSlot slot) =>
       'subtitle.candidates.$mediaId.${slot.dbValue}';
@@ -199,7 +217,7 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
       }
 
       final normalized = SubtitleNormalizer.normalize(parsedRes.valueOrNull!);
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final now = _nowMs();
       final relPaths = await pool.withLibraryDb(
         libraryId,
         (StudyLibraryDatabase db) => db.transaction(() async {
@@ -353,7 +371,7 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
                   : '当前尚未绑定副字幕轨道',
             );
           }
-          final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+          final now = _nowMs();
           await (db.update(db.studySubtitleBindings)
                 ..where((t) => t.id.equals(binding.id)))
               .write(
@@ -433,6 +451,8 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
           return (
             bindingId: binding.id,
             fileBlobHash: binding.fileBlobHash,
+            offsetMs: binding.offsetMs,
+            timelineMapJson: binding.timelineMapJson,
             updatedAt: binding.updatedAt,
             cues: cues,
           );
@@ -445,7 +465,7 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
 
       // Phase 2: Offload FFT + ALASS DP alignment off the UI isolate so
       // playback controls and sheet animations stay responsive.
-      final res = await _alignTimelineInBackground(
+      final res = await _alignTimelineRunner(
         envelope: envelope,
         cues: snapshot.cues,
         maxShiftMs: maxShiftMs,
@@ -480,6 +500,8 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
           if (currentBinding == null ||
               currentBinding.id != snapshot.bindingId ||
               currentBinding.fileBlobHash != snapshot.fileBlobHash ||
+              currentBinding.offsetMs != snapshot.offsetMs ||
+              currentBinding.timelineMapJson != snapshot.timelineMapJson ||
               currentBinding.updatedAt != snapshot.updatedAt) {
             throw const EchoError(
               code: EchoErrorCode.cancelled,
@@ -487,7 +509,7 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
             );
           }
 
-          final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+          final now = _nowMs();
           final isSimpleShift = res.timelineMap.isSingleConstantShift;
           final persistedOffsetMs =
               isSimpleShift ? res.timelineMap.primaryOffsetMs : 0;
