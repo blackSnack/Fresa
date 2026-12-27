@@ -13,6 +13,10 @@ import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
 
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
+const String _kIsolatedOctanoveAssetPath =
+    'assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv';
+const String _kIsolatedOctanoveRelPath =
+    'isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -72,5 +76,45 @@ Future<SqliteBaseEnLexiconBackend> _loadBundledBaseEnLexicon(
       rethrow;
     }
   }
-  return openBaseEnLexiconFile(dictFile.path);
+  final octanovePath = await _extractBundledIsolatedOctanoveOverlay(supportDir);
+  return openBaseEnLexiconFile(
+    dictFile.path,
+    isolatedOctanoveCsvPath: octanovePath,
+  );
+}
+
+Future<String?> _extractBundledIsolatedOctanoveOverlay(
+  Directory supportDir,
+) async {
+  try {
+    final sep = Platform.pathSeparator;
+    final targetFile = File(
+      '${supportDir.path}$sep${_kIsolatedOctanoveRelPath.replaceAll('/', sep)}',
+    );
+    final data = await rootBundle.load(_kIsolatedOctanoveAssetPath);
+    final bytes =
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final needsExtract =
+        !await targetFile.exists() || await targetFile.length() != bytes.length;
+    if (needsExtract) {
+      if (!await targetFile.parent.exists()) {
+        await targetFile.parent.create(recursive: true);
+      }
+      final tmpFile = File('${targetFile.path}.${UuidV4.generate()}.tmp');
+      try {
+        await tmpFile.writeAsBytes(bytes, flush: true);
+        await tmpFile.rename(targetFile.path);
+      } catch (_) {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+        rethrow;
+      }
+    }
+    return targetFile.path;
+  } catch (_) {
+    // Missing or unreadable optional CC BY-SA C1/C2 sidecar degrades cleanly
+    // to SQLite A1-B2 + UNRATED without blocking startup.
+    return null;
+  }
 }

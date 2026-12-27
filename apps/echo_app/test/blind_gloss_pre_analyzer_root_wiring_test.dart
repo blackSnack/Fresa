@@ -168,9 +168,28 @@ void main() {
         isTrue,
         reason: 'Standalone #174 Base English lexicon asset must exist',
       );
+      final assetOctanove = File(
+        'assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv',
+      );
+      expect(
+        assetOctanove.existsSync(),
+        isTrue,
+        reason: 'Physically isolated #174 Octanove C1/C2 CSV must exist',
+      );
       final lexiconPath = p.join(tempDir.path, 'en_base_lexicon_copy.sqlite');
       assetLexicon.copySync(lexiconPath);
-      final diskLexicon = openBaseEnLexiconFile(lexiconPath);
+      final octanovePath = p.join(
+        tempDir.path,
+        'isolated_cc_by_sa',
+        'octanove',
+        'octanove-vocabulary-profile-c1c2-1.0.csv',
+      );
+      File(octanovePath).parent.createSync(recursive: true);
+      assetOctanove.copySync(octanovePath);
+      final diskLexicon = openBaseEnLexiconFile(
+        lexiconPath,
+        isolatedOctanoveCsvPath: octanovePath,
+      );
       addTearDown(diskLexicon.close);
 
       final root = await bootstrapEchoCompositionRoot(
@@ -213,7 +232,7 @@ void main() {
                 PreAnalysisCueInput(
                   cueId: 'cue-0',
                   cueIndex: 0,
-                  text: 'Hmm abandon environment compass unknownxyz',
+                  text: 'Hmm abandon environment adversary abhor compass unknownxyz',
                 ),
               ],
             ),
@@ -236,8 +255,20 @@ void main() {
           snap.entries.firstWhere((e) => e.lemma == 'environment');
       expect(environment.decision, BlindRevealDecision.revealedByLayer0);
       expect(environment.shortGloss, '环境');
+      // C1/C2 words from physically isolated Octanove CSV overlay must resolve
+      // real levels and reveal in Basic Mode above A2 (Q2, #174).
+      final adversary = snap.entries.firstWhere((e) => e.lemma == 'adversary');
+      expect(adversary.layer0Difficulty, ObjectiveCefrLevel.c1);
+      expect(adversary.decision, BlindRevealDecision.revealedByLayer0);
+      expect(adversary.glossSource, GlossResolutionSource.basicFirstSense);
+      expect(adversary.isContextVerified, isFalse);
+      final abhor = snap.entries.firstWhere((e) => e.lemma == 'abhor');
+      expect(abhor.layer0Difficulty, ObjectiveCefrLevel.c2);
+      expect(abhor.decision, BlindRevealDecision.revealedByLayer0);
+      expect(abhor.glossSource, GlossResolutionSource.basicFirstSense);
+      expect(abhor.isContextVerified, isFalse);
       // Q2 strict CEFR gate against real #174 unrated headword (`compass` has
-      // Chinese gloss in en_base_lexicon.sqlite but null CEFR -> must stay blank).
+      // Chinese gloss in en_base_lexicon.sqlite but null CEFR even with overlay).
       final compass = snap.entries.firstWhere((e) => e.lemma == 'compass');
       expect(compass.decision, BlindRevealDecision.maskedUnleveled);
       expect(compass.coarseSense, isNull);

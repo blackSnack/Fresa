@@ -83,6 +83,7 @@ flutter:
     - assets/dict/en_base_lexicon.sqlite
     - assets/dict/en_base_lexicon_manifest.json
     - assets/dict/NOTICE
+    - assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv
     - assets/models/silero_vad.onnx
     - assets/sfx/01/
     - assets/sfx/02/
