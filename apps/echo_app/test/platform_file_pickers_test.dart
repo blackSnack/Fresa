@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:core_foundation/core_foundation.dart';
+import 'package:echo_app/src/platform_bookmarks.dart';
 import 'package:echo_app/src/platform_file_pickers.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -380,6 +382,62 @@ void main() {
         ),
         throwsA(isA<MissingPluginException>()),
       );
+    });
+
+    test(
+        'PlatformSecurityBookmarkService resolves phasset:// via photo channel without copying or touching security_bookmark',
+        () async {
+      bool securityBookmarkCalled = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosSecurityBookmarkChannel, (_) async {
+        securityBookmarkCalled = true;
+        return null;
+      });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+        expect(call.method, 'resolveAsset');
+        expect(call.arguments, <String, Object?>{
+          'ref': 'phasset://ASSET-123%2FL0%2F001/LessonClip.mov',
+        });
+        return <String, Object?>{
+          'status': 'resolved',
+          'path': '/var/mobile/Media/DCIM/100APPLE/IMG_0001.MOV',
+        };
+      });
+
+      final service = PlatformSecurityBookmarkService(
+        channel: iosSecurityBookmarkChannel,
+        photoChannel: iosPhotoPickerChannel,
+        isIosOverride: true,
+      );
+      const ref = 'phasset://ASSET-123%2FL0%2F001/LessonClip.mov';
+
+      final created = await service.createBookmark(ref);
+      expect(created.valueOrNull, ref);
+      expect(securityBookmarkCalled, isFalse);
+
+      final access = await service.acquireAccess(ref);
+      expect(access.isOk, isTrue);
+      expect(
+        access.valueOrNull?.resolvedPath,
+        '/var/mobile/Media/DCIM/100APPLE/IMG_0001.MOV',
+      );
+      await access.valueOrNull?.release();
+      expect(securityBookmarkCalled, isFalse);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        return <String, Object?>{'status': 'permissionDenied'};
+      });
+      final denied = await service.acquireAccess(ref);
+      expect(denied.errorOrNull?.code, EchoErrorCode.permissionDenied);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (_) async {
+        return <String, Object?>{'status': 'fileMoved'};
+      });
+      final moved = await service.acquireAccess(ref);
+      expect(moved.errorOrNull?.code, EchoErrorCode.fileMoved);
     });
   });
 }

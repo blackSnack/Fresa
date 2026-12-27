@@ -226,8 +226,7 @@ void main() {
         'partial Photos failure preserves succeeded items, keeps stable title without UUID, detects duplicates, and formats single warning toast',
         () async {
       final port = FakeImportDataPort(eventBus: bus);
-      const stablePath =
-          '/ApplicationSupport/PickedPhotos/a1b2c3d4e5f60708/MyLesson.mov';
+      const stablePath = 'phasset://A1B2-C3D4%2FL0%2F001/MyLesson.mov';
       final actions = ImportLocalActions(
         importPort: port,
         mediaPicker: ({required mediaType, required allowMultiple}) async =>

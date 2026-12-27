@@ -57,6 +57,7 @@ final class BookmarkAccessHandle {
 /// Security-Scoped Bookmarks without copying large videos into app sandbox).
 abstract interface class SecurityBookmarkService {
   static const String schemePrefix = 'local-bookmark://';
+  static const String photoAssetSchemePrefix = 'phasset://';
 
   Future<Result<String, EchoError>> createBookmark(String rawPath);
   Future<Result<String, EchoError>> resolvePath(String storedReference);

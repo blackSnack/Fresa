@@ -10,9 +10,12 @@ import 'package:flutter/services.dart';
 final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   PlatformSecurityBookmarkService({
     MethodChannel? channel,
+    MethodChannel? photoChannel,
     bool? isIosOverride,
   })  : _channel =
             channel ?? const MethodChannel('app.echospeak/security_bookmark'),
+        _photoChannel =
+            photoChannel ?? const MethodChannel('app.echospeak/photo_picker'),
         _isIos = isIosOverride ?? Platform.isIOS {
     _iosDelegate = DelegatedSecurityBookmarkService(
       createNative: _nativeCreate,
@@ -22,6 +25,7 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   final MethodChannel _channel;
+  final MethodChannel _photoChannel;
   final bool _isIos;
   final LocalPathBookmarkService _localFallback =
       const LocalPathBookmarkService();
@@ -71,8 +75,63 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
     }
   }
 
+  Future<Result<BookmarkResolveResult, EchoError>> _resolvePhotoAsset(
+    String ref,
+  ) async {
+    try {
+      final raw = await _photoChannel.invokeMapMethod<String, Object?>(
+        'resolveAsset',
+        <String, Object?>{'ref': ref},
+      );
+      final statusRaw = raw?['status'] as String?;
+      final path = raw?['path'] as String?;
+      if (statusRaw == 'resolved' && path != null && path.isNotEmpty) {
+        return Ok<BookmarkResolveResult, EchoError>(
+          BookmarkResolveResult(
+            status: BookmarkResolveStatus.resolved,
+            resolvedPath: path,
+          ),
+        );
+      }
+      if (statusRaw == 'permissionDenied') {
+        return const Ok<BookmarkResolveResult, EchoError>(
+          BookmarkResolveResult(
+            status: BookmarkResolveStatus.permissionDenied,
+            resolvedPath: '',
+          ),
+        );
+      }
+      return const Ok<BookmarkResolveResult, EchoError>(
+        BookmarkResolveResult(
+          status: BookmarkResolveStatus.fileMoved,
+          resolvedPath: '',
+        ),
+      );
+    } on MissingPluginException {
+      return const Err<BookmarkResolveResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前环境不支持解析相册视频引用',
+        ),
+      );
+    } on PlatformException catch (e) {
+      return Err<BookmarkResolveResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.unknown,
+          message: e.message ?? '无法读取相册视频',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   @override
   Future<Result<String, EchoError>> createBookmark(String rawPath) {
+    if (rawPath.startsWith(SecurityBookmarkService.photoAssetSchemePrefix)) {
+      return Future<Result<String, EchoError>>.value(
+        Ok<String, EchoError>(rawPath),
+      );
+    }
     if (!_isIos) return _localFallback.createBookmark(rawPath);
     return _iosDelegate.createBookmark(rawPath);
   }
@@ -81,6 +140,10 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   Future<Result<BookmarkResolveResult, EchoError>> resolveBookmark(
     String storedReference,
   ) {
+    if (storedReference
+        .startsWith(SecurityBookmarkService.photoAssetSchemePrefix)) {
+      return _resolvePhotoAsset(storedReference);
+    }
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.resolveBookmark(storedReference);
@@ -91,7 +154,39 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   @override
   Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
     String storedReference,
-  ) {
+  ) async {
+    if (storedReference
+        .startsWith(SecurityBookmarkService.photoAssetSchemePrefix)) {
+      final res = await _resolvePhotoAsset(storedReference);
+      if (res.isErr) {
+        return Err<BookmarkAccessHandle, EchoError>(res.errorOrNull!);
+      }
+      final resolved = res.valueOrNull!;
+      if (resolved.status == BookmarkResolveStatus.permissionDenied) {
+        return const Err<BookmarkAccessHandle, EchoError>(
+          EchoError(
+            code: EchoErrorCode.permissionDenied,
+            message: '缺少照片图库访问权限，请在系统设置中授权',
+          ),
+        );
+      }
+      if (resolved.status == BookmarkResolveStatus.fileMoved ||
+          resolved.resolvedPath.isEmpty) {
+        return const Err<BookmarkAccessHandle, EchoError>(
+          EchoError(
+            code: EchoErrorCode.fileMoved,
+            message: '原相册视频已删除或不可用',
+          ),
+        );
+      }
+      return Ok<BookmarkAccessHandle, EchoError>(
+        BookmarkAccessHandle(
+          resolvedPath: resolved.resolvedPath,
+          status: BookmarkResolveStatus.resolved,
+          onRelease: () async {},
+        ),
+      );
+    }
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.acquireAccess(storedReference);
