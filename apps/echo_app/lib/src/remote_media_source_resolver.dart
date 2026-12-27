@@ -102,7 +102,7 @@ Future<Result<ResolvedPlayableMediaSource, EchoError>>
 
   switch (scheme) {
     case MediaSourceScheme.local:
-      if (trimmedUri.startsWith(SecurityBookmarkService.schemePrefix)) {
+      if (MediaSourceHandle.isManagedLocalReference(trimmedUri)) {
         final accessRes = await bookmarkService.acquireAccess(trimmedUri);
         if (accessRes.isErr) {
           return Err<ResolvedPlayableMediaSource, EchoError>(

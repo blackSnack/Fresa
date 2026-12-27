@@ -45,7 +45,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         _bookmarkResolver = bookmarkResolver,
         _supportsNative = supportsNative;
 
-  static const String bookmarkSchemePrefix = 'local-bookmark://';
+  static const String bookmarkSchemePrefix =
+      MediaSourceHandle.localBookmarkSchemePrefix;
 
   final MethodChannel _channel;
   final Directory? _tempDirectory;
@@ -136,7 +137,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
         tempSourceFile.writeAsBytesSync(assetBytes, flush: true);
         effectivePath = tempSourceFile.path;
-      } else if (sourceUri.startsWith(bookmarkSchemePrefix) &&
+      } else if (MediaSourceHandle.isManagedLocalReference(sourceUri) &&
           _bookmarkResolver != null) {
         final accessRes = await _bookmarkResolver(sourceUri);
         if (accessRes.isErr) {
@@ -396,7 +397,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       );
       final sourceUri = request.source.uri;
       var effectivePath = sourceUri;
-      if (sourceUri.startsWith(bookmarkSchemePrefix) &&
+      if (MediaSourceHandle.isManagedLocalReference(sourceUri) &&
           _bookmarkResolver != null) {
         final accessRes = await _bookmarkResolver(sourceUri);
         if (accessRes.isErr) {

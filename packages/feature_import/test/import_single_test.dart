@@ -89,11 +89,13 @@ void main() {
 
   group('ImportCenterView frozen 7-card structure & mobile sheet', () {
     testWidgets(
-        'renders exact 7 cards without language badges or NAS copy and offers mobile Files/Photos sheet',
+        'renders exact 7 cards without language badges or NAS copy and routes mobile Files/Photos sheet to separate pickers',
         (tester) async {
       final port = FakeImportDataPort(eventBus: bus);
       final connStore = FakeRemoteConnectionStore();
       final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+      int filesPickerCalls = 0;
+      int galleryPickerCalls = 0;
 
       await tester.pumpWidget(
         ProviderScope(
@@ -104,14 +106,22 @@ void main() {
               LanguagePackRegistry.defaults(),
             ),
             localMediaPickerProvider.overrideWithValue(
-              ({required mediaType, required allowMultiple}) async =>
-                  const PickedLocalFiles(
-                filePaths: <String>[
-                  '/mobile/mobile_pick.mp4',
-                  '/mobile/mobile_pick.srt',
-                ],
-              ),
+              ({required mediaType, required allowMultiple}) async {
+                filesPickerCalls++;
+                return const PickedLocalFiles(
+                  filePaths: <String>[
+                    '/mobile/mobile_pick.mp4',
+                    '/mobile/mobile_pick.srt',
+                  ],
+                );
+              },
             ),
+            localGalleryPickerProvider.overrideWithValue(() async {
+              galleryPickerCalls++;
+              return const PickedLocalFiles(
+                filePaths: <String>['/photos/picked_video.mov'],
+              );
+            }),
           ],
           child: EchoDeviceClassScope(
             deviceClass: const DeviceClass(
@@ -156,8 +166,131 @@ void main() {
 
       await tester.tap(find.text('从「文件」选择'));
       await tester.pumpAndSettle();
+      expect(filesPickerCalls, 1);
+      expect(galleryPickerCalls, 0);
       expect(port.mediaItems, hasLength(1));
       expect(port.mediaItems.single.sourceUri, '/mobile/mobile_pick.mp4');
+
+      await tester.tap(find.byKey(const ValueKey<String>('import_video_card')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('从「相册」选择'));
+      await tester.pumpAndSettle();
+      expect(filesPickerCalls, 1);
+      expect(galleryPickerCalls, 1);
+      expect(port.mediaItems, hasLength(2));
+      expect(port.mediaItems.last.sourceUri, '/photos/picked_video.mov');
+    });
+
+    test(
+        'default localGalleryPickerProvider never delegates to localMediaPickerProvider',
+        () async {
+      int filesPickerCalls = 0;
+      final container = ProviderContainer(
+        overrides: <Override>[
+          localMediaPickerProvider.overrideWithValue(
+            ({required mediaType, required allowMultiple}) async {
+              filesPickerCalls++;
+              return const PickedLocalFiles(filePaths: <String>['/files/a.mp4']);
+            },
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final result = await container.read(localGalleryPickerProvider)();
+      expect(result, isNull);
+      expect(filesPickerCalls, 0);
+    });
+
+    test('pickAndIngestFiles maps gallery picker errors to Err Result',
+        () async {
+      final port = FakeImportDataPort(eventBus: bus);
+      final actions = ImportLocalActions(
+        importPort: port,
+        mediaPicker: ({required mediaType, required allowMultiple}) async =>
+            null,
+        folderPicker: () async => null,
+        galleryPicker: () async => throw StateError('photo permission denied'),
+        activeLanguageCode: 'en',
+        languageRegistry: LanguagePackRegistry.defaults(),
+      );
+
+      final res =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull?.message, contains('photo permission denied'));
+      expect(port.mediaItems, isEmpty);
+    });
+
+    test(
+        'partial Photos failure preserves succeeded items, keeps stable title without UUID, detects duplicates, and formats single warning toast',
+        () async {
+      final port = FakeImportDataPort(eventBus: bus);
+      const stablePath = 'phasset://A1B2-C3D4%2FL0%2F001/MyLesson.mov';
+      final actions = ImportLocalActions(
+        importPort: port,
+        mediaPicker: ({required mediaType, required allowMultiple}) async =>
+            null,
+        folderPicker: () async => null,
+        galleryPicker: () async => const PickedLocalFiles(
+          filePaths: <String>[stablePath],
+          failedCount: 1,
+          failureMessage: 'iCloud video download failed',
+        ),
+        activeLanguageCode: 'en',
+        languageRegistry: LanguagePackRegistry.defaults(),
+      );
+
+      final firstRes =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(firstRes.isOk, isTrue);
+      final summary = firstRes.valueOrNull!;
+      expect(summary.importedMediaIds, hasLength(1));
+      expect(summary.pickerFailedCount, 1);
+      expect(summary.pickerFailureMessage, 'iCloud video download failed');
+      expect(port.mediaItems.single.title, 'MyLesson.mov');
+      expect(port.mediaItems.single.sourceUri, stablePath);
+
+      final singlePartialToast = buildBatchImportToast(summary);
+      expect(singlePartialToast.tone, EchoToastTone.warning);
+      expect(singlePartialToast.message, contains('已导入 1 个媒体'));
+      expect(singlePartialToast.message, contains('1 个读取失败'));
+
+      // Re-picking the same stable Photos path is blocked as duplicate.
+      final secondRes =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(secondRes.isOk, isTrue);
+      final dupSummary = secondRes.valueOrNull!;
+      expect(dupSummary.importedMediaIds, isEmpty);
+      expect(dupSummary.duplicatePaths, <String>[stablePath]);
+      expect(dupSummary.pickerFailedCount, 1);
+      final dupToast = buildBatchImportToast(dupSummary);
+      expect(dupToast.tone, EchoToastTone.warning);
+      expect(dupToast.message, contains('重复文件'));
+      expect(dupToast.message, contains('1 个读取失败'));
+    });
+
+    test('zero paths with failedCount > 0 returns Err Result', () async {
+      final port = FakeImportDataPort(eventBus: bus);
+      final actions = ImportLocalActions(
+        importPort: port,
+        mediaPicker: ({required mediaType, required allowMultiple}) async =>
+            null,
+        folderPicker: () async => null,
+        galleryPicker: () async => const PickedLocalFiles(
+          filePaths: <String>[],
+          failedCount: 2,
+          failureMessage: 'iCloud unavailable',
+        ),
+        activeLanguageCode: 'en',
+        languageRegistry: LanguagePackRegistry.defaults(),
+      );
+
+      final res =
+          await actions.pickAndIngestFiles(mediaType: 'video', useGallery: true);
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull?.message, 'iCloud unavailable');
+      expect(port.mediaItems, isEmpty);
     });
   });
 }

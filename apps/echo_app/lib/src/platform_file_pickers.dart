@@ -22,6 +22,11 @@ const MethodChannel nativeFileDialogChannel =
 const MethodChannel iosSecurityBookmarkChannel =
     MethodChannel('app.echospeak/security_bookmark');
 
+/// iOS Photos library video picker channel handled by
+/// `PhotoPickerPlugin.swift` (`PHPickerViewController`).
+const MethodChannel iosPhotoPickerChannel =
+    MethodChannel('app.echospeak/photo_picker');
+
 /// Picks file paths via [nativeFileDialogChannel] on Windows (returning `null`
 /// on `MissingPluginException` so callers can fall back to `file_selector`).
 @visibleForTesting
@@ -205,6 +210,68 @@ Future<PickedLocalFiles?> platformMediaPicker({
   final file = await openFile(acceptedTypeGroups: <XTypeGroup>[group]);
   if (file == null) return null;
   return PickedLocalFiles(filePaths: <String>[file.path]);
+}
+
+/// Picks videos from the iOS Photos library via `PHPickerViewController`.
+///
+/// Expects `{paths: List<String>, failedCount: int, error: String?}` from
+/// `PhotoPickerPlugin.swift`. Returns `null` when the user cancels; preserves
+/// successful paths alongside partial failure metadata; rethrows
+/// [PlatformException] and [MissingPluginException] so real errors are surfaced
+/// instead of masquerading as cancellation or silently falling back to Files.
+@visibleForTesting
+Future<PickedLocalFiles?> invokeIosPickGalleryVideos({
+  required bool allowMultiple,
+  MethodChannel? channel,
+}) async {
+  final raw = await (channel ?? iosPhotoPickerChannel).invokeMethod<Object?>(
+    'pickVideos',
+    <String, Object?>{
+      'allowMultiple': allowMultiple,
+    },
+  );
+  if (raw == null) return null;
+  if (raw is Map<Object?, Object?>) {
+    final rawPaths = raw['paths'];
+    final paths = rawPaths is List<Object?>
+        ? rawPaths.whereType<String>().toList(growable: false)
+        : const <String>[];
+    final failedCount = (raw['failedCount'] as num?)?.toInt() ?? 0;
+    final error = raw['error'] as String?;
+    if (paths.isEmpty && failedCount == 0) return null;
+    return PickedLocalFiles(
+      filePaths: allowMultiple
+          ? paths
+          : (paths.isEmpty ? const <String>[] : <String>[paths.first]),
+      failedCount: failedCount,
+      failureMessage: error,
+    );
+  }
+  throw PlatformException(
+    code: 'INVALID_PAYLOAD',
+    message: 'Unexpected Photos picker response payload',
+  );
+}
+
+/// Platform native Photos library video picker.
+///
+/// Uses `PHPickerViewController` on iOS/iPadOS (never falls back to the Files
+/// picker) and delegates to [platformMediaPicker] on non-iOS platforms.
+Future<PickedLocalFiles?> platformGalleryPicker({
+  bool allowMultiple = true,
+  MethodChannel? iosChannel,
+  bool? isIOSOverride,
+}) async {
+  if (isIOSOverride ?? Platform.isIOS) {
+    return invokeIosPickGalleryVideos(
+      allowMultiple: allowMultiple,
+      channel: iosChannel,
+    );
+  }
+  return platformMediaPicker(
+    mediaType: 'video',
+    allowMultiple: allowMultiple,
+  );
 }
 
 /// Platform native directory picker for non-recursive series folder scan.

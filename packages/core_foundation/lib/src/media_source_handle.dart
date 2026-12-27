@@ -39,6 +39,23 @@ final class MediaSourceHandle {
     this.sourceIdentity,
   });
 
+  /// Canonical prefix for iOS security-scoped file bookmarks.
+  static const String localBookmarkSchemePrefix = 'local-bookmark://';
+
+  /// Canonical prefix for zero-duplication iOS Photos asset references.
+  static const String photoAssetSchemePrefix = 'phasset://';
+
+  /// Returns `true` when [uri] is an iOS Photos library asset reference.
+  static bool isPhotoAssetReference(String uri) =>
+      uri.startsWith(photoAssetSchemePrefix);
+
+  /// Returns `true` when [uri] is an opaque managed local reference
+  /// (`local-bookmark://` or `phasset://`) that must be resolved via
+  /// `SecurityBookmarkService` instead of raw `File(...)` / direct probing.
+  static bool isManagedLocalReference(String uri) =>
+      uri.startsWith(localBookmarkSchemePrefix) ||
+      uri.startsWith(photoAssetSchemePrefix);
+
   factory MediaSourceHandle({
     required String uri,
     required MediaSourceScheme scheme,

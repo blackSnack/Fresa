@@ -1321,7 +1321,7 @@ Future<bool> _asyncSourceExists(
 }) async {
   if (scheme == MediaSourceScheme.asset) return true;
   if (scheme == MediaSourceScheme.local) {
-    if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
+    if (MediaSourceHandle.isManagedLocalReference(uri)) {
       final existsRes = await bookmarks.exists(uri);
       if (existsRes.isErr) {
         unawaited(

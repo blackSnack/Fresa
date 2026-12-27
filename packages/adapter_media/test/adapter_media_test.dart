@@ -615,6 +615,19 @@ void main() {
       expect(pcmRes.valueOrNull!.peakLimited, isTrue);
       expect(bookmarkReleased, 1);
 
+      // Verify phasset:// references route through bookmarkResolver for PCM too.
+      final phRes = await adapter.extractPcm16(
+        PcmExtractionRequest(
+          source: MediaSourceHandle(
+            uri: 'phasset://ASSET-99%2FL0%2F001/Lesson.mov',
+            scheme: MediaSourceScheme.local,
+          ),
+          outputPath: '${tempDir.path}/out_ph.pcm',
+        ),
+      );
+      expect(phRes.isOk, isTrue);
+      expect(bookmarkReleased, 2);
+
       final bridge = AudioExtractionPortAdapter(adapter);
       final bridgedRes = await bridge.extractClip(
         sourceUri: webDavSource.uri,

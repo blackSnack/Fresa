@@ -777,9 +777,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       uri: widget.request.sourceUri,
       scheme: scheme,
       httpHeaders: widget.request.httpHeaders ?? const <String, String>{},
-      bookmarkRef: widget.request.sourceUri.startsWith('local-bookmark://')
-          ? widget.request.sourceUri
-          : null,
+      bookmarkRef:
+          MediaSourceHandle.isManagedLocalReference(widget.request.sourceUri)
+              ? widget.request.sourceUri
+              : null,
     );
     if (sourceRes.isErr) {
       return sourceRes.errorOrNull!.message;
