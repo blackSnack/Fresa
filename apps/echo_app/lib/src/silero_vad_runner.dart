@@ -13,6 +13,55 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 /// Bundled asset path for the offline Silero VAD ONNX model (~644 KB).
 const String kSileroVadAssetPath = 'assets/models/silero_vad.onnx';
 
+/// Required frame window size (512 samples = 32 ms at 16 kHz) for Silero VAD.
+/// Feeding oversized chunks directly into `sherpa_onnx` overflows its internal
+/// circular buffer and collapses fine speech spans into multi-minute blobs.
+const int kSileroVadWindowSize = 512;
+
+/// Pure-Dart PCM16 little-endian stream adapter that guarantees every call to
+/// [onWindow] receives an exact [windowSize]-sample normalized `Float32List`.
+final class SileroVadWindowStepper {
+  SileroVadWindowStepper({
+    this.windowSize = kSileroVadWindowSize,
+    required void Function(Float32List window) onWindow,
+  })  : _onWindow = onWindow,
+        _windowBuf = Float32List(windowSize);
+
+  final int windowSize;
+  final void Function(Float32List window) _onWindow;
+  final Float32List _windowBuf;
+  int _filled = 0;
+
+  /// Accepts an arbitrary little-endian PCM16 byte slice and emits one
+  /// [windowSize]-sample frame each time the window fills.
+  void acceptPcm16Bytes(Uint8List rawBytes, [int? byteLength]) {
+    final len = math.min<int>(rawBytes.length, byteLength ?? rawBytes.length);
+    final usableBytes = len & ~1;
+    if (usableBytes <= 0) return;
+    final sampleCount = usableBytes ~/ 2;
+    final bd = ByteData.sublistView(rawBytes, 0, usableBytes);
+
+    for (var i = 0; i < sampleCount; i++) {
+      _windowBuf[_filled++] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+      if (_filled == windowSize) {
+        _onWindow(_windowBuf);
+        _filled = 0;
+      }
+    }
+  }
+
+  /// Zero-pads and flushes any remaining partial tail (`< windowSize` samples)
+  /// at end-of-stream so boundary speech is not dropped.
+  void flushRemainder() {
+    if (_filled <= 0) return;
+    for (var i = _filled; i < windowSize; i++) {
+      _windowBuf[i] = 0.0;
+    }
+    _onWindow(_windowBuf);
+    _filled = 0;
+  }
+}
+
 /// Minimum audio duration (in seconds) before parallel time-sharded Silero VAD
 /// activates. Short clips run in a single isolate to avoid spawn overhead.
 const int _kMinShardDurationSeconds = 90;
@@ -316,7 +365,7 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
     }
   }
   sherpa.initBindings();
-  const windowSize = 512;
+  const windowSize = kSileroVadWindowSize;
   final config = sherpa.VadModelConfig(
     sileroVad: sherpa.SileroVadModelConfig(
       model: modelPath,
@@ -360,34 +409,30 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
   final raf = file.openSync(mode: FileMode.read);
   try {
     raf.setPositionSync(shard.readStartSample * 2);
-    const chunkSamples = windowSize * 32; // 16384 samples (~1.024s per FFI call)
-    const chunkBytes = chunkSamples * 2;
-    final rawBuf = Uint8List(chunkBytes);
-    final floatChunkBuf = Float32List(chunkSamples);
+    const readChunkSamples = windowSize * 32; // 16384 samples (~1.024s I/O read)
+    final rawBuf = Uint8List(readChunkSamples * 2);
+    final stepper = SileroVadWindowStepper(
+      windowSize: windowSize,
+      onWindow: (Float32List frame) {
+        vad.acceptWaveform(frame);
+        drainSegments();
+      },
+    );
     var remainingSamples = shard.readEndSample - shard.readStartSample;
 
     while (remainingSamples > 0) {
       if (cancelFile != null && cancelFile.existsSync()) {
         return const <AudioSpeechSpan>[];
       }
-      final toReadSamples = math.min<int>(chunkSamples, remainingSamples);
+      final toReadSamples = math.min<int>(readChunkSamples, remainingSamples);
       final bytesRead = raf.readIntoSync(rawBuf, 0, toReadSamples * 2);
       if (bytesRead <= 1) break;
       final usableBytes = bytesRead & ~1;
-      final sampleCount = usableBytes ~/ 2;
-      remainingSamples -= sampleCount;
-
-      final bd = ByteData.sublistView(rawBuf, 0, usableBytes);
-      final samples = sampleCount == chunkSamples
-          ? floatChunkBuf
-          : Float32List(sampleCount);
-      for (var i = 0; i < sampleCount; i++) {
-        samples[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
-      }
-      vad.acceptWaveform(samples);
-      drainSegments();
+      remainingSamples -= usableBytes ~/ 2;
+      stepper.acceptPcm16Bytes(rawBuf, usableBytes);
     }
 
+    stepper.flushRemainder();
     vad.flush();
     drainSegments();
   } finally {
