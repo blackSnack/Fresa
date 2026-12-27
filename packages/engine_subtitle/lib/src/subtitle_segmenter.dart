@@ -463,6 +463,10 @@ final class SubtitleSegmenter {
             _ellipsisEndRegex.hasMatch(words[i])) {
           return false;
         }
+        if (_interruptedEndRegex.hasMatch(words[i]) &&
+            _isSpeakerDashStart(words, i + 1)) {
+          return false;
+        }
       }
       // If a short declarative opener precedes a nearby next cue, let the
       // consolidation pass evaluate whether it belongs with the next phrase.
@@ -482,6 +486,15 @@ final class SubtitleSegmenter {
       }
     }
     return true;
+  }
+
+  static bool _isSpeakerDashStart(List<String> words, int index) {
+    if (index < 0 || index >= words.length) return false;
+    final w = words[index];
+    if (_speakerTokenRegex.hasMatch(w) && index + 1 < words.length) {
+      return true;
+    }
+    return _speakerAttachedRegex.hasMatch(w);
   }
 
   static List<_TimedToken> _projectTokens(
@@ -698,7 +711,8 @@ final class SubtitleSegmenter {
 
     // Pass 2: Backward-merge stranded ultra-short tails (<650ms) originating
     // from the SAME raw cue ONLY when the preceding clause is itself short,
-    // preventing a completed long sentence from absorbing a new short sentence.
+    // preventing a completed long sentence from absorbing a new short sentence
+    // and preserving question-and-answer boundaries (`Are you ready? Yes.`).
     var j = 1;
     while (j < work.length) {
       final prev = work[j - 1];
@@ -708,7 +722,11 @@ final class SubtitleSegmenter {
       final prevWords = _effectiveWordCount(prev);
       final curWords = _effectiveWordCount(cur);
       final sameRawCue = prev.last.sourceCueIndex == cur.first.sourceCueIndex;
-      if (sameRawCue &&
+      final prevEndsQuestion = _questionEndRegex.hasMatch(prev.last.text.trim());
+      final curEndsQuestion = _questionEndRegex.hasMatch(cur.last.text.trim());
+      final blockQuestionTurn = prevEndsQuestion && !curEndsQuestion;
+      if (!blockQuestionTurn &&
+          sameRawCue &&
           curWords <= cfg.tinyMaxWords &&
           curDur < cfg.shortTailMaxDurationMs &&
           prevWords <= cfg.shortTailPrevMaxWords &&

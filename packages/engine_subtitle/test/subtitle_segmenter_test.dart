@@ -407,5 +407,111 @@ void main() {
       expect(safeSnap[0].endMs, 2135);
       expect(safeSnap[1].startMs, 2135);
     });
+
+    test('preserves single-cue Q&A boundary in backward short-tail consolidation', () {
+      const enQa = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 3000,
+          text: 'Are you ready? Yes.',
+        ),
+      ];
+      final enRes = SubtitleSegmenter.segment(enQa, cefrLevel: 'B1');
+      expect(enRes.map((c) => c.text).toList(), <String>[
+        'Are you ready?',
+        'Yes.',
+      ]);
+
+      const zhQa = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 2600,
+          text: '你在家吗？ 在。',
+        ),
+      ];
+      final zhRes = SubtitleSegmenter.segment(zhQa, cefrLevel: 'B1');
+      expect(zhRes.map((c) => c.text).toList(), <String>[
+        '你在家吗？',
+        '在。',
+      ]);
+
+      // Declarative short tail inside the same cue still consolidates.
+      const declTail = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 2800,
+          text: 'Up the wooden hill. Come on.',
+        ),
+      ];
+      final declRes = SubtitleSegmenter.segment(declTail, cefrLevel: 'B1');
+      expect(declRes.map((c) => c.text).toList(), <String>[
+        'Up the wooden hill. Come on.',
+      ]);
+    });
+
+    test('splits standalone single-cue interrupted inline speaker turns without clean-cue fast-path bypass', () {
+      const interruptedSpaced = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 3000,
+          text: "- Wait a second-- - Don't interrupt me.",
+        ),
+      ];
+      final spacedRes =
+          SubtitleSegmenter.segment(interruptedSpaced, cefrLevel: 'B1');
+      expect(spacedRes.map((c) => c.text).toList(), <String>[
+        '- Wait a second--',
+        "- Don't interrupt me.",
+      ]);
+
+      const interruptedAttached = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 2800,
+          text: '- Wait a second-- -No.',
+        ),
+      ];
+      final attachedRes =
+          SubtitleSegmenter.segment(interruptedAttached, cefrLevel: 'B1');
+      expect(attachedRes.map((c) => c.text).toList(), <String>[
+        '- Wait a second--',
+        '-No.',
+      ]);
+
+      const interruptedEmDash = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 2800,
+          text: '- Wait a second— - Stop.',
+        ),
+      ];
+      final emDashRes =
+          SubtitleSegmenter.segment(interruptedEmDash, cefrLevel: 'B1');
+      expect(emDashRes.map((c) => c.text).toList(), <String>[
+        '- Wait a second—',
+        '- Stop.',
+      ]);
+
+      // Mid-sentence interruption without a second speaker dash stays 1 cue.
+      const singleSpeakerInterrupt = <ParsedSubtitleCue>[
+        ParsedSubtitleCue(
+          index: 0,
+          startMs: 1000,
+          endMs: 3200,
+          text: "It's like a car wreck-- you can't not watch.",
+        ),
+      ];
+      final singleRes =
+          SubtitleSegmenter.segment(singleSpeakerInterrupt, cefrLevel: 'B1');
+      expect(singleRes.map((c) => c.text).toList(), <String>[
+        "It's like a car wreck-- you can't not watch.",
+      ]);
+    });
   });
 }
