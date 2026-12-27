@@ -38,6 +38,15 @@ final playerPlayAudioBytesProvider =
   (_) => null,
 );
 
+/// Optional result-returning playback hook matching
+/// [playerPlayAudioBytesProvider] so single-cue audition surfaces real backend,
+/// device, audio-focus, and open failures instead of staying stuck in
+/// `playing` (#270 review).
+final playerPlayAudioBytesWithResultProvider = Provider<
+    Future<Result<void, EchoError>> Function(Uint8List bytes, double speed)?>(
+  (_) => null,
+);
+
 /// Optional stop hook matching [playerPlayAudioBytesProvider] so cancelling a
 /// shadowing comparison stops self-recording WAV playback immediately.
 final playerStopAudioBytesProvider = Provider<Future<void> Function()?>(

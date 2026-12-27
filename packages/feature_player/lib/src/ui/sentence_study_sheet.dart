@@ -81,6 +81,7 @@ class _SentenceStudySheetState extends ConsumerState<SentenceStudySheet>
     _cueAudioController = CueAudioPlaybackController(
       audioExtractionPort: ref.read(playerAudioExtractionPortProvider),
       playAudioBytes: ref.read(playerPlayAudioBytesProvider),
+      playAudioBytesWithResult: ref.read(playerPlayAudioBytesWithResultProvider),
       pauseAudioBytes: ref.read(playerPauseAudioBytesProvider),
       resumeAudioBytes: ref.read(playerResumeAudioBytesProvider),
       stopAudioBytes: ref.read(playerStopAudioBytesProvider),

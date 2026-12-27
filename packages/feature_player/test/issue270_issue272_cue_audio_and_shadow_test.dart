@@ -220,6 +220,127 @@ void main() {
       expect(slowExtractor.tokens.single?.isCancelled, isTrue);
       expect(slowController.state.status, CueAudioPlaybackStatus.idle);
     });
+
+    test('surfaces playback start failure when backend/device/open fails instead of staying playing', () async {
+      final extractor = _FakeAudioExtractionPort();
+      final controller = CueAudioPlaybackController(
+        audioExtractionPort: extractor,
+        playAudioBytesWithResult: (_, __) async => const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '输出设备不可用或音频引擎未就绪',
+          ),
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      const target = CueAudioTarget(
+        mediaId: 'local-1',
+        sourceScheme: 'local',
+        sourceUri: r'C:\media\demo.mp4',
+        cueIndex: 0,
+        startMs: 1000,
+        endMs: 3000,
+      );
+
+      await controller.toggle(target);
+      expect(controller.state.status, CueAudioPlaybackStatus.error);
+      expect(controller.state.errorMessage, contains('输出设备不可用'));
+    });
+
+    test('handles completion event arriving before play start future resolves', () async {
+      final extractor = _FakeAudioExtractionPort();
+      final completed = StreamController<bool>.broadcast();
+      addTearDown(completed.close);
+
+      final controller = CueAudioPlaybackController(
+        audioExtractionPort: extractor,
+        playAudioBytesWithResult: (_, __) async {
+          // Simulate a very short clip or synchronous backend completing
+          // before the openAndPlay/playBytes future returns.
+          completed.add(true);
+          await Future<void>.delayed(Duration.zero);
+          return const Ok<void, EchoError>(null);
+        },
+        completedStream: completed.stream,
+      );
+      addTearDown(controller.dispose);
+
+      const target = CueAudioTarget(
+        mediaId: 'local-1',
+        sourceScheme: 'local',
+        sourceUri: r'C:\media\demo.mp4',
+        cueIndex: 0,
+        startMs: 1000,
+        endMs: 2000,
+      );
+
+      await controller.toggle(target);
+      expect(controller.state.status, CueAudioPlaybackStatus.completed);
+    });
+
+    test('delayed old stop or pause never overwrites a newly started cue', () async {
+      final extractor = _FakeAudioExtractionPort();
+      final completed = StreamController<bool>.broadcast();
+      addTearDown(completed.close);
+
+      final pauseGate = Completer<void>();
+      final stopGate = Completer<void>();
+
+      final controller = CueAudioPlaybackController(
+        audioExtractionPort: extractor,
+        playAudioBytesWithResult: (_, __) async => const Ok<void, EchoError>(null),
+        pauseAudioBytes: () => pauseGate.future,
+        stopAudioBytes: () => stopGate.future,
+        completedStream: completed.stream,
+      );
+      addTearDown(controller.dispose);
+
+      const cue1 = CueAudioTarget(
+        mediaId: 'm-1',
+        sourceScheme: 'local',
+        sourceUri: r'C:\media\demo.mp4',
+        cueIndex: 1,
+        startMs: 1000,
+        endMs: 3000,
+      );
+      const cue2 = CueAudioTarget(
+        mediaId: 'm-1',
+        sourceScheme: 'local',
+        sourceUri: r'C:\media\demo.mp4',
+        cueIndex: 2,
+        startMs: 4000,
+        endMs: 6000,
+      );
+
+      // Start cue 1, begin slow pause, then immediately start cue 2.
+      await controller.playFromStart(cue1);
+      expect(controller.state.status, CueAudioPlaybackStatus.playing);
+      expect(controller.state.cueIndex, 1);
+
+      final slowPause = controller.pause();
+      await controller.playFromStart(cue2);
+      expect(controller.state.status, CueAudioPlaybackStatus.playing);
+      expect(controller.state.cueIndex, 2);
+
+      // Old pause finally resolves -> must NOT overwrite cue 2 to paused.
+      pauseGate.complete();
+      await slowPause;
+      expect(controller.state.status, CueAudioPlaybackStatus.playing);
+      expect(controller.state.cueIndex, 2);
+
+      // Now begin slow stop on cue 2, then immediately start cue 1 again.
+      final slowStop = controller.stop();
+      await controller.playFromStart(cue1);
+      expect(controller.state.status, CueAudioPlaybackStatus.playing);
+      expect(controller.state.cueIndex, 1);
+
+      // Old stop finally resolves -> must NOT overwrite cue 1 to idle.
+      stopGate.complete();
+      await slowStop;
+      expect(controller.state.status, CueAudioPlaybackStatus.playing);
+      expect(controller.state.cueIndex, 1);
+    });
   });
 
   group('#270 & #272 SentenceStudySheet + ShadowingStudioPanel', () {

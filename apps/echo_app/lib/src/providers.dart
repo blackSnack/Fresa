@@ -1539,6 +1539,45 @@ List<Override> buildRootProviderOverrides({
     playerPlayAudioBytesProvider.overrideWith(
       (ref) => ref.watch(casAudioPlayBytesProvider),
     ),
+    playerPlayAudioBytesWithResultProvider.overrideWith((ref) {
+      final player = ref.watch(casAudioBytesPlayerProvider);
+      final coordinator = ref.watch(echoAudioFocusCoordinatorProvider);
+      final logger = ref.watch(echoLoggerProvider);
+      return (bytes, speed) async {
+        final focusRes = await coordinator.requestCasPlayback();
+        if (focusRes.isErr) {
+          final err = focusRes.errorOrNull!;
+          unawaited(
+            logger.error(
+              'CAS cue playback audio focus denied: ${err.message}',
+              err.cause,
+            ),
+          );
+          return Err<void, EchoError>(err);
+        }
+        if (onPlayCasAudioBytes != null) {
+          try {
+            await onPlayCasAudioBytes(bytes, speed);
+            return const Ok<void, EchoError>(null);
+          } catch (e) {
+            return Err<void, EchoError>(
+              EchoError(
+                code: EchoErrorCode.unknown,
+                message: '播放当前句原声失败：$e',
+                cause: e,
+              ),
+            );
+          } finally {
+            coordinator.releaseChannel(AudioFocusChannel.casPlayback);
+          }
+        }
+        try {
+          return await player.playBytesWithResult(bytes, speed);
+        } finally {
+          coordinator.releaseChannel(AudioFocusChannel.casPlayback);
+        }
+      };
+    }),
     playerStopAudioBytesProvider.overrideWith(
       (ref) => ref.watch(casAudioBytesPlayerProvider).stop,
     ),

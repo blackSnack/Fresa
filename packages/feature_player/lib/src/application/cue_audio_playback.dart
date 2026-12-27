@@ -103,6 +103,8 @@ final class CueAudioPlaybackController
   CueAudioPlaybackController({
     AudioExtractionPort? audioExtractionPort,
     Future<void> Function(Uint8List bytes, double speed)? playAudioBytes,
+    Future<Result<void, EchoError>> Function(Uint8List bytes, double speed)?
+        playAudioBytesWithResult,
     Future<void> Function()? pauseAudioBytes,
     Future<void> Function()? resumeAudioBytes,
     Future<void> Function()? stopAudioBytes,
@@ -110,6 +112,7 @@ final class CueAudioPlaybackController
     void Function()? onBeforeStartAudio,
   })  : _audioExtractionPort = audioExtractionPort,
         _playAudioBytes = playAudioBytes,
+        _playAudioBytesWithResult = playAudioBytesWithResult,
         _pauseAudioBytes = pauseAudioBytes,
         _resumeAudioBytes = resumeAudioBytes,
         _stopAudioBytes = stopAudioBytes,
@@ -119,6 +122,9 @@ final class CueAudioPlaybackController
     _completedSub = _completedStream?.listen((completed) {
       if (!completed || !_acceptingCompletion || !mounted) return;
       _acceptingCompletion = false;
+      if (_awaitingStartGeneration == _generation) {
+        _completedDuringStart = true;
+      }
       state = state.copyWith(
         status: CueAudioPlaybackStatus.completed,
         clearError: true,
@@ -128,6 +134,8 @@ final class CueAudioPlaybackController
 
   final AudioExtractionPort? _audioExtractionPort;
   final Future<void> Function(Uint8List bytes, double speed)? _playAudioBytes;
+  final Future<Result<void, EchoError>> Function(Uint8List bytes, double speed)?
+      _playAudioBytesWithResult;
   final Future<void> Function()? _pauseAudioBytes;
   final Future<void> Function()? _resumeAudioBytes;
   final Future<void> Function()? _stopAudioBytes;
@@ -140,6 +148,8 @@ final class CueAudioPlaybackController
   Uint8List? _cachedBytes;
   String? _cachedKey;
   int _generation = 0;
+  int? _awaitingStartGeneration;
+  bool _completedDuringStart = false;
   bool _acceptingCompletion = false;
   bool _disposed = false;
 
@@ -169,8 +179,9 @@ final class CueAudioPlaybackController
   Future<void> playFromStart(CueAudioTarget target) async {
     if (_disposed) return;
 
+    final playBytesWithResult = _playAudioBytesWithResult;
     final playBytes = _playAudioBytes;
-    if (playBytes == null) {
+    if (playBytesWithResult == null && playBytes == null) {
       state = CueAudioPlaybackState(
         status: CueAudioPlaybackStatus.error,
         cueIndex: target.cueIndex,
@@ -197,6 +208,8 @@ final class CueAudioPlaybackController
     final gen = ++_generation;
     _activeKey = target.cacheKey;
     _acceptingCompletion = false;
+    _awaitingStartGeneration = null;
+    _completedDuringStart = false;
 
     final Uint8List audioBytes;
     if (_cachedKey == target.cacheKey && _cachedBytes != null) {
@@ -288,10 +301,24 @@ final class CueAudioPlaybackController
 
     if (_disposed || gen != _generation) return;
 
+    // Open completion acceptance BEFORE awaiting play start so very short
+    // clips or synchronous backends cannot lose an early completion event.
+    _awaitingStartGeneration = gen;
+    _completedDuringStart = false;
+    _acceptingCompletion = true;
+
+    Result<void, EchoError> startResult = const Ok<void, EchoError>(null);
     try {
-      await playBytes(audioBytes, 1.0);
+      if (playBytesWithResult != null) {
+        startResult = await playBytesWithResult(audioBytes, 1.0);
+      } else {
+        await playBytes!(audioBytes, 1.0);
+      }
     } catch (e) {
       if (_disposed || gen != _generation) return;
+      _awaitingStartGeneration = null;
+      _completedDuringStart = false;
+      _acceptingCompletion = false;
       state = CueAudioPlaybackState(
         status: CueAudioPlaybackStatus.error,
         cueIndex: target.cueIndex,
@@ -303,7 +330,43 @@ final class CueAudioPlaybackController
     }
 
     if (_disposed || gen != _generation) return;
-    _acceptingCompletion = true;
+    final completedEarly = _completedDuringStart;
+    _awaitingStartGeneration = null;
+    _completedDuringStart = false;
+
+    if (startResult.isErr) {
+      _acceptingCompletion = false;
+      final err = startResult.errorOrNull!;
+      if (err.code == EchoErrorCode.cancelled) {
+        state = CueAudioPlaybackState(
+          status: CueAudioPlaybackStatus.idle,
+          cueIndex: target.cueIndex,
+          startMs: target.startMs,
+          endMs: target.endMs,
+        );
+        return;
+      }
+      state = CueAudioPlaybackState(
+        status: CueAudioPlaybackStatus.error,
+        cueIndex: target.cueIndex,
+        startMs: target.startMs,
+        endMs: target.endMs,
+        errorMessage: err.message,
+      );
+      return;
+    }
+
+    if (completedEarly) {
+      _acceptingCompletion = false;
+      state = CueAudioPlaybackState(
+        status: CueAudioPlaybackStatus.completed,
+        cueIndex: target.cueIndex,
+        startMs: target.startMs,
+        endMs: target.endMs,
+      );
+      return;
+    }
+
     state = CueAudioPlaybackState(
       status: CueAudioPlaybackStatus.playing,
       cueIndex: target.cueIndex,
@@ -314,6 +377,9 @@ final class CueAudioPlaybackController
 
   Future<void> pause() async {
     if (_disposed || !state.isPlaying) return;
+    final gen = ++_generation;
+    _awaitingStartGeneration = null;
+    _completedDuringStart = false;
     _acceptingCompletion = false;
     final pauseFn = _pauseAudioBytes;
     try {
@@ -325,7 +391,7 @@ final class CueAudioPlaybackController
     } catch (_) {
       // Keep UI consistent with paused intent even if backend was already idle.
     }
-    if (_disposed) return;
+    if (_disposed || gen != _generation) return;
     state = state.copyWith(
       status: CueAudioPlaybackStatus.paused,
       clearError: true,
@@ -344,11 +410,17 @@ final class CueAudioPlaybackController
       return;
     }
     _onBeforeStartAudio?.call();
-    final gen = _generation;
+    final gen = ++_generation;
+    _awaitingStartGeneration = gen;
+    _completedDuringStart = false;
+    _acceptingCompletion = true;
     try {
       await resumeFn();
     } catch (e) {
       if (_disposed || gen != _generation) return;
+      _awaitingStartGeneration = null;
+      _completedDuringStart = false;
+      _acceptingCompletion = false;
       state = state.copyWith(
         status: CueAudioPlaybackStatus.error,
         errorMessage: '恢复播放当前句原声失败：$e',
@@ -356,7 +428,17 @@ final class CueAudioPlaybackController
       return;
     }
     if (_disposed || gen != _generation) return;
-    _acceptingCompletion = true;
+    final completedEarly = _completedDuringStart;
+    _awaitingStartGeneration = null;
+    _completedDuringStart = false;
+    if (completedEarly) {
+      _acceptingCompletion = false;
+      state = state.copyWith(
+        status: CueAudioPlaybackStatus.completed,
+        clearError: true,
+      );
+      return;
+    }
     state = state.copyWith(
       status: CueAudioPlaybackStatus.playing,
       clearError: true,
@@ -365,7 +447,9 @@ final class CueAudioPlaybackController
 
   Future<void> stop() async {
     _cancelInFlight();
-    ++_generation;
+    final gen = ++_generation;
+    _awaitingStartGeneration = null;
+    _completedDuringStart = false;
     _acceptingCompletion = false;
     final wasActive = state.isLoading || state.isPlaying || state.isPaused;
     if (wasActive) {
@@ -373,7 +457,7 @@ final class CueAudioPlaybackController
         await _stopAudioBytes?.call();
       } catch (_) {}
     }
-    if (_disposed) return;
+    if (_disposed || gen != _generation) return;
     state = CueAudioPlaybackState(
       status: CueAudioPlaybackStatus.idle,
       cueIndex: state.cueIndex,
