@@ -284,7 +284,7 @@ void main() {
     );
 
     testWidgets(
-      'pure silence surfaces floating SnackBar with zero layout shift',
+      'pure silence surfaces top non-displacing overlay toast with zero layout shift',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -308,7 +308,15 @@ void main() {
         await tester.tap(toggle);
         await tester.pump(const Duration(milliseconds: 200));
 
-        expect(find.byType(SnackBar), findsOneWidget);
+        expect(find.byType(SnackBar), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('未检测到有效录音，请检查麦克风或输入设备设置'),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('player_shadow_error_pill')),
           findsNothing,

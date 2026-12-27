@@ -314,9 +314,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         _beginZenFromController();
         return;
       case DictationStartFailed(:final error):
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        );
+        showEchoToast(context, error.message, isError: true);
         return;
     }
   }
@@ -793,9 +791,7 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         return;
       case DictationAttemptFailed(:final error):
         setState(() {});
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        );
+        showEchoToast(context, error.message, isError: true);
         return;
       case DictationAttemptAdvanced(:final enteredSummary):
         if (enteredSummary) {
@@ -901,14 +897,10 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
       case DictationSaveMissedIgnored():
         return;
       case DictationSaveMissedSaved(:final word):
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已将 $word 收入闪卡')),
-        );
+        showEchoToast(context, '已将 $word 收入闪卡');
         return;
       case DictationSaveMissedFailed(:final error):
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        );
+        showEchoToast(context, error.message, isError: true);
         return;
     }
   }

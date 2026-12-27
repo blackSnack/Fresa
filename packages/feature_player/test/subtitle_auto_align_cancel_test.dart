@@ -134,7 +134,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final alignBtn = find.text('自动对齐');
+      final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
       expect(alignBtn, findsOneWidget);
       await tester.tap(alignBtn);
       await tester.pump();
@@ -146,10 +146,16 @@ void main() {
       );
       expect(repo.receivedCancelToken!.isCancelled, isFalse);
 
-      // Tapping again cancels the active token and prevents stale UI update.
-      await tester.tap(find.text('取消'));
+      // Tapping again cancels the active token, shows one warning toast, and
+      // prevents stale UI update.
+      await tester.tap(alignBtn);
       await tester.pump();
       expect(repo.receivedCancelToken!.isCancelled, isTrue);
+      expect(
+        find.byKey(const ValueKey<String>('echo_overlay_toast')),
+        findsOneWidget,
+      );
+      expect(find.text('已取消自动对齐'), findsOneWidget);
 
       repo.completer.complete(
         const Err(EchoError(code: EchoErrorCode.cancelled, message: 'cancelled')),

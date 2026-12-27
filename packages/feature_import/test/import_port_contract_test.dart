@@ -161,7 +161,8 @@ void main() {
       find.byKey(const ValueKey<String>('echo_overlay_toast')),
       findsOneWidget,
     );
-    expect(find.text('已导入 2 个媒体，自动绑定 1 条字幕，1 条字幕语种未匹配'), findsOneWidget);
+    expect(find.text('已导入 2 个媒体，1 条字幕语种未匹配'), findsOneWidget);
+    expect(find.textContaining('自动绑定'), findsNothing);
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 5));

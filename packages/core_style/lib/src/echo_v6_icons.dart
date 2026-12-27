@@ -38,6 +38,7 @@ enum EchoV6IconKind {
   rss,
   playStream,
   brandWave,
+  autoAlign,
 }
 
 /// A small, theme-aware V6 vector icon.
@@ -535,6 +536,13 @@ final class _EchoV6IconPainter extends CustomPainter {
         _line(canvas, 12, 3, 12, 21, width: 2);
         _line(canvas, 16, 7, 16, 17, width: 2);
         _line(canvas, 20, 10, 20, 14, width: 2);
+      case EchoV6IconKind.autoAlign:
+        // Vertical calibration axis snapping two centered subtitle bars.
+        _line(canvas, 12, 3.5, 12, 20.5, width: 1.8);
+        _line(canvas, 4.5, 8.5, 9.5, 8.5, width: 2.1);
+        _line(canvas, 14.5, 8.5, 19.5, 8.5, width: 2.1);
+        _line(canvas, 6.5, 15.5, 9.5, 15.5, width: 2.1);
+        _line(canvas, 14.5, 15.5, 17.5, 15.5, width: 2.1);
     }
 
     canvas.restore();
