@@ -167,10 +167,7 @@ class _RemoteBrowserViewState extends ConsumerState<RemoteBrowserView> {
       if (!mounted) return;
       res.fold(
         onOk: (result) {
-          final subNote = result.subtitleFileName != null
-              ? '（已绑定 ${result.subtitleFileName}）'
-              : '';
-          _notify('已导入「${entry.name}」$subNote');
+          _notify('已导入「${entry.name}」');
           widget.onSingleImported?.call(result.mediaId);
         },
         onErr: (err) => _notify(err.message, isError: true),

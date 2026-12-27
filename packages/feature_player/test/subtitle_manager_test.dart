@@ -913,7 +913,7 @@ Welcome aboard our explorer.
     });
 
     testWidgets(
-        'shows persistent inline status caption and overlay toast on unreliable auto-align, cleared by manual nudge',
+        'shows single top overlay toast on unreliable auto-align with zero inline error or layout shift',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -962,21 +962,29 @@ Welcome aboard our explorer.
         find.byKey(const ValueKey<String>('sub_primary_slot_card')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
+      final importLocalBtn =
+          find.byKey(const ValueKey<String>('sub_import_local_btn'));
+      final beforeTopLeft = tester.getTopLeft(importLocalBtn);
+
+      await tester.tap(alignBtn);
       await tester.pumpAndSettle();
 
+      // #264: single top toast only, zero inline error text, zero layout shift.
       expect(
         find.byKey(const ValueKey<String>('sub_align_status_text')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('echo_overlay_toast')),
         findsOneWidget,
       );
-      expect(find.text('音频特征不足以自动对齐，请手动微调'), findsNWidgets(2));
+      expect(find.text('音频特征不足以自动对齐，请手动微调'), findsOneWidget);
+      expect(tester.getTopLeft(importLocalBtn), beforeTopLeft);
 
-      // Dismiss overlay toast cleanly; inline caption stays visible.
-      await tester.tap(find.byKey(const ValueKey<String>('echo_overlay_toast_close')));
+      // Dismiss overlay toast cleanly; layout stays fixed.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('echo_overlay_toast_close')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey<String>('echo_overlay_toast')),
@@ -984,16 +992,19 @@ Welcome aboard our explorer.
       );
       expect(
         find.byKey(const ValueKey<String>('sub_align_status_text')),
-        findsOneWidget,
+        findsNothing,
       );
+      expect(tester.getTopLeft(importLocalBtn), beforeTopLeft);
 
-      // Manual nudge clears the inline alignment status caption.
-      await tester.tap(find.byKey(const ValueKey<String>('sub_offset_plus_btn')));
+      // Manual nudge still works without layout shift.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('sub_offset_plus_btn')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey<String>('sub_align_status_text')),
         findsNothing,
       );
+      expect(tester.getTopLeft(importLocalBtn), beforeTopLeft);
     });
   });
 

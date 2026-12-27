@@ -63,8 +63,7 @@ class _SubtitleTrackManagerSheetState
   bool _loading = true;
   bool _translating = false;
   bool _aligning = false;
-  String? _alignStatusText;
-  bool _alignStatusIsError = false;
+  VoidCallback? _dismissAlignToast;
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
   CancelToken? _alignCancelToken;
@@ -85,16 +84,29 @@ class _SubtitleTrackManagerSheetState
     unawaited(_reload());
   }
 
+  void _clearAlignToast() {
+    final dismiss = _dismissAlignToast;
+    _dismissAlignToast = null;
+    dismiss?.call();
+  }
+
+  void _showAlignToast(
+    String message, {
+    EchoToastTone tone = EchoToastTone.success,
+  }) {
+    if (!mounted) return;
+    _dismissAlignToast = showEchoToast(context, message, tone: tone);
+  }
+
   void _handleExternalSlotChange() {
     final next = widget.slotController?.value;
     if (next == _selectedSlot || !mounted) return;
     setState(() {
       _selectedSlot = next;
-      if (next == null) {
-        _alignStatusText = null;
-        _alignStatusIsError = false;
-      }
     });
+    if (next == null) {
+      _clearAlignToast();
+    }
     widget.onDetailTitleChanged?.call(
       next == null
           ? null
@@ -105,11 +117,10 @@ class _SubtitleTrackManagerSheetState
   void _selectSlot(SubtitleSlot? slot) {
     setState(() {
       _selectedSlot = slot;
-      if (slot == null) {
-        _alignStatusText = null;
-        _alignStatusIsError = false;
-      }
     });
+    if (slot == null) {
+      _clearAlignToast();
+    }
     if (widget.slotController != null && widget.slotController!.value != slot) {
       widget.slotController!.value = slot;
     }
@@ -156,6 +167,7 @@ class _SubtitleTrackManagerSheetState
       _translateCancelToken?.cancel('media or library changed');
       _alignCancelToken?.cancel('media or library changed');
       _importCancelToken?.cancel('media or library changed');
+      _clearAlignToast();
       _dismissActiveSelectionDialog();
       unawaited(_reload());
     }
@@ -167,6 +179,7 @@ class _SubtitleTrackManagerSheetState
     _translateCancelToken?.cancel('sheet disposed');
     _alignCancelToken?.cancel('sheet disposed');
     _importCancelToken?.cancel('sheet disposed');
+    _clearAlignToast();
     _dismissActiveSelectionDialog();
     super.dispose();
   }
@@ -238,10 +251,9 @@ class _SubtitleTrackManagerSheetState
     if (!mounted) return;
     res.fold(
       onOk: (updated) {
+        _clearAlignToast();
         setState(() {
           _track = updated;
-          _alignStatusText = null;
-          _alignStatusIsError = false;
         });
         widget.onTrackUpdated(updated);
       },
@@ -257,9 +269,8 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken?.cancel('user cancelled');
       setState(() {
         _aligning = false;
-        _alignStatusText = '已取消自动对齐';
-        _alignStatusIsError = false;
       });
+      _showAlignToast('已取消自动对齐', tone: EchoToastTone.warning);
       return;
     }
     if (!_hasActiveTrack(slot)) return;
@@ -269,19 +280,15 @@ class _SubtitleTrackManagerSheetState
 
     setState(() {
       _aligning = true;
-      _alignStatusText = '正在准备音轨分析…';
-      _alignStatusIsError = false;
     });
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
       if (extractor == null || widget.sourceUri.isEmpty) {
         if (!silentOnUnsupported && mounted) {
-          const msg = '当前视频音频编码暂不支持自动对齐，请手动微调延迟';
-          setState(() {
-            _alignStatusText = msg;
-            _alignStatusIsError = true;
-          });
-          showEchoToast(context, msg, isError: true);
+          _showAlignToast(
+            '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+            tone: EchoToastTone.error,
+          );
         }
         return;
       }
@@ -294,23 +301,12 @@ class _SubtitleTrackManagerSheetState
         delayMs: activeAudio?.delayMs ?? 0,
         gainDb: activeAudio?.gainDb ?? 0,
         cancelToken: token,
-        onProgress: (p) {
-          if (!mounted || token.isCancelled) return;
-          setState(() {
-            _alignStatusText = p.message;
-            _alignStatusIsError = false;
-          });
-        },
       );
       if (!mounted || token.isCancelled) return;
       if (envRes.isErr) {
         final msg = envRes.errorOrNull!.message;
         if (!silentOnUnsupported) {
-          setState(() {
-            _alignStatusText = msg;
-            _alignStatusIsError = true;
-          });
-          showEchoToast(context, msg, isError: true);
+          _showAlignToast(msg, tone: EchoToastTone.error);
         }
         return;
       }
@@ -325,11 +321,7 @@ class _SubtitleTrackManagerSheetState
       if (alignRes.isErr) {
         final msg = alignRes.errorOrNull!.message;
         if (!silentOnUnsupported) {
-          setState(() {
-            _alignStatusText = msg;
-            _alignStatusIsError = true;
-          });
-          showEchoToast(context, msg, isError: true);
+          _showAlignToast(msg, tone: EchoToastTone.error);
         }
         return;
       }
@@ -345,56 +337,11 @@ class _SubtitleTrackManagerSheetState
                   : '已自动对齐视频音频（${_formatDelay(outcome.appliedOffsetMs)}）');
       setState(() {
         _track = outcome.track;
-        _alignStatusText = msg;
-        _alignStatusIsError = false;
       });
       widget.onTrackUpdated(outcome.track);
-      showEchoToast(context, msg);
+      _showAlignToast(msg, tone: EchoToastTone.success);
     } finally {
       if (mounted && _alignCancelToken == token) {
-        setState(() => _aligning = false);
-      }
-    }
-  }
-
-  Future<void> _estimateSecondaryOffsetFromPrimary() async {
-    if (_aligning ||
-        _track?.primaryBindingId == null ||
-        _track?.secondaryBindingId == null) {
-      return;
-    }
-    setState(() {
-      _aligning = true;
-      _alignStatusText = '正在按主轨估算偏移…';
-      _alignStatusIsError = false;
-    });
-    try {
-      final textRes =
-          await widget.repository.autoAlignSecondaryTrack(widget.mediaId);
-      if (!mounted) return;
-      textRes.fold(
-        onOk: (outcome) {
-          final msg = outcome.appliedOffsetMs == 0
-              ? '已按主轨时间轴估算偏移'
-              : '已按主轨估算偏移（${_formatDelay(outcome.appliedOffsetMs)}）';
-          setState(() {
-            _track = outcome.track;
-            _alignStatusText = msg;
-            _alignStatusIsError = false;
-          });
-          widget.onTrackUpdated(outcome.track);
-          showEchoToast(context, msg);
-        },
-        onErr: (error) {
-          setState(() {
-            _alignStatusText = error.message;
-            _alignStatusIsError = true;
-          });
-          showEchoToast(context, error.message, isError: true);
-        },
-      );
-    } finally {
-      if (mounted) {
         setState(() => _aligning = false);
       }
     }
@@ -918,106 +865,39 @@ class _SubtitleTrackManagerSheetState
         const EchoSectionHeader(title: '字幕延迟'),
         EchoSectionCard(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Row(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      hasActive ? '延迟时间' : '未开启',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color:
-                            hasActive ? tokens.textPrimary : tokens.textTertiary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  EchoStepperControl(
-                    valueText: offsetText,
-                    enabled: hasActive,
-                    decrementKey: const ValueKey<String>('sub_offset_minus_btn'),
-                    valueKey: const ValueKey<String>('sub_offset_value'),
-                    incrementKey: const ValueKey<String>('sub_offset_plus_btn'),
-                    onDecrement: () => _nudgeTrackOffset(slot, -100),
-                    onIncrement: () => _nudgeTrackOffset(slot, 100),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    key: const ValueKey<String>('sub_auto_align_btn'),
-                    onPressed: hasActive ? () => _autoAlignSlot(slot) : null,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 28),
-                    ),
-                    child: _aligning
-                        ? const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              SizedBox.square(
-                                dimension: 12,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 1.8),
-                              ),
-                              SizedBox(width: 6),
-                              Text('取消', style: TextStyle(fontSize: 12)),
-                            ],
-                          )
-                        : const Text('自动对齐', style: TextStyle(fontSize: 12)),
-                  ),
-                ],
-              ),
-              if (isSecondary) ...<Widget>[
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: OutlinedButton(
-                    key: const ValueKey<String>(
-                      'sub_estimate_secondary_from_primary_btn',
-                    ),
-                    onPressed: (_track?.primaryBindingId != null &&
-                            _track?.secondaryBindingId != null &&
-                            !_aligning)
-                        ? _estimateSecondaryOffsetFromPrimary
-                        : null,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 28),
-                    ),
-                    child: const Text(
-                      '按主轨估算偏移',
-                      style: TextStyle(fontSize: 12),
-                    ),
+              Expanded(
+                child: Text(
+                  hasActive ? '延迟时间' : '未开启',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: hasActive ? tokens.textPrimary : tokens.textTertiary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
-              ],
+              ),
+              EchoStepperControl(
+                valueText: offsetText,
+                enabled: hasActive,
+                decrementKey: const ValueKey<String>('sub_offset_minus_btn'),
+                valueKey: const ValueKey<String>('sub_offset_value'),
+                incrementKey: const ValueKey<String>('sub_offset_plus_btn'),
+                onDecrement: () => _nudgeTrackOffset(slot, -100),
+                onIncrement: () => _nudgeTrackOffset(slot, 100),
+              ),
+              const SizedBox(width: 8),
+              _AutoAlignIconButton(
+                key: const ValueKey<String>('sub_auto_align_btn'),
+                enabled: hasActive,
+                aligning: _aligning,
+                onTap: hasActive ? () => _autoAlignSlot(slot) : null,
+              ),
             ],
           ),
         ),
-        if (_alignStatusText != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6, left: 4, right: 4),
-            child: Text(
-              _alignStatusText!,
-              key: const ValueKey<String>('sub_align_status_text'),
-              style: TextStyle(
-                color: _alignStatusIsError ? tokens.danger : tokens.accentAcoustic,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
         const SizedBox(height: 16),
         const EchoSectionHeader(title: '添加字幕'),
         EchoSectionCard(
@@ -1409,6 +1289,80 @@ class _ActionRow extends StatelessWidget {
               color: tokens.textTertiary,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared compact auto-align icon button used identically by both primary and
+/// secondary subtitle slots (#265), matching [EchoStepperControl] height.
+class _AutoAlignIconButton extends StatelessWidget {
+  const _AutoAlignIconButton({
+    super.key,
+    required this.enabled,
+    required this.aligning,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final bool aligning;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = EchoStyleTokens.of(context);
+    final label = aligning ? '取消自动对齐' : '自动对齐';
+    final fg = aligning
+        ? tokens.accentAcoustic
+        : (enabled ? tokens.textPrimary : tokens.textTertiary);
+    final bg = aligning
+        ? tokens.accentAcousticSoft
+        : (enabled ? tokens.bgElevated : tokens.bgCanvas);
+
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Material(
+          color: bg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            side: aligning
+                ? BorderSide(
+                    color: tokens.accentAcoustic.withValues(alpha: 0.45),
+                    width: tokens.borderWidth,
+                  )
+                : tokens.subtleBorderSide,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(tokens.controlRadius),
+            child: SizedBox(
+              width: 32,
+              height: 28,
+              child: Center(
+                child: aligning
+                    ? SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: fg,
+                        ),
+                      )
+                    : EchoV6Icon(
+                        EchoV6IconKind.autoAlign,
+                        size: 15,
+                        color: fg,
+                      ),
+              ),
+            ),
+          ),
         ),
       ),
     );

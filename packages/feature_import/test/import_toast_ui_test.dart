@@ -493,10 +493,11 @@ void main() {
     expect(
       find.descendant(
         of: overlayToastFinder,
-        matching: find.textContaining('Clip.mp4'),
+        matching: find.text('已导入「Clip.mp4」'),
       ),
       findsOneWidget,
     );
+    expect(find.textContaining('已绑定'), findsNothing);
     expect(find.textContaining('已从远程目录导入媒体至资料库'), findsNothing);
 
     // Navigating back out of RemoteBrowserView clears its own toast.
