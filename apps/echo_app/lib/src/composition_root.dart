@@ -1099,6 +1099,102 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
   return updateRes.isOk;
 }
 
+/// Thin composition-root decorator on [RemoteConnectionStore] that evicts
+/// pooled SMB sessions whenever an SMB connection is deleted or updated
+/// (endpoint/credential change) without interrupting in-flight reads.
+final class SmbSessionEvictingConnectionStore
+    implements RemoteConnectionStore {
+  const SmbSessionEvictingConnectionStore({
+    required RemoteConnectionStore inner,
+    required Future<void> Function(String host, int port) onEvictSmbEndpoint,
+  })  : _inner = inner,
+        _onEvictSmbEndpoint = onEvictSmbEndpoint;
+
+  final RemoteConnectionStore _inner;
+  final Future<void> Function(String host, int port) _onEvictSmbEndpoint;
+
+  Future<void> _evictUrlIfSmb(VfsProtocol protocol, String endpointUrl) async {
+    if (protocol != VfsProtocol.smb) return;
+    final parsed = validateSmbUrl(endpointUrl);
+    final ep = parsed.valueOrNull;
+    if (ep == null) return;
+    await _onEvictSmbEndpoint(ep.host, ep.port);
+  }
+
+  @override
+  Future<Result<List<VfsConnectionConfig>, EchoError>> listConnections({
+    VfsProtocol? protocol,
+  }) =>
+      _inner.listConnections(protocol: protocol);
+
+  @override
+  Future<Result<VfsConnectionConfig?, EchoError>> getConnection(String id) =>
+      _inner.getConnection(id);
+
+  @override
+  Future<Result<VfsConnectionConfig, EchoError>> saveConnection({
+    String? id,
+    required VfsProtocol protocol,
+    required String name,
+    required String endpointUrl,
+    VfsCredentials? credentials,
+    bool clearCredentials = false,
+    String? lastBrowseDir,
+  }) async {
+    final previous = id == null
+        ? null
+        : (await _inner.getConnection(id)).valueOrNull;
+    final res = await _inner.saveConnection(
+      id: id,
+      protocol: protocol,
+      name: name,
+      endpointUrl: endpointUrl,
+      credentials: credentials,
+      clearCredentials: clearCredentials,
+      lastBrowseDir: lastBrowseDir,
+    );
+    if (res.isOk) {
+      final seen = <String>{};
+      Future<void> evictOnce(VfsProtocol proto, String url) async {
+        if (proto != VfsProtocol.smb) return;
+        final ep = validateSmbUrl(url).valueOrNull;
+        if (ep == null) return;
+        final key = '${ep.host.toLowerCase()}:${ep.port}';
+        if (seen.add(key)) {
+          await _onEvictSmbEndpoint(ep.host, ep.port);
+        }
+      }
+
+      if (previous != null) {
+        await evictOnce(previous.protocol, previous.endpointUrl);
+      }
+      await evictOnce(protocol, endpointUrl);
+    }
+    return res;
+  }
+
+  @override
+  Future<Result<VfsCredentials?, EchoError>> loadCredentials(String id) =>
+      _inner.loadCredentials(id);
+
+  @override
+  Future<Result<void, EchoError>> updateLastBrowseDir(
+    String id,
+    String dirPath,
+  ) =>
+      _inner.updateLastBrowseDir(id, dirPath);
+
+  @override
+  Future<Result<void, EchoError>> deleteConnection(String id) async {
+    final existing = (await _inner.getConnection(id)).valueOrNull;
+    final res = await _inner.deleteConnection(id);
+    if (res.isOk && existing != null) {
+      await _evictUrlIfSmb(existing.protocol, existing.endpointUrl);
+    }
+    return res;
+  }
+}
+
 /// Live handle returned by [bootstrapEchoCompositionRoot].
 final class EchoCompositionRoot {
   EchoCompositionRoot._({
@@ -1107,13 +1203,15 @@ final class EchoCompositionRoot {
     required this.container,
     required this.activeLibraryId,
     required this.startupPrefs,
-  });
+    Future<void> Function()? disposeOwnedSmbTransport,
+  }) : _disposeOwnedSmbTransport = disposeOwnedSmbTransport;
 
   final Directory storageRoot;
   final SqliteStorageBundle bundle;
   final ProviderContainer container;
   final StudyLibraryId activeLibraryId;
   final CompositionRootStartupPrefs startupPrefs;
+  final Future<void> Function()? _disposeOwnedSmbTransport;
   final CancelToken _postFrameCancelToken = CancelToken();
   final StreamController<TaskProgress> _maintenanceProgressController =
       StreamController<TaskProgress>.broadcast();
@@ -1198,14 +1296,19 @@ final class EchoCompositionRoot {
     return future;
   }
 
-  /// Disposes the Riverpod container, transitional DB (if owned), and closes
-  /// `global.sqlite` plus all open per-library background isolates.
+  /// Disposes the Riverpod container, transitional DB (if owned), closes
+  /// pooled SMB sessions, and closes `global.sqlite` plus all open per-library
+  /// background isolates.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     _postFrameCancelToken.cancel('Composition root disposed');
     await _maintenanceProgressController.close();
     container.dispose();
+    final disposeSmb = _disposeOwnedSmbTransport;
+    if (disposeSmb != null) {
+      await disposeSmb();
+    }
     await bundle.closeAll();
   }
 }
@@ -1285,6 +1388,16 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
     ),
   );
   ProviderContainer? container;
+  CompositeSmbTransport? ownedSmbTransport;
+
+  Future<void> evictActiveSmbEndpoint(String host, int port) async {
+    final active = smbTransport ?? ownedSmbTransport;
+    if (active is SmbConnectTransport) {
+      await active.evictEndpoint(host: host, port: port);
+    } else if (active is CompositeSmbTransport) {
+      await active.evictEndpoint(host: host, port: port);
+    }
+  }
 
   try {
     final activeIdRes = await bundle.globalStorage.getActiveLibraryId();
@@ -1361,6 +1474,27 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           initialStudyPlayback: startupPrefs.studyPlayback,
           onboardingCompleted: startupPrefs.onboardingCompleted,
           seedBundledDemo: false,
+        ),
+        if (smbTransport == null)
+          smbTransportProvider.overrideWith((ref) {
+            final isWindows = ref.watch(smbEnableWindowsUncProvider);
+            final transport = CompositeSmbTransport(
+              enableWindowsUnc: isWindows,
+              windowsUncFallback: TcpAndUncSmbTransport(
+                enableWindowsUnc: isWindows,
+              ),
+            );
+            ownedSmbTransport = transport;
+            ref.onDispose(() {
+              unawaited(transport.dispose());
+            });
+            return transport;
+          }),
+        remoteConnectionStoreProvider.overrideWithValue(
+          SmbSessionEvictingConnectionStore(
+            inner: bundle.remoteConnections,
+            onEvictSmbEndpoint: evictActiveSmbEndpoint,
+          ),
         ),
         if (transitionalDatabase == null)
           echoDatabaseProvider.overrideWith(
@@ -1456,9 +1590,21 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       container: container,
       activeLibraryId: activeLibraryId,
       startupPrefs: startupPrefs,
+      disposeOwnedSmbTransport: () async {
+        final owned = ownedSmbTransport;
+        ownedSmbTransport = null;
+        if (owned != null) {
+          await owned.dispose();
+        }
+      },
     );
   } catch (_) {
     container?.dispose();
+    final owned = ownedSmbTransport;
+    ownedSmbTransport = null;
+    if (owned != null) {
+      await owned.dispose();
+    }
     await bundle.closeAll();
     rethrow;
   }

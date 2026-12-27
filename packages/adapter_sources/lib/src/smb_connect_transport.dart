@@ -25,8 +25,12 @@ final class _PooledSmbSession {
   int? openTotalSize;
   RandomAccessFile? openRaf;
   int expectedNextOffset = -1;
+  int activeOps = 0;
   DateTime lastUsedAt = DateTime.now();
   Future<void> _serialTail = Future<void>.value();
+
+  bool get isIdle => activeOps <= 0;
+  bool get hasOpenResources => conn != null || openRaf != null;
 
   Future<T> runSerialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -85,6 +89,15 @@ final class SmbConnectTransport implements SmbTransport {
       _connectOverride;
   final LinkedHashMap<String, _PooledSmbSession> _sessions =
       LinkedHashMap<String, _PooledSmbSession>();
+  Timer? _idleTimer;
+  bool _disposed = false;
+  Future<void>? _disposeFuture;
+
+  /// Number of sessions currently held in the pool (for diagnostics/testing).
+  int get pooledSessionCount => _sessions.length;
+
+  /// Whether an idle reclamation timer is currently scheduled.
+  bool get hasScheduledIdleSweep => _idleTimer != null;
 
   static ({String domain, String username, String password}) _splitCredentials(
     VfsCredentials? credentials,
@@ -142,6 +155,47 @@ final class SmbConnectTransport implements SmbTransport {
     return '${endpoint.host.toLowerCase()}:${endpoint.port}|$digest';
   }
 
+  void _scheduleIdleSweep() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (_disposed || _sessions.isEmpty) return;
+
+    final now = DateTime.now();
+    Duration? soonest;
+    for (final session in _sessions.values) {
+      if (!session.isIdle) continue;
+      final remaining = sessionIdleTimeout - now.difference(session.lastUsedAt);
+      if (soonest == null || remaining < soonest) {
+        soonest = remaining;
+      }
+    }
+    if (soonest == null) return;
+    final delay = soonest <= Duration.zero ? Duration.zero : soonest;
+    _idleTimer = Timer(delay, _reapIdleSessions);
+  }
+
+  void _reapIdleSessions() {
+    _idleTimer = null;
+    if (_disposed || _sessions.isEmpty) return;
+
+    final now = DateTime.now();
+    final expiredKeys = <String>[];
+    for (final entry in _sessions.entries) {
+      final session = entry.value;
+      if (session.isIdle &&
+          now.difference(session.lastUsedAt) >= sessionIdleTimeout) {
+        expiredKeys.add(entry.key);
+      }
+    }
+    for (final k in expiredKeys) {
+      final removed = _sessions.remove(k);
+      if (removed != null) {
+        unawaited(removed.runSerialized(removed.closeConnection));
+      }
+    }
+    _scheduleIdleSweep();
+  }
+
   _PooledSmbSession _acquireSession(
     SmbEndpoint endpoint,
     VfsCredentials? credentials,
@@ -149,7 +203,9 @@ final class SmbConnectTransport implements SmbTransport {
     final now = DateTime.now();
     final expiredKeys = <String>[];
     for (final entry in _sessions.entries) {
-      if (now.difference(entry.value.lastUsedAt) > sessionIdleTimeout) {
+      final session = entry.value;
+      if (session.isIdle &&
+          now.difference(session.lastUsedAt) >= sessionIdleTimeout) {
         expiredKeys.add(entry.key);
       }
     }
@@ -163,31 +219,74 @@ final class SmbConnectTransport implements SmbTransport {
     final key = _sessionKey(endpoint, credentials);
     final existing = _sessions.remove(key);
     if (existing != null) {
+      existing.activeOps++;
       existing.lastUsedAt = now;
       _sessions[key] = existing;
+      _scheduleIdleSweep();
       return existing;
     }
 
-    final created = _PooledSmbSession(key: key)..lastUsedAt = now;
+    final created = _PooledSmbSession(key: key)
+      ..activeOps = 1
+      ..lastUsedAt = now;
     _sessions[key] = created;
     final cap = maxPooledSessions < 1 ? 1 : maxPooledSessions;
     while (_sessions.length > cap) {
-      final oldestKey = _sessions.keys.first;
-      final oldest = _sessions.remove(oldestKey);
-      if (oldest != null) {
-        unawaited(oldest.runSerialized(oldest.closeConnection));
+      String? victimKey;
+      for (final entry in _sessions.entries) {
+        if (entry.key == key) continue;
+        if (entry.value.isIdle) {
+          victimKey = entry.key;
+          break;
+        }
+      }
+      victimKey ??= _sessions.keys.firstWhere((k) => k != key, orElse: () => '');
+      if (victimKey.isEmpty) break;
+      final victim = _sessions.remove(victimKey);
+      if (victim != null) {
+        unawaited(victim.runSerialized(victim.closeConnection));
       }
     }
+    _scheduleIdleSweep();
     return created;
   }
 
-  /// Closes all cached SMB sessions and open file handles cleanly.
-  Future<void> dispose() async {
+  /// Evicts all pooled sessions targeting [host] (and optional [port]),
+  /// draining any in-flight operations cleanly before closing handles/sockets.
+  Future<void> evictEndpoint({required String host, int? port}) async {
+    final normalizedHost = host.trim().toLowerCase();
+    if (normalizedHost.isEmpty) return;
+    final prefix = port != null ? '$normalizedHost:$port|' : '$normalizedHost:';
+    final matchingKeys = _sessions.keys
+        .where((k) => k.startsWith(prefix))
+        .toList(growable: false);
+    if (matchingKeys.isEmpty) return;
+    final evicted = <_PooledSmbSession>[];
+    for (final k in matchingKeys) {
+      final removed = _sessions.remove(k);
+      if (removed != null) evicted.add(removed);
+    }
+    _scheduleIdleSweep();
+    await Future.wait<void>(
+      evicted.map((s) => s.runSerialized(s.closeConnection)),
+    );
+  }
+
+  /// Closes all cached SMB sessions, open file handles, and idle sweep timers.
+  /// Idempotent: concurrent or repeated callers await the same cleanup future.
+  Future<void> dispose() {
+    final existing = _disposeFuture;
+    if (existing != null) return existing;
+    _disposed = true;
+    _idleTimer?.cancel();
+    _idleTimer = null;
     final all = _sessions.values.toList(growable: false);
     _sessions.clear();
-    for (final session in all) {
-      await session.runSerialized(session.closeConnection);
-    }
+    final future = Future.wait<void>(
+      all.map((s) => s.runSerialized(s.closeConnection)),
+    ).then((_) {});
+    _disposeFuture = future;
+    return future;
   }
 
   Future<SmbConnect> _connect(
@@ -500,6 +599,11 @@ final class SmbConnectTransport implements SmbTransport {
     VfsCredentials? credentials,
     CancelToken? cancelToken,
   }) async {
+    if (_disposed) {
+      return const Err<VfsByteSlice, EchoError>(
+        EchoError(code: EchoErrorCode.cancelled, message: 'SMB 传输层已释放'),
+      );
+    }
     if (cancelToken?.isCancelled ?? false) {
       return const Err<VfsByteSlice, EchoError>(
         EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
@@ -514,27 +618,14 @@ final class SmbConnectTransport implements SmbTransport {
     final session = _acquireSession(endpoint, credentials);
     final shareRelPath = _shareRelativePath(endpoint, remotePath);
     return session.runSerialized(() async {
-      final reusedExisting = session.conn != null;
       try {
-        return await _readRangeAttempt(
-          session,
-          endpoint,
-          shareRelPath,
-          offset: offset,
-          length: length,
-          credentials: credentials,
-          cancelToken: cancelToken,
-        );
-      } catch (e) {
-        final mapped = _mapError(e, '读取 SMB 分片失败');
-        await session.closeConnection();
-        if (!reusedExisting ||
-            mapped.code == EchoErrorCode.authFailed ||
-            mapped.code == EchoErrorCode.notFound ||
-            (cancelToken?.isCancelled ?? false)) {
-          return Err<VfsByteSlice, EchoError>(mapped);
+        if (_disposed) {
+          await session.closeConnection();
+          return const Err<VfsByteSlice, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: 'SMB 传输层已释放'),
+          );
         }
-        // Single transparent reconnect retry when a pooled session went stale.
+        final reusedExisting = session.conn != null;
         try {
           return await _readRangeAttempt(
             session,
@@ -545,9 +636,42 @@ final class SmbConnectTransport implements SmbTransport {
             credentials: credentials,
             cancelToken: cancelToken,
           );
-        } catch (retryErr) {
+        } catch (e) {
+          final mapped = _mapError(e, '读取 SMB 分片失败');
           await session.closeConnection();
-          return Err<VfsByteSlice, EchoError>(_mapError(retryErr, '读取 SMB 分片失败'));
+          if (_disposed ||
+              !reusedExisting ||
+              mapped.code == EchoErrorCode.authFailed ||
+              mapped.code == EchoErrorCode.notFound ||
+              (cancelToken?.isCancelled ?? false)) {
+            return Err<VfsByteSlice, EchoError>(mapped);
+          }
+          // Single transparent reconnect retry when a pooled session went stale.
+          try {
+            return await _readRangeAttempt(
+              session,
+              endpoint,
+              shareRelPath,
+              offset: offset,
+              length: length,
+              credentials: credentials,
+              cancelToken: cancelToken,
+            );
+          } catch (retryErr) {
+            await session.closeConnection();
+            return Err<VfsByteSlice, EchoError>(
+              _mapError(retryErr, '读取 SMB 分片失败'),
+            );
+          }
+        }
+      } finally {
+        session.activeOps = session.activeOps > 0 ? session.activeOps - 1 : 0;
+        session.lastUsedAt = DateTime.now();
+        if (!_disposed && identical(_sessions[session.key], session)) {
+          if (session.isIdle && !session.hasOpenResources) {
+            _sessions.remove(session.key);
+          }
+          _scheduleIdleSweep();
         }
       }
     });
@@ -642,6 +766,27 @@ final class CompositeSmbTransport implements SmbTransport {
   final SmbTransport _primary;
   final SmbTransport _windowsUncFallback;
   final bool enableWindowsUnc;
+
+  /// Evicts pooled SMB sessions for [host] (and optional [port]) on the
+  /// underlying transport without interrupting in-flight reads.
+  Future<void> evictEndpoint({required String host, int? port}) async {
+    final primary = _primary;
+    if (primary is SmbConnectTransport) {
+      await primary.evictEndpoint(host: host, port: port);
+    } else if (primary is CompositeSmbTransport) {
+      await primary.evictEndpoint(host: host, port: port);
+    }
+  }
+
+  /// Disposes pooled SMB sessions and timers on the underlying transport.
+  Future<void> dispose() async {
+    final primary = _primary;
+    if (primary is SmbConnectTransport) {
+      await primary.dispose();
+    } else if (primary is CompositeSmbTransport) {
+      await primary.dispose();
+    }
+  }
 
   bool _canUseWindowsFallback(SmbEndpoint endpoint) =>
       enableWindowsUnc && endpoint.port == 445 && endpoint.share.isNotEmpty;

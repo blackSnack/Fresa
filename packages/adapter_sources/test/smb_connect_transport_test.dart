@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -117,6 +118,7 @@ void main() {
       final transport = SmbConnectTransport(
         connectOverride: (_, __) async => fakeConn,
       );
+      addTearDown(transport.dispose);
 
       final res = await transport.readRange(
         endpoint,
@@ -143,6 +145,7 @@ void main() {
       final transport = SmbConnectTransport(
         connectOverride: (_, __) async => fakeConn,
       );
+      addTearDown(transport.dispose);
 
       final res = await transport.readFile(
         endpoint,
@@ -163,6 +166,7 @@ void main() {
       final transport = SmbConnectTransport(
         connectOverride: (_, __) async => fakeConn,
       );
+      addTearDown(transport.dispose);
 
       final res = await transport.readFile(
         endpoint,
@@ -338,16 +342,306 @@ void main() {
         expect(connectCalls, 2);
       },
     );
+
+    test(
+      'idle pooled SMB session and open file handle are automatically closed after sessionIdleTimeout without any subsequent calls',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(16000, (i) => i & 0xFF),
+        );
+        final fakeConn = _BufferedFakeSmbConnect(payload);
+        final transport = SmbConnectTransport(
+          sessionIdleTimeout: const Duration(milliseconds: 60),
+          connectOverride: (_, __) async => fakeConn,
+        );
+        addTearDown(transport.dispose);
+
+        final res = await transport.readRange(
+          endpoint,
+          '/idle.mkv',
+          offset: 0,
+          length: 4096,
+        );
+        expect(res.isOk, isTrue);
+        expect(fakeConn.openCalls, 1);
+        expect(fakeConn.rafCloseCalls, 0);
+        expect(fakeConn.closeCalls, 0);
+        expect(transport.pooledSessionCount, 1);
+        expect(transport.hasScheduledIdleSweep, isTrue);
+
+        // No further calls are made; idle timer must reclaim both openRaf & conn.
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+
+        expect(fakeConn.rafCloseCalls, 1);
+        expect(fakeConn.closeCalls, 1);
+        expect(transport.pooledSessionCount, 0);
+        expect(transport.hasScheduledIdleSweep, isFalse);
+      },
+    );
+
+    test(
+      'active and queued reads spanning longer than sessionIdleTimeout are never closed mid-flight, then reclaim once idle',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(24000, (i) => (i * 5 + 3) & 0xFF),
+        );
+        final firstReadGate = Completer<void>();
+        final firstReadStarted = Completer<void>();
+        final fakeConn = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (callIndex) async {
+            if (callIndex == 1) {
+              firstReadStarted.complete();
+              await firstReadGate.future;
+            }
+          },
+        );
+        final transport = SmbConnectTransport(
+          sessionIdleTimeout: const Duration(milliseconds: 50),
+          connectOverride: (_, __) async => fakeConn,
+        );
+        addTearDown(transport.dispose);
+
+        final fut1 = transport.readRange(
+          endpoint,
+          '/slow.mkv',
+          offset: 0,
+          length: 4096,
+        );
+        await firstReadStarted.future;
+
+        // Queue a second sequential read behind the active read.
+        final fut2 = transport.readRange(
+          endpoint,
+          '/slow.mkv',
+          offset: 4096,
+          length: 4096,
+        );
+
+        // Wait well past sessionIdleTimeout while call #1 is active & call #2 is queued.
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(fakeConn.closeCalls, 0);
+        expect(fakeConn.rafCloseCalls, 0);
+
+        firstReadGate.complete();
+        final res1 = await fut1;
+        final res2 = await fut2;
+        expect(res1.isOk, isTrue);
+        expect(res2.isOk, isTrue);
+        expect(res1.valueOrNull!.bytes, payload.sublist(0, 4096));
+        expect(res2.valueOrNull!.bytes, payload.sublist(4096, 8192));
+        expect(fakeConn.openCalls, 1);
+        expect(fakeConn.closeCalls, 0);
+
+        // Once both reads finish and remain idle past sessionIdleTimeout, close cleanly.
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(fakeConn.rafCloseCalls, 1);
+        expect(fakeConn.closeCalls, 1);
+        expect(transport.pooledSessionCount, 0);
+        expect(transport.hasScheduledIdleSweep, isFalse);
+      },
+    );
+
+    test(
+      'evictEndpoint immediately closes matching idle host sessions, drains in-flight reads before closing, and preserves other hosts',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(16000, (i) => (i * 3) & 0xFF),
+        );
+        const hostA = endpoint;
+        const hostB = SmbEndpoint(
+          host: '192.168.1.50',
+          port: 445,
+          share: 'Other',
+          basePath: '/',
+        );
+        final readGateA = Completer<void>();
+        final readStartedA = Completer<void>();
+        final connA1 = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (callIndex) async {
+            if (callIndex == 2) {
+              readStartedA.complete();
+              await readGateA.future;
+            }
+          },
+        );
+        final connA2 = _BufferedFakeSmbConnect(payload);
+        final connB = _BufferedFakeSmbConnect(payload);
+        var aConnects = 0;
+
+        final transport = SmbConnectTransport(
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (ep, _) async {
+            if (ep.host == hostB.host) return connB;
+            aConnects++;
+            return aConnects == 1 ? connA1 : connA2;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        expect(
+          (await transport.readRange(hostA, '/a.mkv', offset: 0, length: 4096))
+              .isOk,
+          isTrue,
+        );
+        expect(
+          (await transport.readRange(hostB, '/b.mkv', offset: 0, length: 4096))
+              .isOk,
+          isTrue,
+        );
+
+        // Start a second read on hostA and evict hostA while it is in-flight.
+        final inFlightA = transport.readRange(
+          hostA,
+          '/a.mkv',
+          offset: 4096,
+          length: 4096,
+        );
+        await readStartedA.future;
+
+        final evictFuture = transport.evictEndpoint(
+          host: hostA.host,
+          port: hostA.port,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        // Must not yank connA1 while in-flight read is still running.
+        expect(connA1.closeCalls, 0);
+        expect(connB.closeCalls, 0);
+
+        readGateA.complete();
+        final inFlightRes = await inFlightA;
+        await evictFuture;
+
+        expect(inFlightRes.isOk, isTrue);
+        expect(inFlightRes.valueOrNull!.bytes, payload.sublist(4096, 8192));
+        expect(connA1.rafCloseCalls, 1);
+        expect(connA1.closeCalls, 1);
+        // Host B remains warm and untouched.
+        expect(connB.closeCalls, 0);
+
+        // Next read on hostA opens a fresh session (connA2).
+        final afterEvict = await transport.readRange(
+          hostA,
+          '/a.mkv',
+          offset: 0,
+          length: 2048,
+        );
+        expect(afterEvict.isOk, isTrue);
+        expect(aConnects, 2);
+      },
+    );
+
+    test(
+      'CompositeSmbTransport forwards dispose/evictEndpoint and rejects post-dispose reads without leaking connections or timers',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(8192, (i) => i & 0xFF),
+        );
+        var connectCalls = 0;
+        final fakeConn = _BufferedFakeSmbConnect(payload);
+        final inner = SmbConnectTransport(
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (_, __) async {
+            connectCalls++;
+            return fakeConn;
+          },
+        );
+        final composite = CompositeSmbTransport(primary: inner);
+
+        final ok = await composite.readRange(
+          endpoint,
+          '/c.mkv',
+          offset: 0,
+          length: 2048,
+        );
+        expect(ok.isOk, isTrue);
+        expect(inner.pooledSessionCount, 1);
+
+        await composite.dispose();
+        expect(fakeConn.rafCloseCalls, 1);
+        expect(fakeConn.closeCalls, 1);
+        expect(inner.pooledSessionCount, 0);
+        expect(inner.hasScheduledIdleSweep, isFalse);
+
+        final afterDispose = await composite.readRange(
+          endpoint,
+          '/c.mkv',
+          offset: 2048,
+          length: 2048,
+        );
+        expect(afterDispose.isErr, isTrue);
+        expect(afterDispose.errorOrNull!.code, EchoErrorCode.cancelled);
+        expect(connectCalls, 1);
+        expect(inner.hasScheduledIdleSweep, isFalse);
+      },
+    );
+
+    test(
+      'bounded pool eviction prefers idle sessions over active in-flight sessions',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(8192, (i) => i & 0xFF),
+        );
+        const ep1 = SmbEndpoint(host: '10.0.0.1', port: 445, share: 'S', basePath: '/');
+        const ep2 = SmbEndpoint(host: '10.0.0.2', port: 445, share: 'S', basePath: '/');
+        const ep3 = SmbEndpoint(host: '10.0.0.3', port: 445, share: 'S', basePath: '/');
+
+        final gate1 = Completer<void>();
+        final started1 = Completer<void>();
+        final conn1 = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (n) async {
+            if (n == 2) {
+              started1.complete();
+              await gate1.future;
+            }
+          },
+        );
+        final conn2 = _BufferedFakeSmbConnect(payload);
+        final conn3 = _BufferedFakeSmbConnect(payload);
+
+        final transport = SmbConnectTransport(
+          maxPooledSessions: 2,
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (ep, _) async {
+            if (ep.host == ep1.host) return conn1;
+            if (ep.host == ep2.host) return conn2;
+            return conn3;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.readRange(ep1, '/1.mkv', offset: 0, length: 2048);
+        await transport.readRange(ep2, '/2.mkv', offset: 0, length: 2048);
+
+        // Make ep1 (oldest in LRU) active while ep2 is idle.
+        final active1 = transport.readRange(ep1, '/1.mkv', offset: 2048, length: 2048);
+        await started1.future;
+
+        // Bringing in ep3 exceeds maxPooledSessions=2 -> must evict idle ep2, not active ep1.
+        final res3 = await transport.readRange(ep3, '/3.mkv', offset: 0, length: 2048);
+        expect(res3.isOk, isTrue);
+        expect(conn2.closeCalls, 1);
+        expect(conn1.closeCalls, 0);
+
+        gate1.complete();
+        expect((await active1).isOk, isTrue);
+      },
+    );
   });
 }
 
 final class _BufferedFakeSmbConnect implements SmbConnect {
-  _BufferedFakeSmbConnect(this._bytes);
+  _BufferedFakeSmbConnect(this._bytes, {this.onBeforeRead});
 
   final Uint8List _bytes;
+  final Future<void> Function(int readCallIndex)? onBeforeRead;
   int fileCalls = 0;
   int openCalls = 0;
   int openReadCalls = 0;
+  int readIntoCalls = 0;
+  int rafCloseCalls = 0;
   int closeCalls = 0;
   Object? failReadsWith;
 
@@ -376,7 +670,18 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
     FileMode mode = FileMode.read,
   }) async {
     openCalls++;
-    return _InMemoryRandomAccessFile(_bytes, () => failReadsWith);
+    return _InMemoryRandomAccessFile(
+      _bytes,
+      () => failReadsWith,
+      onRead: () async {
+        readIntoCalls++;
+        final cb = onBeforeRead;
+        if (cb != null) await cb(readIntoCalls);
+      },
+      onClose: () {
+        rafCloseCalls++;
+      },
+    );
   }
 
   @override
@@ -386,10 +691,17 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
 }
 
 final class _InMemoryRandomAccessFile implements RandomAccessFile {
-  _InMemoryRandomAccessFile(this._bytes, this._readError);
+  _InMemoryRandomAccessFile(
+    this._bytes,
+    this._readError, {
+    this.onRead,
+    this.onClose,
+  });
 
   final Uint8List _bytes;
   final Object? Function() _readError;
+  final Future<void> Function()? onRead;
+  final void Function()? onClose;
   int _position = 0;
 
   @override
@@ -403,6 +715,8 @@ final class _InMemoryRandomAccessFile implements RandomAccessFile {
 
   @override
   Future<int> readInto(List<int> buffer, [int start = 0, int? end]) async {
+    final cb = onRead;
+    if (cb != null) await cb();
     final err = _readError();
     if (err != null) throw err;
     final stop = end ?? buffer.length;
@@ -416,5 +730,7 @@ final class _InMemoryRandomAccessFile implements RandomAccessFile {
   }
 
   @override
-  Future<void> close() async {}
+  Future<void> close() async {
+    onClose?.call();
+  }
 }

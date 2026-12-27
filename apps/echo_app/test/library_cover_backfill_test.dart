@@ -11,9 +11,12 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
+import 'package:feature_import/feature_import.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+import 'support/test_dictionary_port.dart';
 
 final class _FakeProbe implements MediaMetadataProbe {
   _FakeProbe(this._handler);
@@ -1183,6 +1186,110 @@ void main() {
           .valueOrNull!;
       expect(updated.durationMs, 456000);
       expect(updated.coverBlobHash, isNotNull);
+    },
+  );
+
+  test(
+    'production composition root owns shared CompositeSmbTransport, wraps RemoteConnectionStore for eviction, and disposes pool on root.dispose()',
+    () async {
+      final rootDir =
+          await Directory.systemTemp.createTemp('echo_smb_root_lifecycle_');
+      addTearDown(() async {
+        if (rootDir.existsSync()) {
+          await rootDir.delete(recursive: true);
+        }
+      });
+
+      final root = await bootstrapEchoCompositionRoot(
+        storageRoot: rootDir,
+        dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+        mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
+        hostOs: HostOperatingSystem.ios,
+        hostFormFactor: DeviceFormFactor.phone,
+        animateDictationBreathing: false,
+      );
+
+      final transport = root.container.read(smbTransportProvider);
+      expect(transport, isA<CompositeSmbTransport>());
+      expect(
+        root.container.read(remoteConnectionStoreProvider),
+        isA<SmbSessionEvictingConnectionStore>(),
+      );
+
+      await root.dispose();
+
+      // After composition root disposal, the owned SMB transport pool is closed
+      // and rejects new reads without spawning connections or idle timers.
+      final postDispose = await transport!.readRange(
+        const SmbEndpoint(host: '192.168.1.99', port: 445, share: 'TV'),
+        '/Shameless/S01E01.mkv',
+        offset: 0,
+        length: 64,
+      );
+      expect(postDispose.isErr, isTrue);
+      expect(postDispose.errorOrNull!.code, EchoErrorCode.cancelled);
+    },
+  );
+
+  test(
+    'SmbSessionEvictingConnectionStore evicts old and new SMB endpoints on save/update/delete while ignoring non-SMB connections',
+    () async {
+      final evicted = <String>[];
+      final store = SmbSessionEvictingConnectionStore(
+        inner: bundle.remoteConnections,
+        onEvictSmbEndpoint: (host, port) async {
+          evicted.add('$host:$port');
+        },
+      );
+
+      final created = (await store.saveConnection(
+        protocol: VfsProtocol.smb,
+        name: 'NAS 1',
+        endpointUrl: 'smb://192.168.1.10/Movies',
+        credentials: const VfsCredentials(username: 'u1', password: 'p1'),
+      ))
+          .valueOrNull!;
+      expect(evicted, <String>['192.168.1.10:445']);
+
+      evicted.clear();
+      // Updating credentials on the same host evicts once (deduplicated).
+      final updatedSameHost = (await store.saveConnection(
+        id: created.id,
+        protocol: VfsProtocol.smb,
+        name: 'NAS 1',
+        endpointUrl: 'smb://192.168.1.10/Movies',
+        credentials: const VfsCredentials(username: 'u1', password: 'p2'),
+      ))
+          .valueOrNull!;
+      expect(evicted, <String>['192.168.1.10:445']);
+
+      evicted.clear();
+      // Replacing host evicts both the previous host and the new host.
+      final movedHost = (await store.saveConnection(
+        id: updatedSameHost.id,
+        protocol: VfsProtocol.smb,
+        name: 'NAS 2',
+        endpointUrl: 'smb://192.168.1.20:1445/Shows',
+      ))
+          .valueOrNull!;
+      expect(evicted, <String>['192.168.1.10:445', '192.168.1.20:1445']);
+
+      evicted.clear();
+      // Deleting the SMB connection evicts its endpoint.
+      expect((await store.deleteConnection(movedHost.id)).isOk, isTrue);
+      expect(evicted, <String>['192.168.1.20:1445']);
+
+      evicted.clear();
+      // WebDAV save & delete never trigger SMB eviction.
+      final webdav = (await store.saveConnection(
+        protocol: VfsProtocol.webdav,
+        name: 'WebDAV',
+        endpointUrl: 'https://dav.example.com/media',
+      ))
+          .valueOrNull!;
+      expect((await store.deleteConnection(webdav.id)).isOk, isTrue);
+      expect(evicted, isEmpty);
     },
   );
 }
