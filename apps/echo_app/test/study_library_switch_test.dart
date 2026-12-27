@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'support/test_dictionary_port.dart';
 
 /// Thin delegating spy around a real [StudyLibraryLifecyclePort] to pause or
 /// observe `openAndVerifyLibrary` and `pinForegroundLibrary` calls.
@@ -201,6 +202,7 @@ void main() {
       await seedBundle.closeAll();
 
       root = await bootstrapEchoCompositionRoot(
+          dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         storageRoot: tempDir,
         mediaEngine: engine,
         playbackTransport: InMemoryPlaybackTransportPort(),
@@ -571,6 +573,7 @@ void main() {
         final container = ProviderContainer(
           overrides: <Override>[
             ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
               storageBundle: seedBundle,
               initialActiveLibraryId: StudyLibraryId.en,
               mediaEngine: engine,
@@ -672,6 +675,7 @@ void main() {
         final spyContainer = ProviderContainer(
           overrides: <Override>[
             ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
               storageBundle: ctx.root.bundle,
               initialActiveLibraryId: StudyLibraryId.en,
               mediaEngine: ctx.engine,
@@ -766,6 +770,7 @@ void main() {
         );
         final container = ProviderContainer(
           overrides: buildRootProviderOverrides(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
             storageBundle: bundle,
             initialActiveLibraryId: StudyLibraryId.en,
           ),

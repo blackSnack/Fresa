@@ -19,6 +19,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 final class _FakeCasBackend implements CasAudioPlaybackBackend {
   final StreamController<bool> _completed = StreamController<bool>.broadcast();
@@ -502,6 +503,7 @@ void main() {
       final container = ProviderContainer(
         overrides: <Override>[
           ...buildRootProviderOverrides(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
             database: db,
             storageRoot: tempDir,
             playbackTransport: transport,
@@ -565,6 +567,7 @@ void main() {
       final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,
           initialActiveLibraryId: StudyLibraryId.en,
@@ -632,6 +635,7 @@ void main() {
       final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,
           initialActiveLibraryId: StudyLibraryId.en,

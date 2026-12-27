@@ -16,6 +16,7 @@ import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/test_dictionary_port.dart';
 
 final class _FakeSmbAdapter implements VfsAdapter {
   _FakeSmbAdapter(this._bytes);
@@ -167,6 +168,7 @@ void main() {
           ProviderScope(
             overrides: <Override>[
               ...buildRootProviderOverrides(
+                  dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 database: db,
                 storageBundle: storageBundle,
                 initialActiveLibraryId: StudyLibraryId.en,
@@ -278,6 +280,7 @@ void main() {
           ProviderScope(
             overrides: <Override>[
               ...buildRootProviderOverrides(
+                  dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 database: db,
                 storageBundle: storageBundle,
                 initialActiveLibraryId: StudyLibraryId.en,
