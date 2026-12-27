@@ -38,9 +38,42 @@ final playerPlayAudioBytesProvider =
   (_) => null,
 );
 
+/// Optional result-returning playback hook matching
+/// [playerPlayAudioBytesProvider] so single-cue audition surfaces real backend,
+/// device, audio-focus, and open failures instead of staying stuck in
+/// `playing` (#270 review).
+final playerPlayAudioBytesWithResultProvider = Provider<
+    Future<Result<void, EchoError>> Function(Uint8List bytes, double speed)?>(
+  (_) => null,
+);
+
 /// Optional stop hook matching [playerPlayAudioBytesProvider] so cancelling a
 /// shadowing comparison stops self-recording WAV playback immediately.
 final playerStopAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
+/// Optional pause hook matching [playerPlayAudioBytesProvider] for isolated
+/// single-cue playback pause without touching the main player (#270).
+final playerPauseAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
+/// Optional resume hook matching [playerPauseAudioBytesProvider] for isolated
+/// single-cue playback resume without touching the main player (#270).
+final playerResumeAudioBytesProvider = Provider<Future<void> Function()?>(
+  (_) => null,
+);
+
+/// Optional completion stream matching [playerPlayAudioBytesProvider] so
+/// isolated single-cue playback transitions accurately to `completed` (#270).
+final playerAudioBytesCompletedStreamProvider = Provider<Stream<bool>?>(
+  (_) => null,
+);
+
+/// Optional [AudioExtractionPort] seam used to slice `[cue.startMs, cue.endMs]`
+/// for isolated single-cue audition in `SentenceStudySheet` (#270).
+final playerAudioExtractionPortProvider = Provider<AudioExtractionPort?>(
   (_) => null,
 );
 

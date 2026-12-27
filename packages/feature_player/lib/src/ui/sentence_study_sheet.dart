@@ -7,19 +7,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../application/blind_gloss_view_model.dart';
+import '../application/cue_audio_playback.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
+import '../application/player_subtitle_facades.dart';
 import 'blind_gloss_hint.dart';
+import 'echo_audio_wave_widgets.dart';
 import 'shadowing_studio_panel.dart';
 
 /// V6 bottom sheet for sentence-level word, shadowing, and grammar study.
-class SentenceStudySheet extends ConsumerWidget {
+class SentenceStudySheet extends ConsumerStatefulWidget {
   const SentenceStudySheet({
     super.key,
     required this.cue,
     required this.mediaId,
     required this.languageCode,
     this.libraryId,
+    this.sourceScheme = '',
+    this.sourceUri = '',
+    this.httpHeaders,
+    this.audioTrackConfig,
     this.isPrimaryLanguageMismatch = false,
     this.subtitleRevision,
     this.onPlayCue,
@@ -33,6 +40,10 @@ class SentenceStudySheet extends ConsumerWidget {
   final String mediaId;
   final String languageCode;
   final StudyLibraryId? libraryId;
+  final String sourceScheme;
+  final String sourceUri;
+  final Map<String, String>? httpHeaders;
+  final AudioTrackConfig? audioTrackConfig;
   final bool isPrimaryLanguageMismatch;
   final SubtitleRevision? subtitleRevision;
   final Future<void> Function()? onPlayCue;
@@ -40,6 +51,101 @@ class SentenceStudySheet extends ConsumerWidget {
   final Future<void> Function()? onPlayOriginal;
   final Future<void> Function()? onPlaySelfRecording;
   final Future<void> Function()? onResumeEcho;
+
+  @override
+  ConsumerState<SentenceStudySheet> createState() => _SentenceStudySheetState();
+}
+
+class _SentenceStudySheetState extends ConsumerState<SentenceStudySheet>
+    with WidgetsBindingObserver {
+  late final CueAudioPlaybackController _cueAudioController;
+  CueAudioPlaybackState _cueAudioState = const CueAudioPlaybackState();
+  void Function()? _cueAudioListenerRemover;
+
+  CueAudioTarget _buildTarget() => CueAudioTarget(
+        mediaId: widget.mediaId,
+        sourceScheme: widget.sourceScheme,
+        sourceUri: widget.sourceUri,
+        cueIndex: widget.cue.index,
+        startMs: widget.cue.startMs,
+        endMs: widget.cue.endMs,
+        httpHeaders: widget.httpHeaders,
+        audioTrackConfig:
+            widget.audioTrackConfig ?? ref.read(playerActiveAudioTrackConfigProvider),
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _cueAudioController = CueAudioPlaybackController(
+      audioExtractionPort: ref.read(playerAudioExtractionPortProvider),
+      playAudioBytes: ref.read(playerPlayAudioBytesProvider),
+      playAudioBytesWithResult: ref.read(playerPlayAudioBytesWithResultProvider),
+      pauseAudioBytes: ref.read(playerPauseAudioBytesProvider),
+      resumeAudioBytes: ref.read(playerResumeAudioBytesProvider),
+      stopAudioBytes: ref.read(playerStopAudioBytesProvider),
+      completedStream: ref.read(playerAudioBytesCompletedStreamProvider),
+    );
+    _cueAudioListenerRemover = _cueAudioController.addListener((next) {
+      if (!mounted) return;
+      setState(() => _cueAudioState = next);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant SentenceStudySheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaId != widget.mediaId ||
+        oldWidget.sourceUri != widget.sourceUri ||
+        oldWidget.cue.index != widget.cue.index ||
+        oldWidget.cue.startMs != widget.cue.startMs ||
+        oldWidget.cue.endMs != widget.cue.endMs) {
+      unawaited(_cueAudioController.switchTarget(_buildTarget()));
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(_cueAudioController.pause());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cueAudioListenerRemover?.call();
+    _cueAudioListenerRemover = null;
+    _cueAudioController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handlePlayCueTap() async {
+    final playCallback = widget.onPlayCue;
+    if (playCallback != null) {
+      await playCallback();
+      return;
+    }
+    await _cueAudioController.toggle(_buildTarget());
+  }
+
+  Future<void> _handleToggleShadowRecording() async {
+    await _cueAudioController.stop();
+    if (widget.onToggleShadowRecording != null) {
+      await widget.onToggleShadowRecording!();
+      return;
+    }
+    final shadowFacade = ref.read(playerShadowFacadeProvider);
+    if (shadowFacade.state.isRecording) {
+      await shadowFacade.stopRecording();
+    } else {
+      await shadowFacade.startRecording(cueIndex: widget.cue.index);
+    }
+  }
 
   void _showMessage(BuildContext context, String message) {
     showEchoToast(context, message);
@@ -52,16 +158,16 @@ class SentenceStudySheet extends ConsumerWidget {
       return;
     }
     final activeLibraryId = ref.read(playerActiveLibraryIdProvider);
-    final originLibraryId = libraryId ?? activeLibraryId;
+    final originLibraryId = widget.libraryId ?? activeLibraryId;
     if (activeLibraryId != originLibraryId) {
       _showMessage(context, '当前学习语库已切换，未将原句子收入闪卡');
       return;
     }
     final result = await useCase.saveCueToFlashcard(
       libraryId: originLibraryId,
-      mediaId: mediaId,
-      cue: cue,
-      isPrimaryLanguageMismatch: isPrimaryLanguageMismatch,
+      mediaId: widget.mediaId,
+      cue: widget.cue,
+      isPrimaryLanguageMismatch: widget.isPrimaryLanguageMismatch,
     );
     if (!context.mounted) return;
     result.fold(
@@ -74,10 +180,14 @@ class SentenceStudySheet extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final cue = widget.cue;
+    final mediaId = widget.mediaId;
+    final isPrimaryLanguageMismatch = widget.isPrimaryLanguageMismatch;
+    final subtitleRevision = widget.subtitleRevision;
     final tokens = EchoStyleTokens.of(context);
     final StudyLibraryId originLibraryId =
-        libraryId ?? ref.watch(playerActiveLibraryIdProvider);
+        widget.libraryId ?? ref.watch(playerActiveLibraryIdProvider);
     final cueAnalysis = ref.watch(
       playerCueAnalysisProvider((
         text: cue.text,
@@ -260,27 +370,15 @@ class SentenceStudySheet extends ConsumerWidget {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        _SheetCircleButton(
+                        EchoCuePlayButton(
                           key: const ValueKey<String>('sentence_cue_play_btn'),
-                          background: tokens.accentPrimary,
-                          onPressed: () {
-                            final playCallback = onPlayCue;
-                            if (playCallback != null) {
-                              unawaited(playCallback());
-                              return;
-                            }
-                            final engine = ref.read(playerMediaEngineProvider);
-                            unawaited(() async {
-                              await engine
-                                  .seek(Duration(milliseconds: cue.startMs));
-                              await engine.play();
-                            }());
-                          },
-                          child: EchoV6Icon(
-                            EchoV6IconKind.play,
-                            size: 15,
-                            color: tokens.onAccentPrimary,
+                          waveKey: const ValueKey<String>(
+                            'sentence_cue_play_waveform',
                           ),
+                          size: 36,
+                          status: _cueAudioState.status,
+                          errorTooltip: _cueAudioState.errorMessage,
+                          onPressed: () => unawaited(_handlePlayCueTap()),
                         ),
                       ],
                     ),
@@ -402,10 +500,12 @@ class SentenceStudySheet extends ConsumerWidget {
                           child: ShadowingStudioPanel(
                             cueIndex: cue.index,
                             cueText: cue.text,
-                            onToggleRecording: onToggleShadowRecording,
-                            onPlayOriginal: onPlayOriginal,
-                            onPlaySelfRecording: onPlaySelfRecording,
-                            onResumeEcho: onResumeEcho,
+                            originalAudioState: _cueAudioState,
+                            onToggleRecording: _handleToggleShadowRecording,
+                            onPlayOriginal: widget.onPlayOriginal ??
+                                () => _cueAudioController.toggle(_buildTarget()),
+                            onPlaySelfRecording: widget.onPlaySelfRecording,
+                            onResumeEcho: widget.onResumeEcho,
                           ),
                         ),
                         SingleChildScrollView(
@@ -680,36 +780,6 @@ class _SentenceStudyWordRowTile extends ConsumerWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _SheetCircleButton extends StatelessWidget {
-  const _SheetCircleButton({
-    super.key,
-    required this.onPressed,
-    required this.child,
-    this.background,
-  });
-
-  final VoidCallback onPressed;
-  final Widget child;
-  final Color? background;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = EchoStyleTokens.of(context);
-    return Material(
-      color: background ?? tokens.bgElevated,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onPressed,
-        customBorder: const CircleBorder(),
-        child: SizedBox.square(
-          dimension: 32,
-          child: Center(child: child),
-        ),
       ),
     );
   }

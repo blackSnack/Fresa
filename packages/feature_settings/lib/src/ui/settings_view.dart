@@ -1691,6 +1691,19 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 ),
               ),
               _SettingsDivider(tokens: tokens),
+              _SettingsSwitchTile(
+                key: const ValueKey<String>(
+                  'settings_shadow_antihfp_switch',
+                ),
+                tokens: tokens,
+                title: '蓝牙防降质保护',
+                helper: '跟读录音时优先避免触发蓝牙通话模式 (HFP)，保持耳机立体声音质。',
+                value: shadowingConfig.antiHfpEnabled,
+                onChanged: (value) => _updateShadowingConfig(
+                  shadowingConfig.copyWith(antiHfpEnabled: value),
+                ),
+              ),
+              _SettingsDivider(tokens: tokens),
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                 child: Column(
