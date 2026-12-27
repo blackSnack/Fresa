@@ -308,8 +308,16 @@ void main() {
         ],
       );
 
-      // No packAvailability override -> defaults to fail-closed packMissing.
-      await tester.pumpWidget(buildHarness(request: request));
+      // Explicit unavailable override -> fail-closed packMissing blanks auto glosses.
+      await tester.pumpWidget(
+        buildHarness(
+          request: request,
+          packAvailability: const LanguageResourcePackAvailability.unavailable(
+            studyLanguage: StudyLibraryId.en,
+            reason: ResourceUnavailableReason.packMissing,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       await tester
@@ -329,7 +337,10 @@ void main() {
       );
       expect(find.byType(BlindGlossHint), findsNothing);
 
-      // Manual tap-to-lookup remains completely unaffected.
+      // Cycle back to Bilingual so manual tap-to-lookup remains completely unaffected.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('player_sub_mode_btn')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('cartographers!'));
       await tester.pumpAndSettle();
       expect(fakeSpeaker.spoken, hasLength(1));

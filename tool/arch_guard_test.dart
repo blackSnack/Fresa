@@ -969,13 +969,27 @@ const c = Color(0xFF2563EB);
         tempRoot,
         'packages/engine_language/lib/src/context_gloss_ports.dart',
         "import 'package:core_foundation/core_foundation.dart';\n"
-        'abstract interface class ContextGlossPort {}\n',
+        'abstract interface class ContextGlossPort {}\n'
+        'abstract interface class ContextSenseResolverPort {}\n'
+        'abstract interface class BasicLexiconGlossPort {}\n',
       );
       _writeFile(
         tempRoot,
         'packages/engine_language/lib/src/blind_gloss_pipeline.dart',
         "import 'context_gloss_ports.dart';\n"
-        'final class BlindGlossPipeline implements ContextGlossPort {}\n',
+        'final class BlindGlossPipeline implements ContextGlossPort {\n'
+        '  BlindGlossPipeline(this.basicPort);\n'
+        '  final BasicLexiconGlossPort? basicPort;\n'
+        '}\n',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/adapters/dictionary_basic_gloss_adapter.dart',
+        "import 'package:engine_language/engine_language.dart';\n"
+        'final class DictionaryBasicGlossAdapter implements BasicLexiconGlossPort {\n'
+        '  DictionaryBasicGlossAdapter(this.dict);\n'
+        '  final DictionaryPort dict;\n'
+        '}\n',
       );
       _writeFile(
         tempRoot,
@@ -987,7 +1001,7 @@ const c = Color(0xFF2563EB);
       expect(guard.check(tempRoot), isEmpty);
     });
 
-    test('f2-dual-channel-isolation negative blocks blind->dictionary/legacy and dictionary->blind references', () {
+    test('f2-dual-channel-isolation negative blocks enhanced resolver->BasicLexiconGlossPort and blind->dictionary/legacy and dictionary->blind references', () {
       _writeFile(
         tempRoot,
         'packages/engine_language/lib/src/blind_bad_impl.dart',
@@ -1011,10 +1025,19 @@ const c = Color(0xFF2563EB);
       );
       _writeFile(
         tempRoot,
+        'packages/adapter_f3/lib/src/bad_enhanced_resolver.dart',
+        "import 'package:engine_language/src/context_gloss_ports.dart';\n"
+        'final class BadEnhancedResolver implements ContextSenseResolverPort {\n'
+        '  BasicLexiconGlossPort? forbiddenBasic;\n'
+        '}\n',
+      );
+      _writeFile(
+        tempRoot,
         'packages/engine_language/lib/src/dictionary_bad.dart',
         "import 'context_gloss_ports.dart';\n"
         'final class BadDict implements DictionaryPort {\n'
         '  ContextGlossPort? blind;\n'
+        '  BasicLexiconGlossPort? basic;\n'
         '}\n',
       );
 
@@ -1022,6 +1045,19 @@ const c = Color(0xFF2563EB);
           .check(tempRoot)
           .where((v) => v.ruleId == 'f2-dual-channel-isolation')
           .toList();
+
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/adapter_f3/lib/src/bad_enhanced_resolver.dart' &&
+            v.detail.contains('BasicLexiconGlossPort')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'packages/engine_language/lib/src/dictionary_bad.dart' &&
+            v.detail.contains('BasicLexiconGlossPort')),
+        isTrue,
+      );
 
       expect(
         violations.any((v) =>

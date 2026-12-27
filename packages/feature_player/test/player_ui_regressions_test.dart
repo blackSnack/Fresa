@@ -30,6 +30,8 @@ void main() {
     sourceScheme: 'asset',
     sourceUri: 'assets/demo/demo_sprite_fright.mp4',
     primaryLanguageCode: 'en',
+    primaryTrackBindingId: 'bind-ui-reg-1',
+    effectiveSubtitleDigest: 'digest-ui-reg-1',
     primaryLanguageMatchStatus: SubtitleLanguageMatchStatus.matched,
     cues: <PlayerCueItem>[
       PlayerCueItem(

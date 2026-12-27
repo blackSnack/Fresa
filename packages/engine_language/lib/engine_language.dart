@@ -8,6 +8,7 @@ export 'src/core_en_dictionary.dart';
 export 'src/dictionary_port.dart';
 export 'src/dictionary_port_providers.dart';
 export 'src/english_lemmatizer.dart';
+export 'src/language_blind_adapter.dart';
 export 'src/language_models.dart';
 export 'src/language_pack.dart';
 export 'src/language_pack_registry.dart';

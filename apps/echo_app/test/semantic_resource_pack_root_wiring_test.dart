@@ -143,30 +143,35 @@ void main() {
     );
     addTearDown(root.dispose);
 
-    // 1. Clean install en -> packMissing across ContextGlossPort, player, settings.
+    // 1. Clean install en -> semantic pack is packMissing, while universal
+    // capability automatically resolves to Basic Mode (ADR-0010).
     final initialAvail = await root.container
         .read(activeLanguageResourcePackAvailabilityProvider.future);
     expect(initialAvail.isAvailable, isFalse);
     expect(initialAvail.unavailableReason, ResourceUnavailableReason.packMissing);
+    final initialCap = root.container.read(activeGlossCapabilityProvider);
+    expect(initialCap.mode, GlossExecutionMode.basic);
+    expect(initialCap.enhancedFallbackReason, ResourceUnavailableReason.packMissing);
     expect(
       root.container.read(playerBlindGlossPackAvailabilityProvider).isAvailable,
-      isFalse,
+      isTrue,
     );
     expect(
-      root.container
-          .read(settingsBlindGlossPackAvailabilityProvider)
-          .unavailableReason,
-      ResourceUnavailableReason.packMissing,
+      root.container.read(settingsBlindGlossPackAvailabilityProvider).isAvailable,
+      isTrue,
     );
 
-    final missingRes = await root.container
+    final basicRes = await root.container
         .read(contextGlossPortProvider)
-        .analyzeCue(_cueRequest(StudyLibraryId.en));
-    expect(missingRes.errorOrNull?.code, EchoErrorCode.resourceUnavailable);
-    expect(
-      missingRes.errorOrNull?.cause,
-      ResourceUnavailableReason.packMissing,
-    );
+        .analyzeCue(
+          _cueRequest(
+            StudyLibraryId.en,
+            packVersion: initialCap.buildVersionFingerprint(
+              userLevel: ObjectiveCefrLevel.b1,
+            ),
+          ),
+        );
+    expect(basicRes.isOk, isTrue);
 
     // 2. Install valid en pack via concrete manager wired at root.
     final packPort = root.container.read(languageResourcePackPortProvider);
@@ -193,23 +198,18 @@ void main() {
         .read(activeLanguageResourcePackAvailabilityProvider.future);
     expect(installedAvail.isAvailable, isTrue);
 
-    // Even with a valid pack installed, unshipped Layer 0 fails loudly (no silent fallback)
-    // and player/settings switches remain disabled with tierUnavailable.
-    expect(
-      root.container
-          .read(playerBlindGlossPackAvailabilityProvider)
-          .unavailableReason,
-      ResourceUnavailableReason.tierUnavailable,
-    );
-    expect(
-      root.container
-          .read(settingsBlindGlossPackAvailabilityProvider)
-          .unavailableReason,
-      ResourceUnavailableReason.tierUnavailable,
-    );
+    // Installed pack missing Layer 0/Tier-1 payload files fails explicitly when
+    // pinned to an enhanced composite revision (triggering pre-analyzer downgrade
+    // to Basic Mode without mixing enhanced & basic cache keys).
+    final enhancedPinnedFp = GlossCapabilitySnapshot.enhanced(
+      studyLanguage: StudyLibraryId.en,
+      enhancedManifest: installedAvail.manifest!,
+    ).buildVersionFingerprint(userLevel: ObjectiveCefrLevel.b1);
     final tierUnavailableRes = await root.container
         .read(contextGlossPortProvider)
-        .analyzeCue(_cueRequest(StudyLibraryId.en, packVersion: '1.0.0'));
+        .analyzeCue(
+          _cueRequest(StudyLibraryId.en, packVersion: enhancedPinnedFp),
+        );
     expect(
       tierUnavailableRes.errorOrNull?.code,
       EchoErrorCode.resourceUnavailable,
@@ -273,17 +273,20 @@ void main() {
       afterUninstall.unavailableReason,
       ResourceUnavailableReason.packUninstalled,
     );
+    // Universal capability automatically degrades back to Basic Mode for en.
+    final capAfterUninstall = root.container.read(activeGlossCapabilityProvider);
+    expect(capAfterUninstall.mode, GlossExecutionMode.basic);
     expect(
-      root.container
-          .read(playerBlindGlossPackAvailabilityProvider)
-          .unavailableReason,
+      capAfterUninstall.enhancedFallbackReason,
       ResourceUnavailableReason.packUninstalled,
     );
     expect(
-      root.container
-          .read(settingsBlindGlossPackAvailabilityProvider)
-          .unavailableReason,
-      ResourceUnavailableReason.packUninstalled,
+      root.container.read(playerBlindGlossPackAvailabilityProvider).isAvailable,
+      isTrue,
+    );
+    expect(
+      root.container.read(settingsBlindGlossPackAvailabilityProvider).isAvailable,
+      isTrue,
     );
 
     // 5. Uninstalling an unopened non-English language never pre-creates its sqlite DB.

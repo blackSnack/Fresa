@@ -530,6 +530,8 @@ final localSubtitlePickerProvider = Provider<LocalSubtitlePicker>((ref) {
 });
 
 /// Compact offline SQLite English dictionary (zero external runtime calls).
+/// Kept strictly as composition-root backing for the transitional English
+/// `DictionaryPort` adapter until `#174` removes legacy dictionary assets.
 final coreEnDictionaryProvider = Provider<CoreEnDictionary>(
   (ref) => requirePortOverride(
     'coreEnDictionary',
@@ -537,18 +539,12 @@ final coreEnDictionaryProvider = Provider<CoreEnDictionary>(
   ),
 );
 
-/// CEFR threshold + lemmatization analyzer (strictly gated inside
-/// [playerCueAnalysisProvider] to legacy English when no [CueGlossSnapshot]
-/// is present; UI widgets must never reference this directly, #222).
-final cefrAnalyzerProvider = Provider<CefrAnalyzer>((ref) {
-  return CefrAnalyzer(dictionary: ref.watch(coreEnDictionaryProvider));
-});
-
-/// Capability-gating outcome produced by [playerCueAnalysisProvider] (#222).
+/// Capability-gating outcome produced by [playerCueAnalysisProvider] (#222,
+/// ADR-0010).
 enum PlayerCueAnalysisStatus {
   mismatch,
   snapshotBacked,
-  legacyEnglish,
+  pendingSnapshot,
   unavailable,
 }
 
@@ -654,11 +650,14 @@ List<AnalyzedToken> _rawCueTokensWithoutAnalysis(
   return List<AnalyzedToken>.unmodifiable(result);
 }
 
-/// Single capability-gated cue analysis provider for all 3 player views (#222).
+/// Single capability-gated cue analysis provider for all 3 player views (#222,
+/// ADR-0010).
 ///
-/// Guarantees zero reads of [cefrAnalyzerProvider] / [coreEnDictionaryProvider]
-/// when mismatched, backed by a certified [CueGlossSnapshot], unregistered,
-/// lacking semantic support, or non-English.
+/// Guarantees zero reads of legacy English analyzers or `coreEnDictionaryProvider`:
+/// all languages read uniformly from the pre-analyzed [CueGlossSnapshot] when
+/// ready, stay cleanly blank (`pendingSnapshot`) while computing, and report
+/// explicit `unavailable` with zero English fallback for languages without
+/// offline dictionary/semantic resources.
 final playerCueAnalysisProvider =
     Provider.autoDispose.family<PlayerCueAnalysisView, PlayerCueAnalysisQuery>(
   (ref, query) {
@@ -725,29 +724,23 @@ final playerCueAnalysisProvider =
       );
     }
 
-    if (!pack.hasSemanticSupport || query.studyLanguage != StudyLibraryId.en) {
+    if (!blindGlossAvailable) {
       return PlayerCueAnalysisView(
         status: PlayerCueAnalysisStatus.unavailable,
         studyLanguage: query.studyLanguage,
         isLanguageRegistered: true,
-        unavailableReason: ResourceUnavailableReason.unsupportedLanguage,
+        unavailableReason: packAvailability.unavailableReason ??
+            ResourceUnavailableReason.unsupportedLanguage,
         unavailableNotice: pack.semanticUnavailableNoticeZh,
         tokens: _rawCueTokensWithoutAnalysis(query.text, pack: pack),
       );
     }
 
-    final analyzer = ref.watch(cefrAnalyzerProvider);
-    final userLevel = ref.watch(activeCefrLevelProvider);
-    final prefs = ref.watch(vocabRecognitionPrefsProvider);
     return PlayerCueAnalysisView(
-      status: PlayerCueAnalysisStatus.legacyEnglish,
+      status: PlayerCueAnalysisStatus.pendingSnapshot,
       studyLanguage: query.studyLanguage,
       isLanguageRegistered: true,
-      tokens: analyzer.analyzeCue(
-        query.text,
-        userLevel: userLevel,
-        prefs: prefs,
-      ),
+      tokens: _rawCueTokensWithoutAnalysis(query.text, pack: pack),
     );
   },
 );
@@ -2505,6 +2498,11 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
         controller.syncBlindGlossPreAnalysis();
       },
     );
+    ref.listen<CefrLevel>(activeCefrLevelProvider, (prev, next) {
+      if (prev != next) {
+        controller.syncBlindGlossPreAnalysis(forceRestart: true);
+      }
+    });
     return controller;
   },
 );

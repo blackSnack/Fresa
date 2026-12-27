@@ -26,6 +26,14 @@ final contextSenseResolverPortProvider = Provider<ContextSenseResolverPort>(
   ),
 );
 
+/// Fail-fast composition-root placeholder for [BasicLexiconGlossPort] (ADR-0010).
+final basicLexiconGlossPortProvider = Provider<BasicLexiconGlossPort>(
+  (ref) => requirePortOverride(
+    'basicLexiconGlossPort',
+    moduleName: 'engine_language',
+  ),
+);
+
 /// Fail-fast composition-root placeholder for [ContextGlossPort].
 final contextGlossPortProvider = Provider<ContextGlossPort>(
   (ref) =>

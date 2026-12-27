@@ -64,6 +64,7 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   languageResourcePackPortProvider,
   languagePackRegistryProvider,
   dictionaryPortProvider,
+  basicLexiconGlossPortProvider,
   lemmaDifficultyPortProvider,
   contextSenseResolverPortProvider,
   contextGlossPortProvider,

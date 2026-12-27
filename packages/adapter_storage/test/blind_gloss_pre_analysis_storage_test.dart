@@ -134,7 +134,8 @@ final class _StoragePackPort implements LanguageResourcePackPort {
       const Ok<void, EchoError>(null);
 }
 
-final class _StorageDifficultyPort implements LemmaDifficultyPort {
+final class _StorageDifficultyPort
+    implements LemmaDifficultyPort, LemmaBaselineDifficultyPort {
   const _StorageDifficultyPort();
 
   @override
@@ -143,7 +144,24 @@ final class _StorageDifficultyPort implements LemmaDifficultyPort {
     required String lemma,
     required String pos,
   }) async =>
-      const Ok<LemmaDifficultyEntry?, EchoError>(null);
+      LemmaDifficultyEntry.create(
+        lemma: lemma,
+        pos: pos,
+        level: ObjectiveCefrLevel.c1,
+        sourceId: 'storage-fixture-layer0',
+      ).map((e) => e);
+
+  @override
+  Future<Result<LemmaDifficultyEntry?, EchoError>> lookupLemmaDifficulty({
+    required StudyLibraryId studyLanguage,
+    required String lemma,
+  }) async =>
+      LemmaDifficultyEntry.create(
+        lemma: lemma,
+        pos: 'n',
+        level: ObjectiveCefrLevel.c1,
+        sourceId: 'storage-fixture-layer0',
+      ).map((e) => e);
 }
 
 final class _StorageSenseResolver implements ContextSenseResolverPort {

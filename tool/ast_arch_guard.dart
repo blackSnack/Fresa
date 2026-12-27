@@ -370,7 +370,7 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     status: ArchRuleStatus.enabled,
     targetTicket: 'F2-01',
     description:
-        'Blind-gloss channel (ContextGlossPort / blind_* / context_gloss_*) must never reference DictionaryPort or legacy dictionary/storage layers, and DictionaryPort implementations must never reference the blind-gloss channel (ADR-0009).',
+        'Blind-gloss channel (ContextGlossPort / blind_* / context_gloss_*) must never reference DictionaryPort or legacy dictionary/storage layers; enhanced sense resolvers (ContextSenseResolverPort / semantic_pack_*) must never reference BasicLexiconGlossPort; and DictionaryPort implementations must never reference the blind-gloss channel (ADR-0009, ADR-0010).',
     evaluator: _checkF2DualChannelIsolation,
   ),
   ArchRuleSpec(
@@ -397,7 +397,7 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     status: ArchRuleStatus.enabled,
     targetTicket: 'F2-01C',
     description:
-        'packages/feature_player/lib/src/ui/ must not reference cefrAnalyzerProvider/CefrAnalyzer or call .analyzeCue(...) (route cue analysis through language-gated playerCueAnalysisProvider, #222).',
+        'packages/feature_player/lib/ must not reference cefrAnalyzerProvider/CefrAnalyzer or call .analyzeCue(...) (route cue analysis exclusively through universal CueGlossSnapshot / playerCueAnalysisProvider, #222, ADR-0010).',
     evaluator: _checkFeaturePlayerUiNoCefrAnalyzer,
   ),
   ArchRuleSpec(
@@ -2281,6 +2281,11 @@ const Set<String> _blindChannelPortTypes = <String>{
   'LemmaDifficultyPort',
   'LanguageResourcePackPort',
   'ContextSenseResolverPort',
+  'BasicLexiconGlossPort',
+};
+
+const Set<String> _enhancedSenseResolverPortTypes = <String>{
+  'ContextSenseResolverPort',
 };
 
 const Set<String> _manualChannelPortTypes = <String>{
@@ -2297,17 +2302,25 @@ const Set<String> _blindForbiddenSymbols = <String>{
   'DictEntry',
 };
 
+const Set<String> _enhancedResolverForbiddenBasicSymbols = <String>{
+  'BasicLexiconGlossPort',
+  'BasicLexiconGlossEntry',
+  'basicLexiconGlossPortProvider',
+};
+
 const Set<String> _manualForbiddenSymbols = <String>{
   'ContextGlossPort',
   'LemmaDifficultyPort',
   'LanguageResourcePackPort',
   'ContextSenseResolverPort',
+  'BasicLexiconGlossPort',
   'BlindGlossPipeline',
   'BlindTokenFilter',
   'contextGlossPortProvider',
   'lemmaDifficultyPortProvider',
   'languageResourcePackPortProvider',
   'contextSenseResolverPortProvider',
+  'basicLexiconGlossPortProvider',
 };
 
 const Set<String> _blindForbiddenBasenames = <String>{
@@ -2341,6 +2354,8 @@ List<ArchViolation> _checkF2DualChannelIsolation(RepoSnapshot snapshot) {
         file.relPath.startsWith('packages/engine_language/lib/src/context_gloss_') ||
             file.relPath.startsWith('packages/engine_language/lib/src/blind_') ||
             _implementsAnyType(file.unit, _blindChannelPortTypes);
+    final isEnhancedResolverFile =
+        _implementsAnyType(file.unit, _enhancedSenseResolverPortTypes);
     final isManualFile =
         file.relPath.startsWith('packages/engine_language/lib/src/dictionary_') ||
             _implementsAnyType(file.unit, _manualChannelPortTypes);
@@ -2354,6 +2369,19 @@ List<ArchViolation> _checkF2DualChannelIsolation(RepoSnapshot snapshot) {
           forbiddenPackages: _blindForbiddenPackages,
           forbidEngineLanguageBarrel: true,
           forbiddenSymbols: _blindForbiddenSymbols,
+        ),
+      );
+    }
+
+    if (isEnhancedResolverFile) {
+      violations.addAll(
+        _scanChannelIsolation(
+          file: file,
+          channelLabel: 'Enhanced sense resolver',
+          forbiddenBasenames: const <String>{},
+          forbiddenPackages: const <String>{},
+          forbidEngineLanguageBarrel: false,
+          forbiddenSymbols: _enhancedResolverForbiddenBasicSymbols,
         ),
       );
     }
@@ -2674,9 +2702,6 @@ List<ArchViolation> _checkFeaturePlayerUiNoCefrAnalyzer(RepoSnapshot snapshot) {
   for (final file in snapshot.dartFiles) {
     if (file.scope != ArchScope.packagesLib) continue;
     if (file.packageName != 'feature_player') continue;
-    if (!file.relPath.startsWith('packages/feature_player/lib/src/ui/')) {
-      continue;
-    }
     final visitor = _FeaturePlayerUiCefrAnalyzerVisitor(file);
     file.unit.accept(visitor);
     violations.addAll(visitor.violations);

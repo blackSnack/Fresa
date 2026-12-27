@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import 'blind_token_filter.dart';
 import 'context_gloss_ports.dart';
+import 'language_blind_adapter.dart';
 
 /// Default forward priority window size computed immediately after Seek or
 /// entering playback (`currentCue + next 20 cues` = up to 21 cues, ADR-0009).
@@ -248,6 +249,66 @@ final class UnavailableCueGlossBatchExecutor
 
   @override
   Future<void> dispose() async {}
+}
+
+/// Asynchronous in-process [CueGlossBatchExecutor] delegating to a
+/// [ContextGlossPort] off the current frame via `Future.microtask` with
+/// cooperative [CancelToken] cancellation (used when a host wires an in-memory
+/// or custom [BasicLexiconGlossPort] that cannot be opened by path inside a
+/// separate Isolate).
+final class InProcessCueGlossExecutor implements CueGlossBatchExecutor {
+  InProcessCueGlossExecutor(this._port);
+
+  final ContextGlossPort _port;
+  bool _disposed = false;
+  int _epoch = 0;
+
+  @override
+  Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
+    CueGlossRequest request, {
+    CancelToken? cancelToken,
+    bool highPriority = false,
+  }) async {
+    if (_disposed || cancelToken?.isCancelled == true) {
+      return const Err<CueGlossSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'Blind gloss analysis cancelled',
+        ),
+      );
+    }
+    final entryEpoch = _epoch;
+    await Future<void>.delayed(Duration.zero);
+    if (_disposed || entryEpoch != _epoch || cancelToken?.isCancelled == true) {
+      return const Err<CueGlossSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'Blind gloss analysis cancelled',
+        ),
+      );
+    }
+    final res = await _port.analyzeCue(request, cancelToken: cancelToken);
+    if (_disposed || entryEpoch != _epoch || cancelToken?.isCancelled == true) {
+      return const Err<CueGlossSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'Blind gloss analysis cancelled after completion',
+        ),
+      );
+    }
+    return res;
+  }
+
+  @override
+  Future<void> abortInFlight([String? reason]) async {
+    _epoch++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    _disposed = true;
+    _epoch++;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -780,6 +841,8 @@ final class BlindGlossPreAnalyzer {
   BlindGlossPreAnalyzer({
     required this.packPort,
     required this.executor,
+    this.basicLexiconPort,
+    this.adapterRegistry,
     this.tokenizer = defaultTokenizeCue,
     this.lemmatizer,
     this.familiarityLookup,
@@ -789,10 +852,13 @@ final class BlindGlossPreAnalyzer {
     this.deleteByRevision,
     this.currentRevisionResolver,
     this.onWarning,
+    this.onEnhancedHealthDegraded,
   });
 
   final LanguageResourcePackPort packPort;
   final CueGlossBatchExecutor executor;
+  final BasicLexiconGlossPort? basicLexiconPort;
+  final LanguageBlindAdapterRegistry? adapterRegistry;
   final CueGlossTokenizer tokenizer;
   final PreAnalysisLemmatizer? lemmatizer;
   final FamiliarityMapLookup? familiarityLookup;
@@ -802,6 +868,8 @@ final class BlindGlossPreAnalyzer {
   final CachedRevisionInvalidator? deleteByRevision;
   final CurrentRevisionResolver? currentRevisionResolver;
   final void Function(String message, Object? cause)? onWarning;
+  final void Function(StudyLibraryId studyLanguage, String? enhancedPackVersion)?
+      onEnhancedHealthDegraded;
 
   SubtitleRevision? _activeRevision;
   int _generation = 0;
@@ -1149,53 +1217,131 @@ final class BlindGlossPreAnalyzer {
         return;
       }
 
-      // Verify semantic resource pack availability & revision tuple match
-      // before spawning any worker Isolate.
-      final packRes = await packPort.inspectPack(rev.studyLanguage);
-      if (_isStale(run)) {
-        await finishStale();
-        return;
-      }
-      if (packRes.isErr) {
-        _readyByCueId.clear();
-        await finish(
-          Err<PreAnalysisRunSummary, EchoError>(packRes.errorOrNull!),
-        );
-        return;
-      }
-      final availability = packRes.valueOrNull!;
-      if (!availability.isAvailable) {
-        _readyByCueId.clear();
-        final reason = availability.unavailableReason ??
-            ResourceUnavailableReason.packMissing;
-        await finish(
-          Err<PreAnalysisRunSummary, EchoError>(
-            EchoError(
-              code: EchoErrorCode.resourceUnavailable,
-              message:
-                  'Semantic resource pack unavailable for "${rev.studyLanguage.value}": '
-                  '${reason.dbValue}',
-              cause: reason,
+      // Verify readiness for the requested execution mode (basic lexicon vs
+      // enhanced semantic pack) before spawning any worker Isolate (ADR-0010).
+      final requestedMode = GlossCapabilitySnapshot.parseModeFromFingerprint(
+        rev.activeResourcePackVersion,
+      );
+      if (requestedMode == GlossExecutionMode.basic) {
+        final basicPort = basicLexiconPort;
+        if (basicPort == null) {
+          _readyByCueId.clear();
+          await finish(
+            Err<PreAnalysisRunSummary, EchoError>(
+              EchoError(
+                code: EchoErrorCode.resourceUnavailable,
+                message:
+                    'Basic lexicon port is not bound for "${rev.studyLanguage.value}"',
+                cause: ResourceUnavailableReason.packMissing,
+              ),
             ),
-          ),
-        );
-        return;
-      }
-      if (availability.studyLanguage != rev.studyLanguage ||
-          (availability.manifest != null &&
-              availability.manifest!.glossLanguage != rev.glossLanguage) ||
-          availability.version != rev.activeResourcePackVersion) {
-        _readyByCueId.clear();
-        await finish(
-          const Err<PreAnalysisRunSummary, EchoError>(
-            EchoError(
-              code: EchoErrorCode.staleTarget,
-              message:
-                  'Active semantic resource pack no longer matches SubtitleRevision',
+          );
+          return;
+        }
+        final basicRes = await basicPort.inspectBasicLexicon(rev.studyLanguage);
+        if (_isStale(run)) {
+          await finishStale();
+          return;
+        }
+        if (basicRes.isErr) {
+          _readyByCueId.clear();
+          await finish(
+            Err<PreAnalysisRunSummary, EchoError>(basicRes.errorOrNull!),
+          );
+          return;
+        }
+        final basicStatus = basicRes.valueOrNull!;
+        if (!basicStatus.isAvailable) {
+          _readyByCueId.clear();
+          final reason = basicStatus.unavailableReason ??
+              ResourceUnavailableReason.packMissing;
+          await finish(
+            Err<PreAnalysisRunSummary, EchoError>(
+              EchoError(
+                code: EchoErrorCode.resourceUnavailable,
+                message:
+                    'Basic lexicon unavailable for "${rev.studyLanguage.value}": '
+                    '${reason.dbValue}',
+                cause: reason,
+              ),
             ),
-          ),
-        );
-        return;
+          );
+          return;
+        }
+      } else {
+        final packRes = await packPort.inspectPack(rev.studyLanguage);
+        if (_isStale(run)) {
+          await finishStale();
+          return;
+        }
+        if (packRes.isErr) {
+          _readyByCueId.clear();
+          if (requestedMode == GlossExecutionMode.enhanced) {
+            onEnhancedHealthDegraded?.call(
+              rev.studyLanguage,
+              GlossCapabilitySnapshot.parseEnhancedPackVersion(
+                rev.activeResourcePackVersion,
+              ),
+            );
+          }
+          await finish(
+            Err<PreAnalysisRunSummary, EchoError>(packRes.errorOrNull!),
+          );
+          return;
+        }
+        final availability = packRes.valueOrNull!;
+        if (!availability.isAvailable) {
+          _readyByCueId.clear();
+          if (requestedMode == GlossExecutionMode.enhanced) {
+            onEnhancedHealthDegraded?.call(
+              rev.studyLanguage,
+              GlossCapabilitySnapshot.parseEnhancedPackVersion(
+                rev.activeResourcePackVersion,
+              ),
+            );
+          }
+          final reason = availability.unavailableReason ??
+              ResourceUnavailableReason.packMissing;
+          await finish(
+            Err<PreAnalysisRunSummary, EchoError>(
+              EchoError(
+                code: EchoErrorCode.resourceUnavailable,
+                message:
+                    'Semantic resource pack unavailable for "${rev.studyLanguage.value}": '
+                    '${reason.dbValue}',
+                cause: reason,
+              ),
+            ),
+          );
+          return;
+        }
+        if (availability.studyLanguage != rev.studyLanguage ||
+            (availability.manifest != null &&
+                availability.manifest!.glossLanguage != rev.glossLanguage) ||
+            !GlossCapabilitySnapshot.matchesEnhancedPackVersion(
+              rev.activeResourcePackVersion,
+              availability.version,
+            )) {
+          _readyByCueId.clear();
+          if (requestedMode == GlossExecutionMode.enhanced) {
+            onEnhancedHealthDegraded?.call(
+              rev.studyLanguage,
+              GlossCapabilitySnapshot.parseEnhancedPackVersion(
+                rev.activeResourcePackVersion,
+              ),
+            );
+          }
+          await finish(
+            const Err<PreAnalysisRunSummary, EchoError>(
+              EchoError(
+                code: EchoErrorCode.staleTarget,
+                message:
+                    'Active semantic resource pack no longer matches SubtitleRevision',
+              ),
+            ),
+          );
+          return;
+        }
       }
 
       if (total == 0) {
@@ -1254,7 +1400,10 @@ final class BlindGlossPreAnalyzer {
           continue;
         }
 
-        final tokens = tokenizer(cue.text);
+        final langAdapter = adapterRegistry?.forLanguage(rev.studyLanguage);
+        final tokens = langAdapter != null
+            ? langAdapter.tokenizeCue(cue.text)
+            : tokenizer(cue.text);
         CueGlossSnapshot snapshot;
         if (tokens.isEmpty) {
           final emptyRes = CueGlossSnapshot.create(
@@ -1280,13 +1429,14 @@ final class BlindGlossPreAnalyzer {
               if (normalized.isNotEmpty) {
                 lookupKeys.add(normalized);
               }
-              final lem = lemmatizer
-                  ?.call(
-                    tok.surface,
-                    studyLanguage: rev.studyLanguage,
-                    pos: tok.pos,
-                  )
-                  .trim()
+              final lem = (langAdapter != null
+                      ? langAdapter.lemmatize(tok.surface, pos: tok.pos)
+                      : lemmatizer?.call(
+                          tok.surface,
+                          studyLanguage: rev.studyLanguage,
+                          pos: tok.pos,
+                        ))
+                  ?.trim()
                   .toLowerCase();
               if (lem != null && lem.isNotEmpty) {
                 lookupKeys.add(lem);
@@ -1348,6 +1498,14 @@ final class BlindGlossPreAnalyzer {
             if (err.code == EchoErrorCode.resourceUnavailable ||
                 err.code == EchoErrorCode.staleTarget) {
               _readyByCueId.clear();
+              if (requestedMode == GlossExecutionMode.enhanced) {
+                onEnhancedHealthDegraded?.call(
+                  rev.studyLanguage,
+                  GlossCapabilitySnapshot.parseEnhancedPackVersion(
+                    rev.activeResourcePackVersion,
+                  ),
+                );
+              }
             }
             await finish(Err<PreAnalysisRunSummary, EchoError>(err));
             return;

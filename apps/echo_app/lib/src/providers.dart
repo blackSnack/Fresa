@@ -29,7 +29,9 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'adapters/base_en_lexicon_port_adapter.dart';
+import 'adapters/dictionary_basic_gloss_adapter.dart';
 import 'adapters/media_kit_cas_backend.dart';
+import 'adapters/notifying_personal_familiarity_store_port.dart';
 import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'candidate_semantic_pack_worker.dart';
 import 'cas_audio_player.dart';
@@ -368,10 +370,42 @@ final activeStudyLibraryIdProvider = StateProvider<StudyLibraryId>(
 final semanticResourcePackRefreshTickProvider =
     StateProvider<int>((ref) => 0);
 
+/// Monotonic counter bumped whenever personal familiarity state is mutated so
+/// composite gloss revision fingerprints immediately invalidate stale caches
+/// and trigger background recomputation (ADR-0010 Q4).
+final personalFamiliarityRevisionProvider = StateProvider<int>((ref) => 0);
+
+/// Tracks enhanced semantic pack versions that failed runtime health checks
+/// (e.g. half-corrupt pack passing `inspectPack` yet failing `analyzeCue`),
+/// preventing unbounded retry loops and latching automatic Basic Mode fallback
+/// until a different pack version is installed or the state is cleared.
+final degradedEnhancedPackVersionsProvider =
+    StateProvider<Map<StudyLibraryId, String>>(
+  (ref) => const <StudyLibraryId, String>{},
+);
+
+/// Reactive basic offline lexicon status for [activeStudyLibraryIdProvider].
+final activeBasicLexiconStatusProvider =
+    FutureProvider<BasicLexiconStatus>((ref) async {
+  final activeId = ref.watch(activeStudyLibraryIdProvider);
+  ref.watch(semanticResourcePackRefreshTickProvider);
+  final basicPort = ref.watch(basicLexiconGlossPortProvider);
+  final res = await basicPort.inspectBasicLexicon(activeId);
+  return res.fold(
+    onOk: (status) => status,
+    onErr: (err) => BasicLexiconStatus.unavailable(
+      studyLanguage: activeId,
+      reason: err.cause is ResourceUnavailableReason
+          ? err.cause! as ResourceUnavailableReason
+          : ResourceUnavailableReason.integrityCheckFailed,
+    ),
+  );
+});
+
 /// Reactive semantic resource pack availability for [activeStudyLibraryIdProvider].
 ///
 /// Logs unexpected storage errors and fails closed to `integrityCheckFailed`
-/// so auto blind-gloss never falls back silently to legacy dictionaries.
+/// so enhanced pack corruption triggers automatic downgrade to Basic Mode.
 final activeLanguageResourcePackAvailabilityProvider =
     FutureProvider<LanguageResourcePackAvailability>((ref) async {
   final activeId = ref.watch(activeStudyLibraryIdProvider);
@@ -401,48 +435,107 @@ final EnglishLemmatizer _pureEnglishLemmatizer = EnglishLemmatizer();
 String _pureBlindGlossLemmatizer(String surface, {String? pos}) =>
     _pureEnglishLemmatizer.lemmatize(surface);
 
+/// Automatic capability snapshot resolving Enhanced vs Basic vs Unavailable
+/// strictly from current language resources with zero user strategy toggle
+/// (ADR-0010).
+final activeGlossCapabilityProvider = Provider<GlossCapabilitySnapshot>((ref) {
+  final activeId = ref.watch(activeStudyLibraryIdProvider);
+  final packState = ref.watch(activeLanguageResourcePackAvailabilityProvider);
+  final basicState = ref.watch(activeBasicLexiconStatusProvider);
+  final basicPort = ref.watch(basicLexiconGlossPortProvider);
+  final difficultyPort = ref.watch(lemmaDifficultyPortProvider);
+  final senseResolver = ref.watch(contextSenseResolverPortProvider);
+  final batchExecutor = ref.watch(cueGlossBatchExecutorProvider);
+  final glossLanguage =
+      LanguageTag.parse(ref.watch(settingsNativeLanguageProvider)).valueOrNull;
+  final adapter = LanguageBlindAdapterRegistry.defaults().forLanguage(activeId);
+  final adapterVersion = adapter?.adapterVersion ?? 'v1';
+
+  final BasicLexiconStatus? basicStatus = basicState.valueOrNull ??
+      (basicPort is DictionaryBasicGlossAdapter
+          ? basicPort.inspectBasicLexiconSync(activeId)
+          : null);
+  final bool hasBasic = basicStatus != null &&
+      basicStatus.isAvailable &&
+      basicStatus.studyLanguage == activeId &&
+      basicStatus.lexiconId != null &&
+      basicStatus.version != null;
+
+  final bool enhancedRuntimeReady =
+      difficultyPort is! UnavailableLemmaDifficultyPort &&
+          senseResolver is! UnavailableContextSenseResolverPort &&
+          batchExecutor is! UnavailableCueGlossBatchExecutor;
+
+  final LanguageResourcePackAvailability? packAvail =
+      packState.hasError ? null : packState.valueOrNull;
+  final manifest = packAvail?.manifest;
+  final degradedVersions = ref.watch(degradedEnhancedPackVersionsProvider);
+  final bool isPackDegraded =
+      manifest != null && degradedVersions[activeId] == manifest.version;
+  final bool glossCompatible = glossLanguage == null ||
+      glossLanguage.isUndetermined ||
+      manifest == null ||
+      manifest.glossLanguage == glossLanguage;
+
+  if (enhancedRuntimeReady &&
+      !isPackDegraded &&
+      packAvail != null &&
+      packAvail.isAvailable &&
+      packAvail.studyLanguage == activeId &&
+      manifest != null &&
+      glossCompatible) {
+    return GlossCapabilitySnapshot.enhanced(
+      studyLanguage: activeId,
+      enhancedManifest: manifest,
+      baseLexiconId: hasBasic ? basicStatus.lexiconId : null,
+      baseLexiconVersion: hasBasic ? basicStatus.version : null,
+      languageAdapterVersion: adapterVersion,
+    );
+  }
+
+  if (hasBasic) {
+    final fallbackReason = (packState.hasError || isPackDegraded)
+        ? ResourceUnavailableReason.integrityCheckFailed
+        : !enhancedRuntimeReady
+            ? ResourceUnavailableReason.tierUnavailable
+            : (packAvail != null && !packAvail.isAvailable)
+                ? (packAvail.unavailableReason ??
+                    ResourceUnavailableReason.packMissing)
+                : (!glossCompatible
+                    ? ResourceUnavailableReason.unsupportedLanguage
+                    : ResourceUnavailableReason.packMissing);
+    return GlossCapabilitySnapshot.basic(
+      studyLanguage: activeId,
+      baseLexiconId: basicStatus.lexiconId!,
+      baseLexiconVersion: basicStatus.version!,
+      languageAdapterVersion: adapterVersion,
+      enhancedFallbackReason: fallbackReason,
+    );
+  }
+
+  final unavailableReason = packState.hasError
+      ? ResourceUnavailableReason.integrityCheckFailed
+      : (basicStatus?.unavailableReason ??
+          packAvail?.unavailableReason ??
+          ResourceUnavailableReason.packMissing);
+  return GlossCapabilitySnapshot.unavailable(
+    studyLanguage: activeId,
+    reason: unavailableReason,
+    languageAdapterVersion: adapterVersion,
+  );
+});
+
 LanguageResourcePackAvailability _resolveEffectiveBlindGlossAvailability({
-  required StudyLibraryId activeId,
-  required AsyncValue<LanguageResourcePackAvailability> packState,
-  required LemmaDifficultyPort difficultyPort,
-  required ContextSenseResolverPort senseResolver,
-  required CueGlossBatchExecutor batchExecutor,
-}) {
-  if (packState.hasError) {
-    return LanguageResourcePackAvailability.unavailable(
-      studyLanguage: activeId,
-      reason: ResourceUnavailableReason.integrityCheckFailed,
+  required GlossCapabilitySnapshot capability,
+  required LanguageTag? glossLanguage,
+  required ObjectiveCefrLevel userLevel,
+  required int familiarityRevision,
+}) =>
+    capability.toResourceAvailability(
+      glossLanguage: glossLanguage,
+      userLevel: userLevel,
+      familiarityRevision: familiarityRevision,
     );
-  }
-  if (packState.isLoading) {
-    return LanguageResourcePackAvailability.unavailable(
-      studyLanguage: activeId,
-      reason: ResourceUnavailableReason.packMissing,
-    );
-  }
-  final availability = packState.valueOrNull;
-  if (availability == null || availability.studyLanguage != activeId) {
-    return LanguageResourcePackAvailability.unavailable(
-      studyLanguage: activeId,
-      reason: ResourceUnavailableReason.packMissing,
-    );
-  }
-  if (!availability.isAvailable) {
-    return availability;
-  }
-  // Never re-enable legacy auto blind-gloss while Layer 0, sense resolution,
-  // or the batch pre-analysis executor is still unbound (keeps UI availability
-  // strictly consistent with ContextGlossPort and BlindGlossPreAnalyzer).
-  if (difficultyPort is UnavailableLemmaDifficultyPort ||
-      senseResolver is UnavailableContextSenseResolverPort ||
-      batchExecutor is UnavailableCueGlossBatchExecutor) {
-    return LanguageResourcePackAvailability.unavailable(
-      studyLanguage: activeId,
-      reason: ResourceUnavailableReason.tierUnavailable,
-    );
-  }
-  return availability;
-}
 
 String _languageScopedPreAnalysisLemmatizer(
   String surface, {
@@ -455,16 +548,20 @@ String _languageScopedPreAnalysisLemmatizer(
   return surface.trim().toLowerCase();
 }
 
-/// Composition-root two-tier background blind-gloss pre-analyzer (ADR-0009).
+/// Composition-root two-tier background blind-gloss pre-analyzer (ADR-0009,
+/// ADR-0010).
 ///
 /// Clears in-memory ready snapshots and cancels active work immediately on
-/// study-library switch, gloss-language change, or resource-pack refresh.
+/// study-library switch, gloss-language change, level change, familiarity
+/// update, or resource-pack refresh.
 final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
   final cachePort = ref.watch(cueGlossCachePortProvider);
   final familiarityPort = ref.watch(personalFamiliarityStorePortProvider);
   final analyzer = BlindGlossPreAnalyzer(
     packPort: ref.watch(languageResourcePackPortProvider),
     executor: ref.watch(cueGlossBatchExecutorProvider),
+    basicLexiconPort: ref.watch(basicLexiconGlossPortProvider),
+    adapterRegistry: LanguageBlindAdapterRegistry.defaults(),
     lemmatizer: _languageScopedPreAnalysisLemmatizer,
     familiarityLookup: familiarityPort.getFamiliarityMap,
     writeSnapshot: cachePort.putSnapshot,
@@ -474,6 +571,26 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
     onWarning: (message, cause) {
       unawaited(ref.read(echoLoggerProvider).error(message, cause));
     },
+    onEnhancedHealthDegraded: (studyLanguage, enhancedVersion) {
+      scheduleMicrotask(() {
+        try {
+          if (enhancedVersion != null && enhancedVersion.isNotEmpty) {
+            final current = ref.read(degradedEnhancedPackVersionsProvider);
+            if (current[studyLanguage] == enhancedVersion) {
+              return;
+            }
+            ref.read(degradedEnhancedPackVersionsProvider.notifier).state =
+                Map<StudyLibraryId, String>.unmodifiable(<StudyLibraryId, String>{
+              ...current,
+              studyLanguage: enhancedVersion,
+            });
+          }
+          ref.read(semanticResourcePackRefreshTickProvider.notifier).state++;
+        } catch (_) {
+          // Container already disposed.
+        }
+      });
+    },
   );
   ref.listen<StudyLibraryId>(activeStudyLibraryIdProvider, (prev, next) {
     if (prev != next) {
@@ -481,6 +598,16 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
     }
   });
   ref.listen<String>(settingsNativeLanguageProvider, (prev, next) {
+    if (prev != next) {
+      unawaited(analyzer.invalidateRevision(purgeCache: false));
+    }
+  });
+  ref.listen<CefrLevel>(activeCefrLevelProvider, (prev, next) {
+    if (prev != next) {
+      unawaited(analyzer.invalidateRevision(purgeCache: false));
+    }
+  });
+  ref.listen<int>(personalFamiliarityRevisionProvider, (prev, next) {
     if (prev != next) {
       unawaited(analyzer.invalidateRevision(purgeCache: false));
     }
@@ -869,6 +996,9 @@ List<Override> buildRootProviderOverrides({
   StudyLibraryId? initialActiveLibraryId,
   LanguagePackRegistry? languagePackRegistry,
   Map<StudyLibraryId, DictionaryPort>? dictionaryAdaptersByLanguage,
+  BasicLexiconGlossPort? basicLexiconGlossPort,
+  Map<StudyLibraryId, BasicLexiconMetadata>? basicLexiconMetadataByLanguage,
+  LanguageBlindAdapterRegistry? languageBlindAdapterRegistry,
   LanguageResourcePackPort? languageResourcePackPort,
   LemmaDifficultyPort? lemmaDifficultyPort,
   ContextSenseResolverPort? contextSenseResolverPort,
@@ -950,11 +1080,14 @@ List<Override> buildRootProviderOverrides({
           : null;
   final LanguageResourcePackPort? effectivePackPort =
       languageResourcePackPort ?? defaultPackManager;
-  final SemanticResourcePackManager? candidatePackManager =
-      enableCandidateSemanticPack &&
-              effectivePackPort is SemanticResourcePackManager
+  // ADR-0010: Auto-detect enhanced semantic pack capability without a user
+  // strategy gate whenever a SemanticResourcePackManager is active.
+  final SemanticResourcePackManager? activePackManager =
+      effectivePackPort is SemanticResourcePackManager
           ? effectivePackPort
           : null;
+  final effectiveBlindAdapters =
+      languageBlindAdapterRegistry ?? LanguageBlindAdapterRegistry.defaults();
 
   return <Override>[
     languagePackRegistryProvider.overrideWithValue(
@@ -973,6 +1106,41 @@ List<Override> buildRootProviderOverrides({
       return LanguageRoutingDictionaryPort(
         registry: ref.watch(languagePackRegistryProvider),
         adaptersByLanguage: adapters,
+      );
+    }),
+    basicLexiconGlossPortProvider.overrideWith((ref) {
+      if (basicLexiconGlossPort != null) return basicLexiconGlossPort;
+      final dictPort = ref.watch(dictionaryPortProvider);
+      final registry = ref.watch(languagePackRegistryProvider);
+      final Map<StudyLibraryId, BasicLexiconMetadata> metadata;
+      if (basicLexiconMetadataByLanguage != null) {
+        metadata = basicLexiconMetadataByLanguage;
+      } else if (dictionaryAdaptersByLanguage != null) {
+        metadata = <StudyLibraryId, BasicLexiconMetadata>{
+          for (final lang in dictionaryAdaptersByLanguage.keys)
+            lang: BasicLexiconMetadata(
+              lexiconId: '${lang.value}-basic-lexicon',
+              version: '1',
+            ),
+        };
+      } else if (baseEnLexicon != null) {
+        metadata = <StudyLibraryId, BasicLexiconMetadata>{
+          StudyLibraryId.en: BasicLexiconMetadata(
+            lexiconId: baseEnLexicon.packId.isNotEmpty
+                ? baseEnLexicon.packId
+                : 'echo-en-base-lexicon-v1',
+            version: baseEnLexicon.packVersion.isNotEmpty
+                ? baseEnLexicon.packVersion
+                : '1.0.0',
+          ),
+        };
+      } else {
+        metadata = const <StudyLibraryId, BasicLexiconMetadata>{};
+      }
+      return DictionaryBasicGlossAdapter(
+        dictionaryPort: dictPort,
+        registry: registry,
+        lexiconMetadataByLanguage: metadata,
       );
     }),
     clipTimelineStrategyProvider.overrideWithValue(effectiveClipStrategy),
@@ -1070,49 +1238,38 @@ List<Override> buildRootProviderOverrides({
           .overrideWithValue(storageBundle.learningRecords),
       assetLedgerPortProvider.overrideWithValue(storageBundle.assetLedger),
       smartDeletePortProvider.overrideWithValue(storageBundle.smartDelete),
-      personalFamiliarityStorePortProvider
-          .overrideWithValue(storageBundle.personalFamiliarity),
+      personalFamiliarityStorePortProvider.overrideWith(
+        (ref) => NotifyingPersonalFamiliarityStorePort(
+          delegate: storageBundle.personalFamiliarity,
+          onMutated: () {
+            try {
+              ref.read(personalFamiliarityRevisionProvider.notifier).state++;
+            } catch (_) {
+              // Container already disposed.
+            }
+          },
+        ),
+      ),
       cueGlossCachePortProvider.overrideWithValue(storageBundle.cueGlossCache),
     ],
     if (effectivePackPort != null) ...<Override>[
       languageResourcePackPortProvider.overrideWithValue(effectivePackPort),
       lemmaDifficultyPortProvider.overrideWithValue(
         lemmaDifficultyPort ??
-            (candidatePackManager != null
+            (activePackManager != null
                 ? SemanticPackLayer0DifficultyAdapter(
-                    packManager: candidatePackManager,
+                    packManager: activePackManager,
                   )
                 : const UnavailableLemmaDifficultyPort()),
       ),
       contextSenseResolverPortProvider.overrideWithValue(
         contextSenseResolverPort ??
-            (candidatePackManager != null
+            (activePackManager != null
                 ? SemanticPackTier1SenseResolverAdapter(
-                    packManager: candidatePackManager,
+                    packManager: activePackManager,
                   )
                 : const UnavailableContextSenseResolverPort()),
       ),
-      if (cueGlossBatchExecutor != null)
-        cueGlossBatchExecutorProvider.overrideWithValue(cueGlossBatchExecutor)
-      else if (candidatePackManager != null)
-        cueGlossBatchExecutorProvider.overrideWith((ref) {
-          final executor =
-              IsolateCueGlossExecutor<CandidateSemanticPackWorkerConfig>(
-            factory: buildCandidateSemanticPackWorker,
-            config: CandidateSemanticPackWorkerConfig(
-              packsRootPath: candidatePackManager.packsRootDir.path,
-              maxExpandedBytes: candidatePackManager.maxExpandedBytes,
-            ),
-          );
-          ref.onDispose(() {
-            unawaited(executor.dispose());
-          });
-          return executor;
-        })
-      else
-        cueGlossBatchExecutorProvider.overrideWithValue(
-          const UnavailableCueGlossBatchExecutor(),
-        ),
       contextGlossPortProvider.overrideWith(
         (ref) {
           if (contextGlossPort != null) return contextGlossPort;
@@ -1120,25 +1277,78 @@ List<Override> buildRootProviderOverrides({
             packPort: ref.watch(languageResourcePackPortProvider),
             difficultyPort: ref.watch(lemmaDifficultyPortProvider),
             senseResolver: ref.watch(contextSenseResolverPortProvider),
+            basicLexiconPort: ref.watch(basicLexiconGlossPortProvider),
+            adapterRegistry: effectiveBlindAdapters,
             lemmatizer: _pureBlindGlossLemmatizer,
           );
-          if (candidatePackManager != null) {
+          if (activePackManager != null) {
             return ScopedSemanticPackContextGlossPort(
-              packManager: candidatePackManager,
+              packManager: activePackManager,
               delegate: pipeline,
             );
           }
           return pipeline;
         },
       ),
+      if (cueGlossBatchExecutor != null)
+        cueGlossBatchExecutorProvider.overrideWithValue(cueGlossBatchExecutor)
+      else
+        cueGlossBatchExecutorProvider.overrideWith((ref) {
+          final diskLexiconPath = baseEnLexicon?.sourceFilePath;
+          final canUseIsolateWorker = dictionaryAdaptersByLanguage == null &&
+              basicLexiconGlossPort == null &&
+              contextGlossPort == null &&
+              lemmaDifficultyPort == null &&
+              contextSenseResolverPort == null &&
+              (diskLexiconPath != null && diskLexiconPath.isNotEmpty);
+          if (canUseIsolateWorker) {
+            final executor = IsolateCueGlossExecutor<UniversalGlossWorkerConfig>(
+              factory: buildUniversalGlossWorker,
+              config: UniversalGlossWorkerConfig(
+                packsRootPath: activePackManager?.packsRootDir.path,
+                maxExpandedBytes: activePackManager?.maxExpandedBytes ??
+                    kSemanticPackDefaultMaxExpandedBytes,
+                enBaseDictPath: diskLexiconPath,
+                enBaseLexiconOverlayPath:
+                    baseEnLexicon?.isolatedOctanoveCsvPath,
+                enBaseLexiconId: baseEnLexicon!.packId.isNotEmpty
+                    ? baseEnLexicon.packId
+                    : 'echo-en-base-lexicon-v1',
+                enBaseLexiconVersion: baseEnLexicon.packVersion.isNotEmpty
+                    ? baseEnLexicon.packVersion
+                    : '1.0.0',
+              ),
+            );
+            ref.onDispose(() {
+              unawaited(executor.dispose());
+            });
+            return executor;
+          }
+          final executor =
+              InProcessCueGlossExecutor(ref.watch(contextGlossPortProvider));
+          ref.onDispose(() {
+            unawaited(executor.dispose());
+          });
+          return executor;
+        }),
       playerBlindGlossPackAvailabilityProvider.overrideWith(
-        (ref) => _resolveEffectiveBlindGlossAvailability(
-          activeId: ref.watch(activeStudyLibraryIdProvider),
-          packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
-          difficultyPort: ref.watch(lemmaDifficultyPortProvider),
-          senseResolver: ref.watch(contextSenseResolverPortProvider),
-          batchExecutor: ref.watch(cueGlossBatchExecutorProvider),
-        ),
+        (ref) {
+          final capability = ref.watch(activeGlossCapabilityProvider);
+          final glossLang =
+              LanguageTag.parse(ref.watch(settingsNativeLanguageProvider))
+                  .valueOrNull;
+          final userLevel = ObjectiveCefrLevel.tryParse(
+                ref.watch(activeCefrLevelProvider).label,
+              ) ??
+              ObjectiveCefrLevel.b1;
+          final famRev = ref.watch(personalFamiliarityRevisionProvider);
+          return _resolveEffectiveBlindGlossAvailability(
+            capability: capability,
+            glossLanguage: glossLang,
+            userLevel: userLevel,
+            familiarityRevision: famRev,
+          );
+        },
       ),
       playerBlindGlossGlossLanguageProvider.overrideWith(
         (ref) => LanguageTag.parse(ref.watch(settingsNativeLanguageProvider))
@@ -1148,13 +1358,23 @@ List<Override> buildRootProviderOverrides({
         (ref) => ref.watch(blindGlossPreAnalyzerProvider),
       ),
       settingsBlindGlossPackAvailabilityProvider.overrideWith(
-        (ref) => _resolveEffectiveBlindGlossAvailability(
-          activeId: ref.watch(activeStudyLibraryIdProvider),
-          packState: ref.watch(activeLanguageResourcePackAvailabilityProvider),
-          difficultyPort: ref.watch(lemmaDifficultyPortProvider),
-          senseResolver: ref.watch(contextSenseResolverPortProvider),
-          batchExecutor: ref.watch(cueGlossBatchExecutorProvider),
-        ),
+        (ref) {
+          final capability = ref.watch(activeGlossCapabilityProvider);
+          final glossLang =
+              LanguageTag.parse(ref.watch(settingsNativeLanguageProvider))
+                  .valueOrNull;
+          final userLevel = ObjectiveCefrLevel.tryParse(
+                ref.watch(activeCefrLevelProvider).label,
+              ) ??
+              ObjectiveCefrLevel.b1;
+          final famRev = ref.watch(personalFamiliarityRevisionProvider);
+          return _resolveEffectiveBlindGlossAvailability(
+            capability: capability,
+            glossLanguage: glossLang,
+            userLevel: userLevel,
+            familiarityRevision: famRev,
+          );
+        },
       ),
     ],
     if (storageBundle == null &&

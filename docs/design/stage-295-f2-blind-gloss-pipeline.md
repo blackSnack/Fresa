@@ -1,5 +1,11 @@
 # Stage 2.95 · F2 盲听语境释义管线、词典契约与跨视图一致性（决策记录）
 
+> **2026-12-27 修订增补（[#251](https://github.com/blackSnack/Fresa/issues/251) / [ADR-0010](../adr/0010-universal-blind-gloss-and-automatic-fallback.md)）**：原 §0/§1/§3/§4/§5 中关于「禁止首义回退」「无 CEFR 等级自动露出」「未装增强包强制停用自动盲听」与「策略闸门」的条款已被 ADR-0010 修订：
+> 1. 通用短释自动探测增强/基础能力，零策略开关，界面零新增模式文案/角标/副标题；
+> 2. 增强整包故障降级基础模式，增强就绪但单条无法确定词义时回退 `BasicLexiconGlossPort` 基础首义并标记 `isContextVerified = false`；
+> 3. 无明确 CEFR 等级或未命中词库不自动显示，仅展示有明确等级、有效目标语释义且通过熟悉度/等级/安全过滤的词；
+> 4. 任何资源/等级/熟悉度变更立即取消旧任务并按复合版本指纹隔离重算；Stage 2.95 基础放行门（`#174` + `#253`–`#257`）与高级增强门（`#232`/`#163`–`#167`/`#172`–`#173`）独立解耦。
+
 2026-12-25 · 总规划 [#116](https://github.com/blackSnack/Fresa/issues/116) · 决策票 [#125](https://github.com/blackSnack/Fresa/issues/125) · 依赖证据 [#117](https://github.com/blackSnack/Fresa/issues/117) / [#118](https://github.com/blackSnack/Fresa/issues/118) · 协同决策 [#123](https://github.com/blackSnack/Fresa/issues/123) / [#124](https://github.com/blackSnack/Fresa/issues/124) / [#126](https://github.com/blackSnack/Fresa/issues/126) / [#136](https://github.com/blackSnack/Fresa/issues/136)
 
 准绳：`Fresa-Stage-2.95-Requirements.md` §3 / §4。基线：`master` (`9de13ef`)。本票只做架构与契约决策，不产出业务代码。

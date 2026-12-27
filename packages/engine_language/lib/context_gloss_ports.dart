@@ -6,3 +6,4 @@ library;
 
 export 'src/blind_gloss_pre_analyzer.dart';
 export 'src/context_gloss_ports.dart';
+export 'src/language_blind_adapter.dart';
