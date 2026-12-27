@@ -596,7 +596,11 @@ void main() {
           findsNothing,
         );
         expect(container.read(dictationZenModeProvider), isTrue);
-        expect(find.byType(SnackBar), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(find.byType(SnackBar), findsNothing);
         expect(learningRecords.dictationWritesFor(StudyLibraryId.ja), isEmpty);
         expect(learningRecords.reviewWritesFor(StudyLibraryId.ja), isEmpty);
         expect(learningRecords.dictationWritesFor(StudyLibraryId.en), isEmpty);
@@ -699,7 +703,11 @@ void main() {
           findsNothing,
         );
         expect(container.read(dictationZenModeProvider), isTrue);
-        expect(find.byType(SnackBar), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(find.byType(SnackBar), findsNothing);
         expect(learningRecords.dictationWrites, isEmpty);
         expect(learningRecords.reviewWrites, isEmpty);
       },
@@ -753,7 +761,11 @@ void main() {
 
         expect(learningRecords.flashcardWritesFor(StudyLibraryId.ja), isEmpty);
         expect(learningRecords.flashcardWritesFor(StudyLibraryId.en), isEmpty);
-        expect(find.byType(SnackBar), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(find.byType(SnackBar), findsNothing);
         expect(find.text('已将 stay 收入闪卡'), findsNothing);
       },
     );
@@ -797,7 +809,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(learningRecords.flashcardWrites, isEmpty);
-        expect(find.byType(SnackBar), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('echo_overlay_toast')),
+          findsOneWidget,
+        );
+        expect(find.byType(SnackBar), findsNothing);
         expect(find.text('已将 stay 收入闪卡'), findsNothing);
       },
     );

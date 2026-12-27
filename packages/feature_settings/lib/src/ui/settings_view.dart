@@ -188,9 +188,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         onOk: (result) {
           _languageLevels[result.languageCode] = result.level;
         },
-        onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(error.message)),
-        ),
+        onErr: (error) => showEchoToast(context, error.message, isError: true),
       );
     } finally {
       if (mounted) {
@@ -209,9 +207,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         _languageLevels[languageCode] = level;
         setState(() => _cefrTempLevel = level);
       },
-      onErr: (error) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      ),
+      onErr: (error) => showEchoToast(context, error.message, isError: true),
     );
   }
 

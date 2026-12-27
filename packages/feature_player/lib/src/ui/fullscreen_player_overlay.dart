@@ -423,10 +423,12 @@ class _FullscreenPlayerOverlayState
     return trimmed.toUpperCase();
   }
 
-  void _showSnack(String message) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(SnackBar(content: Text(message)));
+  void _showSnack(
+    String message, {
+    EchoToastTone tone = EchoToastTone.warning,
+  }) {
+    if (!mounted) return;
+    showEchoToast(context, message, tone: tone);
   }
 
   Future<void> _applyAlignedTrack(AlignedSubtitleTrack aligned) async {
@@ -448,7 +450,7 @@ class _FullscreenPlayerOverlayState
       );
       if (!mounted || gen != _snapshotLoadGeneration) return;
       if (snapRes.isErr) {
-        _showSnack(snapRes.errorOrNull!.message);
+        _showSnack(snapRes.errorOrNull!.message, tone: EchoToastTone.error);
         return;
       }
       final snap = snapRes.valueOrNull!;

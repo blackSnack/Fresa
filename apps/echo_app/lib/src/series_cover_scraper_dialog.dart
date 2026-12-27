@@ -39,9 +39,7 @@ Future<void> showSeriesCoverScraperDialog({
     ),
   );
   if (applied == true && context.mounted) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('剧集封面已更新')),
-    );
+    showEchoToast(context, '剧集封面已更新');
   }
 }
 

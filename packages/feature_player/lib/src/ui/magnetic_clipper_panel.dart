@@ -829,9 +829,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     return res.fold(
       onOk: (committed) {
         // Always surface confirmation even if cancel raced past DB commit.
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('已保存切片：${committed.clip.title}')),
-        );
+        showEchoToast(context, '已保存切片：${committed.clip.title}');
         if (!(cancelToken?.isCancelled ?? false)) {
           _closePanel();
         }

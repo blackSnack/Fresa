@@ -88,12 +88,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
         ref.read(echoLoggerProvider).error('Audio focus error', err),
       );
       if (!mounted) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      if (messenger != null) {
-        messenger.showSnackBar(
-          SnackBar(content: Text(err.message)),
-        );
-      }
+      showEchoToast(context, err.message, isError: true);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_hydrateSavedAudioOutputRouting());
@@ -190,9 +185,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     unawaited(
       ref.read(echoLoggerProvider).error('Startup audio routing restore failed', err),
     );
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(err.message)),
-    );
+    showEchoToast(context, err.message, isError: true);
   }
 
   @override
@@ -294,8 +287,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
     } catch (e) {
       unawaited(_logger.error('Stream proxy recovery failed', e));
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('SMB 串流代理已断开，请重试打开媒体')),
+        showEchoToast(
+          context,
+          'SMB 串流代理已断开，请重试打开媒体',
+          isError: true,
         );
       }
     } finally {
@@ -1380,13 +1375,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     res.fold(
       onOk: (_) {
         ref.read(libraryRefreshTickProvider.notifier).state++;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已重新关联至「${chosen.name}」')),
-        );
+        showEchoToast(context, '已重新关联至「${chosen.name}」');
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -1409,13 +1400,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         res.fold(
           onOk: (_) {
             ref.read(libraryRefreshTickProvider.notifier).state++;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('已重新关联至「${chosen.name}」')),
-            );
+            showEchoToast(context, '已重新关联至「${chosen.name}」');
           },
-          onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(err.message)),
-          ),
+          onErr: (err) => showEchoToast(context, err.message, isError: true),
         );
         return;
       }
@@ -1432,12 +1419,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     );
     if (!mounted) return;
     res.fold(
-      onOk: (_) => ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已重新定位原文件，所有字幕、切片与闪卡已保留')),
-      ),
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onOk: (_) => showEchoToast(context, '已重新定位原文件，所有字幕、切片与闪卡已保留'),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -1454,9 +1437,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final impactRes = await service.inspectMediaReferences(mediaId);
     if (!mounted) return;
     if (impactRes.isErr) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(impactRes.errorOrNull!.message)),
-      );
+      showEchoToast(context, impactRes.errorOrNull!.message, isError: true);
       return;
     }
     final detailRes =
@@ -1476,20 +1457,15 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       onOk: (report) {
         setState(() => _selectedMediaId = null);
         ref.read(libraryRefreshTickProvider.notifier).state++;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              mode == SmartDeleteMode.keepLearningRecords &&
-                      report.detachedClipCount > 0
-                  ? '已移除原资源并保留 ${report.detachedClipCount} 条切片学习记录'
-                  : '已从资料库移除（原始本地文件未受影响）',
-            ),
-          ),
+        showEchoToast(
+          context,
+          mode == SmartDeleteMode.keepLearningRecords &&
+                  report.detachedClipCount > 0
+              ? '已移除原资源并保留 ${report.detachedClipCount} 条切片学习记录'
+              : '已从资料库移除（原始本地文件未受影响）',
         );
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -1498,9 +1474,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final impactRes = await service.inspectSeriesReferences(containerId);
     if (!mounted) return;
     if (impactRes.isErr) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(impactRes.errorOrNull!.message)),
-      );
+      showEchoToast(context, impactRes.errorOrNull!.message, isError: true);
       return;
     }
     final detailRes =
@@ -1522,13 +1496,9 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       onOk: (_) {
         setState(() => _selectedContainerId = null);
         ref.read(libraryRefreshTickProvider.notifier).state++;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已移除剧集（原始本地文件未受影响）')),
-        );
+        showEchoToast(context, '已移除剧集（原始本地文件未受影响）');
       },
-      onErr: (err) => ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err.message)),
-      ),
+      onErr: (err) => showEchoToast(context, err.message, isError: true),
     );
   }
 
@@ -1574,16 +1544,16 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
     if (!mounted) return;
     if (detailRes.isErr) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(detailRes.errorOrNull!.message)),
-      );
+      showEchoToast(context, detailRes.errorOrNull!.message, isError: true);
       return;
     }
 
     final detail = detailRes.valueOrNull!;
     if (detail.sourceStatus == LibrarySourceStatusVm.sourceUnavailable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('来源不可用：关联的全局连接已移除，请重新关联')),
+      showEchoToast(
+        context,
+        '来源不可用：关联的全局连接已移除，请重新关联',
+        isError: true,
       );
       return;
     }
@@ -1616,9 +1586,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         return;
       }
       if (accessRes.isErr) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(accessRes.errorOrNull!.message)),
-        );
+        showEchoToast(context, accessRes.errorOrNull!.message, isError: true);
         return;
       }
       final handle = accessRes.valueOrNull!;
@@ -1639,8 +1607,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       final connRepo = ref.read(remoteConnectionRepositoryProvider);
       final connId = detail.sourceConnId;
       if (connId == null || connId.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('来源不可用：关联的 SMB 连接已移除，请重新关联')),
+        showEchoToast(
+          context,
+          '来源不可用：关联的 SMB 连接已移除，请重新关联',
+          isError: true,
         );
         return;
       }
@@ -1648,8 +1618,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       if (!mounted) return;
       final conn = connRes.valueOrNull;
       if (conn == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('来源不可用：关联的 SMB 连接已移除，请重新关联')),
+        showEchoToast(
+          context,
+          '来源不可用：关联的 SMB 连接已移除，请重新关联',
+          isError: true,
         );
         return;
       }
@@ -1662,9 +1634,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           final credsRes = await connRepo.loadCredentials(conn.id);
           if (!mounted) return;
           if (credsRes.isErr) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(credsRes.errorOrNull!.message)),
-            );
+            showEchoToast(context, credsRes.errorOrNull!.message, isError: true);
             return;
           }
           final adapter = ref.read(vfsAdapterFactoryProvider)(
@@ -1715,11 +1685,11 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           }
           if (!mounted) return;
           if (probe.failure != null) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                duration: const Duration(seconds: 10),
-                content: Text('SMB 串流代理自检失败：${probe.failure}'),
-              ),
+            showEchoToast(
+              context,
+              'SMB 串流代理自检失败：${probe.failure}',
+              isError: true,
+              duration: const Duration(seconds: 10),
             );
           }
           smbPlayable = true;
@@ -1730,8 +1700,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       }
       if (!smbPlayable) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('来源不可用：SMB 连接不存在或不可用，请重新关联')),
+        showEchoToast(
+          context,
+          '来源不可用：SMB 连接不存在或不可用，请重新关联',
+          isError: true,
         );
         return;
       }
@@ -1741,8 +1713,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (detail.sourceScheme == 'webdav') {
       final connId = detail.sourceConnId;
       if (connId == null || connId.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('来源不可用：关联的 WebDAV 连接已移除，请重新关联')),
+        showEchoToast(
+          context,
+          '来源不可用：关联的 WebDAV 连接已移除，请重新关联',
+          isError: true,
         );
         return;
       }
@@ -1750,17 +1724,17 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       final connRes = await connRepo.getConnection(connId);
       if (!mounted) return;
       if (connRes.isErr || connRes.valueOrNull == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('来源不可用：关联的 WebDAV 连接已移除，请重新关联')),
+        showEchoToast(
+          context,
+          '来源不可用：关联的 WebDAV 连接已移除，请重新关联',
+          isError: true,
         );
         return;
       }
       final credsRes = await connRepo.loadCredentials(connId);
       if (!mounted) return;
       if (credsRes.isErr) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(credsRes.errorOrNull!.message)),
-        );
+        showEchoToast(context, credsRes.errorOrNull!.message, isError: true);
         return;
       }
       final creds = credsRes.valueOrNull;
@@ -1795,9 +1769,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       }
       if (snapRes.isErr) {
         releasePendingHandles();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(snapRes.errorOrNull!.message)),
-        );
+        showEchoToast(context, snapRes.errorOrNull!.message, isError: true);
         return;
       }
       final snap = snapRes.valueOrNull!;
