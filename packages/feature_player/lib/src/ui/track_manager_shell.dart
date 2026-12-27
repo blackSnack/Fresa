@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:material_ui/material_ui.dart';
@@ -150,8 +152,12 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
                 ? () => Navigator.of(context).pop()
                 : null);
 
+        final showAudioSeriesFooter = _activeTab == TrackManagerTab.audio &&
+            editingTrack == null &&
+            widget.isSeriesEpisode &&
+            audioState.tracks.isNotEmpty;
+
         final content = Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Padding(
@@ -175,10 +181,16 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
                 padding: EdgeInsets.fromLTRB(pad.left, 0, pad.right, 12),
                 child: EchoSegmentedControl<TrackManagerTab>(
                   value: _activeTab,
-                  onChanged: (tab) => setState(() {
-                    _activeTab = tab;
-                    _editingAudioTrackId = null;
-                  }),
+                  onChanged: (tab) {
+                    if (tab == _activeTab && _editingAudioTrackId == null) {
+                      return;
+                    }
+                    setState(() {
+                      _activeTab = tab;
+                      _editingAudioTrackId = null;
+                    });
+                    _resetScrollToTop();
+                  },
                   options: const <EchoSegmentOption<TrackManagerTab>>[
                     EchoSegmentOption<TrackManagerTab>(
                       key: ValueKey<String>('track_tab_subtitle'),
@@ -193,14 +205,14 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
                   ],
                 ),
               ),
-            Flexible(
+            Expanded(
               child: SingleChildScrollView(
                 controller: _scrollController,
                 padding: EdgeInsets.fromLTRB(
                   pad.left,
                   showingSubtitleDetail ? 4 : 0,
                   pad.right,
-                  pad.bottom,
+                  showAudioSeriesFooter ? 12 : pad.bottom,
                 ),
                 child: switch ((_activeTab, editingTrack)) {
                   (TrackManagerTab.subtitle, _) =>
@@ -230,6 +242,7 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
                       activeTrackId: audioState.activeTrackId,
                       isSeriesEpisode: widget.isSeriesEpisode,
                       isApplyingBatch: audioState.isApplyingBatch,
+                      showSeriesFooter: false,
                       onSelectTrack: (trackId) =>
                           widget.audioController.selectTrack(trackId),
                       onOpenTrackSettings: (track) =>
@@ -240,6 +253,26 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
                 },
               ),
             ),
+            if (showAudioSeriesFooter)
+              DecoratedBox(
+                key: const ValueKey<String>('audio_series_footer'),
+                decoration: BoxDecoration(
+                  color: tokens.bgCanvas,
+                  border: Border(top: tokens.subtleBorderSide),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    pad.left,
+                    10,
+                    pad.right,
+                    math.max(10.0, pad.bottom - 6.0),
+                  ),
+                  child: AudioSeriesApplySwitchRow(
+                    isApplyingBatch: audioState.isApplyingBatch,
+                    onConfirmedApply: _handleApplyAudioToSeries,
+                  ),
+                ),
+              ),
           ],
         );
 
@@ -247,7 +280,17 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
           return content;
         }
 
+        // Option 1 (#266): keep a steady height across subtitle/audio tabs
+        // and level-2 details so switching never jumps the modal top edge.
+        final deviceClass = EchoDeviceClassScope.of(context);
+        final isPhone = deviceClass.formFactor == DeviceFormFactor.phone;
+        final screenHeight = MediaQuery.sizeOf(context).height;
+        final preferredHeight = isPhone
+            ? (screenHeight * 0.62).clamp(420.0, 620.0)
+            : (screenHeight * 0.68).clamp(420.0, 640.0);
+
         return Material(
+          key: const ValueKey<String>('track_manager_shell_surface'),
           color: tokens.bgCanvas,
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(tokens.sheetRadius),
@@ -255,15 +298,16 @@ class _TrackManagerShellState extends State<TrackManagerShell> {
           clipBehavior: Clip.antiAlias,
           child: SafeArea(
             top: false,
-            child: Container(
-              constraints: const BoxConstraints(maxHeight: 740),
-              decoration: BoxDecoration(
-                color: tokens.bgCanvas,
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(tokens.sheetRadius),
-                ),
-              ),
-              child: content,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final effectiveHeight = constraints.hasBoundedHeight
+                    ? math.min(preferredHeight, constraints.maxHeight)
+                    : preferredHeight;
+                return SizedBox(
+                  height: effectiveHeight,
+                  child: content,
+                );
+              },
             ),
           ),
         );

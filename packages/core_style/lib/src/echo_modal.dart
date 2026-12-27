@@ -118,7 +118,15 @@ Future<T?> showEchoModal<T>({
                                   ? 0
                                   : effectiveSafeBottom,
                             ),
-                        child: builder(sheetContext),
+                        child: contentPadding == null &&
+                                !clipScrollContent &&
+                                effectiveSafeBottom > 0
+                            ? MediaQuery.removePadding(
+                                context: sheetContext,
+                                removeBottom: true,
+                                child: Builder(builder: builder),
+                              )
+                            : builder(sheetContext),
                       ),
                     ),
                   ],
