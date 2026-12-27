@@ -349,15 +349,6 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '来源配置全局共享，导入内容仅加入当前学习语库',
-                    key: const ValueKey<String>('import_target_library_hint'),
-                    style: TextStyle(
-                      color: tokens.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
                   const SizedBox(height: 20),
                   Text(
                     '本地导入',
@@ -613,30 +604,42 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
 
 /// Maps a local batch import summary into a single concise top-toast payload.
 ///
-/// Only reports facts present in [summary] (duplicates and unmatched sidecar
-/// subtitles); non-duplicate partial failure counts are not exposed by
-/// `SingleBatchImportResult`.
+/// Reports duplicates, unmatched sidecar subtitles, and partial picker read
+/// failures (e.g. Photos iCloud download failures) in one toast without hiding
+/// successful imports.
 @visibleForTesting
 ({String message, EchoToastTone tone}) buildBatchImportToast(
   BatchImportSummaryVm summary,
 ) {
   final importedCount = summary.importedMediaIds.length;
   final duplicateCount = summary.duplicatePaths.length;
+  final pickerFailedCount = summary.pickerFailedCount;
 
   if (importedCount == 0 && duplicateCount > 0) {
+    final buffer = StringBuffer('已跳过 $duplicateCount 个重复文件，未导入新内容');
+    if (pickerFailedCount > 0) {
+      buffer.write('，$pickerFailedCount 个读取失败');
+    }
     return (
-      message: '已跳过 $duplicateCount 个重复文件，未导入新内容',
+      message: buffer.toString(),
       tone: EchoToastTone.warning,
     );
   }
   if (importedCount == 0) {
+    if (pickerFailedCount > 0) {
+      return (
+        message: summary.pickerFailureMessage ??
+            '导入失败：$pickerFailedCount 个所选文件读取失败',
+        tone: EchoToastTone.error,
+      );
+    }
     return (
       message: '导入失败：未识别到受支持的媒体文件格式',
       tone: EchoToastTone.error,
     );
   }
 
-  if (importedCount == 1 && duplicateCount == 0) {
+  if (importedCount == 1 && duplicateCount == 0 && pickerFailedCount == 0) {
     final preview =
         summary.matchPreviews.length == 1 ? summary.matchPreviews.first : null;
     if (preview != null && preview.primarySubtitleLabel != null) {
@@ -680,9 +683,12 @@ class _ImportCenterViewState extends ConsumerState<ImportCenterView> {
   if (unmatchedCount > 0) {
     buffer.write('，$unmatchedCount 条字幕语种未匹配');
   }
+  if (pickerFailedCount > 0) {
+    buffer.write('，$pickerFailedCount 个读取失败');
+  }
   return (
     message: buffer.toString(),
-    tone: (duplicateCount > 0 || unmatchedCount > 0)
+    tone: (duplicateCount > 0 || unmatchedCount > 0 || pickerFailedCount > 0)
         ? EchoToastTone.warning
         : EchoToastTone.success,
   );
