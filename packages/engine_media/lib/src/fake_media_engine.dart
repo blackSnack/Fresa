@@ -14,11 +14,13 @@ final class FakeMediaEngine implements IMediaEngine {
     List<AudioTrackInfo> availableTracks = const <AudioTrackInfo>[
       AudioTrackInfo(id: 'default', title: 'English', languageCode: 'en'),
     ],
+    double? videoAspectRatio,
   }) : _state = MediaPlaybackState(
           duration: duration,
           audioTracks: availableTracks,
           activeAudioTrackId:
               availableTracks.isNotEmpty ? availableTracks.first.id : null,
+          videoAspectRatio: videoAspectRatio,
         );
 
   final StreamController<MediaPlaybackState> _stateController =
@@ -138,6 +140,15 @@ final class FakeMediaEngine implements IMediaEngine {
     _loopController.clearLoop();
     _emitState(_state.copyWith(clearAbLoop: true));
     return const Ok<void, EchoError>(null);
+  }
+
+  /// Emits a simulated natural display aspect ratio update for layout tests.
+  void setVideoAspectRatio(double? ratio) {
+    _emitState(
+      ratio == null
+          ? _state.copyWith(clearVideoAspectRatio: true)
+          : _state.copyWith(videoAspectRatio: ratio),
+    );
   }
 
   /// Advances simulated playback position and applies A-B loop evaluation.

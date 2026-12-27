@@ -914,6 +914,13 @@ class _TabletTranscriptFloatingButton extends StatelessWidget {
   }
 }
 
+double _resolvePhoneVideoAspectRatio(double? raw) {
+  if (raw == null || !raw.isFinite || raw <= 0) {
+    return 16 / 9;
+  }
+  return raw.clamp(9 / 16, 2.5).toDouble();
+}
+
 class _PhonePortraitLayout extends StatelessWidget {
   const _PhonePortraitLayout({
     required this.uiState,
@@ -930,6 +937,17 @@ class _PhonePortraitLayout extends StatelessWidget {
   final Widget clipperPanel;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenSentenceStudy;
+
+  static const double _outerHPad = 6.0;
+  static const double _topPad = 8.0;
+  static const double _bottomPad = 10.0;
+  static const double _videoExtraHInset = 4.0;
+  static const double _gapAfterVideo = 8.0;
+  static const double _gapBeforeControls = 10.0;
+  static const double _controlsReserve = 104.0;
+  static const double _clipperMinReserve = 264.0;
+  static const double _minPinnedVideoHeight = 120.0;
+  static const double _minPinnedSubtitleHeight = 104.0;
 
   @override
   Widget build(BuildContext context) {
@@ -956,13 +974,33 @@ class _PhonePortraitLayout extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Tall windows pin the shadowing row and the bottom dock against the
-        // bottom edge and let the video stage absorb the remaining vertical
-        // space, instead of stacking everything from the top and leaving a
-        // blank gap between the dock and the bottom navigation bar. Short
-        // windows keep the scrollable stack so nothing ever overflows.
-        final canPinBottom =
-            constraints.maxHeight.isFinite && constraints.maxHeight >= 460;
+        // Fixed-frame Option A v2 (#262/#269):
+        // - Video sits on top at its natural display aspect ratio (clamped on
+        //   tall ratios so small phones keep enough vertical room for 4-5
+        //   bilingual subtitle lines), eliminating artificial black bars.
+        // - Subtitle card absorbs the exact fixed vertical remainder and spans
+        //   maximum horizontal width; cue length / bilingual toggles / word
+        //   popovers NEVER shift the bottom controls by even 0.1pt.
+        // - When the magnetic clipper is expanded, reserve its real height
+        //   budget (scaled for accessibility text size) and use the scrollable
+        //   fallback on compact viewports so nothing ever overflows.
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final clipperReserve =
+            _clipperMinReserve + math.max(0.0, textScale - 1.0) * 44.0;
+        const chromeVertical =
+            _topPad + _bottomPad + _gapAfterVideo + _gapBeforeControls;
+        final effectiveControlsReserve =
+            uiState.isClipperExpanded ? clipperReserve : _controlsReserve;
+        final minPinnedHeight = uiState.isClipperExpanded
+            ? chromeVertical +
+                _minPinnedVideoHeight +
+                _minPinnedSubtitleHeight +
+                clipperReserve
+            : 420.0;
+        final canPinBottom = constraints.maxHeight.isFinite &&
+            constraints.maxHeight >= minPinnedHeight;
+        final aspectRatio =
+            _resolvePhoneVideoAspectRatio(uiState.playback.videoAspectRatio);
         final videoStage = _LockedVideoStage(
           uiState: uiState,
           controllerRequest: player.request,
@@ -976,40 +1014,108 @@ class _PhonePortraitLayout extends StatelessWidget {
             controller.setSpeed(rate),
           ),
         );
-        final body = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            if (canPinBottom) Expanded(child: videoStage) else videoStage,
-            const SizedBox(height: 8),
-            _SubtitleStageCard(
-              uiState: uiState,
-              controller: controller,
-              player: player,
-              isPhone: true,
-              onOpenTrackManager: onOpenTrackManager,
-            ),
-            const SizedBox(height: 10),
-            if (uiState.isClipperExpanded)
-              clipperPanel
-            else
-              _PlayerBottomArea(
+        final bottomArea = uiState.isClipperExpanded
+            ? clipperPanel
+            : _PlayerBottomArea(
                 uiState: uiState,
                 controller: controller,
                 onOpenTrackManager: onOpenTrackManager,
                 onOpenSentenceStudy: onOpenSentenceStudy,
                 onOpenTranscript: openTranscript,
-              ),
-          ],
-        );
+              );
+
         if (!canPinBottom) {
           return SingleChildScrollView(
-            padding: const EdgeInsets.all(12),
-            child: body,
+            padding: const EdgeInsets.fromLTRB(
+              _outerHPad,
+              _topPad,
+              _outerHPad,
+              _bottomPad,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: _videoExtraHInset,
+                  ),
+                  child: AspectRatio(
+                    aspectRatio: aspectRatio,
+                    child: videoStage,
+                  ),
+                ),
+                const SizedBox(height: _gapAfterVideo),
+                _SubtitleStageCard(
+                  uiState: uiState,
+                  controller: controller,
+                  player: player,
+                  isPhone: true,
+                  onOpenTrackManager: onOpenTrackManager,
+                ),
+                const SizedBox(height: _gapBeforeControls),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: bottomArea,
+                ),
+              ],
+            ),
           );
         }
+
+        final videoWidth = math.max(
+          1.0,
+          constraints.maxWidth - (_outerHPad + _videoExtraHInset) * 2,
+        );
+        final naturalVideoHeight = videoWidth / aspectRatio;
+        final availableForMediaAndSubs = math.max(
+          200.0,
+          constraints.maxHeight - chromeVertical - effectiveControlsReserve,
+        );
+        final maxVideoHeight = uiState.isClipperExpanded
+            ? math.max(
+                _minPinnedVideoHeight,
+                availableForMediaAndSubs - _minPinnedSubtitleHeight,
+              )
+            : math.max(_minPinnedVideoHeight, availableForMediaAndSubs * 0.52);
+        final videoHeight = math.min(naturalVideoHeight, maxVideoHeight);
+
         return Padding(
-          padding: const EdgeInsets.all(12),
-          child: body,
+          padding: const EdgeInsets.fromLTRB(
+            _outerHPad,
+            _topPad,
+            _outerHPad,
+            _bottomPad,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: _videoExtraHInset,
+                ),
+                child: SizedBox(
+                  height: videoHeight,
+                  child: videoStage,
+                ),
+              ),
+              const SizedBox(height: _gapAfterVideo),
+              Expanded(
+                child: _SubtitleStageCard(
+                  uiState: uiState,
+                  controller: controller,
+                  player: player,
+                  isPhone: true,
+                  fixedFrame: true,
+                  onOpenTrackManager: onOpenTrackManager,
+                ),
+              ),
+              const SizedBox(height: _gapBeforeControls),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: bottomArea,
+              ),
+            ],
+          ),
         );
       },
     );
@@ -1790,6 +1896,7 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
     required this.controller,
     required this.player,
     required this.isPhone,
+    this.fixedFrame = false,
     this.onOpenTrackManager,
   });
 
@@ -1797,6 +1904,10 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
   final IntensivePlayerController controller;
   final IntensivePlayerView player;
   final bool isPhone;
+
+  /// When `true` (pinned phone portrait layout, #262/#269), fills the exact
+  /// parent-allocated height and width so cue changes never shift the dock.
+  final bool fixedFrame;
 
   /// Track manager has no dedicated header button anymore; tapping the empty
   /// subtitle stage or secondary-tapping it opens the track manager.
@@ -1825,8 +1936,9 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         widget.isPhone && widget.uiState.popoverWord != null && cue != null;
     final card = LayoutBuilder(
       builder: (context, cardConstraints) {
-        final stageHeight =
-            widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0;
+        final stageHeight = widget.fixedFrame
+            ? null
+            : (widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0);
         final content = cuesEmpty
             ? const _EmptySubtitleGuide()
             : widget.uiState.isSubtitleHidden
@@ -1852,6 +1964,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         selectedWord: widget.uiState.selectedWord,
                         isPrimaryLanguageMismatch: widget
                             .uiState.launchRequest.isPrimaryLanguageMismatch,
+                        compactPhone: widget.isPhone,
                         onTapWord: (word) {
                           widget.controller.selectWord(word);
                           final hostCallback = widget.player.onTapWord;
@@ -1879,18 +1992,63 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                       if (widget.uiState.displayMode ==
                               PlayerSubtitleDisplayMode.bilingual &&
                           (cue?.translation ?? '').isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Text(
-                          cue!.translation,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: tokens.textSecondary,
-                            fontSize: 13,
+                        SizedBox(height: widget.isPhone ? 8 : 6),
+                        Container(
+                          width: double.infinity,
+                          padding: EdgeInsets.only(
+                            top: widget.isPhone ? 6 : 0,
+                          ),
+                          decoration: widget.isPhone
+                              ? BoxDecoration(
+                                  border: Border(
+                                    top: tokens.subtleBorderSide,
+                                  ),
+                                )
+                              : null,
+                          child: Text(
+                            cue!.translation,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: widget.isPhone ? 13.5 : 13.0,
+                              height: 1.4,
+                            ),
                           ),
                         ),
                       ],
                     ],
                   );
+        final cardPadding = widget.fixedFrame
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
+            : EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: stageHeight == null ? 16 : 12,
+              );
+        final bodyChild = widget.fixedFrame
+            ? LayoutBuilder(
+                builder: (context, inner) {
+                  return Scrollbar(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: inner.maxHeight.isFinite
+                              ? inner.maxHeight
+                              : 0.0,
+                          minWidth: inner.maxWidth.isFinite
+                              ? inner.maxWidth
+                              : 0.0,
+                        ),
+                        child: Center(child: content),
+                      ),
+                    ),
+                  );
+                },
+              )
+            : (stageHeight == null
+                ? content
+                : Scrollbar(child: SingleChildScrollView(child: content)));
+
         return GestureDetector(
           key: const ValueKey<String>('player_subtitle_stage'),
       onTap: () {
@@ -1925,25 +2083,23 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
       child: Container(
         // Lock inline subtitle card height so multi-line or bilingual cues
         // scroll inside instead of pushing/shrinking the video stage (#130).
-        // Ultra-narrow (<300px) phone viewports stay unconstrained vertically
-        // so short single cues remain fully visible without clipping.
+        // On pinned phone portrait layouts (#262/#269), `fixedFrame` fills the
+        // exact parent-allocated slot so bottom controls never shift.
         height: stageHeight,
-        constraints:
-            stageHeight == null ? const BoxConstraints(minHeight: 116) : null,
-        alignment: Alignment.center,
-        padding: EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: stageHeight == null ? 16 : 12,
-        ),
+        constraints: widget.fixedFrame
+            ? null
+            : (stageHeight == null
+                ? const BoxConstraints(minHeight: 116)
+                : null),
+        alignment: widget.fixedFrame ? null : Alignment.center,
+        padding: cardPadding,
         decoration: BoxDecoration(
           color: tokens.bgSurface,
           borderRadius: BorderRadius.circular(tokens.cardRadius),
           border: Border.fromBorderSide(tokens.subtleBorderSide),
           boxShadow: tokens.cardShadows,
         ),
-        child: stageHeight == null
-            ? content
-            : Scrollbar(child: SingleChildScrollView(child: content)),
+        child: bodyChild,
       ),
         );
       },
@@ -2014,6 +2170,7 @@ class _InteractiveCueText extends ConsumerWidget {
     this.cueIndex,
     this.subtitleRevision,
     this.isPrimaryLanguageMismatch = false,
+    this.compactPhone = false,
   });
 
   final String text;
@@ -2023,10 +2180,17 @@ class _InteractiveCueText extends ConsumerWidget {
   final int? cueIndex;
   final SubtitleRevision? subtitleRevision;
   final bool isPrimaryLanguageMismatch;
+  final bool compactPhone;
+
+  static const double _cefrFontSize = 9.0;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = EchoStyleTokens.of(context);
+    final cefrSlotHeight = math.max(
+      10.0,
+      MediaQuery.textScalerOf(context).scale(_cefrFontSize) + 1.5,
+    );
     final activeLibraryId = ref.watch(playerActiveLibraryIdProvider);
     final prefs = ref.watch(vocabRecognitionPrefsProvider);
     final appearancePrefs = ref.watch(subtitleAppearancePrefsProvider);
@@ -2048,12 +2212,15 @@ class _InteractiveCueText extends ConsumerWidget {
     );
 
     final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
+    final primaryFontSize = compactPhone ? 17.5 : 19.0;
+    const primaryLineHeight = 1.15;
+    final blankSlotHeight = primaryFontSize * primaryLineHeight;
 
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.start,
       spacing: 4,
-      runSpacing: isBlind ? 8 : 5,
+      runSpacing: isBlind ? 6 : 3,
       children: List<Widget>.generate(analyzedTokens.length, (index) {
         final tok = analyzedTokens[index];
         final snapshotEntry = index < matchedGlossEntries.length
@@ -2086,81 +2253,61 @@ class _InteractiveCueText extends ConsumerWidget {
             borderRadius: BorderRadius.circular(4),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
-              child: Row(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Container(
-                    width: (parts.word.length * 11.0).clamp(24.0, 150.0),
-                    height: 27,
-                    decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(
-                          color: tokens.textTertiary,
-                          width: 2,
+                  SizedBox(height: cefrSlotHeight),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Container(
+                        width: (parts.word.length * (compactPhone ? 9.5 : 10.5))
+                            .clamp(22.0, 140.0),
+                        height: blankSlotHeight,
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: tokens.textTertiary,
+                              width: 2,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      if (parts.punctuation.isNotEmpty)
+                        Text(
+                          parts.punctuation,
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontFamily: tokens.subtitleFontFamily,
+                            fontSize: primaryFontSize,
+                            fontWeight: FontWeight.w600,
+                            height: primaryLineHeight,
+                          ),
+                        ),
+                    ],
                   ),
-                  if (parts.punctuation.isNotEmpty)
-                    Text(
-                      parts.punctuation,
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontFamily: tokens.subtitleFontFamily,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                        height: 1.55,
-                      ),
-                    ),
                 ],
               ),
             ),
           );
         }
 
-        final wordRow = Wrap(
-          crossAxisAlignment: WrapCrossAlignment.start,
-          spacing: 2,
-          runSpacing: 0,
-          children: <Widget>[
-            Text(
-              surface,
-              style: TextStyle(
-                color: tokens.textPrimary,
-                fontFamily: tokens.subtitleFontFamily,
-                fontSize: 20,
-                fontWeight: highlighted || isSelected
-                    ? FontWeight.w600
-                    : FontWeight.w500,
-                height: 1.55,
-              ),
-            ),
-            if (highlighted && label.isNotEmpty)
-              Transform.translate(
-                offset: const Offset(0, -4),
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 2),
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: tokens.accentAcoustic,
-                      fontFamily: tokens.monoFontFamily,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w600,
-                      height: 1,
-                    ),
-                  ),
-                ),
-              ),
-          ],
+        final hasCefrLabel = highlighted && label.isNotEmpty;
+        final wordTextStyle = TextStyle(
+          color: tokens.textPrimary,
+          fontFamily: tokens.subtitleFontFamily,
+          fontSize: primaryFontSize,
+          fontWeight:
+              highlighted || isSelected ? FontWeight.w600 : FontWeight.w500,
+          height: primaryLineHeight,
         );
 
-        Widget tokenChild = wordRow;
+        Widget wordLine = Text(surface, style: wordTextStyle);
         EdgeInsets padding =
-            const EdgeInsets.symmetric(horizontal: 2, vertical: 1);
+            const EdgeInsets.fromLTRB(2, 0, 2, 1.5);
         BoxDecoration? decoration;
-        List<Widget>? bracketChildren;
         if (highlighted) {
           // Keep the active vocabulary skin (underline / brush / bracket)
           // visible after the word is tapped; selection only layers a tint.
@@ -2174,7 +2321,7 @@ class _InteractiveCueText extends ConsumerWidget {
                 ),
               );
             case VocabHighlightStyle.brush:
-              padding = const EdgeInsets.symmetric(horizontal: 5, vertical: 1);
+              padding = const EdgeInsets.symmetric(horizontal: 4, vertical: 1);
               decoration = BoxDecoration(
                 color: tokens.accentAcousticSoft,
                 borderRadius: BorderRadius.circular(6),
@@ -2193,27 +2340,33 @@ class _InteractiveCueText extends ConsumerWidget {
                 ),
                 borderRadius: BorderRadius.circular(4),
               );
-              bracketChildren = <Widget>[
-                Text(
-                  '[',
-                  style: TextStyle(
-                    color: tokens.accentAcoustic,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+              wordLine = Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Text(
+                    '[',
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: primaryFontSize - 2,
+                      fontWeight: FontWeight.w600,
+                      height: primaryLineHeight,
+                    ),
                   ),
-                ),
-                wordRow,
-                Text(
-                  ']',
-                  style: TextStyle(
-                    color: tokens.accentAcoustic,
-                    fontFamily: tokens.monoFontFamily,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                  Text(surface, style: wordTextStyle),
+                  Text(
+                    ']',
+                    style: TextStyle(
+                      color: tokens.accentAcoustic,
+                      fontFamily: tokens.monoFontFamily,
+                      fontSize: primaryFontSize - 2,
+                      fontWeight: FontWeight.w600,
+                      height: primaryLineHeight,
+                    ),
                   ),
-                ),
-              ];
+                ],
+              );
           }
         } else if (isSelected) {
           decoration = BoxDecoration(
@@ -2222,13 +2375,9 @@ class _InteractiveCueText extends ConsumerWidget {
           );
         }
 
-        if (bracketChildren != null) {
-          tokenChild = Wrap(
-            crossAxisAlignment: WrapCrossAlignment.start,
-            children: bracketChildren,
-          );
-        }
-
+        // Reserve real vertical headroom above every word so CEFR labels
+        // (e.g. A2/B1) never escape the token bounds, clip at row 1, or
+        // collide with the underline of the previous row (#262).
         final tokenButton = InkWell(
           onTap:
               tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
@@ -2236,7 +2385,29 @@ class _InteractiveCueText extends ConsumerWidget {
           child: Container(
             padding: padding,
             decoration: decoration,
-            child: tokenChild,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                SizedBox(
+                  height: cefrSlotHeight,
+                  child: hasCefrLabel
+                      ? Text(
+                          label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: tokens.accentAcoustic,
+                            fontFamily: tokens.monoFontFamily,
+                            fontSize: _cefrFontSize,
+                            fontWeight: FontWeight.w700,
+                            height: 1.0,
+                          ),
+                        )
+                      : null,
+                ),
+                wordLine,
+              ],
+            ),
           ),
         );
 

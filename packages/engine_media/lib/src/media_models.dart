@@ -36,6 +36,7 @@ final class MediaPlaybackState {
     this.activeAudioTrackId,
     this.abLoop,
     this.errorMessage,
+    this.videoAspectRatio,
   });
 
   final String? sourceUri;
@@ -52,6 +53,11 @@ final class MediaPlaybackState {
   /// stalled 00:00 transport is never silent.
   final String? errorMessage;
 
+  /// Natural display aspect ratio (`width / height`) reported by the active
+  /// decoder when video metadata is available; `null` for audio-only or
+  /// pre-metadata states.
+  final double? videoAspectRatio;
+
   MediaPlaybackState copyWith({
     String? sourceUri,
     bool? isPlaying,
@@ -64,6 +70,8 @@ final class MediaPlaybackState {
     bool clearAbLoop = false,
     String? errorMessage,
     bool clearErrorMessage = false,
+    double? videoAspectRatio,
+    bool clearVideoAspectRatio = false,
   }) {
     return MediaPlaybackState(
       sourceUri: sourceUri ?? this.sourceUri,
@@ -76,6 +84,9 @@ final class MediaPlaybackState {
       abLoop: clearAbLoop ? null : (abLoop ?? this.abLoop),
       errorMessage:
           clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      videoAspectRatio: clearVideoAspectRatio
+          ? null
+          : (videoAspectRatio ?? this.videoAspectRatio),
     );
   }
 }
