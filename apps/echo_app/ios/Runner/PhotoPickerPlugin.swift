@@ -30,9 +30,9 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
         result(["status": "fileMoved"])
         return
       }
-      PhotoAssetReference.resolveCurrentVideo(assetIdentifier: assetId) { payload in
-        DispatchQueue.main.async { result(payload) }
-      }
+      PhotoAssetReference.resolveCurrentVideo(
+        assetIdentifier: assetId, checkOnly: args["checkOnly"] as? Bool ?? false
+      ) { payload in DispatchQueue.main.async { result(payload) } }
     default:
       result(FlutterMethodNotImplemented)
     }

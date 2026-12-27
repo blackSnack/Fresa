@@ -1605,9 +1605,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     }
     try {
     if (detail.sourceScheme == 'local' &&
-        (detail.sourceUri.startsWith(SecurityBookmarkService.schemePrefix) ||
-            detail.sourceUri
-                .startsWith(SecurityBookmarkService.photoAssetSchemePrefix))) {
+        MediaSourceHandle.isManagedLocalReference(detail.sourceUri)) {
       final accessRes = await ref
           .read(securityBookmarkServiceProvider)
           .acquireAccess(detail.sourceUri);

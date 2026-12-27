@@ -56,8 +56,16 @@ final class BookmarkAccessHandle {
 /// Zero-copy platform file reference seam (Windows direct paths & iOS
 /// Security-Scoped Bookmarks without copying large videos into app sandbox).
 abstract interface class SecurityBookmarkService {
-  static const String schemePrefix = 'local-bookmark://';
-  static const String photoAssetSchemePrefix = 'phasset://';
+  static const String schemePrefix =
+      MediaSourceHandle.localBookmarkSchemePrefix;
+  static const String photoAssetSchemePrefix =
+      MediaSourceHandle.photoAssetSchemePrefix;
+
+  static bool isPhotoAssetReference(String uri) =>
+      MediaSourceHandle.isPhotoAssetReference(uri);
+
+  static bool isManagedReference(String uri) =>
+      MediaSourceHandle.isManagedLocalReference(uri);
 
   Future<Result<String, EchoError>> createBookmark(String rawPath);
   Future<Result<String, EchoError>> resolvePath(String storedReference);

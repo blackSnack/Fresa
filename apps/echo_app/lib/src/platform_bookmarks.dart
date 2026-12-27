@@ -76,20 +76,26 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   Future<Result<BookmarkResolveResult, EchoError>> _resolvePhotoAsset(
-    String ref,
-  ) async {
+    String ref, {
+    bool checkOnly = false,
+  }) async {
     try {
       final raw = await _photoChannel.invokeMapMethod<String, Object?>(
         'resolveAsset',
-        <String, Object?>{'ref': ref},
+        <String, Object?>{
+          'ref': ref,
+          if (checkOnly) 'checkOnly': true,
+        },
       );
       final statusRaw = raw?['status'] as String?;
       final path = raw?['path'] as String?;
+      final isTemporary = raw?['temporary'] == true;
       if (statusRaw == 'resolved' && path != null && path.isNotEmpty) {
         return Ok<BookmarkResolveResult, EchoError>(
           BookmarkResolveResult(
             status: BookmarkResolveStatus.resolved,
             resolvedPath: path,
+            refreshedBookmark: isTemporary ? '__temporary__' : null,
           ),
         );
       }
@@ -179,11 +185,21 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
           ),
         );
       }
+      final isTemporary = resolved.refreshedBookmark == '__temporary__';
+      final resolvedPath = resolved.resolvedPath;
       return Ok<BookmarkAccessHandle, EchoError>(
         BookmarkAccessHandle(
-          resolvedPath: resolved.resolvedPath,
+          resolvedPath: resolvedPath,
           status: BookmarkResolveStatus.resolved,
-          onRelease: () async {},
+          onRelease: () async {
+            if (!isTemporary) return;
+            try {
+              final f = File(resolvedPath);
+              if (await f.exists()) await f.delete();
+            } on FileSystemException {
+              // Best-effort cleanup for purgeable temporary export.
+            }
+          },
         ),
       );
     }
@@ -195,7 +211,30 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   @override
-  Future<Result<String, EchoError>> resolvePath(String storedReference) {
+  Future<Result<String, EchoError>> resolvePath(String storedReference) async {
+    if (MediaSourceHandle.isPhotoAssetReference(storedReference)) {
+      final res = await _resolvePhotoAsset(storedReference);
+      if (res.isErr) return Err<String, EchoError>(res.errorOrNull!);
+      final resolved = res.valueOrNull!;
+      if (resolved.status == BookmarkResolveStatus.permissionDenied) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.permissionDenied,
+            message: '缺少照片图库访问权限，请在系统设置中授权',
+          ),
+        );
+      }
+      if (resolved.status == BookmarkResolveStatus.fileMoved ||
+          resolved.resolvedPath.isEmpty) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.fileMoved,
+            message: '原相册视频已删除或不可用',
+          ),
+        );
+      }
+      return Ok<String, EchoError>(resolved.resolvedPath);
+    }
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.resolvePath(storedReference);
@@ -204,7 +243,16 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   }
 
   @override
-  Future<Result<bool, EchoError>> exists(String storedReference) {
+  Future<Result<bool, EchoError>> exists(String storedReference) async {
+    if (MediaSourceHandle.isPhotoAssetReference(storedReference)) {
+      final res = await _resolvePhotoAsset(storedReference, checkOnly: true);
+      if (res.isErr) return Err<bool, EchoError>(res.errorOrNull!);
+      final resolved = res.valueOrNull!;
+      return Ok<bool, EchoError>(
+        resolved.status == BookmarkResolveStatus.resolved &&
+            resolved.resolvedPath.isNotEmpty,
+      );
+    }
     if (!_isIos &&
         !storedReference.startsWith(SecurityBookmarkService.schemePrefix)) {
       return _localFallback.exists(storedReference);

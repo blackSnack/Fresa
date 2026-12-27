@@ -668,7 +668,7 @@ Future<Result<MediaMetadata, EchoError>> _probeWithBookmark({
   required SecurityBookmarkService bookmarkService,
   CancelToken? cancelToken,
 }) {
-  if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix)) {
+  if (MediaSourceHandle.isManagedLocalReference(sourceUri)) {
     return bookmarkService.withAccess<MediaMetadata>(
       sourceUri,
       (access) => probe.probe(
@@ -1146,7 +1146,7 @@ Future<bool> _asyncSourceExists(
 }) async {
   if (scheme == MediaSourceScheme.asset) return true;
   if (scheme == MediaSourceScheme.local) {
-    if (uri.startsWith(SecurityBookmarkService.schemePrefix)) {
+    if (MediaSourceHandle.isManagedLocalReference(uri)) {
       final existsRes = await bookmarks.exists(uri);
       if (existsRes.isErr) {
         unawaited(

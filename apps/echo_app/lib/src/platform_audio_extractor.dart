@@ -255,7 +255,7 @@ final class PlatformAudioEnvelopeExtractor
     BookmarkAccessHandle? bookmarkHandle;
     try {
       var effectivePath = sourceUri;
-      if (sourceUri.startsWith(SecurityBookmarkService.schemePrefix) &&
+      if (MediaSourceHandle.isManagedLocalReference(sourceUri) &&
           _bookmarkService != null) {
         final accessRes = await _bookmarkService.acquireAccess(sourceUri);
         if (accessRes.isErr) {

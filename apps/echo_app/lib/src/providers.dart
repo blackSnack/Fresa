@@ -87,7 +87,7 @@ Future<bool> _backfillLibraryEntryMetadata({
   if (!needsDuration && !needsCover) return false;
 
   final result = (bookmarkService != null &&
-          uri.startsWith(SecurityBookmarkService.schemePrefix))
+          MediaSourceHandle.isManagedLocalReference(uri))
       ? await bookmarkService.withAccess<MediaMetadata>(
           uri,
           (access) => probe.probe(
@@ -231,7 +231,7 @@ Future<bool> _backfillSeriesContainerMetadata({
     if (!needsDuration && !needsCover) continue;
 
     final result = (bookmarkService != null &&
-            ep.sourceUri.startsWith(SecurityBookmarkService.schemePrefix))
+            MediaSourceHandle.isManagedLocalReference(ep.sourceUri))
         ? await bookmarkService.withAccess<MediaMetadata>(
             ep.sourceUri,
             (access) => probe.probe(
@@ -1672,7 +1672,7 @@ List<Override> buildRootProviderOverrides({
           final target = (bookmarkRef != null && bookmarkRef.isNotEmpty)
               ? bookmarkRef
               : uri;
-          if (target.startsWith(SecurityBookmarkService.schemePrefix)) {
+          if (MediaSourceHandle.isManagedLocalReference(target)) {
             final existsRes = await effectiveBookmarks.exists(target);
             if (existsRes.isErr) {
               unawaited(

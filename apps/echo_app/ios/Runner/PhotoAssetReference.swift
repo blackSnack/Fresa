@@ -50,6 +50,7 @@ enum PhotoAssetReference {
 
   static func resolveCurrentVideo(
     assetIdentifier: String,
+    checkOnly: Bool = false,
     completion: @escaping ([String: Any]) -> Void
   ) {
     let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -59,6 +60,10 @@ enum PhotoAssetReference {
     }
     guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetIdentifier], options: nil).firstObject else {
       completion(["status": "fileMoved"])
+      return
+    }
+    if checkOnly {
+      completion(["status": "resolved", "path": assetIdentifier])
       return
     }
     let options = PHVideoRequestOptions()
@@ -75,6 +80,38 @@ enum PhotoAssetReference {
         completion(["status": "fileMoved"])
         return
       }
+      // Edited Photos videos (trim/filter/slow-mo) can return AVComposition
+      // rather than AVURLAsset; export on-demand to purgeable tmp/ only.
+      guard let composition = avAsset else {
+        completion(["status": "fileMoved"])
+        return
+      }
+      exportCompositionToTemp(asset: composition, completion: completion)
+    }
+  }
+
+  private static func exportCompositionToTemp(
+    asset: AVAsset,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    let preset = AVAssetExportSession.exportPresets(compatibleWith: asset)
+      .contains(AVAssetExportPresetPassthrough)
+      ? AVAssetExportPresetPassthrough
+      : AVAssetExportPresetHighestQuality
+    guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else {
+      completion(["status": "fileMoved"])
+      return
+    }
+    let outUrl = FileManager.default.temporaryDirectory
+      .appendingPathComponent("echo_ph_\(UUID().uuidString).mp4")
+    exporter.outputURL = outUrl
+    exporter.outputFileType = exporter.supportedFileTypes.contains(.mp4) ? .mp4 : .mov
+    exporter.exportAsynchronously {
+      if exporter.status == .completed {
+        completion(["status": "resolved", "path": outUrl.path, "temporary": true])
+        return
+      }
+      try? FileManager.default.removeItem(at: outUrl)
       completion(["status": "fileMoved"])
     }
   }

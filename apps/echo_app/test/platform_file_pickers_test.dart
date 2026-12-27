@@ -439,5 +439,69 @@ void main() {
       final moved = await service.acquireAccess(ref);
       expect(moved.errorOrNull?.code, EchoErrorCode.fileMoved);
     });
+
+    test(
+        'PlatformSecurityBookmarkService exists uses checkOnly, resolvePath handles states, and temporary exports delete on release',
+        () async {
+      final tempDir = Directory.systemTemp.createTempSync('echo_ph_temp_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final tempExport =
+          File('${tempDir.path}${Platform.pathSeparator}echo_ph_edit.mp4')
+            ..writeAsBytesSync(<int>[1, 2, 3]);
+
+      expect(
+        MediaSourceHandle.isManagedLocalReference(
+          'phasset://ID%2FL0%2F001/Clip.mov',
+        ),
+        isTrue,
+      );
+      expect(
+        MediaSourceHandle.isManagedLocalReference('local-bookmark://TOK'),
+        isTrue,
+      );
+      expect(
+        MediaSourceHandle.isManagedLocalReference('/plain/video.mp4'),
+        isFalse,
+      );
+
+      MethodCall? lastCall;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+        lastCall = call;
+        if ((call.arguments as Map<Object?, Object?>?)?['checkOnly'] == true) {
+          return <String, Object?>{'status': 'resolved', 'path': 'ID/L0/001'};
+        }
+        return <String, Object?>{
+          'status': 'resolved',
+          'path': tempExport.path,
+          'temporary': true,
+        };
+      });
+
+      final service = PlatformSecurityBookmarkService(
+        channel: iosSecurityBookmarkChannel,
+        photoChannel: iosPhotoPickerChannel,
+        isIosOverride: true,
+      );
+      const ref = 'phasset://ID%2FL0%2F001/Clip.mov';
+
+      final existsRes = await service.exists(ref);
+      expect(existsRes.valueOrNull, isTrue);
+      expect(
+        (lastCall?.arguments as Map<Object?, Object?>?)?['checkOnly'],
+        isTrue,
+      );
+
+      final pathRes = await service.resolvePath(ref);
+      expect(pathRes.valueOrNull, tempExport.path);
+
+      final access = await service.acquireAccess(ref);
+      expect(access.isOk, isTrue);
+      expect(tempExport.existsSync(), isTrue);
+      await access.valueOrNull!.release();
+      expect(tempExport.existsSync(), isFalse);
+    });
   });
 }
