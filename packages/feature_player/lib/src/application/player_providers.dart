@@ -1540,6 +1540,12 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   int? _shadowLockedCueIndex;
   int? _pinnedJumpCueIndex;
   int? _pinnedJumpStartMs;
+  int? _pinnedJumpEndMs;
+  int _pinnedJumpToleranceMs = 0;
+  int _pinnedJumpGeneration = 0;
+  bool _pinnedJumpSeekInFlight = false;
+  bool _pinnedJumpInStaleGrace = false;
+  Timer? _pinnedJumpStaleGraceTimer;
   int _shadowGeneration = 0;
   bool _shadowBusy = false;
   bool _disposed = false;
@@ -1548,6 +1554,19 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   static const int _shadowWavLeadingSilenceMs = 180;
   static const int _shadowWavTrailingSilenceMs = 120;
   static const int _seekBoundaryRoundingToleranceMs = 50;
+  static const int _jumpPinMaxStaleGraceMs = 120;
+
+  void _clearPinnedJump() {
+    ++_pinnedJumpGeneration;
+    _pinnedJumpCueIndex = null;
+    _pinnedJumpStartMs = null;
+    _pinnedJumpEndMs = null;
+    _pinnedJumpToleranceMs = 0;
+    _pinnedJumpSeekInFlight = false;
+    _pinnedJumpInStaleGrace = false;
+    _pinnedJumpStaleGraceTimer?.cancel();
+    _pinnedJumpStaleGraceTimer = null;
+  }
 
   void _onPlaybackState(MediaPlaybackState next) {
     if (_disposed) return;
@@ -1562,13 +1581,23 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     var naturalIdx = cues.isEmpty ? 0 : _cueIndexAtPosition(cues, posMs);
     final pinnedIdx = _pinnedJumpCueIndex;
     final pinnedStart = _pinnedJumpStartMs;
+    final pinnedEnd = _pinnedJumpEndMs;
     if (pinnedIdx != null && pinnedStart != null && cues.isNotEmpty) {
-      if (posMs >= pinnedStart - _seekBoundaryRoundingToleranceMs &&
-          posMs <= pinnedStart) {
-        naturalIdx = pinnedIdx.clamp(0, cues.length - 1);
+      final safePinnedIdx = pinnedIdx.clamp(0, cues.length - 1);
+      final inRoundingBand =
+          posMs >= pinnedStart - _pinnedJumpToleranceMs && posMs <= pinnedStart;
+      final advancedIntoPinnedCue =
+          posMs > pinnedStart && (pinnedEnd == null || posMs <= pinnedEnd);
+      if (inRoundingBand) {
+        naturalIdx = safePinnedIdx;
+      } else if (advancedIntoPinnedCue) {
+        _clearPinnedJump();
+      } else if (_pinnedJumpSeekInFlight || _pinnedJumpInStaleGrace) {
+        // Hold pin across buffered pre-seek ticks until the seek settles so a
+        // subsequent -1ms libmpv PTS settle tick still resolves to safePinnedIdx.
+        naturalIdx = safePinnedIdx;
       } else {
-        _pinnedJumpCueIndex = null;
-        _pinnedJumpStartMs = null;
+        _clearPinnedJump();
       }
     }
     final prevIdx = state.activeCueIndex;
@@ -1746,11 +1775,41 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     final clamped = index.clamp(0, cues.length - 1);
     final cue = cues[clamped];
+    final curDur = math.max(0, cue.endMs - cue.startMs);
+    final prevDur = clamped > 0
+        ? math.max(0, cues[clamped - 1].endMs - cues[clamped - 1].startMs)
+        : _seekBoundaryRoundingToleranceMs;
+    final boundedTol = math.min(
+      _seekBoundaryRoundingToleranceMs,
+      math.min(math.max(1, prevDur ~/ 4), math.max(1, curDur ~/ 2)),
+    );
+    final pinGen = ++_pinnedJumpGeneration;
+    _pinnedJumpStaleGraceTimer?.cancel();
+    _pinnedJumpStaleGraceTimer = null;
     _pinnedJumpCueIndex = clamped;
     _pinnedJumpStartMs = cue.startMs;
+    _pinnedJumpEndMs = cue.endMs;
+    _pinnedJumpToleranceMs = boundedTol;
+    _pinnedJumpSeekInFlight = true;
+    _pinnedJumpInStaleGrace = true;
+
     state = state.copyWith(activeCueIndex: clamped);
     _prioritizeBlindGlossSeek(clamped);
     await engine.seek(Duration(milliseconds: cue.startMs));
+    if (!_disposed && pinGen == _pinnedJumpGeneration) {
+      _pinnedJumpSeekInFlight = false;
+      final graceMs = math.min(_jumpPinMaxStaleGraceMs, math.max(20, curDur));
+      _pinnedJumpStaleGraceTimer = Timer(
+        Duration(milliseconds: graceMs),
+        () {
+          if (pinGen == _pinnedJumpGeneration) {
+            _pinnedJumpInStaleGrace = false;
+            _pinnedJumpStaleGraceTimer = null;
+          }
+        },
+      );
+    }
+    if (_disposed || pinGen != _pinnedJumpGeneration) return;
     if (state.cueLoopMode != PlayerCueLoopMode.off) {
       await engine.setAbLoop(
         Duration(milliseconds: cue.startMs),
@@ -1782,8 +1841,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
-    _pinnedJumpCueIndex = null;
-    _pinnedJumpStartMs = null;
+    _clearPinnedJump();
     final targetMs = math.max(0, position.inMilliseconds);
     _skipStateMachine.onUserSeek(
       targetPositionMs: targetMs,
@@ -2504,8 +2562,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   void updateCues(PlayerLaunchRequest updatedRequest) {
-    _pinnedJumpCueIndex = null;
-    _pinnedJumpStartMs = null;
+    _clearPinnedJump();
     state = state.copyWith(
       launchRequest: updatedRequest,
       activeCueIndex: _cueIndexAtPosition(
@@ -2531,6 +2588,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       unawaited(_blindGlossPreAnalyzer!.cancel('player_disposed'));
     }
     ++_shadowGeneration;
+    _clearPinnedJump();
     unawaited(_shadowCompareSub?.cancel());
     _shadowCompareTimer?.cancel();
     _shadowCompareSettleTimer?.cancel();

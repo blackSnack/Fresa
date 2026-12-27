@@ -31,6 +31,8 @@ final class _StaleTickMediaEngine implements IMediaEngine {
 
   MediaPlaybackState _state;
   final List<Duration> seekHistory = <Duration>[];
+  final List<Completer<void>> seekGates = <Completer<void>>[];
+  bool gateSeeks = false;
   int playCalls = 0;
   int pauseCalls = 0;
   int clearAbLoopCalls = 0;
@@ -92,6 +94,11 @@ final class _StaleTickMediaEngine implements IMediaEngine {
   @override
   Future<Result<void, EchoError>> seek(Duration position) async {
     seekHistory.add(position);
+    if (gateSeeks) {
+      final gate = Completer<void>();
+      seekGates.add(gate);
+      await gate.future;
+    }
     if (optimisticSeek) {
       _state = _state.copyWith(position: position);
       if (!_stateController.isClosed) _stateController.add(_state);
@@ -691,6 +698,234 @@ void main() {
         expect(playedWavBytes, hasLength(1));
 
         await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets(
+      'jumpToCue pin survives async pre-seek stale tick before real 6422ms settle while clearing on user seek, rapid cue switch, playback exit, and ultra-short adjacent cues',
+      (tester) async {
+        // --- Part A: In-flight & post-seek stale ticks before real 6422ms settle ---
+        const backToBackReq = PlayerLaunchRequest(
+          mediaId: 'issue275-pin-boundaries',
+          title: 'Pin Boundary Matrix',
+          sourceScheme: 'local',
+          sourceUri: '/virtual/pin_matrix.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 0,
+              endMs: 6423,
+              text: 'Cue zero.',
+            ),
+            PlayerCueItem(
+              index: 1,
+              startMs: 6423,
+              endMs: 9400,
+              text: 'Cue one.',
+            ),
+            PlayerCueItem(
+              index: 2,
+              startMs: 9400,
+              endMs: 13000,
+              text: 'Cue two.',
+            ),
+          ],
+        );
+
+        final engine = _StaleTickMediaEngine(
+          duration: const Duration(seconds: 30),
+          initialPosition: const Duration(milliseconds: 12000),
+          optimisticSeek: false,
+        );
+        final controller = IntensivePlayerController(
+          request: backToBackReq,
+          engine: engine,
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await engine.dispose();
+        });
+        await tester.pump();
+
+        // A1: In-flight async seek -> stale 12000ms arrives BEFORE seek finishes ->
+        // seek resolves -> real 6422ms arrives -> must stay on Cue 1 (NOT snap to 0).
+        engine.gateSeeks = true;
+        final jump1Future = controller.jumpToCue(1);
+        await tester.pump();
+        expect(engine.seekGates, hasLength(1));
+
+        engine.emitRawState(
+          position: const Duration(milliseconds: 12000),
+          isPlaying: true,
+        );
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 1);
+
+        engine.seekGates.single.complete();
+        await jump1Future;
+        engine.gateSeeks = false;
+        engine.seekGates.clear();
+
+        // A2: Post-seek stale pre-seek tick (500ms, far outside 50ms band) arrives
+        // 20ms after seek returns, followed by real settled 6422ms at 40ms.
+        await tester.pump(const Duration(milliseconds: 20));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 500),
+          isPlaying: false,
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6422),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          controller.state.activeCueIndex,
+          1,
+          reason:
+              'Stale pre-seek tick must not clear pin early before real 6422ms settle tick arrives',
+        );
+
+        // --- Part B: User active seekToPosition clears pin immediately (zero false lock) ---
+        await controller.seekToPosition(const Duration(milliseconds: 6420));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6420),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          controller.state.activeCueIndex,
+          0,
+          reason:
+              'Explicit user seekToPosition into Cue 0 near boundary must clear pin immediately',
+        );
+
+        // --- Part C: Rapid consecutive jumpToCue with out-of-order async seek completion ---
+        engine.gateSeeks = true;
+        final rapid1 = controller.jumpToCue(1); // 6423ms (gate 0)
+        final rapid2 = controller.jumpToCue(2); // 9400ms (gate 1)
+        await tester.pump();
+        expect(engine.seekGates, hasLength(2));
+
+        // First jump resolves late and emits stale 6422ms.
+        engine.seekGates[0].complete();
+        await rapid1;
+        engine.emitRawState(
+          position: const Duration(milliseconds: 6422),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 2);
+
+        // Second jump resolves and settles at 9399ms (-1ms rounding).
+        engine.seekGates[1].complete();
+        await rapid2;
+        engine.gateSeeks = false;
+        engine.seekGates.clear();
+        engine.emitRawState(
+          position: const Duration(milliseconds: 9399),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          controller.state.activeCueIndex,
+          2,
+          reason: 'Rapid consecutive jumpToCue must keep latest target Cue 2 on 9399ms settle',
+        );
+
+        // --- Part D: Playback advancing past startMs releases pin cleanly ---
+        engine.emitRawState(
+          position: const Duration(milliseconds: 9460),
+          isPlaying: true,
+        );
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 2);
+
+        // Once pin is released by forward progress, moving back to 9399ms resolves to Cue 1.
+        engine.emitRawState(
+          position: const Duration(milliseconds: 9399),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          controller.state.activeCueIndex,
+          1,
+          reason: 'Pin must be released after playback advances past startMs',
+        );
+
+        // Also when paused past the grace window, external position outside band clears pin.
+        await controller.jumpToCue(1);
+        await tester.pump(const Duration(milliseconds: 200));
+        engine.emitRawState(
+          position: const Duration(milliseconds: 2000),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(controller.state.activeCueIndex, 0);
+
+        // --- Part E: Ultra-short adjacent cues (30ms each) never false-lock ---
+        const ultraShortReq = PlayerLaunchRequest(
+          mediaId: 'issue275-ultra-short',
+          title: 'Ultra Short Adjacent Cues',
+          sourceScheme: 'local',
+          sourceUri: '/virtual/ultra_short.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(index: 0, startMs: 1000, endMs: 1030, text: 'A.'),
+            PlayerCueItem(index: 1, startMs: 1030, endMs: 1060, text: 'B.'),
+            PlayerCueItem(index: 2, startMs: 1060, endMs: 3000, text: 'C.'),
+          ],
+        );
+        final shortEngine = _StaleTickMediaEngine(
+          duration: const Duration(seconds: 10),
+          initialPosition: Duration.zero,
+        );
+        final shortController = IntensivePlayerController(
+          request: ultraShortReq,
+          engine: shortEngine,
+        );
+        addTearDown(() async {
+          shortController.dispose();
+          await shortEngine.dispose();
+        });
+        await tester.pump();
+
+        // Jump to 30ms Cue 1 [1030..1060]: -1ms (1029ms) stays Cue 1.
+        await shortController.jumpToCue(1);
+        shortEngine.emitRawState(
+          position: const Duration(milliseconds: 1029),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(shortController.state.activeCueIndex, 1);
+
+        // Playing forward out of the 30ms cue (35ms later -> 1065ms) must advance to Cue 2 immediately.
+        await tester.pump(const Duration(milliseconds: 35));
+        shortEngine.emitRawState(
+          position: const Duration(milliseconds: 1065),
+          isPlaying: true,
+        );
+        await tester.pump();
+        expect(
+          shortController.state.activeCueIndex,
+          2,
+          reason: 'Ultra-short 30ms cue must not stay sticky-locked when playback advances to Cue 2',
+        );
+
+        // Re-jump to Cue 1, wait past its short grace, then position 1015ms (middle of 30ms Cue 0,
+        // inside a naive 50ms tolerance!) must NOT false-lock to Cue 1.
+        await shortController.jumpToCue(1);
+        await tester.pump(const Duration(milliseconds: 45));
+        shortEngine.emitRawState(
+          position: const Duration(milliseconds: 1015),
+          isPlaying: false,
+        );
+        await tester.pump();
+        expect(
+          shortController.state.activeCueIndex,
+          0,
+          reason:
+              'Tolerance must be bounded by adjacent cue duration so 1015ms in 30ms Cue 0 never false-locks to Cue 1',
+        );
       },
     );
 
