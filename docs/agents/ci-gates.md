@@ -151,16 +151,25 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 
 | ID | Proposed Change (`PROPOSED`) | Goal / Expected Impact | Rollback |
 | :---: | :--- | :--- | :--- |
-| **A** | Add top-level `concurrency` group with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` (`false` on `push: master`) | Cancel superseded PR heads to shed concurrent macOS demand and eliminate 5–25.6m contention spikes and zombie runs without cancelling `master` evidence runs | Remove 5-line `concurrency` block |
+| **A** | Add top-level `concurrency` block (PR `#305` head `62a402ec`, `PROPOSED` / 未合入 `master`): `pull_request` 组按 PR 号隔离 `ci-<workflow>-pr-<number>`，非 PR（含 `push` to `master`）组含 `github.run_id` 即 `ci-<workflow>-<event>-<run_id>`；`cancel-in-progress: ${{ github.event_name == 'pull_request' }}` 仍仅对 `pull_request` 生效 | Cancel superseded PR heads to shed concurrent macOS demand and eliminate 5–25.6m contention spikes and zombie runs while keeping every queued `master` baseline run intact (see semantics note below) | 移除顶层 `concurrency` 块 |
 | **B** | Decouple `build-windows` / `build-ios` `needs` from `verify` (depend only on fast `verify-backend`) and add explicit `timeout-minutes` (`build-windows: 25`, `build-ios: 60`) | Overlap macOS runner acquisition with `verify` and cap hung jobs | Restore `needs: [verify, verify-backend]` |
 | **C** | **Two-tier gate (`PROPOSED`, 待 Ethan 决定)**: Tier-1 PR fast gate (`verify` + `verify-backend` + `build-windows`) vs Tier-2 release-blocking integration (`build-ios` real E2E + rehearsal on `master` push, `v*` tag, `run-ios-e2e` PR label, and nightly — blocking release rather than every PR) | Bring PR wall time down toward ≤25–30m while preserving all verification gates at release/integration tier | Remove `if:` condition on `build-ios` |
 | **D** | Single `flutter build ios --release --no-codesign` followed by sequential Simulator E2E groups in the same job + `if: always()` evidence upload (`retention-days: 30`) | Avoid paying 2× ~22m iOS builds and 2× macOS queue waits when adding E2E suites | Split second E2E group back into separate job |
-| **E** | Narrow `on.push.branches` in `ci.yml` to `[master]` only (remove `'feat/**'`) | Remove duplicate `push` + `pull_request` double-trigger hazard | Re-add `'feat/**'` if ever needed |
+| **E** | **Trigger-scope option (`PROPOSED`, 待 Ethan 取舍)**: 收敛 `ci.yml` 的 `on.push.branches`（移除 `'feat/**'` 仅保留 `[master]`） vs 保持现状（保留 `'feat/**'`） | Address known `feat/**` dual-trigger residual risk below (not yet modified; see Residual Risk note) | Re-add `'feat/**'` if narrowed |
 | **F** | Add `--build-name=0.0.0-dev --build-number=${{ github.run_number }}`, `<sha7>` filenames, and `PROVENANCE.txt` (`sha`, `ref`, `run`, `built_at`, `flutter`) to dev artifacts | Make Windows zip and unsigned IPA dev builds self-identifying for batch verification records | Revert filename and build-arg additions |
+
+**Concurrency Group Semantics (`[PROPOSED / 拟议未实施]` — PR `#305` head `62a402ec`，尚未合入 `master`)**:
+- 不能仅写成「`master` 不被取消」：GitHub 同一 `concurrency` 组默认只保留 **1 个 running + 1 个 pending**，新的 pending 会替换掉旧的 pending，**即使 `cancel-in-progress: false` 也如此**；因此非 PR 组（含 `push` to `master`）必须把 `github.run_id` 放进 key（`ci-<workflow>-<event>-<run_id>`），才能保证每个必要基线 run 各自的 pending 不会被后来的 push 顶掉。
+- `pull_request` 组按 PR 号隔离为 `ci-<workflow>-pr-<number>` 且 `cancel-in-progress: true`，确保同 PR 新提交仅取消该 PR 自身的过时 run。
+
+**Known Residual Risk — `feat/**` Dual Trigger (`[CURRENT / 未修复，待 Ethan 取舍]`)**:
+- `ci.yml` 的 `on.push.branches` 当前仍包含 `feat/**`（PR `#305` `62a402ec` 亦未修改此项）。与 `pull_request` 并存时，向 `feat/**` 分支推送并开启 PR 会导致**同一 commit 被触发两次**：`push` 组（`ci-<workflow>-push-<run_id>`）与 PR 组（`ci-<workflow>-pr-<number>`）的 concurrency key 不同、**互不取消**，等于多占一次 `macos-15-intel` runner。
+- 当前 6 个 open PR 均为 PR 单触发，不受影响。
+- **待 Ethan 取舍选项**（仅记录，不实施）：① 收敛 `on.push.branches` 触发范围（移除 `feat/**`，仅保留 `master`）；② 保持现状并依赖分支命名规范规避 `feat/**`。
 
 **Proposed Sequencing (CI Workflow Track)**:
 1. Merge existing fail-closed architecture guard fix first (`ci.yml` minimal diff).
-2. Land Proposals A + C + E as a single small workflow PR (after Ethan approves Tier-1 vs Tier-2 split).
+2. Land Proposals A + C (and Proposal E if Ethan elects to narrow `on.push.branches`) via the CI workflow track (after Ethan approves Tier-1 vs Tier-2 split).
 3. Land Proposals B + D reusing verified multi-group Simulator E2E steps.
 4. Run A/B experiment (§4, currently `NOT_RUN`) **only after the `workflow_dispatch` file exists on `master` and macOS runner pool contention is bounded/released** (`待 runner 有界释放后实施`).
 5. Land Proposal F aligned with `release.yml` artifact provenance.
