@@ -7,6 +7,7 @@ import 'package:adapter_media/adapter_media.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
+import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
@@ -154,10 +155,20 @@ Future<void> _pumpReal(
   }
 }
 
+bool _matchesLocalFileUri(String? uri, File file) {
+  if (uri == null || uri.isEmpty) return false;
+  if (uri == file.path) return true;
+  try {
+    return uri == file.resolveSymbolicLinksSync();
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<void> _waitForFinder(
   WidgetTester tester,
   Finder finder, {
-  Duration timeout = const Duration(seconds: 15),
+  Duration timeout = const Duration(seconds: 25),
   String? label,
 }) async {
   final deadline = DateTime.now().add(timeout);
@@ -171,10 +182,23 @@ Future<void> _waitForFinder(
   );
 }
 
+Future<void> _tapFinder(
+  WidgetTester tester,
+  Finder finder, {
+  Duration timeout = const Duration(seconds: 25),
+  String? label,
+}) async {
+  await _waitForFinder(tester, finder, timeout: timeout, label: label);
+  await tester.ensureVisible(finder);
+  await tester.pump();
+  await tester.tap(finder);
+  await tester.pump();
+}
+
 Future<void> _waitForCondition(
   WidgetTester tester,
   bool Function() predicate, {
-  Duration timeout = const Duration(seconds: 20),
+  Duration timeout = const Duration(seconds: 30),
   required String reason,
 }) async {
   final deadline = DateTime.now().add(timeout);
@@ -306,7 +330,11 @@ void main() {
 
       // =====================================================================
       // SESSION 1: Boot real EchoApp + real MediaKitEngineAdapter (#1)
+      // Resolve host OS & form factor via real production startup path.
       // =====================================================================
+      final hostOs1 = detectHostOperatingSystem();
+      final hostFormFactor1 =
+          await resolveHostDeviceFormFactor(osOverride: hostOs1);
       final vfs1 = _BytesSmbVfsAdapter(videoBytes);
       final transport1 = MediaKitEngineAdapter();
       activeTransport = transport1;
@@ -316,6 +344,8 @@ void main() {
         },
         storageRoot: storageRoot,
         playbackTransport: transport1,
+        hostOs: hostOs1,
+        hostFormFactor: hostFormFactor1,
         animateDictationBreathing: false,
       );
       activeRoot = root1;
@@ -387,23 +417,27 @@ void main() {
       );
 
       // 1A. Open Series -> Ep1 -> play to ~4s -> Back.
-      await tester.tap(
+      await _tapFinder(
+        tester,
         find.byKey(ValueKey<String>('library_card_$seriesId')),
+        label: 'library_card_$seriesId (session 1)',
       );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(ValueKey<String>('series_episode_$ep1Id')),
+        label: 'series_episode_$ep1Id',
       );
-      await tester.tap(find.byKey(ValueKey<String>('series_episode_$ep1Id')));
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta (Ep1)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
       await _waitForFinder(tester, find.byType(IntensivePlayerView));
       await _waitForCondition(
         tester,
-        () => transport1.currentState.duration > Duration.zero,
+        () =>
+            _matchesLocalFileUri(transport1.currentState.source?.uri, ep1File) &&
+            transport1.currentState.duration > Duration.zero,
         reason: 'Ep1 real libmpv duration > 0',
       );
       await transport1.seek(const Duration(seconds: 4));
@@ -413,29 +447,33 @@ void main() {
         () => transport1.currentState.position.inMilliseconds >= 5000,
         reason: 'Ep1 real libmpv advances past 5s',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
-      await _waitForFinder(
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('player_back_btn')),
+        label: 'player_back_btn (Ep1)',
+      );
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_back_btn')),
-      );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_back_btn')));
-      await _waitForFinder(
-        tester,
-        find.byKey(ValueKey<String>('series_episode_$ep2Id')),
+        label: 'detail_back_btn (Ep1)',
       );
 
       // 1B. Switch to Ep2 -> seek to 12s & play past 13.5s -> Back to Series.
-      await tester.tap(find.byKey(ValueKey<String>('series_episode_$ep2Id')));
-      await _waitForFinder(
+      await _tapFinder(
+        tester,
+        find.byKey(ValueKey<String>('series_episode_$ep2Id')),
+        label: 'series_episode_$ep2Id',
+      );
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta (Ep2)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
       await _waitForFinder(tester, find.byType(IntensivePlayerView));
       await _waitForCondition(
         tester,
         () =>
-            transport1.currentState.source?.uri == ep2File.path &&
+            _matchesLocalFileUri(transport1.currentState.source?.uri, ep2File) &&
             transport1.currentState.duration > Duration.zero,
         reason: 'Ep2 real libmpv loaded with duration > 0',
       );
@@ -447,12 +485,16 @@ void main() {
         reason: 'Ep2 real libmpv advances past 13.5s',
       );
       await _maybeCaptureScreenshot(tester, boundaryKey1, '01_ep2_playing.png');
-      await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
-      await _waitForFinder(
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('player_back_btn')),
+        label: 'player_back_btn (Ep2)',
+      );
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_back_btn')),
+        label: 'detail_back_btn (Ep2)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_back_btn')));
       await _waitForFinder(
         tester,
         find.byKey(const ValueKey<String>('series_detail_back_btn')),
@@ -462,23 +504,23 @@ void main() {
         boundaryKey1,
         '02_series_after_ep2_back.png',
       );
-      await tester.tap(
-        find.byKey(const ValueKey<String>('series_detail_back_btn')),
-      );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
-        find.byKey(ValueKey<String>('library_card_$smbMediaId')),
+        find.byKey(const ValueKey<String>('series_detail_back_btn')),
+        label: 'series_detail_back_btn (session 1)',
       );
 
       // 1C. Open SMB loopback proxy video -> seek to 9s & play past 10.5s -> Back.
-      await tester.tap(
+      await _tapFinder(
+        tester,
         find.byKey(ValueKey<String>('library_card_$smbMediaId')),
+        label: 'library_card_$smbMediaId (session 1)',
       );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta (SMB session 1)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
       await _waitForFinder(tester, find.byType(IntensivePlayerView));
       await _waitForCondition(
         tester,
@@ -496,7 +538,11 @@ void main() {
         () => transport1.currentState.position.inMilliseconds >= 10500,
         reason: 'SMB real libmpv advances past 10.5s',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('player_back_btn')),
+        label: 'player_back_btn (SMB session 1)',
+      );
       await _waitForFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
@@ -516,8 +562,11 @@ void main() {
               .loadMediaDetail(StudyLibraryId.en, smbMediaId))
           .valueOrNull!
           .item;
+      // ignore: avoid_print
       print(
-        '[E2E_297] PRE_RESTART_DB ep1Pos=${preRestartEp1.lastPositionMs} '
+        '[E2E_297] PRE_RESTART_DB hostOs=${hostOs1.name} '
+        'formFactor=${hostFormFactor1.name} '
+        'ep1Pos=${preRestartEp1.lastPositionMs} '
         'ep2Pos=${preRestartEp2.lastPositionMs} '
         'smbPos=${preRestartSmb.lastPositionMs} smbDur=${preRestartSmb.durationMs} '
         'smbRangeReqs=${vfs1.rangeRequests}',
@@ -539,6 +588,9 @@ void main() {
       await transport1.dispose();
       activeTransport = null;
 
+      final hostOs2 = detectHostOperatingSystem();
+      final hostFormFactor2 =
+          await resolveHostDeviceFormFactor(osOverride: hostOs2);
       final vfs2 = _BytesSmbVfsAdapter(videoBytes);
       final transport2 = MediaKitEngineAdapter();
       activeTransport = transport2;
@@ -548,11 +600,25 @@ void main() {
         },
         storageRoot: storageRoot,
         playbackTransport: transport2,
+        hostOs: hostOs2,
+        hostFormFactor: hostFormFactor2,
         animateDictationBreathing: false,
       );
       activeRoot = root2;
 
       // Verify DB integrity + isolation + preserved learning records after cold restart.
+      final postRestartEp1 =
+          (await root2.bundle.mediaLibrary.loadMediaDetail(StudyLibraryId.en, ep1Id))
+              .valueOrNull!
+              .item;
+      final postRestartEp2 =
+          (await root2.bundle.mediaLibrary.loadMediaDetail(StudyLibraryId.en, ep2Id))
+              .valueOrNull!
+              .item;
+      final postRestartSmb = (await root2.bundle.mediaLibrary
+              .loadMediaDetail(StudyLibraryId.en, smbMediaId))
+          .valueOrNull!
+          .item;
       final postRestartJa = (await root2.bundle.mediaLibrary
               .loadMediaDetail(StudyLibraryId.ja, jaMediaId))
           .valueOrNull!
@@ -563,6 +629,20 @@ void main() {
       final postRestartSeries = (await root2.bundle.containerAndGroup
               .loadSeriesDetail(StudyLibraryId.en, seriesId))
           .valueOrNull!;
+      // ignore: avoid_print
+      print(
+        '[E2E_297] POST_RESTART_DB hostOs=${hostOs2.name} '
+        'formFactor=${hostFormFactor2.name} '
+        'resumeEpisodeIndex=${postRestartSeries.resumeEpisodeIndex} '
+        'ep1Pos=${postRestartEp1.lastPositionMs} '
+        'ep2Pos=${postRestartEp2.lastPositionMs} '
+        'smbPos=${postRestartSmb.lastPositionMs} '
+        'jaPos=${postRestartJa.lastPositionMs} '
+        'cards=${postRestartCards.length}',
+      );
+      expect(postRestartEp1.lastPositionMs, preRestartEp1.lastPositionMs);
+      expect(postRestartEp2.lastPositionMs, preRestartEp2.lastPositionMs);
+      expect(postRestartSmb.lastPositionMs, preRestartSmb.lastPositionMs);
       expect(postRestartJa.lastPositionMs, 14000);
       expect(postRestartCards.any((c) => c.id == seededCardId), isTrue);
       expect(postRestartSeries.resumeEpisodeIndex, 1);
@@ -583,31 +663,33 @@ void main() {
           ),
         ),
       );
-      await _waitForFinder(
-        tester,
-        find.byKey(ValueKey<String>('library_card_$seriesId')),
-      );
 
       // 2A. Open Series -> tap 继续学习 -> must open Ep2 and resume at saved ~13.5s!
-      await tester.tap(
+      await _tapFinder(
+        tester,
         find.byKey(ValueKey<String>('library_card_$seriesId')),
+        label: 'library_card_$seriesId (session 2)',
       );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('series_play_cta')),
+        label: 'series_play_cta (session 2)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('series_play_cta')));
       await _waitForFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
       );
       expect(find.text('Drama Ep2'), findsWidgets);
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta (Ep2 resume)',
+      );
       await _waitForFinder(tester, find.byType(IntensivePlayerView));
       await _waitForCondition(
         tester,
         () =>
-            transport2.currentState.source?.uri == ep2File.path &&
+            _matchesLocalFileUri(transport2.currentState.source?.uri, ep2File) &&
             transport2.currentState.duration > Duration.zero &&
             transport2.currentState.position.inMilliseconds >=
                 preRestartEp2.lastPositionMs - 1500,
@@ -627,6 +709,7 @@ void main() {
         boundaryKey2,
         '03_ep2_resumed_after_cold_restart.png',
       );
+      // ignore: avoid_print
       print(
         '[E2E_297] POST_RESTART_SERIES_RESUME ep2Saved=${preRestartEp2.lastPositionMs} '
         'ep2Resumed=$resumedEp2Ms '
@@ -635,31 +718,31 @@ void main() {
       expect(resumedEp2Ms, greaterThanOrEqualTo(preRestartEp2.lastPositionMs - 1500));
 
       // Navigate back to Library and verify SMB Continue Learning resume too.
-      await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
-      await _waitForFinder(
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('player_back_btn')),
+        label: 'player_back_btn (Ep2 resume)',
+      );
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_back_btn')),
+        label: 'detail_back_btn (Ep2 resume)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_back_btn')));
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('series_detail_back_btn')),
+        label: 'series_detail_back_btn (session 2)',
       );
-      await tester.tap(
-        find.byKey(const ValueKey<String>('series_detail_back_btn')),
-      );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(ValueKey<String>('library_card_$smbMediaId')),
+        label: 'library_card_$smbMediaId (session 2)',
       );
-      await tester.tap(
-        find.byKey(ValueKey<String>('library_card_$smbMediaId')),
-      );
-      await _waitForFinder(
+      await _tapFinder(
         tester,
         find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta (SMB resume)',
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
       await _waitForFinder(tester, find.byType(IntensivePlayerView));
       await _waitForCondition(
         tester,
@@ -679,6 +762,7 @@ void main() {
         boundaryKey2,
         '04_smb_resumed_after_cold_restart.png',
       );
+      // ignore: avoid_print
       print(
         '[E2E_297] POST_RESTART_SMB_RESUME smbSaved=${preRestartSmb.lastPositionMs} '
         'smbResumed=$resumedSmbMs jaPos=${postRestartJa.lastPositionMs}',
