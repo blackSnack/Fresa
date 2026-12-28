@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
-import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
@@ -332,7 +331,6 @@ void main() {
       final tempDir = Directory.systemTemp.createTempSync('echo_ios_296_e2e_');
       final localMkvFile = File('${tempDir.path}/local_episode.mkv')
         ..writeAsBytesSync(mkvBytes, flush: true);
-      final db = EchoDatabase.inMemory();
       final storageBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
 
       final smbTransport = InMemorySmbTransport(
@@ -398,8 +396,14 @@ void main() {
       print('[IOS-E2E-296-DEVICE] os=$hostOs formFactor=$hostFormFactor');
 
       final container = ProviderContainer(
+        // Split-DB is the single source of truth, exactly like production
+        // `bootstrapEchoCompositionRoot` (which never builds a legacy
+        // `EchoDatabase`). Passing `database:` here would route
+        // `importRepositoryProvider`/`remoteConnectionStoreProvider` through the
+        // legacy transitional path, so the SMB single-file import below would
+        // land in the legacy in-memory DB while this test reads the split
+        // bundle and then report "SMB episode did not import" (#296/#263).
         overrides: buildRootProviderOverrides(
-          database: db,
           storageBundle: storageBundle,
           storageRoot: tempDir,
           initialActiveLibraryId: StudyLibraryId.en,
@@ -427,7 +431,6 @@ void main() {
       addTearDown(() async {
         container.dispose();
         await storageBundle.closeAll();
-        await db.close();
         try {
           tempDir.deleteSync(recursive: true);
         } catch (_) {}
