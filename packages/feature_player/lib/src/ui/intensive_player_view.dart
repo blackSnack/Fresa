@@ -999,6 +999,7 @@ class _PhonePortraitLayout extends StatelessWidget {
           onTrackUpdated: player.onTrackUpdated,
           onRetryPlayback: player.onRetryPlayback,
           fillHeight: canPinBottom || isLandscapeCompact,
+          mediaAspectRatio: isLandscapeCompact ? aspectRatio : null,
           onTogglePlay: controller.togglePlayPause,
           onSeek: (position) => unawaited(
             controller.seekToPosition(position),
@@ -1031,12 +1032,7 @@ class _PhonePortraitLayout extends StatelessWidget {
                       constraints.maxHeight - _topPad - _bottomPad - 8.0,
                     ),
                   ),
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: aspectRatio,
-                      child: videoStage,
-                    ),
-                  ),
+                  child: videoStage,
                 )
               : AspectRatio(
                   aspectRatio: aspectRatio,
@@ -1419,6 +1415,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
     this.onRetryPlayback,
     this.onRateSelected,
     this.fillHeight = false,
+    this.mediaAspectRatio,
     this.desktop = false,
   });
 
@@ -1433,6 +1430,10 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
   /// Tall phone windows: the stage fills all leftover vertical height so the
   /// player surface grows instead of leaving blank space above the bottom dock.
   final bool fillHeight;
+
+  /// When non-null (phone landscape fallback), fits only the inner media frame
+  /// to this aspect ratio so transport controls retain full stage width.
+  final double? mediaAspectRatio;
   final bool desktop;
 
   @override
@@ -1498,9 +1499,35 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
     final uiState = widget.uiState;
     final desktop = widget.desktop;
     final fillHeight = widget.fillHeight;
+    final mediaAspectRatio = widget.mediaAspectRatio;
+    final mediaSurface = (renderSurface != null && surfaceBuilder != null)
+        ? surfaceBuilder(
+            context,
+            renderSurface,
+            (context, onExitFullscreen) => _FullscreenPlayerControls(
+              onExitFullscreen: onExitFullscreen,
+              request: widget.controllerRequest ?? uiState.launchRequest,
+              desktop: desktop,
+              onTrackUpdated: widget.onTrackUpdated,
+            ),
+          )
+        : Center(
+            child: Text(
+              uiState.launchRequest.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.mediaOverlayForeground,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
     final stage = DecoratedBox(
       decoration: BoxDecoration(
-        gradient: EchoV6Palettes.coverGradient(0),
+        color: mediaAspectRatio != null ? tokens.overlayScrim : null,
+        gradient:
+            mediaAspectRatio == null ? EchoV6Palettes.coverGradient(0) : null,
         border: Border.all(
           color: tokens.borderSubtle,
           width: tokens.borderWidth,
@@ -1509,30 +1536,21 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (renderSurface != null && surfaceBuilder != null)
-            surfaceBuilder(
-              context,
-              renderSurface,
-              (context, onExitFullscreen) => _FullscreenPlayerControls(
-                onExitFullscreen: onExitFullscreen,
-                request: widget.controllerRequest ?? uiState.launchRequest,
-                desktop: desktop,
-                onTrackUpdated: widget.onTrackUpdated,
+          if (mediaAspectRatio != null)
+            Center(
+              child: AspectRatio(
+                key: const ValueKey<String>('player_video_media_frame'),
+                aspectRatio: mediaAspectRatio,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: EchoV6Palettes.coverGradient(0),
+                  ),
+                  child: mediaSurface,
+                ),
               ),
             )
           else
-            Center(
-              child: Text(
-                uiState.launchRequest.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+            mediaSurface,
           if ((uiState.playback.errorMessage ?? '').isNotEmpty &&
               uiState.playback.errorMessage != _dismissedErrorMessage)
             Positioned(
