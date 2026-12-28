@@ -9,6 +9,10 @@ on:
     branches:
       - master
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: windows-latest
@@ -57,8 +61,9 @@ jobs:
         run: npm test
 
   build-windows:
-    needs: [verify, verify-backend]
+    needs: [verify-backend]
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -70,24 +75,51 @@ jobs:
         run: flutter pub get
       - name: Build Windows release
         working-directory: apps/echo_app
-        run: flutter build windows --release
+        run: flutter build windows --release --build-name=0.0.0 --build-number=${{ github.run_number }}
+      - name: Write build provenance
+        shell: pwsh
+        env:
+          PROVENANCE_SHA: ${{ github.sha }}
+          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROVENANCE_FLUTTER: '3.50.3'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shortSha = $env:PROVENANCE_SHA.Substring(0, 7)
+          Add-Content -Path $env:GITHUB_ENV -Value "SHORT_SHA=$shortSha"
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $provenance = @(
+            "sha=$env:PROVENANCE_SHA",
+            "short_sha=$shortSha",
+            "ref=$env:PROVENANCE_REF",
+            "run=$env:PROVENANCE_RUN_URL",
+            "built_at=$builtAt",
+            "flutter=$env:PROVENANCE_FLUTTER"
+          )
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $provenance | Set-Content -Path "apps/echo_app/build/windows/x64/runner/Release/PROVENANCE.txt" -Encoding UTF8
+          $provenance | Set-Content -Path "dist/PROVENANCE.txt" -Encoding UTF8
       - name: Package Windows preview artifact
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-dev-windows-x64.zip" -Force
+          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-dev-windows-x64-${{ env.SHORT_SHA }}.zip" -Force
       - name: Upload Windows preview artifact
         uses: actions/upload-artifact@v4
         with:
-          name: echo-speak-dev-windows-x64
-          path: dist/EchoSpeak-dev-windows-x64.zip
+          name: echo-speak-dev-windows-x64-${{ env.SHORT_SHA }}
+          path: |
+            dist/EchoSpeak-dev-windows-x64-${{ env.SHORT_SHA }}.zip
+            dist/PROVENANCE.txt
           retention-days: 14
 
   build-ios:
-    needs: [verify, verify-backend]
+    needs: [verify-backend]
     # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
     # acquire a hosted runner, cancelling the job before it can start.
     runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -97,6 +129,10 @@ jobs:
           cache: true
       - name: Bootstrap workspace
         run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          echo "SHORT_SHA=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Pre-boot iOS Simulator in background
         run: |
           set -euo pipefail
@@ -119,19 +155,23 @@ jobs:
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
       - name: Build iOS release (no codesign)
+        id: build_ios_release
         working-directory: apps/echo_app
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --release --no-codesign --build-name=0.0.0 --build-number=${{ github.run_number }}
       - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
         timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_proxy"
+          mkdir -p "$OUT_DIR"
           TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
           HTTP_PID=""
           cleanup() {
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             rm -rf "$TMP_WORK"
           }
           trap cleanup EXIT
@@ -166,17 +206,129 @@ jobs:
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl bootstatus "$SIM_UDID" -b
+          TEST_EXIT=0
+          set +e
           flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            2>&1 | tee "$OUT_DIR/test.log"
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          exit "$TEST_EXIT"
+      - name: Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)
+        if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          if [ ! -f "integration_test/mobile_subtitle_layout_e2e_test.dart" ]; then
+            echo "Group 2 E2E file integration_test/mobile_subtitle_layout_e2e_test.dart not present on this branch (introduced by PR #299); skipping until #299 merges."
+            exit 0
+          fi
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          mkdir -p "$OUT_DIR"
+          REC_PID_FILE=$(mktemp /tmp/echo_sim_rec_pid.XXXXXX)
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          stop_recorder() {
+            local rec_pid=""
+            if [ -s "$REC_PID_FILE" ]; then
+              rec_pid=$(cat "$REC_PID_FILE" 2>/dev/null || true)
+            fi
+            if [ -n "$rec_pid" ] && kill -0 "$rec_pid" >/dev/null 2>&1; then
+              kill -INT "$rec_pid" >/dev/null 2>&1 || true
+              for _ in $(seq 1 10); do
+                if ! kill -0 "$rec_pid" >/dev/null 2>&1; then break; fi
+                sleep 1
+              done
+              kill -TERM "$rec_pid" >/dev/null 2>&1 || true
+              sleep 1
+              kill -KILL "$rec_pid" >/dev/null 2>&1 || true
+              wait "$rec_pid" >/dev/null 2>&1 || true
+            fi
+            : > "$REC_PID_FILE"
+          }
+          cleanup() {
+            stop_recorder
+            rm -f "$REC_PID_FILE"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          # Start recording only after Xcode finishes building (on ECHO_SIM_REC_START)
+          # and take real native simctl framebuffer screenshots on every ECHO_SIM_SHOT.
+          TEST_EXIT=0
+          set +e
+          flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart \
+            -d "$SIM_UDID" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
+              printf '%s\n' "$line"
+              case "$line" in
+                *ECHO_SIM_REC_START*)
+                  if [ ! -s "$REC_PID_FILE" ]; then
+                    xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$OUT_DIR/ios_layout_session.mp4" </dev/null >/tmp/sim_rec.log 2>&1 &
+                    printf '%s\n' "$!" > "$REC_PID_FILE"
+                  fi
+                  ;;
+                *ECHO_SIM_SHOT:\ *)
+                  SHOT_NAME=$(printf '%s\n' "$line" | sed 's/.*ECHO_SIM_SHOT: //' | tr -d '\r ')
+                  if [ -n "$SHOT_NAME" ]; then
+                    xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_${SHOT_NAME}" </dev/null >/dev/null 2>&1 || true
+                  fi
+                  ;;
+                *ECHO_SIM_REC_STOP*)
+                  stop_recorder
+                  ;;
+              esac
+            done
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          stop_recorder
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
+          if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+            cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+          fi
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          ls -lh "$OUT_DIR" || true
+          exit "$TEST_EXIT"
+      - name: Upload iOS Simulator E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Write build provenance
+        env:
+          PROVENANCE_SHA: ${{ github.sha }}
+          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROVENANCE_FLUTTER: '3.50.3'
+        run: |
+          set -euo pipefail
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          mkdir -p dist
+          printf '%s\n' \
+            "sha=${PROVENANCE_SHA}" \
+            "short_sha=${SHORT_SHA}" \
+            "ref=${PROVENANCE_REF}" \
+            "run=${PROVENANCE_RUN_URL}" \
+            "built_at=${BUILT_AT}" \
+            "flutter=${PROVENANCE_FLUTTER}" \
+            > dist/PROVENANCE.txt
       - name: Package iOS unsigned IPA preview artifact
         run: |
+          set -euo pipefail
           mkdir -p dist apps/echo_app/build/ipa/Payload
+          rm -rf apps/echo_app/build/ipa/Payload/Runner.app
           cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
-          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/EchoSpeak-dev-ios-unsigned.ipa Payload)
+          cp dist/PROVENANCE.txt apps/echo_app/build/ipa/Payload/Runner.app/PROVENANCE.txt
+          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-dev-ios-unsigned-${SHORT_SHA}.ipa" Payload)
       - name: Upload iOS preview artifact
         uses: actions/upload-artifact@v4
         with:
-          name: echo-speak-dev-ios-unsigned
-          path: dist/EchoSpeak-dev-ios-unsigned.ipa
+          name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}
+          path: |
+            dist/EchoSpeak-dev-ios-unsigned-${{ env.SHORT_SHA }}.ipa
+            dist/PROVENANCE.txt
           retention-days: 14
