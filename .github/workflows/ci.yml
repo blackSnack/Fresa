@@ -117,18 +117,49 @@ jobs:
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          # Ensure the real on-screen iOS software keyboard opens on touch (#296).
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+          SIM_UDID="$SIM_UDID" python3 -c '
+          import os, plistlib
+          p = os.path.expanduser("~/Library/Preferences/com.apple.iphonesimulator.plist")
+          d = {}
+          if os.path.exists(p):
+              try:
+                  with open(p, "rb") as f:
+                      d = plistlib.load(f)
+              except Exception:
+                  d = {}
+          d["ConnectHardwareKeyboard"] = False
+          dp = d.setdefault("DevicePreferences", {})
+          dev = dp.setdefault(os.environ["SIM_UDID"], {})
+          dev["ConnectHardwareKeyboard"] = False
+          os.makedirs(os.path.dirname(p), exist_ok=True)
+          with open(p, "wb") as f:
+              plistlib.dump(d, f)
+          '
           xcrun simctl boot "$SIM_UDID" || true
       - name: Build iOS release (no codesign)
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign
-      - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
+      - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
         timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
           TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
+          EVIDENCE_DIR="$GITHUB_WORKSPACE/dist/ios-sim-evidence"
+          mkdir -p "$EVIDENCE_DIR"
           HTTP_PID=""
+          REC_PID=""
+          stop_recorder() {
+            if [ -n "$REC_PID" ]; then
+              kill -INT "$REC_PID" >/dev/null 2>&1 || true
+              wait "$REC_PID" >/dev/null 2>&1 || true
+              REC_PID=""
+            fi
+          }
           cleanup() {
+            stop_recorder
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
@@ -162,13 +193,63 @@ jobs:
             -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
             "$TMP_WORK/echo_ios_dd51.mkv"
           test -s "$TMP_WORK/echo_ios_dd51.mkv"
+          # Multi-track MKV with Track 1 = music-only AAC and Track 2 = English DD5.1 + BGM (#263).
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=10200:all=1[a2];[4:a]aresample=48000,adelay=18500:all=1[a3];[5:a]aresample=48000,adelay=26100:all=1[a4];[6:a]aresample=48000,adelay=34400:all=1[a5];[7:a]aresample=48000,adelay=41800:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+            -c:v mpeg4 -q:v 10 -t 50 \
+            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+            "$TMP_WORK/echo_ios_multitrack_bgm.mkv"
+          test -s "$TMP_WORK/echo_ios_multitrack_bgm.mkv"
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          python3 -c '
+          import functools, http.server, os, re, subprocess, sys, urllib.parse
+          port, root_dir, evidence_dir, sim_udid = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  parsed = urllib.parse.urlparse(self.path)
+                  if parsed.path == "/shot":
+                      qs = urllib.parse.parse_qs(parsed.query)
+                      raw = (qs.get("name") or ["shot"])[0]
+                      safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64]
+                      out = os.path.join(evidence_dir, f"{safe}.png")
+                      proc = subprocess.run(["xcrun", "simctl", "io", sim_udid, "screenshot", out], capture_output=True)
+                      self.send_response(200 if proc.returncode == 0 else 500)
+                      self.end_headers()
+                      self.wfile.write(b"ok" if proc.returncode == 0 else proc.stderr)
+                      return
+                  super().do_GET()
+              def log_message(self, fmt, *args):
+                  pass
+          handler = functools.partial(Handler, directory=root_dir)
+          http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
+          ' "$HTTP_PORT" "$TMP_WORK" "$EVIDENCE_DIR" "$SIM_UDID" &
           HTTP_PID=$!
           xcrun simctl bootstatus "$SIM_UDID" -b
           flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
+          xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" >/dev/null 2>&1 &
+          REC_PID=$!
+          sleep 1
+          flutter test -r expanded integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
+            --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}"
+          stop_recorder
+          ls -lh "$EVIDENCE_DIR"
+      - name: Upload iOS Simulator visual evidence (#296/#263)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-issue296-ios-sim-evidence
+          path: dist/ios-sim-evidence
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package iOS unsigned IPA preview artifact
         run: |
           mkdir -p dist apps/echo_app/build/ipa/Payload
