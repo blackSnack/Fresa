@@ -1949,14 +1949,56 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
 
 class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   final OverlayPortalController _popoverController = OverlayPortalController();
+  final ScrollController _fixedScrollController = ScrollController();
   final GlobalKey _stageCardKey = GlobalKey(debugLabel: 'subtitle_stage_card');
   final GlobalKey _activeWordKey = GlobalKey(debugLabel: 'inline_active_word');
   Rect? _anchorRect;
+  bool _canScroll = false;
+  bool _isAtBottom = false;
+  int? _lastFixedCueIndex;
+  bool _scrollSyncScheduled = false;
 
   @override
   void initState() {
     super.initState();
     _popoverController.show();
+  }
+
+  @override
+  void dispose() {
+    _fixedScrollController.dispose();
+    super.dispose();
+  }
+
+  void _syncScrollIndicators() {
+    if (!mounted || !_fixedScrollController.hasClients) return;
+    if (_fixedScrollController.positions.length != 1) return;
+    final pos = _fixedScrollController.position;
+    final nextCanScroll = pos.maxScrollExtent > 0.5;
+    final nextAtBottom =
+        nextCanScroll && pos.pixels >= pos.maxScrollExtent - 1.5;
+    if (nextCanScroll != _canScroll || nextAtBottom != _isAtBottom) {
+      setState(() {
+        _canScroll = nextCanScroll;
+        _isAtBottom = nextAtBottom;
+      });
+    }
+  }
+
+  void _scheduleScrollSync({bool resetToTop = false}) {
+    if (_scrollSyncScheduled && !resetToTop) return;
+    _scrollSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollSyncScheduled = false;
+      if (!mounted) return;
+      if (resetToTop &&
+          _fixedScrollController.hasClients &&
+          _fixedScrollController.positions.length == 1 &&
+          _fixedScrollController.offset != 0.0) {
+        _fixedScrollController.jumpTo(0.0);
+      }
+      _syncScrollIndicators();
+    });
   }
 
   RenderBox? _overlayBox() {
@@ -2009,6 +2051,11 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _syncActiveWordAnchor();
       });
+    }
+    if (widget.fixedFrame) {
+      final cueChanged = cue?.index != _lastFixedCueIndex;
+      _lastFixedCueIndex = cue?.index;
+      _scheduleScrollSync(resetToTop: cueChanged);
     }
     final card = LayoutBuilder(
       builder: (context, cardConstraints) {
@@ -2075,18 +2122,17 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                               PlayerSubtitleDisplayMode.bilingual &&
                           (cue?.translation ?? '').isNotEmpty) ...<Widget>[
                         SizedBox(height: widget.isPhone ? 8 : 6),
-                        Container(
-                          width: double.infinity,
-                          padding: EdgeInsets.only(
-                            top: widget.isPhone ? 6 : 0,
+                        if (widget.isPhone) ...<Widget>[
+                          _DashedHorizontalDivider(
+                            key: const ValueKey<String>(
+                              'subtitle_bilingual_dashed_divider',
+                            ),
+                            color: tokens.borderSubtle,
                           ),
-                          decoration: widget.isPhone
-                              ? BoxDecoration(
-                                  border: Border(
-                                    top: tokens.subtleBorderSide,
-                                  ),
-                                )
-                              : null,
+                          const SizedBox(height: 6),
+                        ],
+                        SizedBox(
+                          width: double.infinity,
                           child: Text(
                             cue!.translation,
                             textAlign: TextAlign.center,
@@ -2101,31 +2147,128 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                     ],
                   );
         final cardPadding = widget.fixedFrame
-            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
+            ? EdgeInsets.zero
             : EdgeInsets.symmetric(
                 horizontal: 18,
                 vertical: stageHeight == null ? 16 : 12,
               );
         final bodyChild = widget.fixedFrame
-            ? LayoutBuilder(
-                builder: (context, inner) {
-                  return Scrollbar(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: inner.maxHeight.isFinite
-                              ? inner.maxHeight
-                              : 0.0,
-                          minWidth: inner.maxWidth.isFinite
-                              ? inner.maxWidth
-                              : 0.0,
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                child: LayoutBuilder(
+                  builder: (context, inner) {
+                    final minH = inner.maxHeight.isFinite
+                        ? math.max(0.0, inner.maxHeight - 22.0)
+                        : 0.0;
+                    final minW = inner.maxWidth.isFinite
+                        ? math.max(0.0, inner.maxWidth - 20.0)
+                        : 0.0;
+                    return Stack(
+                      children: <Widget>[
+                        NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (_) {
+                            _scheduleScrollSync();
+                            return false;
+                          },
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (_) {
+                              _syncScrollIndicators();
+                              return false;
+                            },
+                            child: Scrollbar(
+                              controller: _fixedScrollController,
+                              child: SingleChildScrollView(
+                                controller: _fixedScrollController,
+                                padding: const EdgeInsets.fromLTRB(
+                                  10,
+                                  10,
+                                  10,
+                                  12,
+                                ),
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    minHeight: minH,
+                                    minWidth: minW,
+                                  ),
+                                  child: Align(
+                                    alignment: _canScroll
+                                        ? Alignment.topCenter
+                                        : Alignment.center,
+                                    child: content,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                        child: Center(child: content),
-                      ),
-                    ),
-                  );
-                },
+                        if (_canScroll && !_isAtBottom)
+                          Positioned(
+                            key: const ValueKey<String>('subtitle_scroll_fade'),
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 34,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: const <double>[0.0, 0.55, 1.0],
+                                    colors: <Color>[
+                                      tokens.bgSurface.withValues(alpha: 0.0),
+                                      tokens.bgSurface.withValues(alpha: 0.88),
+                                      tokens.bgSurface,
+                                    ],
+                                  ),
+                                ),
+                                child: Align(
+                                  alignment: Alignment.bottomRight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      0,
+                                      0,
+                                      10,
+                                      4,
+                                    ),
+                                    child: DecoratedBox(
+                                      key: const ValueKey<String>(
+                                        'subtitle_scroll_hint_pill',
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tokens.bgElevated,
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.pillRadius,
+                                        ),
+                                        border: Border.fromBorderSide(
+                                          tokens.subtleBorderSide,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        child: Text(
+                                          '内部滚动 ↕ · 点词保留',
+                                          style: TextStyle(
+                                            color: tokens.textSecondary,
+                                            fontFamily: tokens.monoFontFamily,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
               )
             : (stageHeight == null
                 ? content
@@ -2243,6 +2386,51 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   }
 }
 
+class _DashedHorizontalDivider extends StatelessWidget {
+  const _DashedHorizontalDivider({
+    super.key,
+    required this.color,
+  });
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 1.0,
+      child: CustomPaint(
+        painter: _DashedHorizontalDividerPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _DashedHorizontalDividerPainter extends CustomPainter {
+  const _DashedHorizontalDividerPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const dashWidth = 4.0;
+    const gapWidth = 3.0;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.0;
+    var x = 0.0;
+    while (x < size.width) {
+      final endX = math.min(x + dashWidth, size.width);
+      canvas.drawLine(Offset(x, 0.5), Offset(endX, 0.5), paint);
+      x += dashWidth + gapWidth;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedHorizontalDividerPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
 class _EmptySubtitleGuide extends StatelessWidget {
   const _EmptySubtitleGuide();
 
@@ -2313,14 +2501,14 @@ class _InteractiveCueText extends ConsumerWidget {
 
     final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
     final primaryFontSize = compactPhone ? 17.5 : 19.0;
-    const primaryLineHeight = 1.15;
+    final primaryLineHeight = compactPhone ? (22.0 / 17.5) : 1.15;
     final blankSlotHeight = primaryFontSize * primaryLineHeight;
 
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.start,
       spacing: 4,
-      runSpacing: isBlind ? 6 : 3,
+      runSpacing: isBlind ? 6 : (compactPhone ? 5 : 3),
       children: List<Widget>.generate(analyzedTokens.length, (index) {
         final tok = analyzedTokens[index];
         final snapshotEntry = index < matchedGlossEntries.length
