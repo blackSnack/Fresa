@@ -53,7 +53,18 @@ BaseConfiguration _config() => BaseConfiguration(
       domain: '',
     );
 
-Uint8List _packet({required int length, List<int>? signature}) {
+void _writeUint32Le(Uint8List packet, int offset, int value) {
+  packet[offset] = value & 0xff;
+  packet[offset + 1] = (value >> 8) & 0xff;
+  packet[offset + 2] = (value >> 16) & 0xff;
+  packet[offset + 3] = (value >> 24) & 0xff;
+}
+
+Uint8List _packet({
+  required int length,
+  List<int>? signature,
+  int nextCommand = 0,
+}) {
   final packet = Uint8List(length);
   packet.setRange(0, 4, const [0xfe, 0x53, 0x4d, 0x42]);
   packet[4] = 0x40;
@@ -61,6 +72,7 @@ Uint8List _packet({required int length, List<int>? signature}) {
   packet[14] = 1;
   packet[16] = Smb2Constants.SMB2_FLAGS_SERVER_TO_REDIR |
       Smb2Constants.SMB2_FLAGS_SIGNED;
+  _writeUint32Le(packet, 20, nextCommand);
   packet[24] = 3;
   packet[40] = 0x77;
   packet[41] = 0x77;
@@ -82,7 +94,10 @@ List<int> _referenceSignature(Uint8List packet, int signedLength) {
   return Hmac(sha256, _sessionKey).convert(signedBytes).bytes.sublist(0, 16);
 }
 
-Smb2SessionSetupResponse _response(int readSize) {
+Smb2SessionSetupResponse _response(
+  int readSize, {
+  Smb2SessionSetupResponse? next,
+}) {
   final response = Smb2SessionSetupResponse(_config())
     ..setRetainPayload()
     ..setReadSize(readSize);
@@ -93,11 +108,16 @@ Smb2SessionSetupResponse _response(int readSize) {
       null,
     ),
   );
+  response.setNext(next);
   return response;
 }
 
-Uint8List _signedPacket(int length, {int? signatureLength}) {
-  final packet = _packet(length: length);
+Uint8List _signedPacket(
+  int length, {
+  int? signatureLength,
+  int nextCommand = 0,
+}) {
+  final packet = _packet(length: length, nextCommand: nextCommand);
   final signedLength = signatureLength ?? length;
   packet.setRange(48, 64, _referenceSignature(packet, signedLength));
   return packet;
@@ -122,8 +142,69 @@ void main() {
       expect(response.getRawPayload(), hasLength(81));
     });
 
+    test('accepts the final segment of a compound response', () {
+      final packet = _signedPacket(88);
+      final response = _response(packet.length);
+
+      expect(response.decode(packet, 0, compound: true), 88);
+      expect(response.getRawPayload(), hasLength(88));
+    });
+
+    test('keeps 8-byte alignment for a non-final compound segment', () {
+      final packet = _signedPacket(88, nextCommand: 88);
+      final response = _response(
+        packet.length,
+        next: _response(packet.length),
+      );
+
+      expect(response.decode(packet, 0, compound: true), 88);
+      expect(response.getRawPayload(), hasLength(88));
+    });
+
+    test('rejects a non-final signature that omits alignment padding', () {
+      final packet = _signedPacket(
+        88,
+        nextCommand: 88,
+        signatureLength: 81,
+      );
+      final response = _response(
+        packet.length,
+        next: _response(packet.length),
+      );
+
+      expect(
+        () => response.decode(packet, 0, compound: true),
+        throwsA(isA<SmbProtocolDecodingException>()),
+      );
+    });
+
+    test('rejects an unaligned non-final compound next-command offset', () {
+      final packet = _signedPacket(88, nextCommand: 82);
+      final response = _response(
+        packet.length,
+        next: _response(packet.length),
+      );
+
+      expect(
+        () => response.decode(packet, 0, compound: true),
+        throwsA(isA<SmbProtocolDecodingException>()),
+      );
+    });
+
     test('rejects a signature calculated over the truncated 81-byte span', () {
       final packet = _signedPacket(88, signatureLength: 81);
+      final response = _response(packet.length);
+
+      expect(
+        () => response.decode(packet, 0),
+        throwsA(isA<SmbProtocolDecodingException>()),
+      );
+    });
+
+    test('rejects a modified trailing padding byte', () {
+      final packet = _signedPacket(88);
+      expect(packet.sublist(81), List<int>.filled(7, 0));
+      packet[87] = 0x01;
       final response = _response(packet.length);
 
       expect(
