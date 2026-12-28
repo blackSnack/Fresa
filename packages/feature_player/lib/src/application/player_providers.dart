@@ -1257,6 +1257,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
                 SkipIntroOutroConfig.disabled,
           ),
         ) {
+    _controllerToken = ++_nextControllerToken;
+    _latestEngineOwnerToken[engine] = _controllerToken;
     _audioTrackController = AudioTrackSessionController(
       mediaId: request.mediaId,
       containerId: request.containerId,
@@ -1360,6 +1362,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
   }
 
+  static final Expando<int> _latestEngineOwnerToken = Expando<int>();
+  static int _nextControllerToken = 0;
+
+  late final int _controllerToken;
   final IMediaEngine engine;
   final ShadowingEngine? _shadowingEngine;
   final TrackAndSkipPersistencePort? _trackAndSkipPersistence;
@@ -2625,9 +2631,11 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
     final activeEngineUri = engine.currentState.sourceUri;
-    final ownsEngine = activeEngineUri == null ||
+    final stillLatestOwner = _latestEngineOwnerToken[engine] == _controllerToken;
+    final uriMatches = activeEngineUri == null ||
         activeEngineUri == state.launchRequest.playableUri;
-    if (ownsEngine &&
+    if (stillLatestOwner &&
+        uriMatches &&
         _currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
       // Never await transport cleanup from StateNotifier.dispose().
       unawaited(engine.clearAbLoop());

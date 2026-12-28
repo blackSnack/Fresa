@@ -97,6 +97,66 @@ jobs:
           cache: true
       - name: Bootstrap workspace
         run: flutter pub get
+      - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
+        timeout-minutes: 20
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
+          HTTP_PID=""
+          cleanup() {
+            if [ -n "$HTTP_PID" ]; then
+              kill "$HTTP_PID" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+          }
+          trap cleanup EXIT
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+          fi
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s5.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5; do
+            test -s "$TMP_WORK/$f.wav"
+          done
+          ffmpeg -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=30" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=30" \
+            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=8500:all=1[a2];[4:a]aresample=48000,adelay=14000:all=1[a3];[5:a]aresample=48000,adelay=19500:all=1[a4];[6:a]aresample=48000,adelay=25000:all=1[a5];[a1][a2][a3][a4][a5]amix=inputs=5:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v libx264 -pix_fmt yuv420p -t 30 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$TMP_WORK/echo_ios_dd51.mkv"
+          test -s "$TMP_WORK/echo_ios_dd51.mkv"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          HTTP_PID=$!
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          flutter test integration_test/smb_align_and_proxy_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
       - name: Build iOS release (no codesign)
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign

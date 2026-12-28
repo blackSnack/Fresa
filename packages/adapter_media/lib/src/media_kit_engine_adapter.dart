@@ -21,6 +21,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     Duration throttleInterval = const Duration(milliseconds: 30),
     Duration loadWatchdogDelay = const Duration(seconds: 20),
     this.onRecoverableLog,
+    this.onDiagnostic,
   })  : _player = player ?? Player(),
         _throttler = PositionThrottler(interval: throttleInterval),
         _loadWatchdogDelay = loadWatchdogDelay,
@@ -71,6 +72,13 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         final aspect = _resolveAspectRatio(params);
         if (aspect == null) return;
         final current = _state.videoAspectRatio;
+        if (!_emittedFirstVideoForOpen) {
+          _emittedFirstVideoForOpen = true;
+          _emitDiag(
+            'mpv_first_video aspect=${aspect.toStringAsFixed(3)} '
+            'w=${params.w ?? 0} h=${params.h ?? 0}',
+          );
+        }
         if (current != null && (current - aspect).abs() <= 0.005) return;
         _emitState(_state.copyWith(videoAspectRatio: aspect));
       }),
@@ -101,6 +109,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   final PositionThrottler _throttler;
   final Duration _loadWatchdogDelay;
   final void Function(PlayerLog log)? onRecoverableLog;
+  final void Function(String event)? onDiagnostic;
   final AbLoopController _loopController = AbLoopController();
   final bool _ownsThumbnailPort;
   final FrameThumbnailPort _thumbnailPort;
@@ -120,7 +129,27 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   int _openGeneration = 0;
   String? _lastErrorText;
   bool _hasMidPlaybackLoopbackError = false;
+  bool _emittedFirstVideoForOpen = false;
   Timer? _loadWatchdog;
+
+  void _emitDiag(String event) {
+    final cb = onDiagnostic;
+    if (cb == null) return;
+    try {
+      cb(event);
+    } catch (_) {}
+  }
+
+  static String _describeUriSanitized(String uri) {
+    final parsed = Uri.tryParse(uri);
+    if (parsed != null &&
+        parsed.scheme == 'http' &&
+        parsed.host == '127.0.0.1') {
+      final entry = parsed.pathSegments.length >= 2 ? parsed.pathSegments[1] : '-';
+      return 'loopbackPort=${parsed.port} entry=$entry';
+    }
+    return 'loopbackPort=- entry=-';
+  }
 
   static const Result<void, EchoError> _cancelledOpenResult =
       Err<void, EchoError>(
@@ -190,9 +219,12 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _reportError(log.text.trim());
   }
 
-  static bool _isLoopbackConnectivityError(String text) {
+  bool _isLoopbackConnectivityError(String text) {
     final lower = text.toLowerCase();
-    if (!lower.contains('127.0.0.1')) return false;
+    final activeUri = _state.source?.uri.toLowerCase() ?? '';
+    final isLoopbackContext =
+        lower.contains('127.0.0.1') || activeUri.startsWith('http://127.0.0.1:');
+    if (!isLoopbackContext) return false;
     return lower.contains('connection refused') ||
         lower.contains('failed to open') ||
         lower.contains('broken pipe') ||
@@ -210,6 +242,11 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     if (isMidPlaybackLoopback) {
       _hasMidPlaybackLoopbackError = true;
     }
+    _emitDiag(
+      'mpv_error durationMs=${_state.duration.inMilliseconds} '
+      'posMs=${_state.position.inMilliseconds} '
+      'midPlaybackLoopback=$isMidPlaybackLoopback msg=$text',
+    );
     _loadWatchdog?.cancel();
     _emitState(_state.copyWith(errorMessage: text));
   }
@@ -285,6 +322,11 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _loadWatchdog?.cancel();
     _lastErrorText = null;
     _hasMidPlaybackLoopbackError = false;
+    _emittedFirstVideoForOpen = false;
+    _emitDiag(
+      'mpv_open_start gen=$openGen scheme=${source.scheme.name} '
+      '${_describeUriSanitized(source.uri)} initPosMs=${initialPosition.inMilliseconds}',
+    );
     _throttler.shouldEmit(force: true);
     _emitState(
       _state.copyWith(
@@ -342,11 +384,17 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         emitPosition: true,
       );
       _armLoadWatchdog(source.uri);
+      _emitDiag(
+        'mpv_open_done gen=$openGen ok=true '
+        'durationMs=${_player.state.duration.inMilliseconds} '
+        'audioTracks=${mapped.length}',
+      );
       return const Ok<void, EchoError>(null);
     } catch (e) {
       if (openGen != _openGeneration) return _cancelledOpenResult;
       _isOpening = false;
       _openFailed = true;
+      _emitDiag('mpv_open_done gen=$openGen ok=false err=${e.runtimeType}');
       _reportError('打开媒体失败：$e');
       return Err<void, EchoError>(
         EchoError(

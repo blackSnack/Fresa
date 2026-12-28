@@ -755,6 +755,121 @@ void main() {
         expect(sw.elapsedMilliseconds, lessThan(1500));
       },
     );
+
+    test(
+      'evictIdleSessions drops idle suspended sockets within closeTimeout without interrupting active reads (#128)',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(8192, (i) => i & 0xFF),
+        );
+        const epIdle = SmbEndpoint(host: '10.0.0.10', port: 445, share: 'S', basePath: '/');
+        const epActive = SmbEndpoint(host: '10.0.0.11', port: 445, share: 'S', basePath: '/');
+        final activeStarted = Completer<void>();
+        final activeGate = Completer<void>();
+        var idleConnects = 0;
+        final idleConn1 = _BufferedFakeSmbConnect(payload, hangClose: true);
+        final idleConn2 = _BufferedFakeSmbConnect(payload);
+        final activeConn = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (n) async {
+            if (n == 2) {
+              activeStarted.complete();
+              await activeGate.future;
+            }
+          },
+        );
+
+        final transport = SmbConnectTransport(
+          closeTimeout: const Duration(milliseconds: 80),
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (ep, _) async {
+            if (ep.host == epIdle.host) {
+              idleConnects++;
+              return idleConnects == 1 ? idleConn1 : idleConn2;
+            }
+            return activeConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        expect((await transport.readRange(epIdle, '/a.mkv', offset: 0, length: 2048)).isOk, isTrue);
+        expect((await transport.readRange(epActive, '/b.mkv', offset: 0, length: 2048)).isOk, isTrue);
+
+        final activeFuture = transport.readRange(epActive, '/b.mkv', offset: 2048, length: 2048);
+        await activeStarted.future;
+
+        final sw = Stopwatch()..start();
+        await transport.evictIdleSessions();
+        sw.stop();
+
+        // Idle session evicted promptly (even with hung close), active session untouched.
+        expect(idleConn1.closeCalls, 1);
+        expect(activeConn.closeCalls, 0);
+        expect(transport.pooledSessionCount, 1);
+        expect(sw.elapsedMilliseconds, lessThan(1000));
+
+        activeGate.complete();
+        expect((await activeFuture).isOk, isTrue);
+
+        // Next read on epIdle opens a fresh TCP connection immediately.
+        expect((await transport.readRange(epIdle, '/a.mkv', offset: 0, length: 2048)).isOk, isTrue);
+        expect(idleConnects, 2);
+      },
+    );
+
+    test(
+      '#263 concurrent interleaved sequential readers on same SMB file reuse 2-slot handle LRU without thrashing open()',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(65536, (i) => (i * 37 + 13) & 0xFF),
+        );
+        final fakeConn = _BufferedFakeSmbConnect(payload);
+        final transport = SmbConnectTransport(
+          connectOverride: (_, __) async => fakeConn,
+        );
+        addTearDown(transport.dispose);
+
+        // Simulate active player reading sequentially from offset 32768 while
+        // auto-align extractor reads sequentially from offset 0.
+        var alignOffset = 0;
+        var playerOffset = 32768;
+        const step = 4096;
+        for (var i = 0; i < 6; i++) {
+          final alignRes = await transport.readRange(
+            endpoint,
+            '/Shameless.S01E01.mkv',
+            offset: alignOffset,
+            length: step,
+          );
+          final playerRes = await transport.readRange(
+            endpoint,
+            '/Shameless.S01E01.mkv',
+            offset: playerOffset,
+            length: step,
+          );
+          expect(alignRes.isOk, isTrue);
+          expect(playerRes.isOk, isTrue);
+          expect(
+            alignRes.valueOrNull!.bytes,
+            payload.sublist(alignOffset, alignOffset + step),
+          );
+          expect(
+            playerRes.valueOrNull!.bytes,
+            payload.sublist(playerOffset, playerOffset + step),
+          );
+          alignOffset += step;
+          playerOffset += step;
+        }
+
+        // Only 2 handles opened (one per reader), NOT 12!
+        expect(fakeConn.openCalls, 2);
+        expect(fakeConn.rafCloseCalls, 0);
+
+        await transport.dispose();
+        expect(fakeConn.rafCloseCalls, 2);
+        expect(fakeConn.closeCalls, 1);
+      },
+    );
   });
 }
 

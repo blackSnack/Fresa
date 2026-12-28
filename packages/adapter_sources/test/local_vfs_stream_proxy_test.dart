@@ -594,6 +594,15 @@ void main() {
         expect(resp.statusCode, HttpStatus.ok);
         final body = await resp.fold<List<int>>(<int>[], (a, c) => a..addAll(c));
         expect(body, payload);
+
+        // Repeat 10+ forced rebind rounds (exceeding maxRetainedTokens=8):
+        // original round-0 URI must STILL resolve cleanly to the latest port.
+        for (var round = 0; round < 10; round++) {
+          expect(await proxy.rebind(force: true), isTrue);
+        }
+        final resolvedAfterMany = await proxy.resolveOrRebindUri(oldUri);
+        expect(resolvedAfterMany, isNotNull);
+        expect(resolvedAfterMany!.port, boundServers.last.port);
       },
     );
   });

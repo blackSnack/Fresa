@@ -809,6 +809,256 @@ void main() {
       expect(engine.currentState.errorMessage, isNull);
     },
   );
+
+  testWidgets(
+    '#128 EchoShell multi-round iOS background/lock/resume automatically recovers playing & paused intent, position, live subtitles, and emits sanitized diagnostic timeline without manual Retry',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final payload =
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final boundServers = <HttpServer>[];
+      var idleEvictions = 0;
+      final diagLogger = EchoLogger(
+        logDirectory: Directory('${tempDir.path}${Platform.pathSeparator}diag'),
+      );
+      addTearDown(diagLogger.dispose);
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+        onDiagnostic: (event) => unawaited(diagLogger.info('[SMB_DIAG] $event')),
+      );
+      try {
+        await seedSmbMedia();
+        final engine = _ErrorInjectableMediaEngine(
+          duration: const Duration(minutes: 55),
+        );
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+                database: db,
+                storageBundle: storageBundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async =>
+                    File(path).readAsStringSync(),
+                mediaEngine: engine,
+                logger: diagLogger,
+                animateDictationBreathing: false,
+                seedBundledDemo: false,
+                hostOs: HostOperatingSystem.ios,
+                hostFormFactor: DeviceFormFactor.tablet,
+              ),
+              smbEnableWindowsUncProvider.overrideWithValue(false),
+              localVfsStreamProxyProvider.overrideWithValue(proxy),
+              smbEvictIdleSessionsProvider.overrideWithValue(() async {
+                idleEvictions++;
+              }),
+              vfsAdapterFactoryProvider.overrideWithValue(
+                (_, __) => _FakeSmbAdapter(payload),
+              ),
+            ],
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Recovery Clip'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        for (var i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+
+        // Simulate user binding/aligning subtitles live inside the player.
+        final initialPlayer = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        final initialToken =
+            Uri.parse(initialPlayer.request.sourceUri).pathSegments.first;
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(IntensivePlayerView)),
+        );
+        final controller = container.read(
+          intensivePlayerControllerProvider(initialPlayer.request).notifier,
+        );
+        const liveCues = <PlayerCueItem>[
+          PlayerCueItem(
+            index: 0,
+            startMs: 11000,
+            endMs: 14000,
+            text: 'Aligned live cue after online bind',
+          ),
+        ];
+        controller.updateCues(
+          PlayerLaunchRequest(
+            mediaId: initialPlayer.request.mediaId,
+            title: initialPlayer.request.title,
+            sourceScheme: initialPlayer.request.sourceScheme,
+            sourceUri: initialPlayer.request.sourceUri,
+            cues: liveCues,
+            primaryLanguageCode: 'en',
+            primarySlotLabel: '主字幕 · en',
+          ),
+        );
+        await tester.pump();
+
+        // Round 1 (Fault ① + ③): Playing at 12s -> background + screen lock ->
+        // iOS kills listener AND libmpv wakes early with Connection refused +
+        // pos=0/playing=false -> resume must auto-recover without manual Retry.
+        await engine.seek(const Duration(seconds: 12));
+        await engine.play();
+        await tester.pump();
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        final deadPort = boundServers.last.port;
+        await tester.runAsync(() async {
+          await boundServers.last.close(force: true);
+        });
+        engine.injectErrorAndResetPosition(
+          'tcp: Connection to tcp://127.0.0.1:$deadPort failed: Connection refused',
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 16; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(idleEvictions, 1);
+        var playerAfter = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        final round1Uri = playerAfter.request.sourceUri;
+        expect(round1Uri, isNot(initialPlayer.request.sourceUri));
+        expect(playerAfter.request.initialPositionMs, 12000);
+        expect(
+          playerAfter.request.cues.single.text,
+          'Aligned live cue after online bind',
+        );
+        expect(playerAfter.request.primarySlotLabel, '主字幕 · en');
+        expect(engine.currentState.errorMessage, isNull);
+        expect(engine.currentState.isPlaying, isTrue);
+
+        // Round 2 (Fault ②): Intentionally PAUSED at 18s -> background + lock
+        // with listener left alive (zombie socket passing isHealthy) -> resume
+        // STILL force-rebinds, preserves 18s & subtitles, and STAYS PAUSED.
+        await engine.seek(const Duration(seconds: 18));
+        await engine.pause();
+        await tester.pump();
+        expect(engine.currentState.isPlaying, isFalse);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 16; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(idleEvictions, 2);
+        playerAfter = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        final round2Uri = playerAfter.request.sourceUri;
+        expect(round2Uri, isNot(round1Uri));
+        expect(playerAfter.request.initialPositionMs, 18000);
+        expect(
+          playerAfter.request.cues.single.text,
+          'Aligned live cue after online bind',
+        );
+        expect(engine.currentState.errorMessage, isNull);
+        expect(engine.currentState.isPlaying, isFalse);
+
+        // Round 3: Play again at 22s -> background + lock + dead listener -> resume.
+        await engine.seek(const Duration(seconds: 22));
+        await engine.play();
+        await tester.pump();
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.runAsync(() async {
+          await boundServers.last.close(force: true);
+        });
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 16; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(idleEvictions, 3);
+        playerAfter = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        expect(playerAfter.request.sourceUri, isNot(round2Uri));
+        expect(playerAfter.request.initialPositionMs, 22000);
+        expect(
+          playerAfter.request.cues.single.text,
+          'Aligned live cue after online bind',
+        );
+        expect(engine.currentState.errorMessage, isNull);
+        expect(engine.currentState.isPlaying, isTrue);
+        expect(proxy.registeredCount, 1);
+
+        // Verify diagnostic timeline distinguishes all lifecycle & recovery
+        // phases, is locally exportable, and leaks ZERO raw tokens/paths.
+        final logs = await tester.runAsync(diagLogger.readRecentLogs);
+        expect(logs, isNotNull);
+        expect(logs!, contains('[SMB_DIAG] shell_init'));
+        expect(logs, contains('[SMB_DIAG] lifecycle'));
+        expect(logs, contains('state=paused'));
+        expect(logs, contains('state=resumed'));
+        expect(logs, contains('[SMB_DIAG] proxy_rebound'));
+        expect(logs, contains('[SMB_DIAG] recovery_start'));
+        expect(logs, contains('[SMB_DIAG] recovery_done'));
+        expect(logs, isNot(contains(initialToken)));
+        expect(logs, isNot(contains('recovery.mp4')));
+        expect(logs, isNot(contains('192.168.1.42')));
+
+        final exportRes = await tester.runAsync(
+          () => diagLogger.exportSanitizedArchive(
+            Directory('${tempDir.path}${Platform.pathSeparator}export_out'),
+          ),
+        );
+        expect(exportRes!.isOk, isTrue);
+        expect(File(exportRes.valueOrNull!).existsSync(), isTrue);
+      } finally {
+        await tester.runAsync(proxy.dispose);
+      }
+    },
+  );
 }
 
 final class _GatedSmbAdapter extends _FakeSmbAdapter {
@@ -844,14 +1094,15 @@ final class _GatedSmbAdapter extends _FakeSmbAdapter {
 }
 
 final class _ErrorInjectableMediaEngine implements IMediaEngine {
-  _ErrorInjectableMediaEngine() {
+  _ErrorInjectableMediaEngine({Duration duration = Duration.zero})
+      : _inner = FakeMediaEngine(duration: duration) {
     _sub = _inner.stateStream.listen((s) {
       _state = s;
       if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
     });
   }
 
-  final FakeMediaEngine _inner = FakeMediaEngine(duration: Duration.zero);
+  final FakeMediaEngine _inner;
   final StreamController<MediaPlaybackState> _stateCtrl =
       StreamController<MediaPlaybackState>.broadcast();
   late final StreamSubscription<MediaPlaybackState> _sub;
@@ -861,6 +1112,16 @@ final class _ErrorInjectableMediaEngine implements IMediaEngine {
   void injectError(String message) {
     _state = _state.copyWith(
       duration: Duration.zero,
+      isPlaying: false,
+      errorMessage: message,
+    );
+    if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
+  }
+
+  void injectErrorAndResetPosition(String message) {
+    _state = _state.copyWith(
+      duration: Duration.zero,
+      position: Duration.zero,
       isPlaying: false,
       errorMessage: message,
     );

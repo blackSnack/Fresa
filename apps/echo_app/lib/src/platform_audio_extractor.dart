@@ -122,6 +122,7 @@ final class PlatformAudioEnvelopeExtractor
     Directory? cacheDirectory,
     SileroVadPcmRunner? vadRunner,
     LoopbackUriRefresher? loopbackUriRefresher,
+    this.onDiagnostic,
     Duration nativeCallTimeout = const Duration(minutes: 15),
     Duration cancelGraceTimeout = const Duration(seconds: 3),
   })  : _channel =
@@ -143,9 +144,18 @@ final class PlatformAudioEnvelopeExtractor
   final Directory? _cacheDirectory;
   final SileroVadPcmRunner? _vadRunner;
   final LoopbackUriRefresher? _loopbackUriRefresher;
+  final void Function(String event)? onDiagnostic;
   final Duration _nativeCallTimeout;
   final Duration _cancelGraceTimeout;
   static int _seq = 0;
+
+  void _emitDiag(String event) {
+    final cb = onDiagnostic;
+    if (cb == null) return;
+    try {
+      cb(event);
+    } catch (_) {}
+  }
 
   static bool _isLoopbackHttpUri(String uri) {
     final parsed = Uri.tryParse(uri);
@@ -427,9 +437,13 @@ final class PlatformAudioEnvelopeExtractor
       }
       final isHttp = effectivePath.startsWith('http://') ||
           effectivePath.startsWith('https://');
-      if (isHttp &&
-          _isLoopbackHttpUri(effectivePath) &&
-          _loopbackUriRefresher != null) {
+      final isLoopback = isHttp && _isLoopbackHttpUri(effectivePath);
+      _emitDiag(
+        'align_start remote=$isHttp loopback=$isLoopback '
+        'track=${safeTrackId ?? 'default'} maxMs=$maxDurationMs',
+      );
+      if (isLoopback && _loopbackUriRefresher != null) {
+        final prePort = Uri.tryParse(effectivePath)?.port;
         final refreshRes = await _refreshLoopbackUriSafely(
           effectivePath,
           forceRebind: false,
@@ -440,9 +454,18 @@ final class PlatformAudioEnvelopeExtractor
           );
         }
         if (refreshRes.isErr) {
+          _emitDiag(
+            'align_uri_refresh attempt=0 force=false ok=false '
+            'errCode=${refreshRes.errorOrNull!.code.name}',
+          );
           return Err(refreshRes.errorOrNull!);
         }
         effectivePath = refreshRes.valueOrNull!;
+        final postPort = Uri.tryParse(effectivePath)?.port;
+        _emitDiag(
+          'align_uri_refresh attempt=0 force=false ok=true '
+          'portChanged=${prePort != postPort}',
+        );
       }
       if (!isHttp && !File(effectivePath).existsSync()) {
         return const Err(
@@ -484,6 +507,8 @@ final class PlatformAudioEnvelopeExtractor
           '${cacheDir.path}${Platform.pathSeparator}$extractionId.pcm',
         );
         var pcmReady = false;
+        var decodedBytes = 0;
+        final pcmSw = Stopwatch()..start();
         final maxAttempts =
             (isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null)
                 ? 2
@@ -508,8 +533,8 @@ final class PlatformAudioEnvelopeExtractor
               },
               cancelToken: cancelToken,
             );
-            final byteLen = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
-            pcmReady = tempPcm.existsSync() && byteLen > 0;
+            decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+            pcmReady = tempPcm.existsSync() && decodedBytes > 0;
             if (pcmReady) {
               lastNativeError = null;
               break;
@@ -521,26 +546,46 @@ final class PlatformAudioEnvelopeExtractor
           } on PlatformException catch (e) {
             lastNativeError = _mapNativeError(e, isRemoteHttp: isHttp);
             pcmReady = false;
+            _emitDiag(
+              'align_pcm_err attempt=$attempt nativeCode=${e.code} '
+              'elapsedMs=${pcmSw.elapsedMilliseconds}',
+            );
             final canRebindRetry = attempt + 1 < maxAttempts &&
                 !(cancelToken?.isCancelled ?? false) &&
                 (e.code == 'SOURCE_OPEN_FAILED' ||
                     e.code == 'MPV_LOAD_FAILED' ||
                     e.code == 'OPEN_TIMEOUT');
             if (!canRebindRetry) break;
+            final prePort = Uri.tryParse(effectivePath)?.port;
             final rebindRes = await _refreshLoopbackUriSafely(
               effectivePath,
               forceRebind: true,
             );
             if (rebindRes.isErr) {
               lastNativeError = rebindRes.errorOrNull!;
+              _emitDiag(
+                'align_uri_refresh attempt=${attempt + 1} force=true ok=false '
+                'errCode=${lastNativeError.code.name}',
+              );
               break;
             }
             effectivePath = rebindRes.valueOrNull!;
+            final postPort = Uri.tryParse(effectivePath)?.port;
+            _emitDiag(
+              'align_uri_refresh attempt=${attempt + 1} force=true ok=true '
+              'portChanged=${prePort != postPort}',
+            );
             try {
               if (tempPcm.existsSync()) tempPcm.deleteSync();
             } catch (_) {}
           }
         }
+        pcmSw.stop();
+        _emitDiag(
+          'align_pcm_done ok=$pcmReady bytes=$decodedBytes '
+          'elapsedMs=${pcmSw.elapsedMilliseconds} '
+          'errCode=${lastNativeError?.code.name ?? 'none'}',
+        );
 
         if (cancelToken?.isCancelled ?? false) {
           return const Err(
@@ -583,6 +628,7 @@ final class PlatformAudioEnvelopeExtractor
             ),
           );
           try {
+            final vadSw = Stopwatch()..start();
             final customVad = _vadRunner;
             final AudioSpeechEnvelope env;
             if (customVad != null) {
@@ -602,8 +648,15 @@ final class PlatformAudioEnvelopeExtractor
                 sampleRate: 16000,
                 frameMs: frameMs,
                 cancelToken: cancelToken,
+                maxShards: Platform.isIOS ? 2 : null,
               );
             }
+            vadSw.stop();
+            _emitDiag(
+              'align_vad_done ok=${env.levels.isNotEmpty} '
+              'spans=${env.speechSpans.length} durMs=${env.durationMs} '
+              'elapsedMs=${vadSw.elapsedMilliseconds}',
+            );
             if (cancelToken?.isCancelled ?? false) {
               return const Err(
                 EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
@@ -628,6 +681,7 @@ final class PlatformAudioEnvelopeExtractor
             );
             return Ok(env);
           } catch (e) {
+            _emitDiag('align_vad_err type=${e.runtimeType}');
             return Err(
               EchoError(
                 code: EchoErrorCode.unknown,

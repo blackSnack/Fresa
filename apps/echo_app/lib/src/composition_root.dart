@@ -1484,7 +1484,13 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           vfsAdapterFactoryProvider.overrideWith((ref) {
             final client = ref.watch(vfsHttpClientProvider);
             final isWindows = ref.watch(smbEnableWindowsUncProvider);
+            final logger = ref.watch(echoLoggerProvider);
             final transport = CompositeSmbTransport(
+              primary: SmbConnectTransport(
+                onDiagnostic: (event) {
+                  unawaited(logger.info('[SMB_DIAG] $event'));
+                },
+              ),
               enableWindowsUnc: isWindows,
               windowsUncFallback: TcpAndUncSmbTransport(
                 enableWindowsUnc: isWindows,
@@ -1516,6 +1522,18 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
             onEvictSmbEndpoint: evictActiveSmbEndpoint,
           ),
         ),
+        smbEvictIdleSessionsProvider.overrideWithValue(() async {
+          final owned = ownedSmbTransport;
+          if (owned != null) {
+            await owned.evictIdleSessions();
+            return;
+          }
+          if (smbTransport is CompositeSmbTransport) {
+            await smbTransport.evictIdleSessions();
+          } else if (smbTransport is SmbConnectTransport) {
+            await smbTransport.evictIdleSessions();
+          }
+        }),
         if (transitionalDatabase == null)
           echoDatabaseProvider.overrideWith(
             (_) => throw StateError(

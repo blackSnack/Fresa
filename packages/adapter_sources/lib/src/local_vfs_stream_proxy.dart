@@ -17,7 +17,7 @@ final class _RegisteredStreamEntry {
     required this.adapter,
     required this.remotePath,
     required this.fileName,
-    required String initialToken,
+    required this.initialToken,
     this.totalSize,
   }) : issuedTokens = <String>[initialToken];
 
@@ -27,8 +27,12 @@ final class _RegisteredStreamEntry {
   final VfsAdapter adapter;
   final String remotePath;
   final String fileName;
+  final String initialToken;
   final List<String> issuedTokens;
   int? totalSize;
+
+  bool matchesToken(String token) =>
+      token == initialToken || issuedTokens.contains(token);
 
   void recordToken(String token) {
     if (issuedTokens.contains(token)) return;
@@ -50,6 +54,7 @@ final class LocalVfsStreamProxy {
     this.firstChunkMaxBytes = 64 * 1024,
     LoopbackHttpServerBinder? bindServer,
     this.onRequestError,
+    this.onDiagnostic,
   }) : _bindServer = bindServer ?? HttpServer.bind;
 
   static const String _healthSegment = '__health';
@@ -58,6 +63,7 @@ final class LocalVfsStreamProxy {
   final int firstChunkMaxBytes;
   final LoopbackHttpServerBinder _bindServer;
   final void Function(Object error, StackTrace stackTrace)? onRequestError;
+  final void Function(String event)? onDiagnostic;
   final Map<String, _RegisteredStreamEntry> _entries =
       <String, _RegisteredStreamEntry>{};
   final Random _rng = Random.secure();
@@ -67,6 +73,7 @@ final class LocalVfsStreamProxy {
       StreamController<void>.broadcast();
 
   HttpServer? _server;
+  int? _boundPort;
   String? _token;
   int _nextId = 1;
   int _bindGeneration = 0;
@@ -75,7 +82,18 @@ final class LocalVfsStreamProxy {
 
   bool get isRunning => !_disposed && _server != null;
 
+  /// Currently bound loopback port, or `null` when stopped/disposed.
+  int? get listeningPort => _disposed ? null : _boundPort;
+
   int get registeredCount => _entries.length;
+
+  void _emitDiag(String event) {
+    final cb = onDiagnostic;
+    if (cb == null) return;
+    try {
+      cb(event);
+    } catch (_) {}
+  }
 
   /// Emits whenever the underlying loopback listening socket drops unexpectedly
   /// (e.g., reclaimed by iOS while backgrounded). Intentional [rebind] and
@@ -127,6 +145,7 @@ final class LocalVfsStreamProxy {
     _bindGeneration++;
     final server = _server;
     _server = null;
+    _boundPort = null;
     _token = null;
     if (server != null) {
       await server.close(force: true);
@@ -146,6 +165,7 @@ final class LocalVfsStreamProxy {
     }
     _token = token;
     _server = server;
+    _boundPort = server.port;
     for (final entry in _entries.values) {
       entry.recordToken(token);
     }
@@ -181,10 +201,13 @@ final class LocalVfsStreamProxy {
     if (_disposed || gen != _bindGeneration || !identical(_server, server)) {
       return;
     }
+    final prevPort = _boundPort;
     _bindGeneration++;
     _server = null;
+    _boundPort = null;
     _token = null;
     unawaited(server.close(force: true));
+    _emitDiag('proxy_invalidated prevPort=$prevPort registered=${_entries.length}');
     if (!_invalidatedController.isClosed) {
       _invalidatedController.add(null);
     }
@@ -234,6 +257,7 @@ final class LocalVfsStreamProxy {
   }) {
     return _serialize(() async {
       if (_disposed) return false;
+      final prevPort = _boundPort;
       if (!force && await isHealthy(timeout: healthTimeout)) {
         return false;
       }
@@ -246,6 +270,10 @@ final class LocalVfsStreamProxy {
         if (_disposed) return false;
         rethrow;
       }
+      _emitDiag(
+        'proxy_rebound prevPort=$prevPort newPort=$_boundPort '
+        'forced=$force registered=${_entries.length}',
+      );
       if (!_reboundController.isClosed) {
         _reboundController.add(null);
       }
@@ -292,7 +320,7 @@ final class LocalVfsStreamProxy {
     final segs = uri.pathSegments;
     if (segs.length < 2) return null;
     final entry = _entries[segs[1]];
-    if (entry == null || !entry.issuedTokens.contains(segs[0])) return null;
+    if (entry == null || !entry.matchesToken(segs[0])) return null;
     return entry;
   }
 
@@ -406,7 +434,12 @@ final class LocalVfsStreamProxy {
         );
         if (clientDisconnected || reqCancel.isCancelled) return;
         if (probeRes.isErr) {
-          req.response.statusCode = statusCodeForError(probeRes.errorOrNull!);
+          final status = statusCodeForError(probeRes.errorOrNull!);
+          _emitDiag(
+            'proxy_range_err entry=${entry.id} method=${req.method} '
+            'phase=probe status=$status errCode=${probeRes.errorOrNull!.code.name}',
+          );
+          req.response.statusCode = status;
           await req.response.close();
           return;
         }
@@ -486,13 +519,22 @@ final class LocalVfsStreamProxy {
         return;
       }
       if (firstSliceRes.isErr) {
-        req.response.statusCode = statusCodeForError(firstSliceRes.errorOrNull!);
+        final status = statusCodeForError(firstSliceRes.errorOrNull!);
+        _emitDiag(
+          'proxy_range_err entry=${entry.id} method=${req.method} '
+          'rangeStart=$start status=$status errCode=${firstSliceRes.errorOrNull!.code.name}',
+        );
+        req.response.statusCode = status;
         await req.response.close();
         return;
       }
       final firstBytes = firstSliceRes.valueOrNull!.bytes;
       if (firstBytes.isEmpty) {
         entry.totalSize = null;
+        _emitDiag(
+          'proxy_range_err entry=${entry.id} method=${req.method} '
+          'rangeStart=$start status=${HttpStatus.badGateway} errCode=emptyFirstChunk',
+        );
         req.response.statusCode = HttpStatus.badGateway;
         await req.response.close();
         return;

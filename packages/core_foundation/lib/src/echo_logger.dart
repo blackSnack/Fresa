@@ -28,16 +28,43 @@ final class EchoLogger {
   static final RegExp _homePathPattern = RegExp(
     r'([A-Za-z]:\\Users\\[^\\\s]+|/Users/[^/\s]+|/home/[^/\s]+)',
   );
+  static final RegExp _loopbackProxyUrlPattern = RegExp(
+    r'''http://127\.0\.0\.1:(\d+)/[0-9a-fA-F]{16,}/(\d+|__health)(/[^\s"'<>]*)?''',
+  );
+  static final RegExp _httpUserinfoPattern = RegExp(
+    r'\b(https?://)[^/\s@]+@',
+    caseSensitive: false,
+  );
+  static final RegExp _smbUrlPattern = RegExp(
+    r'''smb://[^\s"'<>]+''',
+    caseSensitive: false,
+  );
+  static final RegExp _uncPathPattern = RegExp(
+    r'\\\\[^\s\\]+\\[^\r\n"' "'" r'<>]+',
+  );
 
   bool _disposed = false;
 
-  /// Sanitizes sensitive tokens, passwords, and OS user profile paths.
+  /// Sanitizes sensitive tokens, passwords, loopback proxy tokens/filenames,
+  /// SMB/UNC paths, and OS user profile paths.
   static String sanitize(String input) {
     var out = input.replaceAll(_bearerPattern, 'Bearer [REDACTED]');
     out = out.replaceAllMapped(
       _keyValueSecretPattern,
       (m) => '${m.group(1)}=[REDACTED]',
     );
+    out = out.replaceAllMapped(
+      _loopbackProxyUrlPattern,
+      (m) => m.group(3) != null
+          ? 'http://127.0.0.1:${m.group(1)}/[REDACTED_TOKEN]/${m.group(2)}/[REDACTED_PATH]'
+          : 'http://127.0.0.1:${m.group(1)}/[REDACTED_TOKEN]/${m.group(2)}',
+    );
+    out = out.replaceAllMapped(
+      _httpUserinfoPattern,
+      (m) => '${m.group(1)}[REDACTED_CREDS]@',
+    );
+    out = out.replaceAll(_smbUrlPattern, 'smb://[REDACTED_SMB]');
+    out = out.replaceAll(_uncPathPattern, r'\\[REDACTED_UNC]');
     out = out.replaceAll(_homePathPattern, '[REDACTED_USER]');
     return out;
   }
