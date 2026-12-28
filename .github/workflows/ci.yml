@@ -169,6 +169,39 @@ jobs:
           flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
+      - name: Run iOS Simulator subtitle layout E2E & capture screenshots/video (#262/#269/#133/#290)
+        if: ${{ !cancelled() && env.SIM_UDID != '' }}
+        timeout-minutes: 20
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ github.workspace }}/dist/ios_layout_shots"
+          mkdir -p "$OUT_DIR"
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          # Capture the live simulator framebuffer (video layer + Dynamic Island + home indicator).
+          xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$OUT_DIR/ios_layout_session.mp4" &
+          REC_PID=$!
+          sleep 2
+          TEST_EXIT=0
+          flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart \
+            -d "$SIM_UDID" || TEST_EXIT=$?
+          sleep 1
+          kill -INT "$REC_PID" >/dev/null 2>&1 || true
+          wait "$REC_PID" >/dev/null 2>&1 || true
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
+          if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+            cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+          fi
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" || true
+          ls -lh "$OUT_DIR" || true
+          exit "$TEST_EXIT"
+      - name: Upload iOS Simulator subtitle layout evidence
+        if: ${{ !cancelled() && env.SIM_UDID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-sim-subtitle-layout-evidence
+          path: dist/ios_layout_shots/
+          retention-days: 14
       - name: Package iOS unsigned IPA preview artifact
         run: |
           mkdir -p dist apps/echo_app/build/ipa/Payload

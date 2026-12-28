@@ -69,7 +69,9 @@ Future<void> _maybeLoadLocalFontsForScreenshots() async {
   if (Platform.isWindows) {
     await tryLoad('Inter', r'C:\Windows\Fonts\segoeui.ttf');
     await tryLoad('SF Mono', r'C:\Windows\Fonts\consola.ttf');
-    await tryLoad('Microsoft YaHei UI', r'C:\Windows\Fonts\msyh.ttc');
+    await tryLoad('Deng', r'C:\Windows\Fonts\Deng.ttf');
+    await tryLoad('Microsoft YaHei UI', r'C:\Windows\Fonts\Deng.ttf');
+    await tryLoad('PingFang SC', r'C:\Windows\Fonts\Deng.ttf');
   }
 }
 
@@ -181,6 +183,22 @@ void main() {
       styleId: styleId,
       brightness: brightness,
     );
+    final baseTheme = buildEchoTheme(tokens, brightness);
+    final captureMode =
+        (Platform.environment['FRESA_262_SCREENSHOT_DIR'] ?? '').isNotEmpty;
+    final theme = captureMode
+        ? baseTheme.copyWith(
+            splashFactory: NoSplash.splashFactory,
+            textTheme: baseTheme.textTheme.apply(
+              fontFamily: 'Inter',
+              fontFamilyFallback: const <String>[
+                'Deng',
+                'Microsoft YaHei UI',
+                'PingFang SC',
+              ],
+            ),
+          )
+        : baseTheme.copyWith(splashFactory: NoSplash.splashFactory);
     final boundaryKey = GlobalKey();
     final request = PlayerLaunchRequest(
       mediaId: 'm-262-269',
@@ -224,9 +242,7 @@ void main() {
             deviceClass: phonePortrait,
             child: MaterialApp(
               debugShowCheckedModeBanner: false,
-              theme: buildEchoTheme(tokens, brightness).copyWith(
-                splashFactory: NoSplash.splashFactory,
-              ),
+              theme: theme,
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context).copyWith(
                   padding: padding,
@@ -903,6 +919,132 @@ void main() {
           fsStage,
           'fullscreen 1.5x',
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'A v2 parity: long cue top-aligns with scroll fade & hint pill, hides at bottom, keeps 1.257 rhythm / 5pt gap / 10pt pad / dashed divider',
+      (tester) async {
+        final ctx = await pumpPhonePlayer(
+          tester,
+          size: const Size(393, 852),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          initialPositionMs: 4000, // 3-line bilingual (no scroll)
+        );
+        final stageFinder =
+            find.byKey(const ValueKey<String>('player_subtitle_stage'));
+        final subRect = tester.getRect(stageFinder);
+        final baseYs = captureControlTopYs(tester);
+
+        // Non-scrolling 3-line cue: no scroll fade or hint pill, exact A v2 line rhythm.
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_fade')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+          findsNothing,
+        );
+        final cueWrap = tester.widget<Wrap>(
+          find.descendant(of: stageFinder, matching: find.byType(Wrap)).first,
+        );
+        expect(cueWrap.runSpacing, closeTo(5.0, 0.01));
+        final weText = tester.widget<Text>(
+          find.descendant(of: stageFinder, matching: find.text('We')).first,
+        );
+        expect(weText.style?.fontSize, closeTo(17.5, 0.01));
+        expect(weText.style?.height, closeTo(22.0 / 17.5, 0.01));
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_bilingual_dashed_divider')),
+          findsOneWidget,
+        );
+
+        // Horizontal inner padding is 10pt per side (not 12pt).
+        final scrollView = tester.widget<SingleChildScrollView>(
+          find.descendant(
+            of: stageFinder,
+            matching: find.byType(SingleChildScrollView),
+          ),
+        );
+        final resolvedPad =
+            (scrollView.padding as EdgeInsets?) ?? EdgeInsets.zero;
+        expect(resolvedPad.left, closeTo(10.0, 0.01));
+        expect(resolvedPad.right, closeTo(10.0, 0.01));
+        expect(resolvedPad.top, closeTo(10.0, 0.01));
+        expect(resolvedPad.bottom, closeTo(12.0, 0.01));
+
+        // 1-line cue stays centered per approved A v2 prototype (reference point for #292).
+        await ctx.engine.seek(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        final cue1Top = tester
+            .getRect(find.descendant(of: stageFinder, matching: find.text('It')).first)
+            .top;
+        final videoBottom = tester
+            .getRect(find.byKey(const ValueKey<String>('player_video_stage')))
+            .bottom;
+        expect(
+          cue1Top - videoBottom,
+          greaterThan(90.0),
+          reason:
+              'A v2 keeps short cues vertically centered (see #292 for A v3 top-anchor candidate)',
+        );
+        expectZeroYShift(baseYs, captureControlTopYs(tester), '1-line cue A v2');
+        await maybeSaveScreenshot(
+          tester,
+          ctx.boundaryKey,
+          '262_269_av2_pro_393x852_1line_bilingual.png',
+        );
+
+        // Overflowing long cue: top-aligns + shows bottom fade & scroll hint pill.
+        await ctx.engine.seek(const Duration(milliseconds: 16000));
+        await tester.pumpAndSettle();
+        final scrollFinder = find.descendant(
+          of: stageFinder,
+          matching: find.byType(Scrollable),
+        );
+        final maxScroll =
+            tester.state<ScrollableState>(scrollFinder).position.maxScrollExtent;
+        expect(maxScroll, greaterThan(10.0));
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_fade')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+          findsOneWidget,
+        );
+        expect(find.text('内部滚动 ↕ · 点词保留'), findsOneWidget);
+        final longWordTop = tester
+            .getRect(
+              find.descendant(of: stageFinder, matching: find.text('Long')).first,
+            )
+            .top;
+        expect(
+          longWordTop - subRect.top,
+          lessThanOrEqualTo(24.0),
+          reason:
+              'Overflowing cue must top-align inside fixed card (border 1 + pad 10 + CEFR slot 10.5 = 21.5pt)',
+        );
+        expectZeroYShift(baseYs, captureControlTopYs(tester), 'long cue fade');
+        await maybeSaveScreenshot(
+          tester,
+          ctx.boundaryKey,
+          '262_269_av2_pro_393x852_long_top_fade.png',
+        );
+
+        // Scroll to the very bottom -> fade & pill disappear cleanly so final line is clear.
+        await tester.drag(stageFinder, Offset(0, -maxScroll - 60));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_fade')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+          findsNothing,
+        );
+        expectZeroYShift(baseYs, captureControlTopYs(tester), 'long cue bottom');
         expect(tester.takeException(), isNull);
       },
     );
