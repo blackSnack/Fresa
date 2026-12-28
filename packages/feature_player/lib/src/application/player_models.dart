@@ -117,6 +117,7 @@ final class PlayerLaunchRequest {
     this.skipOutroMs = 0,
     this.nextEpisodeId,
     this.autoAdvanceFromPreviousOutro = false,
+    this.autoPlayOnOpen = false,
   });
 
   final String mediaId;
@@ -138,6 +139,7 @@ final class PlayerLaunchRequest {
   final int skipOutroMs;
   final String? nextEpisodeId;
   final bool autoAdvanceFromPreviousOutro;
+  final bool autoPlayOnOpen;
 
   bool get isPrimaryLanguageMismatch =>
       primaryLanguageMatchStatus == SubtitleLanguageMatchStatus.mismatch;
@@ -172,7 +174,8 @@ final class PlayerLaunchRequest {
           skipIntroMs == other.skipIntroMs &&
           skipOutroMs == other.skipOutroMs &&
           nextEpisodeId == other.nextEpisodeId &&
-          autoAdvanceFromPreviousOutro == other.autoAdvanceFromPreviousOutro;
+          autoAdvanceFromPreviousOutro == other.autoAdvanceFromPreviousOutro &&
+          autoPlayOnOpen == other.autoPlayOnOpen;
 
   @override
   int get hashCode => Object.hash(
@@ -191,5 +194,6 @@ final class PlayerLaunchRequest {
         skipOutroMs,
         nextEpisodeId,
         autoAdvanceFromPreviousOutro,
+        autoPlayOnOpen,
       );
 }

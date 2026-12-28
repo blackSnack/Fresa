@@ -153,6 +153,12 @@ void main() {
       await logger.info(
         'Connecting token=secret_abc_123 password=MySecret! authorization: Bearer jwt_xyz_999 path=C:\\Users\\Alice\\secret.mp4',
       );
+      await logger.info(
+        'Failed to open http://127.0.0.1:57770/0123456789abcdef0123456789abcdef/4/Shameless%20(US)%20-%20S01E01,%20Pilot.mkv '
+        'from smb://admin:hunter2@192.168.1.42/TV/Shameless(US),S01/ep1.mkv '
+        'and https://alice:topsecret@webdav.local/media/ep1.mkv '
+        'and \\\\192.168.1.42\\My Share\\Shameless\\ep1.mkv',
+      );
       await logger.warn('Normal diagnostic entry');
 
       final logContent = await logger.readRecentLogs();
@@ -160,6 +166,21 @@ void main() {
       expect(logContent, isNot(contains('MySecret!')));
       expect(logContent, isNot(contains('jwt_xyz_999')));
       expect(logContent, isNot(contains('Alice')));
+      expect(logContent, isNot(contains('0123456789abcdef0123456789abcdef')));
+      expect(logContent, isNot(contains('Shameless')));
+      expect(logContent, isNot(contains('Pilot.mkv')));
+      expect(logContent, isNot(contains('My Share')));
+      expect(logContent, isNot(contains('hunter2')));
+      expect(logContent, isNot(contains('topsecret')));
+      expect(logContent, isNot(contains('192.168.1.42')));
+      expect(logContent, contains('https://[REDACTED_CREDS]@webdav.local'));
+      // Diagnostic port and entry ID remain intact for troubleshooting.
+      expect(
+        logContent,
+        contains('http://127.0.0.1:57770/[REDACTED_TOKEN]/4/[REDACTED_PATH]'),
+      );
+      expect(logContent, contains('smb://[REDACTED_SMB]'));
+      expect(logContent, contains(r'\\[REDACTED_UNC]'));
       expect(logContent, contains('[REDACTED]'));
       expect(logContent, contains('[REDACTED_USER]'));
 

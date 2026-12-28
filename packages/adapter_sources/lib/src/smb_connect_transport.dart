@@ -16,21 +16,34 @@ import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
 
 import 'smb_vfs_adapter.dart';
 
+final class _OpenSmbHandle {
+  _OpenSmbHandle({
+    required this.path,
+    required this.totalSize,
+    required this.raf,
+    required this.expectedNextOffset,
+  });
+
+  final String path;
+  final int totalSize;
+  final RandomAccessFile raf;
+  int expectedNextOffset;
+}
+
 final class _PooledSmbSession {
   _PooledSmbSession({required this.key});
 
+  static const int maxOpenHandles = 2;
+
   final String key;
   SmbConnect? conn;
-  String? openPath;
-  int? openTotalSize;
-  RandomAccessFile? openRaf;
-  int expectedNextOffset = -1;
+  final List<_OpenSmbHandle> openHandles = <_OpenSmbHandle>[];
   int activeOps = 0;
   DateTime lastUsedAt = DateTime.now();
   Future<void> _serialTail = Future<void>.value();
 
   bool get isIdle => activeOps <= 0;
-  bool get hasOpenResources => conn != null || openRaf != null;
+  bool get hasOpenResources => conn != null || openHandles.isNotEmpty;
 
   Future<T> runSerialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
@@ -45,23 +58,51 @@ final class _PooledSmbSession {
     return completer.future;
   }
 
-  Future<void> closeOpenHandle() async {
-    final raf = openRaf;
-    openRaf = null;
-    openPath = null;
-    openTotalSize = null;
-    expectedNextOffset = -1;
-    if (raf != null) {
-      await raf.close().catchError((_) {});
+  _OpenSmbHandle? takeMatchingHandle(String shareRelPath, int offset) {
+    for (var i = openHandles.length - 1; i >= 0; i--) {
+      final h = openHandles[i];
+      if (h.path == shareRelPath && h.expectedNextOffset == offset) {
+        return openHandles.removeAt(i);
+      }
+    }
+    return null;
+  }
+
+  Future<void> retainHandle(
+    _OpenSmbHandle handle, {
+    Duration closeTimeout = const Duration(seconds: 2),
+  }) async {
+    openHandles.add(handle);
+    while (openHandles.length > maxOpenHandles) {
+      final evicted = openHandles.removeAt(0);
+      await evicted.raf.close().timeout(closeTimeout).catchError((_) {});
     }
   }
 
-  Future<void> closeConnection() async {
-    await closeOpenHandle();
+  Future<void> closeAllHandles({
+    Duration closeTimeout = const Duration(seconds: 2),
+  }) async {
+    if (openHandles.isEmpty) return;
+    final handles = List<_OpenSmbHandle>.of(openHandles);
+    openHandles.clear();
+    for (final h in handles) {
+      await h.raf.close().timeout(closeTimeout).catchError((_) {});
+    }
+  }
+
+  Future<void> closeConnection({
+    bool skipHandleClose = false,
+    Duration closeTimeout = const Duration(seconds: 2),
+  }) async {
+    if (skipHandleClose) {
+      openHandles.clear();
+    } else {
+      await closeAllHandles(closeTimeout: closeTimeout);
+    }
     final c = conn;
     conn = null;
     if (c != null) {
-      await c.close().catchError((_) {});
+      await c.close().timeout(closeTimeout).catchError((_) {});
     }
   }
 }
@@ -77,16 +118,30 @@ final class _PooledSmbSession {
 final class SmbConnectTransport implements SmbTransport {
   SmbConnectTransport({
     this.connectTimeout = const Duration(seconds: 6),
+    this.ioTimeout = const Duration(seconds: 12),
+    this.closeTimeout = const Duration(seconds: 2),
     this.sessionIdleTimeout = const Duration(seconds: 25),
     this.maxPooledSessions = 4,
     Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)? connectOverride,
+    this.onDiagnostic,
   }) : _connectOverride = connectOverride;
 
   final Duration connectTimeout;
+  final Duration ioTimeout;
+  final Duration closeTimeout;
   final Duration sessionIdleTimeout;
   final int maxPooledSessions;
   final Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)?
       _connectOverride;
+  final void Function(String event)? onDiagnostic;
+
+  void _emitDiag(String event) {
+    final cb = onDiagnostic;
+    if (cb == null) return;
+    try {
+      cb(event);
+    } catch (_) {}
+  }
   final LinkedHashMap<String, _PooledSmbSession> _sessions =
       LinkedHashMap<String, _PooledSmbSession>();
   Timer? _idleTimer;
@@ -190,7 +245,11 @@ final class SmbConnectTransport implements SmbTransport {
     for (final k in expiredKeys) {
       final removed = _sessions.remove(k);
       if (removed != null) {
-        unawaited(removed.runSerialized(removed.closeConnection));
+        unawaited(
+          removed.runSerialized(
+            () => removed.closeConnection(closeTimeout: closeTimeout),
+          ),
+        );
       }
     }
     _scheduleIdleSweep();
@@ -212,7 +271,11 @@ final class SmbConnectTransport implements SmbTransport {
     for (final k in expiredKeys) {
       final removed = _sessions.remove(k);
       if (removed != null) {
-        unawaited(removed.runSerialized(removed.closeConnection));
+        unawaited(
+          removed.runSerialized(
+            () => removed.closeConnection(closeTimeout: closeTimeout),
+          ),
+        );
       }
     }
 
@@ -244,11 +307,51 @@ final class SmbConnectTransport implements SmbTransport {
       if (victimKey.isEmpty) break;
       final victim = _sessions.remove(victimKey);
       if (victim != null) {
-        unawaited(victim.runSerialized(victim.closeConnection));
+        unawaited(
+          victim.runSerialized(
+            () => victim.closeConnection(closeTimeout: closeTimeout),
+          ),
+        );
       }
     }
     _scheduleIdleSweep();
     return created;
+  }
+
+  /// Evicts all currently idle pooled SMB sessions (for example after iOS
+  /// background/screen-lock suspension where OS-reclaimed TCP sockets would
+  /// otherwise stall until [ioTimeout]) without interrupting any active read.
+  Future<void> evictIdleSessions() async {
+    if (_disposed || _sessions.isEmpty) return;
+    final sw = Stopwatch()..start();
+    final idleKeys = <String>[];
+    for (final entry in _sessions.entries) {
+      if (entry.value.isIdle) {
+        idleKeys.add(entry.key);
+      }
+    }
+    if (idleKeys.isEmpty) return;
+    final removed = <_PooledSmbSession>[];
+    for (final k in idleKeys) {
+      final session = _sessions.remove(k);
+      if (session != null) removed.add(session);
+    }
+    _scheduleIdleSweep();
+    await Future.wait(
+      removed.map(
+        (s) => s.runSerialized(
+          () => s.closeConnection(
+            skipHandleClose: true,
+            closeTimeout: closeTimeout,
+          ),
+        ),
+      ),
+    );
+    sw.stop();
+    _emitDiag(
+      'smb_evict_idle evicted=${removed.length} active=${_sessions.length} '
+      'elapsedMs=${sw.elapsedMilliseconds}',
+    );
   }
 
   /// Evicts all pooled sessions targeting [host] (and optional [port]),
@@ -268,7 +371,11 @@ final class SmbConnectTransport implements SmbTransport {
     }
     _scheduleIdleSweep();
     await Future.wait<void>(
-      evicted.map((s) => s.runSerialized(s.closeConnection)),
+      evicted.map(
+        (s) => s.runSerialized(
+          () => s.closeConnection(closeTimeout: closeTimeout),
+        ),
+      ),
     );
   }
 
@@ -283,7 +390,11 @@ final class SmbConnectTransport implements SmbTransport {
     final all = _sessions.values.toList(growable: false);
     _sessions.clear();
     final future = Future.wait<void>(
-      all.map((s) => s.runSerialized(s.closeConnection)),
+      all.map(
+        (s) => s.runSerialized(
+          () => s.closeConnection(closeTimeout: closeTimeout),
+        ),
+      ),
     ).then((_) {});
     _disposeFuture = future;
     return future;
@@ -358,14 +469,14 @@ final class SmbConnectTransport implements SmbTransport {
       conn = await _connect(endpoint, credentials);
       if (endpoint.share.isNotEmpty) {
         final targetPath = _shareRelativePath(endpoint, '/');
-        final folder = await conn.file(targetPath);
+        final folder = await conn.file(targetPath).timeout(ioTimeout);
         if (!folder.isExists) {
           return const Err<void, EchoError>(
             EchoError(code: EchoErrorCode.notFound, message: 'SMB 共享目录不存在'),
           );
         }
       } else {
-        await conn.listShares();
+        await conn.listShares().timeout(ioTimeout);
       }
       return const Ok<void, EchoError>(null);
     } catch (e) {
@@ -373,7 +484,9 @@ final class SmbConnectTransport implements SmbTransport {
         _mapError(e, '无法连接 SMB 服务器 (${endpoint.host}:${endpoint.port})'),
       );
     } finally {
-      await conn?.close().catchError((_) {});
+      if (conn != null) {
+        await conn.close().timeout(closeTimeout).catchError((_) {});
+      }
     }
   }
 
@@ -401,13 +514,13 @@ final class SmbConnectTransport implements SmbTransport {
     try {
       conn = await _connect(endpoint, credentials);
       final targetPath = _shareRelativePath(endpoint, dirPath);
-      final folder = await conn.file(targetPath);
+      final folder = await conn.file(targetPath).timeout(ioTimeout);
       if (!folder.isExists) {
         return const Err<List<VfsEntry>, EchoError>(
           EchoError(code: EchoErrorCode.notFound, message: 'SMB 目录不存在'),
         );
       }
-      final files = await conn.listFiles(folder);
+      final files = await conn.listFiles(folder).timeout(ioTimeout);
       final normDir = normalizeRemotePath(dirPath);
       final entries = <VfsEntry>[];
       for (final file in files) {
@@ -438,11 +551,13 @@ final class SmbConnectTransport implements SmbTransport {
     } catch (e) {
       return Err<List<VfsEntry>, EchoError>(_mapError(e, '读取 SMB 目录失败'));
     } finally {
-      await conn?.close().catchError((_) {});
+      if (conn != null) {
+        await conn.close().timeout(closeTimeout).catchError((_) {});
+      }
     }
   }
 
-  static Future<Uint8List> _readHandleRange(
+  Future<Uint8List> _readHandleRange(
     RandomAccessFile raf, {
     required int offset,
     required int length,
@@ -451,13 +566,13 @@ final class SmbConnectTransport implements SmbTransport {
   }) async {
     if (length <= 0) return Uint8List(0);
     if (seekFirst) {
-      await raf.setPosition(offset);
+      await raf.setPosition(offset).timeout(ioTimeout);
     }
     final buffer = Uint8List(length);
     var read = 0;
     while (read < length) {
       if (cancelToken?.isCancelled ?? false) break;
-      final n = await raf.readInto(buffer, read, length);
+      final n = await raf.readInto(buffer, read, length).timeout(ioTimeout);
       if (n <= 0) break;
       read += n;
     }
@@ -485,18 +600,18 @@ final class SmbConnectTransport implements SmbTransport {
       session.conn = conn;
     }
 
-    // Fast path: exact sequential continuation on the already-open file handle.
+    // Fast path: exact sequential continuation on an already-open file handle
+    // (2-slot LRU so concurrent playback + auto-align readers on the same file
+    // do not thrash SMB2_CLOSE + SMB2_CREATE on every interleaved chunk).
     // Never seek forward/backward on an existing SmbRandomAccessFile because
     // smb_connect's internal 64 KiB read buffer does not advance its cursor on
     // forward setPosition() within the buffered window.
-    final cachedRaf = session.openRaf;
-    final cachedTotal = session.openTotalSize;
-    if (cachedRaf != null &&
-        cachedTotal != null &&
-        session.openPath == shareRelPath &&
-        offset == session.expectedNextOffset) {
+    final cachedHandle = session.takeMatchingHandle(shareRelPath, offset);
+    if (cachedHandle != null) {
+      final cachedRaf = cachedHandle.raf;
+      final cachedTotal = cachedHandle.totalSize;
       if (offset >= cachedTotal) {
-        await session.closeOpenHandle();
+        await cachedRaf.close().timeout(closeTimeout).catchError((_) {});
         return Ok<VfsByteSlice, EchoError>(
           VfsByteSlice(
             offset: offset,
@@ -507,34 +622,40 @@ final class SmbConnectTransport implements SmbTransport {
       }
       final end = (offset + length) > cachedTotal ? cachedTotal : (offset + length);
       final toRead = end - offset;
-      final bytes = await _readHandleRange(
-        cachedRaf,
-        offset: offset,
-        length: toRead,
-        seekFirst: false,
-        cancelToken: cancelToken,
-      );
-      if (cancelToken?.isCancelled ?? false) {
-        await session.closeOpenHandle();
-        return const Err<VfsByteSlice, EchoError>(
-          EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
+      try {
+        final bytes = await _readHandleRange(
+          cachedRaf,
+          offset: offset,
+          length: toRead,
+          seekFirst: false,
+          cancelToken: cancelToken,
         );
+        if (cancelToken?.isCancelled ?? false) {
+          await cachedRaf.close().timeout(closeTimeout).catchError((_) {});
+          return const Err<VfsByteSlice, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
+          );
+        }
+        final nextOffset = offset + bytes.length;
+        if (bytes.length < toRead || nextOffset >= cachedTotal) {
+          await cachedRaf.close().timeout(closeTimeout).catchError((_) {});
+        } else {
+          cachedHandle.expectedNextOffset = nextOffset;
+          await session.retainHandle(cachedHandle, closeTimeout: closeTimeout);
+        }
+        session.lastUsedAt = DateTime.now();
+        return Ok<VfsByteSlice, EchoError>(
+          VfsByteSlice(offset: offset, bytes: bytes, totalSize: cachedTotal),
+        );
+      } catch (e) {
+        if (e is! TimeoutException && e is! SocketException) {
+          await cachedRaf.close().timeout(closeTimeout).catchError((_) {});
+        }
+        rethrow;
       }
-      final nextOffset = offset + bytes.length;
-      if (bytes.length < toRead || nextOffset >= cachedTotal) {
-        await session.closeOpenHandle();
-      } else {
-        session.expectedNextOffset = nextOffset;
-      }
-      session.lastUsedAt = DateTime.now();
-      return Ok<VfsByteSlice, EchoError>(
-        VfsByteSlice(offset: offset, bytes: bytes, totalSize: cachedTotal),
-      );
     }
 
-    await session.closeOpenHandle();
-
-    final file = await conn.file(shareRelPath);
+    final file = await conn.file(shareRelPath).timeout(ioTimeout);
     if (!file.isExists || file.isDirectory()) {
       return const Err<VfsByteSlice, EchoError>(
         EchoError(code: EchoErrorCode.notFound, message: 'SMB 文件不存在'),
@@ -556,7 +677,7 @@ final class SmbConnectTransport implements SmbTransport {
       );
     }
 
-    final raf = await conn.open(file, mode: FileMode.read);
+    final raf = await conn.open(file, mode: FileMode.read).timeout(ioTimeout);
     try {
       final bytes = await _readHandleRange(
         raf,
@@ -566,26 +687,33 @@ final class SmbConnectTransport implements SmbTransport {
         cancelToken: cancelToken,
       );
       if (cancelToken?.isCancelled ?? false) {
-        await raf.close().catchError((_) {});
+        await raf.close().timeout(closeTimeout).catchError((_) {});
         return const Err<VfsByteSlice, EchoError>(
           EchoError(code: EchoErrorCode.cancelled, message: '操作已取消'),
         );
       }
       final nextOffset = offset + bytes.length;
       if (bytes.length == toRead && nextOffset < total) {
-        session.openRaf = raf;
-        session.openPath = shareRelPath;
-        session.openTotalSize = total;
-        session.expectedNextOffset = nextOffset;
+        await session.retainHandle(
+          _OpenSmbHandle(
+            path: shareRelPath,
+            totalSize: total,
+            raf: raf,
+            expectedNextOffset: nextOffset,
+          ),
+          closeTimeout: closeTimeout,
+        );
       } else {
-        await raf.close().catchError((_) {});
+        await raf.close().timeout(closeTimeout).catchError((_) {});
       }
       session.lastUsedAt = DateTime.now();
       return Ok<VfsByteSlice, EchoError>(
         VfsByteSlice(offset: offset, bytes: bytes, totalSize: total),
       );
-    } catch (_) {
-      await raf.close().catchError((_) {});
+    } catch (e) {
+      if (e is! TimeoutException && e is! SocketException) {
+        await raf.close().timeout(closeTimeout).catchError((_) {});
+      }
       rethrow;
     }
   }
@@ -620,12 +748,13 @@ final class SmbConnectTransport implements SmbTransport {
     return session.runSerialized(() async {
       try {
         if (_disposed) {
-          await session.closeConnection();
+          await session.closeConnection(closeTimeout: closeTimeout);
           return const Err<VfsByteSlice, EchoError>(
             EchoError(code: EchoErrorCode.cancelled, message: 'SMB 传输层已释放'),
           );
         }
         final reusedExisting = session.conn != null;
+        final attemptSw = Stopwatch()..start();
         try {
           return await _readRangeAttempt(
             session,
@@ -638,17 +767,28 @@ final class SmbConnectTransport implements SmbTransport {
           );
         } catch (e) {
           final mapped = _mapError(e, '读取 SMB 分片失败');
-          await session.closeConnection();
-          if (_disposed ||
+          final isTimeout = e is TimeoutException;
+          await session.closeConnection(
+            skipHandleClose: isTimeout || e is SocketException,
+            closeTimeout: closeTimeout,
+          );
+          final willRetry = !(_disposed ||
               !reusedExisting ||
               mapped.code == EchoErrorCode.authFailed ||
               mapped.code == EchoErrorCode.notFound ||
-              (cancelToken?.isCancelled ?? false)) {
+              (cancelToken?.isCancelled ?? false));
+          _emitDiag(
+            'smb_read_err code=${mapped.code.name} timeout=$isTimeout '
+            'reused=$reusedExisting retry=$willRetry '
+            'elapsedMs=${attemptSw.elapsedMilliseconds}',
+          );
+          if (!willRetry) {
             return Err<VfsByteSlice, EchoError>(mapped);
           }
           // Single transparent reconnect retry when a pooled session went stale.
+          final retrySw = Stopwatch()..start();
           try {
-            return await _readRangeAttempt(
+            final res = await _readRangeAttempt(
               session,
               endpoint,
               shareRelPath,
@@ -657,11 +797,23 @@ final class SmbConnectTransport implements SmbTransport {
               credentials: credentials,
               cancelToken: cancelToken,
             );
-          } catch (retryErr) {
-            await session.closeConnection();
-            return Err<VfsByteSlice, EchoError>(
-              _mapError(retryErr, '读取 SMB 分片失败'),
+            _emitDiag(
+              'smb_reconnect_ok ok=${res.isOk} elapsedMs=${retrySw.elapsedMilliseconds}',
             );
+            return res;
+          } catch (retryErr) {
+            final retryMapped = _mapError(retryErr, '读取 SMB 分片失败');
+            await session.closeConnection(
+              skipHandleClose:
+                  retryErr is TimeoutException || retryErr is SocketException,
+              closeTimeout: closeTimeout,
+            );
+            _emitDiag(
+              'smb_read_err code=${retryMapped.code.name} '
+              'timeout=${retryErr is TimeoutException} reused=false retry=false '
+              'elapsedMs=${retrySw.elapsedMilliseconds}',
+            );
+            return Err<VfsByteSlice, EchoError>(retryMapped);
           }
         }
       } finally {
@@ -698,7 +850,9 @@ final class SmbConnectTransport implements SmbTransport {
     SmbConnect? conn;
     try {
       conn = await _connect(endpoint, credentials);
-      final file = await conn.file(_shareRelativePath(endpoint, remotePath));
+      final file = await conn
+          .file(_shareRelativePath(endpoint, remotePath))
+          .timeout(ioTimeout);
       if (!file.isExists || file.isDirectory()) {
         return const Err<Uint8List, EchoError>(
           EchoError(code: EchoErrorCode.notFound, message: 'SMB 文件不存在'),
@@ -715,7 +869,7 @@ final class SmbConnectTransport implements SmbTransport {
       if (file.size == 0) {
         return Ok<Uint8List, EchoError>(Uint8List(0));
       }
-      final raf = await conn.open(file, mode: FileMode.read);
+      final raf = await conn.open(file, mode: FileMode.read).timeout(ioTimeout);
       try {
         final bytes = await _readHandleRange(
           raf,
@@ -738,12 +892,14 @@ final class SmbConnectTransport implements SmbTransport {
         }
         return Ok<Uint8List, EchoError>(bytes);
       } finally {
-        await raf.close().catchError((_) {});
+        await raf.close().timeout(closeTimeout).catchError((_) {});
       }
     } catch (e) {
       return Err<Uint8List, EchoError>(_mapError(e, '读取 SMB 文件失败'));
     } finally {
-      await conn?.close().catchError((_) {});
+      if (conn != null) {
+        await conn.close().timeout(closeTimeout).catchError((_) {});
+      }
     }
   }
 }
@@ -766,6 +922,17 @@ final class CompositeSmbTransport implements SmbTransport {
   final SmbTransport _primary;
   final SmbTransport _windowsUncFallback;
   final bool enableWindowsUnc;
+
+  /// Evicts all currently idle pooled SMB sessions on the underlying transport
+  /// without interrupting active in-flight reads.
+  Future<void> evictIdleSessions() async {
+    final primary = _primary;
+    if (primary is SmbConnectTransport) {
+      await primary.evictIdleSessions();
+    } else if (primary is CompositeSmbTransport) {
+      await primary.evictIdleSessions();
+    }
+  }
 
   /// Evicts pooled SMB sessions for [host] (and optional [port]) on the
   /// underlying transport without interrupting in-flight reads.

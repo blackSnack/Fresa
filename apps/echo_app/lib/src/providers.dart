@@ -872,12 +872,22 @@ final localVfsStreamProxyProvider = Provider<LocalVfsStreamProxy>((ref) {
     onRequestError: (error, _) {
       unawaited(logger.error('Loopback stream proxy error', error));
     },
+    onDiagnostic: (event) {
+      unawaited(logger.info('[SMB_DIAG] $event'));
+    },
   );
   ref.onDispose(() {
     unawaited(proxy.dispose());
   });
   return proxy;
 });
+
+/// Optional hook wired by the composition root to evict idle pooled SMB
+/// connections after OS background/screen-lock suspension so foreground
+/// recovery opens a fresh TCP socket immediately instead of stalling on a
+/// half-open socket.
+final smbEvictIdleSessionsProvider =
+    Provider<Future<void> Function()?>((ref) => null);
 
 /// Playback callback wired into [DictationTabView] and [FlashcardsView].
 final casAudioPlayBytesProvider =
@@ -1168,6 +1178,9 @@ List<Override> buildRootProviderOverrides({
                 'mpv recoverable [${log.prefix.trim()}]: ${log.text.trim()}',
               ),
             );
+          },
+          onDiagnostic: (event) {
+            unawaited(logger.info('[SMB_DIAG] $event'));
           },
         );
         ref.onDispose(() {
@@ -1709,11 +1722,37 @@ List<Override> buildRootProviderOverrides({
     }),
     playerAudioEnvelopeExtractorProvider.overrideWith((ref) {
       final root = ref.watch(appStorageRootProvider);
+      final streamProxy = ref.watch(localVfsStreamProxyProvider);
+      final logger = ref.watch(echoLoggerProvider);
       return PlatformAudioEnvelopeExtractor(
         bookmarkService: effectiveBookmarks,
         cacheDirectory: root != null
             ? Directory('${root.path}${Platform.pathSeparator}TempCache')
             : null,
+        onDiagnostic: (event) => unawaited(logger.info('[SMB_DIAG] $event')),
+        loopbackUriRefresher: (rawUri, {bool forceRebind = false}) async {
+          final parsed = Uri.tryParse(rawUri);
+          if (parsed == null ||
+              parsed.scheme != 'http' ||
+              parsed.host != '127.0.0.1') {
+            return rawUri;
+          }
+          if (!streamProxy.isRegisteredUri(parsed)) {
+            // Distinguish an unregistered/expired loopback proxy URL
+            // (`/<32-hex-token>/<numeric-id>/...`) from unrelated local HTTP
+            // endpoints.
+            final segs = parsed.pathSegments;
+            final looksLikeProxy = segs.length >= 2 &&
+                RegExp(r'^[0-9a-f]{32}$').hasMatch(segs[0]) &&
+                RegExp(r'^\d+$').hasMatch(segs[1]);
+            return looksLikeProxy ? null : rawUri;
+          }
+          final refreshed = await streamProxy.resolveOrRebindUri(
+            parsed,
+            forceRebind: forceRebind,
+          );
+          return refreshed?.toString();
+        },
       );
     }),
     sourceExistsCheckProvider.overrideWith(

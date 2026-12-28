@@ -52,7 +52,8 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
 }
 
 class _SubtitleTrackManagerSheetState
-    extends ConsumerState<SubtitleTrackManagerSheet> {
+    extends ConsumerState<SubtitleTrackManagerSheet>
+    with WidgetsBindingObserver {
   AlignedSubtitleTrack? _track;
   List<SubtitleTrackCandidate> _primaryCandidates =
       const <SubtitleTrackCandidate>[];
@@ -63,6 +64,7 @@ class _SubtitleTrackManagerSheetState
   bool _loading = true;
   bool _translating = false;
   bool _aligning = false;
+  int _alignRunSeq = 0;
   VoidCallback? _dismissAlignToast;
   TaskProgress? _translateProgress;
   CancelToken? _translateCancelToken;
@@ -79,9 +81,36 @@ class _SubtitleTrackManagerSheetState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _selectedSlot = widget.slotController?.value;
     widget.slotController?.addListener(_handleExternalSlotChange);
     unawaited(_reload());
+  }
+
+  bool get _isRemoteAutoAlignSource {
+    final uri = widget.sourceUri.trim().toLowerCase();
+    return widget.sourceScheme == 'smb' ||
+        widget.sourceScheme == 'webdav' ||
+        uri.startsWith('http://') ||
+        uri.startsWith('https://');
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused &&
+        _aligning &&
+        _isRemoteAutoAlignSource) {
+      _alignRunSeq++;
+      _alignCancelToken?.cancel('app backgrounded');
+      _alignCancelToken = null;
+      if (mounted) {
+        setState(() => _aligning = false);
+        _showAlignToast(
+          '应用进入后台，已中止自动对齐，返回后可点击重试',
+          tone: EchoToastTone.warning,
+        );
+      }
+    }
   }
 
   void _clearAlignToast() {
@@ -164,9 +193,12 @@ class _SubtitleTrackManagerSheetState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mediaId != widget.mediaId ||
         !identical(oldWidget.repository, widget.repository)) {
+      _alignRunSeq++;
       _translateCancelToken?.cancel('media or library changed');
       _alignCancelToken?.cancel('media or library changed');
+      _alignCancelToken = null;
       _importCancelToken?.cancel('media or library changed');
+      _aligning = false;
       _clearAlignToast();
       _dismissActiveSelectionDialog();
       unawaited(_reload());
@@ -175,6 +207,8 @@ class _SubtitleTrackManagerSheetState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _alignRunSeq++;
     widget.slotController?.removeListener(_handleExternalSlotChange);
     _translateCancelToken?.cancel('sheet disposed');
     _alignCancelToken?.cancel('sheet disposed');
@@ -266,7 +300,9 @@ class _SubtitleTrackManagerSheetState
     bool silentOnUnsupported = false,
   }) async {
     if (_aligning) {
+      _alignRunSeq++;
       _alignCancelToken?.cancel('user cancelled');
+      _alignCancelToken = null;
       setState(() {
         _aligning = false;
       });
@@ -276,7 +312,15 @@ class _SubtitleTrackManagerSheetState
     if (!_hasActiveTrack(slot)) return;
     _alignCancelToken?.cancel('superseded');
     final token = CancelToken();
+    final runSeq = ++_alignRunSeq;
+    final targetMediaId = widget.mediaId;
     _alignCancelToken = token;
+
+    bool isStale() =>
+        !mounted ||
+        token.isCancelled ||
+        _alignRunSeq != runSeq ||
+        widget.mediaId != targetMediaId;
 
     setState(() {
       _aligning = true;
@@ -284,7 +328,7 @@ class _SubtitleTrackManagerSheetState
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
       if (extractor == null || widget.sourceUri.isEmpty) {
-        if (!silentOnUnsupported && mounted) {
+        if (!silentOnUnsupported && !isStale()) {
           _showAlignToast(
             '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
             tone: EchoToastTone.error,
@@ -302,7 +346,7 @@ class _SubtitleTrackManagerSheetState
         gainDb: activeAudio?.gainDb ?? 0,
         cancelToken: token,
       );
-      if (!mounted || token.isCancelled) return;
+      if (isStale()) return;
       if (envRes.isErr) {
         final msg = envRes.errorOrNull!.message;
         if (!silentOnUnsupported) {
@@ -312,12 +356,12 @@ class _SubtitleTrackManagerSheetState
       }
 
       final alignRes = await widget.repository.autoAlignTrackWithAudio(
-        mediaId: widget.mediaId,
+        mediaId: targetMediaId,
         slot: slot,
         envelope: envRes.valueOrNull!,
         cancelToken: token,
       );
-      if (!mounted || token.isCancelled) return;
+      if (isStale()) return;
       if (alignRes.isErr) {
         final msg = alignRes.errorOrNull!.message;
         if (!silentOnUnsupported) {
@@ -340,8 +384,13 @@ class _SubtitleTrackManagerSheetState
       });
       widget.onTrackUpdated(outcome.track);
       _showAlignToast(msg, tone: EchoToastTone.success);
+    } catch (e) {
+      if (!silentOnUnsupported && !isStale()) {
+        _showAlignToast('音频自动对齐失败：$e', tone: EchoToastTone.error);
+      }
     } finally {
-      if (mounted && _alignCancelToken == token) {
+      if (mounted && _alignRunSeq == runSeq) {
+        _alignCancelToken = null;
         setState(() => _aligning = false);
       }
     }

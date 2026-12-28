@@ -120,6 +120,11 @@ final class _FakePlayer extends Fake implements Player {
     _duration.add(duration);
   }
 
+  void emitPosition(Duration position) {
+    _state = _state.copyWith(position: position);
+    _position.add(position);
+  }
+
   void emitLog(PlayerLog log) {
     _log.add(log);
   }
@@ -328,11 +333,16 @@ void main() {
         final openRes = await adapter.open(streamMedia);
         expect(openRes.isOk, isTrue);
 
-        // Verify cache-on-disk=no was applied strictly before player.open().
+        // Verify cache-on-disk=no and network-timeout=20 were applied strictly
+        // before player.open().
         final cacheIdx = player.events.indexOf('setProperty:cache-on-disk=no');
+        final timeoutIdx =
+            player.events.indexOf('setProperty:network-timeout=20');
         final openIdx = player.events.indexOf('open:${streamMedia.uri}');
         expect(cacheIdx, greaterThanOrEqualTo(0));
+        expect(timeoutIdx, greaterThanOrEqualTo(0));
         expect(openIdx, greaterThan(cacheIdx));
+        expect(openIdx, greaterThan(timeoutIdx));
 
         // Recoverable disk-cache fallback log while duration is still 0 must
         // neither surface as an error banner nor cancel the load watchdog.
@@ -431,6 +441,45 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           expect(adapter.currentState.errorMessage, realError.text);
         }
+      },
+    );
+
+    test(
+      'surfaces mid-playback loopback 127.0.0.1 Connection refused even after duration > 0 (#128)',
+      () async {
+        final player = _FakePlayer();
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(seconds: 10),
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(
+            uri: 'http://127.0.0.1:57770/token/4/Shameless.S01E01.mkv',
+            scheme: MediaSourceScheme.stream,
+          ),
+        );
+        player.emitDuration(const Duration(minutes: 55));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.duration, const Duration(minutes: 55));
+        expect(adapter.currentState.errorMessage, isNull);
+
+        const dropMsg =
+            'tcp: Connection to tcp://127.0.0.1:57770 failed: Connection refused';
+        player.emitLog(
+          const PlayerLog(prefix: 'ffmpeg', level: 'error', text: dropMsg),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, dropMsg);
+
+        // Buffered position ticks after a mid-playback loopback drop must NOT
+        // wipe the error banner or falsely signal recovery.
+        player.emitPosition(const Duration(seconds: 12));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(adapter.currentState.errorMessage, dropMsg);
       },
     );
   });

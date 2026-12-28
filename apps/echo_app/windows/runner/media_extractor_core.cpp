@@ -158,9 +158,11 @@ constexpr int kMpvEventEndFile = 7;
 constexpr int kMpvEventFileLoaded = 8;
 constexpr int kMpvEventPropertyChange = 22;
 constexpr int kMpvEndFileReasonError = 4;
+constexpr int kMpvErrorAoInitFailed = -14;
 constexpr int kMpvErrorNothingToPlay = -16;
 constexpr int kMpvFormatString = 1;
 constexpr int kMpvFormatInt64 = 4;
+constexpr int kMpvFormatDouble = 5;
 constexpr int kMpvFormatNode = 6;
 constexpr int kMpvFormatNodeArray = 7;
 constexpr int kMpvFormatNodeMap = 8;
@@ -300,9 +302,18 @@ bool DecodeRangeToRawPcmWithLibmpv(
 
   const std::string sr_str = std::to_string(params.sample_rate_hz);
   const std::string ch_str = (params.channels == 2) ? "stereo" : "mono";
+  api.set_option_string(handle, "config", "no");
+  api.set_option_string(handle, "load-scripts", "no");
+  api.set_option_string(handle, "ytdl", "no");
+  api.set_option_string(handle, "terminal", "no");
+  api.set_option_string(handle, "pause", "no");
+  api.set_option_string(handle, "idle", "once");
+  api.set_option_string(handle, "keep-open", "no");
+  api.set_option_string(handle, "network-timeout", "15");
   api.set_option_string(handle, "vid", "no");
   api.set_option_string(handle, "sub", "no");
   api.set_option_string(handle, "ao", "pcm");
+  api.set_option_string(handle, "audio-fallback-to-null", "no");
   api.set_option_string(handle, "ao-pcm-file", params.pcm_output_path.c_str());
   api.set_option_string(handle, "ao-pcm-waveheader", "no");
   api.set_option_string(handle, "ao-pcm-append", "no");
@@ -341,6 +352,7 @@ bool DecodeRangeToRawPcmWithLibmpv(
 
   if (api.observe_property != nullptr) {
     api.observe_property(handle, 1, "track-list", kMpvFormatNode);
+    api.observe_property(handle, 2, "time-pos", kMpvFormatDouble);
   }
 
   const char* cmd[] = {"loadfile", params.source_path.c_str(), nullptr};
@@ -357,75 +369,127 @@ bool DecodeRangeToRawPcmWithLibmpv(
   bool requested_track_found = safe_aid.empty();
   bool end_file_error = false;
   int mpv_err = 0;
+  bool timed_out_open = false;
+  bool timed_out_stall = false;
+  const bool is_remote =
+      params.source_path.rfind("http://", 0) == 0 ||
+      params.source_path.rfind("https://", 0) == 0;
+  const int64_t open_timeout_ms = is_remote ? 20000 : 15000;
+  const int64_t stall_timeout_ms = 25000;
+  const ULONGLONG decode_start_tick = GetTickCount64();
+  ULONGLONG last_progress_tick = decode_start_tick;
+  ULONGLONG last_check_tick = decode_start_tick;
+  double last_time_pos = -1.0;
+  int64_t last_observed_bytes = 0;
+  const std::wstring w_out_progress = Utf8ToWide(params.pcm_output_path);
+
   while (alive->load()) {
     MpvEvent* ev = api.wait_event(handle, 0.15);
-    if (ev == nullptr) continue;
-    if (ev->event_id == kMpvEventPropertyChange && ev->reply_userdata == 1 &&
-        ev->data != nullptr) {
-      const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
-      if (prop->format == kMpvFormatNode && prop->data != nullptr) {
-        const auto* node = static_cast<const MpvNode*>(prop->data);
-        if (node->format == kMpvFormatNodeArray && node->u.list != nullptr &&
-            node->u.list->num > 0 && node->u.list->values != nullptr) {
-          saw_non_empty_track_list = true;
-          int64_t count_in_snapshot = 0;
-          for (int i = 0; i < node->u.list->num; ++i) {
-            const MpvNode& item = node->u.list->values[i];
-            if (item.format != kMpvFormatNodeMap || item.u.list == nullptr ||
-                item.u.list->keys == nullptr ||
-                item.u.list->values == nullptr) {
-              continue;
-            }
-            bool is_audio = false;
-            std::string id_str;
-            for (int j = 0; j < item.u.list->num; ++j) {
-              const char* key = item.u.list->keys[j];
-              if (key == nullptr) continue;
-              const MpvNode& val = item.u.list->values[j];
-              if (std::strcmp(key, "type") == 0 &&
-                  val.format == kMpvFormatString && val.u.string != nullptr) {
-                if (std::strcmp(val.u.string, "audio") == 0) {
-                  is_audio = true;
+    if (ev != nullptr) {
+      if (ev->event_id == kMpvEventPropertyChange && ev->reply_userdata == 2 &&
+          ev->data != nullptr) {
+        const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
+        if (prop->format == kMpvFormatDouble && prop->data != nullptr) {
+          const double cur_pos = *static_cast<const double*>(prop->data);
+          if (cur_pos > last_time_pos + 0.001) {
+            last_time_pos = cur_pos;
+            last_progress_tick = GetTickCount64();
+          }
+        }
+      } else if (ev->event_id == kMpvEventPropertyChange &&
+                 ev->reply_userdata == 1 && ev->data != nullptr) {
+        const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
+        if (prop->format == kMpvFormatNode && prop->data != nullptr) {
+          const auto* node = static_cast<const MpvNode*>(prop->data);
+          if (node->format == kMpvFormatNodeArray && node->u.list != nullptr &&
+              node->u.list->num > 0 && node->u.list->values != nullptr) {
+            saw_non_empty_track_list = true;
+            int64_t count_in_snapshot = 0;
+            for (int i = 0; i < node->u.list->num; ++i) {
+              const MpvNode& item = node->u.list->values[i];
+              if (item.format != kMpvFormatNodeMap || item.u.list == nullptr ||
+                  item.u.list->keys == nullptr ||
+                  item.u.list->values == nullptr) {
+                continue;
+              }
+              bool is_audio = false;
+              std::string id_str;
+              for (int j = 0; j < item.u.list->num; ++j) {
+                const char* key = item.u.list->keys[j];
+                if (key == nullptr) continue;
+                const MpvNode& val = item.u.list->values[j];
+                if (std::strcmp(key, "type") == 0 &&
+                    val.format == kMpvFormatString && val.u.string != nullptr) {
+                  if (std::strcmp(val.u.string, "audio") == 0) {
+                    is_audio = true;
+                  }
+                } else if (std::strcmp(key, "id") == 0) {
+                  if (val.format == kMpvFormatInt64) {
+                    id_str = std::to_string(val.u.int64);
+                  } else if (val.format == kMpvFormatString &&
+                             val.u.string != nullptr) {
+                    id_str = val.u.string;
+                  }
                 }
-              } else if (std::strcmp(key, "id") == 0) {
-                if (val.format == kMpvFormatInt64) {
-                  id_str = std::to_string(val.u.int64);
-                } else if (val.format == kMpvFormatString &&
-                           val.u.string != nullptr) {
-                  id_str = val.u.string;
+              }
+              if (is_audio) {
+                ++count_in_snapshot;
+                if (!safe_aid.empty() && id_str == safe_aid) {
+                  requested_track_found = true;
                 }
               }
             }
-            if (is_audio) {
-              ++count_in_snapshot;
-              if (!safe_aid.empty() && id_str == safe_aid) {
-                requested_track_found = true;
-              }
+            if (count_in_snapshot > audio_track_count) {
+              audio_track_count = count_in_snapshot;
             }
           }
-          if (count_in_snapshot > audio_track_count) {
-            audio_track_count = count_in_snapshot;
+        }
+      } else if (ev->event_id == kMpvEventFileLoaded) {
+        file_loaded = true;
+        last_progress_tick = GetTickCount64();
+      } else if (ev->event_id == kMpvEventEndFile) {
+        if (ev->data != nullptr) {
+          const auto* ef = static_cast<const MpvEventEndFile*>(ev->data);
+          if (ef->reason == kMpvEndFileReasonError) {
+            end_file_error = true;
+            mpv_err = ef->error;
           }
         }
+        break;
+      } else if (ev->event_id == kMpvEventShutdown) {
+        break;
       }
-      continue;
     }
-    if (ev->event_id == kMpvEventFileLoaded) {
-      file_loaded = true;
-      continue;
-    }
-    if (ev->event_id == kMpvEventEndFile) {
-      if (ev->data != nullptr) {
-        const auto* ef = static_cast<const MpvEventEndFile*>(ev->data);
-        if (ef->reason == kMpvEndFileReasonError) {
-          end_file_error = true;
-          mpv_err = ef->error;
+
+    const ULONGLONG now_tick = GetTickCount64();
+    if (!file_loaded) {
+      if (static_cast<int64_t>(now_tick - decode_start_tick) >=
+          open_timeout_ms) {
+        timed_out_open = true;
+        break;
+      }
+    } else if (now_tick - last_check_tick >= 1000) {
+      last_check_tick = now_tick;
+      int64_t cur_bytes = 0;
+      HANDLE probe_h = CreateFileW(
+          w_out_progress.c_str(), FILE_READ_ATTRIBUTES,
+          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (probe_h != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER sz{};
+        if (GetFileSizeEx(probe_h, &sz)) {
+          cur_bytes = static_cast<int64_t>(sz.QuadPart);
         }
+        CloseHandle(probe_h);
       }
-      break;
-    }
-    if (ev->event_id == kMpvEventShutdown) {
-      break;
+      if (cur_bytes > last_observed_bytes) {
+        last_observed_bytes = cur_bytes;
+        last_progress_tick = now_tick;
+      } else if (static_cast<int64_t>(now_tick - last_progress_tick) >=
+                 stall_timeout_ms) {
+        timed_out_stall = true;
+        break;
+      }
     }
   }
   api.terminate_destroy(handle);
@@ -436,7 +500,24 @@ bool DecodeRangeToRawPcmWithLibmpv(
     return false;
   }
 
+  if (timed_out_open) {
+    *error_code = "OPEN_TIMEOUT";
+    *error_message = "Timed out while opening media source for audio decode";
+    return false;
+  }
+
+  if (timed_out_stall) {
+    *error_code = "READ_TIMEOUT";
+    *error_message = "Audio decode stalled with no output progress";
+    return false;
+  }
+
   if (end_file_error) {
+    if (mpv_err == kMpvErrorAoInitFailed) {
+      *error_code = "AUDIO_OUTPUT_UNAVAILABLE";
+      *error_message = "libmpv PCM audio output failed to initialize";
+      return false;
+    }
     const bool nothing_to_play = (mpv_err == kMpvErrorNothingToPlay);
     if ((saw_non_empty_track_list || nothing_to_play) &&
         audio_track_count == 0) {

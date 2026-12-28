@@ -97,9 +97,78 @@ jobs:
           cache: true
       - name: Bootstrap workspace
         run: flutter pub get
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
       - name: Build iOS release (no codesign)
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign
+      - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
+        timeout-minutes: 30
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
+          HTTP_PID=""
+          cleanup() {
+            if [ -n "$HTTP_PID" ]; then
+              kill "$HTTP_PID" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+          }
+          trap cleanup EXIT
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            python3 -m venv "$TMP_WORK/venv"
+            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
+            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          fi
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$TMP_WORK/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$TMP_WORK/echo_ios_dd51.mkv"
+          test -s "$TMP_WORK/echo_ios_dd51.mkv"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          HTTP_PID=$!
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
       - name: Package iOS unsigned IPA preview artifact
         run: |
           mkdir -p dist apps/echo_app/build/ipa/Payload

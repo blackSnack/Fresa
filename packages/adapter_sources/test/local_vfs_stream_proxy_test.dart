@@ -473,7 +473,189 @@ void main() {
       expect(fakeServer.closeCount, 1);
       expect(proxy.isRunning, isFalse);
     });
+
+    test(
+      'single-encodes complex SMB filenames and caps first GET chunk for fast TTFB (#128)',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(200 * 1024, (i) => i & 0xFF),
+        );
+        final adapter = _RecordingSmbAdapter(payload);
+        final proxy = LocalVfsStreamProxy(
+          chunkSizeBytes: 128 * 1024,
+          firstChunkMaxBytes: 32 * 1024,
+        );
+        addTearDown(proxy.dispose);
+
+        const complexName =
+            'Shameless.US.S01E01.2011.1080p.Blu-ray.x265 [DD5.1] 100%.mkv';
+        final uri = await proxy.register(
+          adapter,
+          '/$complexName',
+          fileName: complexName,
+        );
+        // Must NOT double-encode '%' into '%2520' / '%255B' / '%2525'.
+        expect(uri.toString(), isNot(contains('%2520')));
+        expect(uri.toString(), isNot(contains('%255B')));
+        expect(uri.pathSegments.last, complexName);
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final resp = await (await client.getUrl(uri)).close();
+        expect(resp.statusCode, HttpStatus.ok);
+        final body = await resp.fold<List<int>>(<int>[], (a, c) => a..addAll(c));
+        expect(body, payload);
+        // Reads: 1-byte size probe, 32 KiB first chunk, then 128 KiB + 40 KiB.
+        expect(adapter.reads[0], (offset: 0, length: 1));
+        expect(adapter.reads[1], (offset: 0, length: 32 * 1024));
+        expect(adapter.reads[2], (offset: 32 * 1024, length: 128 * 1024));
+      },
+    );
+
+    test(
+      'returns truthful HTTP 502/403/404 when first GET chunk fails even after totalSize is cached (#128)',
+      () async {
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+
+        for (final tc in <({EchoErrorCode errCode, int expectedStatus})>[
+          (errCode: EchoErrorCode.networkError, expectedStatus: HttpStatus.badGateway),
+          (errCode: EchoErrorCode.authFailed, expectedStatus: HttpStatus.forbidden),
+          (errCode: EchoErrorCode.notFound, expectedStatus: HttpStatus.notFound),
+        ]) {
+          final adapter = _FailingAfterProbeAdapter(
+            totalSize: 4096,
+            getFailure: EchoError(code: tc.errCode, message: 'upstream failed'),
+          );
+          final proxy = LocalVfsStreamProxy();
+          addTearDown(proxy.dispose);
+
+          final uri = await proxy.register(adapter, '/ep1.mkv', fileName: 'ep1.mkv');
+          final head = await (await client.headUrl(uri)).close();
+          expect(head.statusCode, HttpStatus.ok);
+          await head.drain<void>();
+
+          final getResp = await (await client.getUrl(uri)).close();
+          expect(getResp.statusCode, tc.expectedStatus);
+          await getResp.drain<void>();
+        }
+      },
+    );
+
+    test(
+      'emits onServerRebound (not onServerInvalidated) on rebind and resolveOrRebindUri heals dead ports (#128/#263)',
+      () async {
+        final payload = Uint8List.fromList(List<int>.generate(1024, (i) => i & 0xFF));
+        final adapter = _RecordingSmbAdapter(payload);
+        final boundServers = <HttpServer>[];
+        final proxy = LocalVfsStreamProxy(
+          bindServer: (address, port) async {
+            final server = await HttpServer.bind(address, port);
+            boundServers.add(server);
+            return server;
+          },
+        );
+        addTearDown(proxy.dispose);
+
+        var invalidatedCount = 0;
+        var reboundCount = 0;
+        final subInv = proxy.onServerInvalidated.listen((_) => invalidatedCount++);
+        final subReb = proxy.onServerRebound.listen((_) => reboundCount++);
+        addTearDown(() async {
+          await subInv.cancel();
+          await subReb.cancel();
+        });
+
+        final oldUri = await proxy.register(adapter, '/s01e01.mkv', fileName: 's01e01.mkv');
+        expect(proxy.isRegisteredUri(oldUri), isTrue);
+
+        // Forced rebind notifies onServerRebound without false invalidation.
+        expect(await proxy.rebind(force: true), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(reboundCount, 1);
+        expect(invalidatedCount, 0);
+
+        // Stale oldUri resolves transparently to the live rebound URI.
+        final liveAfterRebind = await proxy.resolveOrRebindUri(oldUri);
+        expect(liveAfterRebind, isNotNull);
+        expect(liveAfterRebind!.port, boundServers.last.port);
+        expect(liveAfterRebind.pathSegments.first, isNot(oldUri.pathSegments.first));
+
+        // Kill the rebound listener -> resolveOrRebindUri auto-rebinds & heals.
+        await boundServers.last.close(force: true);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final healedUri = await proxy.resolveOrRebindUri(oldUri);
+        expect(healedUri, isNotNull);
+        expect(healedUri!.port, boundServers.last.port);
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final resp = await (await client.getUrl(healedUri)).close();
+        expect(resp.statusCode, HttpStatus.ok);
+        final body = await resp.fold<List<int>>(<int>[], (a, c) => a..addAll(c));
+        expect(body, payload);
+
+        // Repeat 10+ forced rebind rounds (exceeding maxRetainedTokens=8):
+        // original round-0 URI must STILL resolve cleanly to the latest port.
+        for (var round = 0; round < 10; round++) {
+          expect(await proxy.rebind(force: true), isTrue);
+        }
+        final resolvedAfterMany = await proxy.resolveOrRebindUri(oldUri);
+        expect(resolvedAfterMany, isNotNull);
+        expect(resolvedAfterMany!.port, boundServers.last.port);
+      },
+    );
   });
+}
+
+final class _FailingAfterProbeAdapter implements VfsAdapter {
+  _FailingAfterProbeAdapter({
+    required this.totalSize,
+    required this.getFailure,
+  });
+
+  final int totalSize;
+  final EchoError getFailure;
+
+  @override
+  VfsProtocol get protocol => VfsProtocol.smb;
+
+  @override
+  Map<String, String> buildPlaybackHeaders() => const <String, String>{};
+
+  @override
+  Future<Result<void, EchoError>> testConnection({CancelToken? cancelToken}) async =>
+      const Ok<void, EchoError>(null);
+
+  @override
+  Future<Result<List<VfsEntry>, EchoError>> listDirectory(
+    String dirPath, {
+    CancelToken? cancelToken,
+  }) async =>
+      const Ok<List<VfsEntry>, EchoError>(<VfsEntry>[]);
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    String remotePath, {
+    required int offset,
+    required int length,
+    CancelToken? cancelToken,
+  }) async {
+    if (offset == 0 && length == 1) {
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(offset: 0, bytes: Uint8List.fromList(<int>[1]), totalSize: totalSize),
+      );
+    }
+    return Err<VfsByteSlice, EchoError>(getFailure);
+  }
+
+  @override
+  Future<Result<Uint8List, EchoError>> readFileBytes(
+    String remotePath, {
+    int maxBytes = 5 * 1024 * 1024,
+    CancelToken? cancelToken,
+  }) async =>
+      Err<Uint8List, EchoError>(getFailure);
 }
 
 final class _CountingFallbackTransport implements SmbTransport {

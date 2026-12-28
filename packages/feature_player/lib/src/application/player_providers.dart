@@ -1257,6 +1257,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
                 SkipIntroOutroConfig.disabled,
           ),
         ) {
+    _controllerToken = ++_nextControllerToken;
+    _latestEngineOwnerToken[engine] = _controllerToken;
     _audioTrackController = AudioTrackSessionController(
       mediaId: request.mediaId,
       containerId: request.containerId,
@@ -1353,8 +1355,17 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         openAction.targetPositionMs != null) {
       await engine.seek(Duration(milliseconds: openAction.targetPositionMs!));
     }
+    if (!_disposed &&
+        request.autoPlayOnOpen &&
+        engine.currentState.errorMessage == null) {
+      await engine.play();
+    }
   }
 
+  static final Expando<int> _latestEngineOwnerToken = Expando<int>();
+  static int _nextControllerToken = 0;
+
+  late final int _controllerToken;
   final IMediaEngine engine;
   final ShadowingEngine? _shadowingEngine;
   final TrackAndSkipPersistencePort? _trackAndSkipPersistence;
@@ -2619,7 +2630,13 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
-    if (_currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
+    final activeEngineUri = engine.currentState.sourceUri;
+    final stillLatestOwner = _latestEngineOwnerToken[engine] == _controllerToken;
+    final uriMatches = activeEngineUri == null ||
+        activeEngineUri == state.launchRequest.playableUri;
+    if (stillLatestOwner &&
+        uriMatches &&
+        _currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
       // Never await transport cleanup from StateNotifier.dispose().
       unawaited(engine.clearAbLoop());
       unawaited(engine.pause());
@@ -2705,4 +2722,12 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     });
     return controller;
   },
+);
+
+/// Carries an aligned subtitle track update from a modal sheet that outlived a
+/// proxy-rebind remount of [IntensivePlayerView], so the newly mounted player
+/// reloads its authoritative `#153` subtitle snapshot without re-opening media.
+final playerExternalTrackUpdateProvider = StateProvider<
+    ({String mediaId, AlignedSubtitleTrack track, int seq})?>(
+  (_) => null,
 );
