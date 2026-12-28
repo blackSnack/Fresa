@@ -988,6 +988,9 @@ class _PhonePortraitLayout extends StatelessWidget {
             : 420.0;
         final canPinBottom = constraints.maxHeight.isFinite &&
             constraints.maxHeight >= minPinnedHeight;
+        final isLandscapeCompact = !canPinBottom &&
+            constraints.maxHeight.isFinite &&
+            constraints.maxWidth > constraints.maxHeight;
         final aspectRatio =
             _resolvePhoneVideoAspectRatio(uiState.playback.videoAspectRatio);
         final videoStage = _LockedVideoStage(
@@ -995,7 +998,7 @@ class _PhonePortraitLayout extends StatelessWidget {
           controllerRequest: player.request,
           onTrackUpdated: player.onTrackUpdated,
           onRetryPlayback: player.onRetryPlayback,
-          fillHeight: canPinBottom,
+          fillHeight: canPinBottom || isLandscapeCompact,
           onTogglePlay: controller.togglePlayPause,
           onSeek: (position) => unawaited(
             controller.seekToPosition(position),
@@ -1015,6 +1018,30 @@ class _PhonePortraitLayout extends StatelessWidget {
               );
 
         if (!canPinBottom) {
+          final fallbackVideoWidth = math.max(
+            1.0,
+            constraints.maxWidth - (_outerHPad + _videoExtraHInset) * 2,
+          );
+          final fallbackVideoWidget = isLandscapeCompact
+              ? SizedBox(
+                  height: math.min(
+                    fallbackVideoWidth / aspectRatio,
+                    math.max(
+                      120.0,
+                      constraints.maxHeight - _topPad - _bottomPad - 8.0,
+                    ),
+                  ),
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: aspectRatio,
+                      child: videoStage,
+                    ),
+                  ),
+                )
+              : AspectRatio(
+                  aspectRatio: aspectRatio,
+                  child: videoStage,
+                );
           return SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               _outerHPad,
@@ -1029,10 +1056,7 @@ class _PhonePortraitLayout extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(
                     horizontal: _videoExtraHInset,
                   ),
-                  child: AspectRatio(
-                    aspectRatio: aspectRatio,
-                    child: videoStage,
-                  ),
+                  child: fallbackVideoWidget,
                 ),
                 const SizedBox(height: _gapAfterVideo),
                 _SubtitleStageCard(
