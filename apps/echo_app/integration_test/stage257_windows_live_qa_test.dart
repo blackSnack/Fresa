@@ -89,6 +89,7 @@ void main() {
   late Directory tempDir;
   late Directory screenshotDir;
   late EchoDatabase db;
+  late SqliteStorageBundle storageBundle;
   late DomainEventBus eventBus;
 
   setUp(() {
@@ -99,9 +100,14 @@ void main() {
     }
     db = EchoDatabase.inMemory();
     eventBus = DomainEventBus();
+    storageBundle = SqliteStorageBundle.inMemory(
+      rootDir: tempDir,
+      eventBus: eventBus,
+    );
   });
 
   tearDown(() async {
+    await storageBundle.closeAll();
     await eventBus.dispose();
     await db.close();
     if (tempDir.existsSync()) {
@@ -409,6 +415,7 @@ void main() {
                   child: ProviderScope(
                     overrides: buildRootProviderOverrides(
                       database: db,
+                      storageBundle: storageBundle,
                       initialActiveLibraryId: StudyLibraryId.en,
                       eventBus: eventBus,
                       storageRoot: tempDir,
