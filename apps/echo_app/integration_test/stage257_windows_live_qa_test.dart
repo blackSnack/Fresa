@@ -409,6 +409,7 @@ void main() {
                   child: ProviderScope(
                     overrides: buildRootProviderOverrides(
                       database: db,
+                      initialActiveLibraryId: StudyLibraryId.en,
                       eventBus: eventBus,
                       storageRoot: tempDir,
                       onboardingCompleted: false,
