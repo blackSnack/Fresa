@@ -1,0 +1,69 @@
+name: Integration Rehearsal (P0 Release Chain)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref / commit SHA to rehearse'
+        required: false
+        default: ''
+      enforce:
+        description: 'Fail job when rehearsal does not PASS (1 for Phase B, 0 for Phase A negative control)'
+        required: false
+        default: '0'
+  push:
+    branches:
+      - 'feat/**'
+      - 'blackSnack/fresa-p0-integration-rehearsal'
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  rehearsal-ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    env:
+      REHEARSAL_ENFORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce || '0' }}
+      REHEARSAL_BASE_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.ref != '') && inputs.ref || github.sha }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Build unsigned iOS release IPA and record SHA-256
+        run: |
+          set -euo pipefail
+          (cd apps/echo_app && flutter build ios --release --no-codesign)
+          mkdir -p dist/rehearsal apps/echo_app/build/ipa/Payload
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa Payload)
+          shasum -a 256 dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa | tee dist/rehearsal/ipa.sha256
+
+      - name: Build real EchoApp for iOS Simulator
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          flutter build ios --simulator --debug
+
+      - name: Run P0 release-chain rehearsal (R)
+        timeout-minutes: 45
+        run: |
+          bash tool/rehearsal/run_rehearsal.sh
+
+      - name: Upload rehearsal evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-integration-rehearsal-evidence
+          path: dist/rehearsal/
+          retention-days: 30

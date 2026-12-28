@@ -1,0 +1,654 @@
+#!/usr/bin/env bash
+# Orchestrator for Fresa P0 release-chain rehearsal (R) on macOS iOS Simulator.
+# Runs the REAL production EchoApp (no fake adapters, no in-memory SQLite, no
+# repository bypasses) against a real impacket SMB2 server on 127.0.0.1:445.
+#
+# Environment variables:
+#   REHEARSAL_OUT_DIR     Output directory for screenshots, video, DB JSON, result JSON
+#   REHEARSAL_ENFORCE     0 (default, Phase A negative control) | 1 (Phase B hard fail)
+#   REHEARSAL_BASE_SHA    Expected base tree SHA (e.g. 1b7cca23...)
+#   REHEARSAL_IPA_PATH    Optional path to unsigned device IPA for SHA-256 recording
+#   REHEARSAL_SIM_UDID    Optional pre-selected Simulator UDID
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OUT_DIR="${REHEARSAL_OUT_DIR:-$REPO_ROOT/dist/rehearsal}"
+ENFORCE="${REHEARSAL_ENFORCE:-0}"
+BASE_SHA="${REHEARSAL_BASE_SHA:-1b7cca23e0c5f49c746a0a87f9d37e107cae18ae}"
+IPA_PATH="${REHEARSAL_IPA_PATH:-$OUT_DIR/EchoSpeak-rehearsal-ios-unsigned.ipa}"
+BUNDLE_ID="app.echospeak.echoApp"
+SMB_HOST="127.0.0.1"
+SMB_PORT="445"
+SMB_SHARE="echo"
+SMB_GUEST_SHARE="echo_ro"
+SMB_USER="echouser"
+SMB_PASS="echopass"
+CLIP_NAME="rehearsalclip"
+EP_DURATION_SEC="40"
+
+mkdir -p "$OUT_DIR"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/echo_rehearsal.XXXXXX")"
+SMB_PID=""
+VIDEO_PID=""
+
+cleanup() {
+  if [ -n "$VIDEO_PID" ]; then
+    kill -INT "$VIDEO_PID" >/dev/null 2>&1 || true
+    wait "$VIDEO_PID" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$SMB_PID" ]; then
+    sudo kill -TERM "$SMB_PID" >/dev/null 2>&1 || kill -TERM "$SMB_PID" >/dev/null 2>&1 || true
+    wait "$SMB_PID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+TREE_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+echo "=== Fresa P0 Rehearsal R starting ==="
+echo "tree_sha=$TREE_SHA base_sha=$BASE_SHA enforce=$ENFORCE out_dir=$OUT_DIR"
+
+# 1. Disable Simulator hardware keyboard BEFORE booting so native software keyboard is testable.
+defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+HW_KB_SETTING="$(defaults read com.apple.iphonesimulator ConnectHardwareKeyboard 2>/dev/null || echo unknown)"
+echo "ConnectHardwareKeyboard=$HW_KB_SETTING"
+
+# 2. Pick & boot an available iPhone Simulator.
+if [ -n "${REHEARSAL_SIM_UDID:-}" ]; then
+  SIM_UDID="$REHEARSAL_SIM_UDID"
+else
+  SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)["devices"]
+cands = []
+for rt, xs in d.items():
+    if "iOS" not in rt:
+        continue
+    nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+    for x in xs:
+        if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+            cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+cands.sort(reverse=True)
+print(cands[0][2] if cands else "")
+')"
+fi
+if [ -z "$SIM_UDID" ]; then
+  echo "ERROR: No available iPhone Simulator found"
+  exit 2
+fi
+echo "Selected SIM_UDID=$SIM_UDID"
+xcrun simctl boot "$SIM_UDID" || true
+open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+xcrun simctl bootstatus "$SIM_UDID" -b
+
+# Capture simulator metadata.
+SIM_META="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+udid = sys.argv[1]
+d = json.load(sys.stdin)["devices"]
+for rt, xs in d.items():
+    for x in xs:
+        if x.get("udid") == udid:
+            print(json.dumps({"runtime": rt, "name": x.get("name"), "udid": udid}))
+            raise SystemExit(0)
+print(json.dumps({"runtime": "unknown", "name": "unknown", "udid": udid}))
+' "$SIM_UDID")"
+echo "SIM_META=$SIM_META"
+
+# 3. Generate deterministic synthetic media (Ep01 DD5.1 +2400ms shift + Ep02).
+MEDIA_DIR="$WORK_DIR/smb_share"
+bash "$REPO_ROOT/tool/rehearsal/generate_media.sh" "$MEDIA_DIR"
+cp "$MEDIA_DIR/media_manifest.json" "$OUT_DIR/media_manifest.json"
+
+# 4. Install impacket & start real SMB2 server on 127.0.0.1:445.
+python3 -m venv "$WORK_DIR/smb_venv"
+"$WORK_DIR/smb_venv/bin/pip" install --quiet impacket
+sudo "$WORK_DIR/smb_venv/bin/python" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+  --share-dir "$MEDIA_DIR" \
+  --host "$SMB_HOST" \
+  --port "$SMB_PORT" \
+  --share "$SMB_SHARE" \
+  --guest-share "$SMB_GUEST_SHARE" \
+  --username "$SMB_USER" \
+  --password "$SMB_PASS" \
+  --log-file "$OUT_DIR/smbserver.log" \
+  --ready-file "$WORK_DIR/smb.ready" \
+  >"$OUT_DIR/smbserver_stdout.log" 2>&1 &
+SMB_PID=$!
+
+SMB2_READY=0
+for _ in $(seq 1 30); do
+  if "$WORK_DIR/smb_venv/bin/python" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" --probe-only --host "$SMB_HOST" --port "$SMB_PORT" >/dev/null 2>&1; then
+    SMB2_READY=1
+    break
+  fi
+  sleep 1
+done
+echo "SMB2_READY=$SMB2_READY"
+
+# 5. Build real EchoApp for iOS Simulator (real main.dart, zero fake overrides) and install.
+SIM_APP="$REPO_ROOT/apps/echo_app/build/ios/iphonesimulator/Runner.app"
+if [ ! -d "$SIM_APP" ]; then
+  echo "Building real Runner.app for iOS Simulator..."
+  (cd "$REPO_ROOT/apps/echo_app" && flutter build ios --simulator --debug)
+fi
+xcrun simctl uninstall "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+xcrun simctl install "$SIM_UDID" "$SIM_APP"
+
+# 6. Prepare standalone XCUITest project (does not touch Runner.xcodeproj).
+UITEST_DIR="$WORK_DIR/ios_uitest"
+mkdir -p "$UITEST_DIR/RehearsalUITests"
+cp "$REPO_ROOT/tool/rehearsal/ios_uitest/RehearsalUITests.swift" "$UITEST_DIR/RehearsalUITests/"
+cp "$REPO_ROOT/tool/rehearsal/ios_uitest/Info.plist" "$UITEST_DIR/RehearsalUITests/"
+python3 "$REPO_ROOT/tool/rehearsal/ios_uitest/build_uitest_proj.py" "$UITEST_DIR"
+
+echo "Building standalone RehearsalUITests..."
+xcodebuild build-for-testing \
+  -project "$UITEST_DIR/RehearsalUITests.xcodeproj" \
+  -scheme RehearsalUITests \
+  -destination "id=$SIM_UDID" \
+  -derivedDataPath "$WORK_DIR/uitest_dd" \
+  CODE_SIGNING_ALLOWED=NO \
+  >"$OUT_DIR/uitest_build.log" 2>&1 || {
+    echo "XCUITest build failed; tail of log:"
+    tail -n 60 "$OUT_DIR/uitest_build.log"
+    UITEST_BUILD_FAILED=1
+  }
+
+run_uitest_method() {
+  local method="$1"
+  local log_name="$2"
+  local exp_pos_ms="${3:-0}"
+  if [ "${UITEST_BUILD_FAILED:-0}" = "1" ]; then
+    echo "Skipping $method because XCUITest build failed"
+    return 1
+  fi
+  TEST_RUNNER_REHEARSAL_OUT_DIR="$OUT_DIR" \
+  TEST_RUNNER_REHEARSAL_CONN_NAME="RehearsalSMB" \
+  TEST_RUNNER_REHEARSAL_SMB_URL="smb://${SMB_HOST}/${SMB_SHARE}" \
+  TEST_RUNNER_REHEARSAL_SMB_URL_SUFFIX="${SMB_HOST}/${SMB_SHARE}" \
+  TEST_RUNNER_REHEARSAL_SMB_USER="$SMB_USER" \
+  TEST_RUNNER_REHEARSAL_SMB_PASS="$SMB_PASS" \
+  TEST_RUNNER_REHEARSAL_CLIP_NAME="$CLIP_NAME" \
+  TEST_RUNNER_REHEARSAL_EP_DURATION_SEC="$EP_DURATION_SEC" \
+  TEST_RUNNER_REHEARSAL_EXPECTED_POS_MS="$exp_pos_ms" \
+  TEST_RUNNER_REHEARSAL_ENFORCE="$ENFORCE" \
+  xcodebuild test-without-building \
+    -project "$UITEST_DIR/RehearsalUITests.xcodeproj" \
+    -scheme RehearsalUITests \
+    -destination "id=$SIM_UDID" \
+    -derivedDataPath "$WORK_DIR/uitest_dd" \
+    -only-testing:"RehearsalUITests/RehearsalUITests/${method}" \
+    >"$OUT_DIR/${log_name}" 2>&1 || true
+}
+
+# 7. Start continuous real screen recording (`xcrun simctl io recordVideo`).
+VIDEO_PATH="$OUT_DIR/rehearsal.mp4"
+xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$VIDEO_PATH" >"$OUT_DIR/record_video.log" 2>&1 &
+VIDEO_PID=$!
+sleep 2
+
+# 8. Execute rehearsal steps in order.
+echo "Step 1: Software keyboard positive control..."
+run_uitest_method "test01PositiveControlKeyboard" "uitest_01_positive_control.log"
+
+echo "Step 2: Real SMB connection modal keyboard & save (#296)..."
+run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log"
+
+USED_ANON_SEED=0
+G2_STATUS="$(python3 -c '
+import json, os, sys
+p = sys.argv[1]
+if not os.path.exists(p): print("NOT_RUN"); raise SystemExit(0)
+print(json.load(open(p)).get("status", "NOT_RUN"))
+' "$OUT_DIR/step_02_g2_smb_modal.json")"
+echo "G2_STATUS=$G2_STATUS"
+
+if [ "$G2_STATUS" != "PASS" ] && [ "$SMB2_READY" = "1" ]; then
+  echo "G2 did not pass ($G2_STATUS). Seeding ONLY anonymous real-SMB2 connection row (smb://${SMB_HOST}/${SMB_GUEST_SHARE}) so G3-G5 can still be independently observed..."
+  xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  sleep 1
+  python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
+    --udid "$SIM_UDID" \
+    --bundle-id "$BUNDLE_ID" \
+    --seed-anonymous-smb \
+    --endpoint-url "smb://${SMB_HOST}/${SMB_GUEST_SHARE}" \
+    --name "Rehearsal SMB Guest" \
+    --out "$OUT_DIR/db_seed_fallback.json" || true
+  USED_ANON_SEED=1
+fi
+
+echo "Step 3: Real SMB browse -> import series -> align -> subtitles -> play..."
+run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log"
+
+# 9. REAL process kill (NO uninstall, NO data clear!) + DB readback BEFORE restart.
+echo "Terminating $BUNDLE_ID (real process kill, preserving data)..."
+xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+sleep 2
+python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
+  --udid "$SIM_UDID" \
+  --bundle-id "$BUNDLE_ID" \
+  --out "$OUT_DIR/db_before_restart.json" || true
+
+# Expected restored position = the real on-disk `media_items.last_position_ms`
+# for Ep01 read back from the reched (rejected/integration) tree BEFORE restart.
+# Passed to the UI test so it compares the visible player time against it.
+DB_BEFORE_POS_MS="$(python3 -c '
+import json, os, sys
+p = sys.argv[1]
+if not os.path.exists(p): print(0); raise SystemExit(0)
+snapshot = json.load(open(p)).get("snapshot", {})
+items = [m for m in snapshot.get("media_items", []) if "Ep01" in (m.get("title") or "")]
+print((items[0].get("last_position_ms") or 0) if items else 0)
+' "$OUT_DIR/db_before_restart.json")"
+echo "DB_BEFORE_POS_MS=$DB_BEFORE_POS_MS"
+
+# 10. Restart fresh process WITHOUT clearing data -> tap 继续学习!
+echo "Step 4: Fresh restart -> 继续学习..."
+run_uitest_method "test04VerifyContinueLearningAfterRestart" "uitest_04_g5_after_restart.log" "$DB_BEFORE_POS_MS"
+sleep 2
+python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
+  --udid "$SIM_UDID" \
+  --bundle-id "$BUNDLE_ID" \
+  --out "$OUT_DIR/db_after_restart.json" || true
+
+# 11. Stop recording cleanly so MP4 moov atom is written.
+if [ -n "$VIDEO_PID" ]; then
+  kill -INT "$VIDEO_PID" >/dev/null 2>&1 || true
+  wait "$VIDEO_PID" >/dev/null 2>&1 || true
+  VIDEO_PID=""
+fi
+
+# 12. Compute final structured rehearsal_result.json with hashes & coverage matrix.
+python3 - "$OUT_DIR" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" <<'PY'
+import hashlib, json, os, subprocess, sys
+
+(
+    out_dir, tree_sha, base_sha, enforce_s, smb2_ready_s,
+    used_seed_s, hw_kb_setting, sim_meta_s, ipa_path, clip_name, repo_root
+) = sys.argv[1:12]
+
+enforce = enforce_s == "1"
+smb2_ready = smb2_ready_s == "1"
+used_anon_seed = used_seed_s == "1"
+sim_meta = json.loads(sim_meta_s)
+
+def load_json(name):
+    p = os.path.join(out_dir, name)
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+s1 = load_json("step_01_positive_control.json") or {}
+s2 = load_json("step_02_g2_smb_modal.json") or {}
+s3 = load_json("step_03_g3_g5_pre_kill.json") or {}
+s4 = load_json("step_04_g5_after_restart.json") or {}
+db_before = (load_json("db_before_restart.json") or {}).get("snapshot", {})
+db_after = (load_json("db_after_restart.json") or {}).get("snapshot", {})
+manifest = load_json("media_manifest.json") or {}
+
+# Real harness-only diff vs the base (product) tree (must be tooling only).
+diff_files = []
+try:
+    res = subprocess.run(
+        ["git", "-C", repo_root, "diff", "--name-only", base_sha, "HEAD"],
+        check=False, capture_output=True, text=True,
+    )
+    diff_files = [x for x in res.stdout.split("\n") if x.strip()]
+except Exception:
+    diff_files = []
+
+# Alignment check from real on-disk subtitle_bindings
+expected_offset = manifest.get("ep01_expected_applied_offset_ms", -2400)
+ep1_items = [m for m in db_before.get("media_items", []) if "Ep01" in (m.get("title") or "")]
+ep1_id = ep1_items[0]["id"] if ep1_items else None
+ep1_last_pos_before = ep1_items[0]["last_position_ms"] if ep1_items else None
+ep1_bindings = [
+    b for b in db_before.get("subtitle_bindings", [])
+    if ep1_id and b.get("media_id") == ep1_id and b.get("slot") == "primary_target"
+]
+applied_offset = ep1_bindings[0]["offset_ms"] if ep1_bindings else None
+align_error_ms = abs(applied_offset - expected_offset) if applied_offset is not None else None
+if applied_offset is not None and align_error_ms <= 450:
+    align_status = "PASS"
+elif s3.get("auto_align_triggered"):
+    align_status = "FAIL"
+else:
+    align_status = "NOT_RUN"
+
+# Persistence check across kill + restart (real DB + real resumed UI time)
+saved_nonzero = ep1_last_pos_before is not None and ep1_last_pos_before >= 3000
+restarted_position_sec = s4.get("resumed_position_sec")
+restarted_ok = s4.get("resumed_ok") is True
+if s4.get("player_reopened") and saved_nonzero and restarted_ok:
+    persistence_status = "PASS"
+elif s3.get("player_opened"):
+    persistence_status = "FAIL"
+else:
+    persistence_status = "NOT_RUN"
+
+# ---- Clip gates (Owner addendum 22:02, issue #131) ----
+clips_before = db_before.get("clips", [])
+clips_after = db_after.get("clips", [])
+flashcards_before = db_before.get("flashcards", [])
+dict_items_before = db_before.get("dictation_items", [])
+asset_files_before = db_before.get("asset_files_on_disk", [])
+
+clips_named_before = [c for c in clips_before if c.get("title") == clip_name]
+clip_row = clips_named_before[0] if clips_named_before else None
+clip_id = clip_row["id"] if clip_row else None
+clip_media_ok = bool(clip_row and ep1_id and clip_row.get("media_id") == ep1_id)
+clip_audio_hash = clip_row.get("audio_blob_hash") if clip_row else None
+clip_fc = [f for f in flashcards_before if clip_id and f.get("clip_id") == clip_id]
+clip_dict = [d for d in dict_items_before if clip_id and d.get("clip_id") == clip_id]
+clip_asset_matches = [a for a in asset_files_before if clip_audio_hash and a.get("sha256") == clip_audio_hash]
+clip_asset_rec = clip_asset_matches[0] if clip_asset_matches else None
+clip_asset_ok = bool(
+    clip_asset_rec and clip_asset_rec.get("found_on_disk")
+    and clip_asset_rec.get("sha256_matches")
+)
+
+if s3.get("clip_save_attempted") and s3.get("clip_save_outcome") == "success":
+    clip_save_status = "PASS"
+elif s3.get("clip_save_attempted"):
+    clip_save_status = "FAIL"
+else:
+    clip_save_status = "NOT_RUN"
+
+if clip_save_status == "PASS":
+    disk_ok = bool(
+        clip_row and clip_media_ok and clip_audio_hash and clip_asset_ok
+        and len(clip_fc) >= 1 and len(clip_dict) >= 1
+    )
+    clip_disk_status = "PASS" if disk_ok else "FAIL"
+elif clip_save_status == "FAIL":
+    clip_disk_status = "FAIL"
+else:
+    clip_disk_status = "NOT_RUN"
+
+if s4.get("clip_in_series_tab_after_restart") and s4.get("flashcard_clip_visible") and s4.get("flashcard_play_tapped"):
+    clip_list_play_status = "PASS"
+elif s4.get("status"):
+    clip_list_play_status = "FAIL"
+else:
+    clip_list_play_status = "NOT_RUN"
+
+clips_named_after = [c for c in clips_after if c.get("title") == clip_name]
+if clip_save_status != "PASS":
+    clip_after_status = "NOT_RUN" if clip_save_status == "NOT_RUN" else "FAIL"
+elif clips_named_after and s4.get("clip_in_series_tab_after_restart"):
+    clip_after_status = "PASS"
+elif s4.get("status"):
+    clip_after_status = "FAIL"
+else:
+    clip_after_status = "NOT_RUN"
+
+clean_note = ""
+if s3.get("clip_save_outcome") == "failure":
+    retry = s3.get("clip_save_retry_outcome")
+    modal_cleaned = s3.get("clip_modal_cancelled_after_failure") is True
+    orphun_rows = len(clips_named_before) if retry != "success" else 0
+    if modal_cleaned and orphun_rows == 0:
+        clip_cleanup_status = "PASS"
+        clean_note = (
+            "Real save failure constructed by product defect: error="
+            + (s3.get("clip_save_error") or "no message")
+            + "; retry_outcome=" + str(retry)
+            + "; modal cancled; no orphan clip row."
+        )
+    else:
+        clip_cleanup_status = "FAIL"
+        clean_note = f"modal_cleaned={modal_cleaned}; orphan_rows={orphun_rows}; retry={retry}"
+elif s3.get("clip_cancel_modal_ok") is True:
+    clip_cleanup_status = "NOT_RUN"
+    clean_note = (
+        "Cancel clean-up verified via real UI (save modal reopened -> cancel -> modal closed, no extra clip row). "
+        "Failure clean-up NOT_RUN: no failure is reachable through valid UI inputs on this tree "
+        "(empty name falls back to 精听切片; selection span is clampped so 结束时间必须大于开始时间 cannot happen); "
+        "the real failure path is only exercised when the tree itself fails the save (seen on the rejected tree)."
+    )
+elif s3.get("clip_save_attempted"):
+    clip_cleanup_status = "NOT_RUN"
+    clean_note = "Save attempted but neither success cancel-path nor failure path was observed."
+else:
+    clip_cleanup_status = "NOT_RUN"
+    clean_note = "Clip save never reached; clean-up not exercised."
+
+# Subtitle visual comparison status: division of labor with PR #299.
+sub_1line_exists = os.path.exists(os.path.join(out_dir, "08_subtitle_1line.png"))
+sub_3line_exists = os.path.exists(os.path.join(out_dir, "09_subtitle_3line.png"))
+subtitle_status = "NOT_RUN"
+subtitle_note = (
+    "Division of labor with PR #299 (blackSnack/fresa-262-269-av2-parity-1b7cca2; "
+    "artifacts echo-ios-sim-subtitle-layout-evidence, recording ios_layout_session.mp4): "
+    "PR #299 owns subtitle/mobile-layout Simulator E2E (1/3/5-cue stages, mode cycling, fullscreen, word-tap popover). "
+    "R only captures its own playback cue shots (08a/09a pre-align, 08/09 post-align via 字幕流 jump, 08_player_after_align) "
+    "and references the closest repo baselines: docs/design/echo-speak-v7.html, docs/design/fullscreen-player-design.md, "
+    "docs/qa/assets/stage-295-windows-acceptance/round2_c17f7d0/d16_iphone_player_portrait.png. "
+    "Reasons for NOT_RUN: no machine-checkable confirmed prototype golden PNG exists in the repo, and only ONE sidecar "
+    "subtitle is auto-bound per media (Ep01.en.srt; the secondary zh track is not auto-bound by folder-as-series import), "
+    "so automated bilingual pixel parity cannot be asserted here; visual review of the captured shots is manual."
+)
+
+ipa_sha256 = None
+ipa_size = None
+if ipa_path and os.path.exists(ipa_path):
+    ipa_sha256 = sha256_file(ipa_path)
+    ipa_size = os.path.getsize(ipa_path)
+
+coverage = {
+    "real_smb2_server": {
+        "status": "PASS" if smb2_ready else "FAIL",
+        "detail": "Real impacket SMB2 server on 127.0.0.1:445 with real NTLM share `echo`",
+    },
+    "software_keyboard_positive_control": {
+        "status": s1.get("status", "NOT_RUN"),
+        "detail": (
+            f"ConnectHardwareKeyboard={hw_kb_setting}; "
+            f"settings_kb={s1.get('settings_keyboard_visible')}; "
+            f"settings_typed_value={s1.get('settings_typed_value')!r}; "
+            f"echo_lib_kb={s1.get('echo_library_keyboard_visible')}; "
+            f"echo_lib_typed_value={s1.get('echo_library_typed_value')!r}"
+        ),
+    },
+    "ui_real_keyboard_input_smb_modal": {
+        "status": s2.get("status", "NOT_RUN"),
+        "detail": s2.get("reason") or (
+            f"kb_visible={s2.get('keyboard_visible_on_name')}; "
+            f"real_key_typing_ok={s2.get('real_key_typing_ok')}; "
+            f"test_conn={s2.get('test_connection_ok')}; "
+            f"saved={s2.get('saved_connection_ok')}"
+        ),
+    },
+    "real_smb_authenticated_import": {
+        "status": "PASS" if (s2.get("saved_connection_ok") and s3.get("series_imported") and not used_anon_seed)
+            else ("FAIL" if (smb2_ready and not used_anon_seed) else "NOT_RUN"),
+        "used_anonymous_smb_seed": used_anon_seed,
+        "detail": "Authenticated share `echo` imported via real UI" if not used_anon_seed
+            else "Fell back to anonymous real-SMB2 share `echo_ro` seed solely because G2 blocked UI credential entry; NOT counted as G1/G2 pass",
+    },
+    "known_offset_auto_align": {
+        "status": align_status,
+        "expected_offset_ms": expected_offset,
+        "applied_offset_ms": applied_offset,
+        "error_ms": align_error_ms,
+        "auto_align_triggered": s3.get("auto_align_triggered", False),
+        "auto_align_toast": s3.get("auto_align_toast", ""),
+        "detail": "Real libmpv PCM16 + Silero VAD + FFT alignment over real SMB2",
+    },
+    "subtitle_1line_3line_bilingual_cefr": {
+        "status": subtitle_status,
+        "screenshot_1line_exists": sub_1line_exists,
+        "screenshot_3line_exists": sub_3line_exists,
+        "bilingual_mode_visible": s3.get("bilingual_mode_visible", False),
+        "reference_pr299": "https://github.com/blackSnack/Fresa/pull/299",
+        "detail": subtitle_note,
+    },
+    "progress_persistence_kill_restart_continue": {
+        "status": persistence_status,
+        "ep1_media_id": ep1_id,
+        "ep1_last_position_ms_before_restart": ep1_last_pos_before,
+        "saved_nonzero": saved_nonzero,
+        "player_reopened_after_restart": s4.get("player_reopened", False),
+        "routed_via_media_detail_before_player": s4.get("routed_via_media_detail_before_player"),
+        "restarted_position_sec": restarted_position_sec,
+        "restarted_delta_sec": s4.get("resumed_delta_sec"),
+        "detail": "Play to non-zero position -> back -> simctl terminate (no data clear) -> fresh launch -> 继续学习; UI time compared with real on-disk last_position_ms",
+    },
+    "clip_save_real_ui_keyboard": {
+        "status": clip_save_status,
+        "clip_name": clip_name,
+        "attempted": s3.get("clip_save_attempted", False),
+        "outcome": s3.get("clip_save_outcome", "NOT_RUN"),
+        "error": s3.get("clip_save_error", ""),
+        "retry_outcome": s3.get("clip_save_retry_outcome", "NOT_RUN"),
+        "modal_found": s3.get("clip_save_modal_found", False),
+        "modal_keyboard_visible": s3.get("clip_modal_keyboard_visible", False),
+        "name_typed_ok": s3.get("clip_name_typed_ok", False),
+        "name_field_value": s3.get("clip_name_field_value", ""),
+        "detail": "Real UI: 播放器 -> 打开切片器 -> 保存切片 -> 片段名称 real software-keyboard taps -> 保存 -> toast/error",
+    },
+    "clip_disk_persistence": {
+        "status": clip_disk_status,
+        "clip_id": clip_id,
+        "clip_media_id_matches_ep1": clip_media_ok,
+        "clip_row_in_db": clip_row,
+        "audio_blob_hash": clip_audio_hash,
+        "asset_file_on_disk": clip_asset_rec,
+        "flashcards_for_clip": clip_fc,
+        "dictation_items_for_clip": clip_dict,
+        "asset_blobs_count": len(db_before.get("asset_blobs", [])),
+        "detail": "Real on-disk: clip row -> media_id == Ep01, CAS asset file (path+size+sha256 recomputed), flashcard cardType clip, dictation_item source_kind intensive",
+    },
+    "clip_list_and_flashcard_playback": {
+        "status": clip_list_play_status,
+        "clip_in_series_tab_after_restart": s4.get("clip_in_series_tab_after_restart", False),
+        "flashcard_clip_visible": s4.get("flashcard_clip_visible", False),
+        "flashcard_play_tapped": s4.get("flashcard_play_tapped", False),
+        "detail": "After restart: 切片 (n) tab row with clip title; 闪卡 -> 片段 category card visible; 60pt circular play button tapped with before/during/after screenshots",
+    },
+    "clip_persists_after_restart": {
+        "status": clip_after_status,
+        "clips_count_before_restart": len(clips_before),
+        "clips_count_after_restart": len(clips_after),
+        "clip_rows_after_restart": clips_named_after,
+        "clip_in_series_tab_after_restart": s4.get("clip_in_series_tab_after_restart", False),
+        "detail": "Process kill via simctl terminate (no data clear) -> fresh launch -> clip row still in real DB and listed/playable in UI",
+    },
+    "clip_failure_cancel_cleanup": {
+        "status": clip_cleanup_status,
+        "cancel_modal_ok": s3.get("clip_cancel_modal_ok", False),
+        "failure_observed": s3.get("clip_save_outcome") == "failure",
+        "modal_cancelled_after_failure": s3.get("clip_modal_cancelled_after_failure", False),
+        "detail": clean_note,
+    },
+    "windows_existing_behavior": {
+        "status": "NOT_RUN",
+        "detail": "Out of scope for macOS iOS Simulator rehearsal job; Windows release build covered separately by ci.yml build-windows",
+    },
+}
+
+required_gates = [
+    "real_smb2_server",
+    "software_keyboard_positive_control",
+    "ui_real_keyboard_input_smb_modal",
+    "real_smb_authenticated_import",
+    "known_offset_auto_align",
+    "progress_persistence_kill_restart_continue",
+    "clip_save_real_ui_keyboard",
+    "clip_disk_persistence",
+    "clip_list_and_flashcard_playback",
+    "clip_persists_after_restart",
+]
+overall_pass = all(coverage[k]["status"] == "PASS" for k in required_gates)
+
+evidence_files = []
+for name in sorted(os.listdir(out_dir)):
+    full = os.path.join(out_dir, name)
+    if os.path.isfile(full) and name != "rehearsal_result.json":
+        evidence_files.append({
+            "name": name,
+            "size_bytes": os.path.getsize(full),
+            "sha256": sha256_file(full),
+        })
+
+result = {
+    "schema_version": 2,
+    "rehearsal": "Fresa P0 release-chain rehearsal R (Phase A negative control unless enforce=1)",
+    "tree_sha": tree_sha,
+    "base_sha": base_sha,
+    "diff_files_vs_base_sha": diff_files,
+    "enforce": enforce,
+    "overall_status": "PASS" if overall_pass else "FAIL",
+    "simulator": sim_meta,
+    "connect_hardware_keyboard": hw_kb_setting,
+    "ipa_sha256": ipa_sha256,
+    "ipa_size_bytes": ipa_size,
+    "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+    "github_run_url": (
+        f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+        f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}"
+        if os.environ.get("GITHUB_RUN_ID")
+        else None
+    ),
+    "coverage": coverage,
+    "required_gates": required_gates,
+    "steps": {
+        "step_01_positive_control": s1,
+        "step_02_g2_smb_modal": s2,
+        "step_03_g3_g5_pre_kill": s3,
+        "step_04_g5_after_restart": s4,
+    },
+    "db_before_restart_summary": {
+        "remote_connections_count": len(db_before.get("remote_connections", [])),
+        "media_containers_count": len(db_before.get("media_containers", [])),
+        "media_items": db_before.get("media_items", []),
+        "subtitle_bindings": db_before.get("subtitle_bindings", []),
+        "clips": db_before.get("clips", []),
+        "flashcards": db_before.get("flashcards", []),
+        "dictation_items": db_before.get("dictation_items", []),
+        "asset_blobs": db_before.get("asset_blobs", []),
+        "asset_files_on_disk": db_before.get("asset_files_on_disk", []),
+        "table_errors": {
+            k: v for k, v in db_before.items()
+            if k.endswith("_error")
+        },
+    },
+    "db_after_restart_summary": {
+        "remote_connections_count": len(db_after.get("remote_connections", [])),
+        "media_containers_count": len(db_after.get("media_containers", [])),
+        "media_items": db_after.get("media_items", []),
+        "subtitle_bindings": db_after.get("subtitle_bindings", []),
+        "clips": db_after.get("clips", []),
+        "flashcards": db_after.get("flashcards", []),
+        "dictation_items": db_after.get("dictation_items", []),
+        "asset_files_on_disk": db_after.get("asset_files_on_disk", []),
+    },
+    "evidence_files": evidence_files,
+}
+
+out_path = os.path.join(out_dir, "rehearsal_result.json")
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(result, fh, ensure_ascii=False, indent=2)
+
+print(json.dumps({
+    "overall_status": result["overall_status"],
+    "enforce": enforce,
+    "coverage_summary": {k: v["status"] for k, v in coverage.items()},
+    "required_gates": required_gates,
+    "ipa_sha256": ipa_sha256,
+    "tree_sha": tree_sha,
+    "base_sha": base_sha,
+}, ensure_ascii=False, indent=2))
+
+if enforce and not overall_pass:
+    raise SystemExit(1)
+PY
