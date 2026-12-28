@@ -12,6 +12,9 @@ import 'support/fake_player_ports.dart';
 
 /// Slow/controllable writer used to prove serialized writes never reorder.
 final class _ControllableMetadataWriter implements MediaMetadataWritePort {
+  _ControllableMetadataWriter({this.autoComplete = false});
+
+  final bool autoComplete;
   final List<({String mediaId, int positionMs, int? durationMs})> calls =
       <({String mediaId, int positionMs, int? durationMs})>[];
   final List<Completer<void>> pending = <Completer<void>>[];
@@ -38,11 +41,88 @@ final class _ControllableMetadataWriter implements MediaMetadataWritePort {
     int? durationMs,
   }) async {
     calls.add((mediaId: mediaId, positionMs: positionMs, durationMs: durationMs));
-    final gate = Completer<void>();
-    pending.add(gate);
-    await gate.future;
+    if (!autoComplete) {
+      final gate = Completer<void>();
+      pending.add(gate);
+      await gate.future;
+    }
     return const Ok<void, EchoError>(null);
   }
+}
+
+/// Counting wrapper around [FakeMediaEngine] with an optional pause gate so
+/// exit-chain tests can verify single-flight and idempotent transport cleanup.
+final class _CountingMediaEngine implements IMediaEngine {
+  _CountingMediaEngine(this.inner);
+
+  final FakeMediaEngine inner;
+  int pauseCalls = 0;
+  int clearAbLoopCalls = 0;
+  Completer<void>? pauseGate;
+
+  @override
+  MediaPlaybackState get currentState => inner.currentState;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => inner.stateStream;
+
+  @override
+  Stream<Duration> get positionStream => inner.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) =>
+      inner.open(
+        uri,
+        initialPosition: initialPosition,
+        httpHeaders: httpHeaders,
+      );
+
+  @override
+  Future<Result<void, EchoError>> play() => inner.play();
+
+  @override
+  Future<Result<void, EchoError>> pause() async {
+    pauseCalls++;
+    final gate = pauseGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    return inner.pause();
+  }
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      inner.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) => inner.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      inner.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) =>
+      inner.setAbLoop(start, end);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() {
+    clearAbLoopCalls++;
+    return inner.clearAbLoop();
+  }
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) =>
+      inner.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() => inner.dispose();
 }
 
 /// Custom controllable engine to emit arbitrary transient pre-seek ticks
@@ -408,6 +488,82 @@ void main() {
 
         writer.pending[1].complete();
         await exitFuture;
+      },
+    );
+
+    testWidgets(
+      'handleExitPlayer is single-flight and idempotent, issues one pause/clear/flush, and suppresses redundant dispose cleanup',
+      (tester) async {
+        final inner = FakeMediaEngine(duration: const Duration(seconds: 90));
+        final engine = _CountingMediaEngine(inner);
+        addTearDown(inner.dispose);
+        final writer = _ControllableMetadataWriter(autoComplete: true);
+        final container = ProviderContainer(
+          overrides: <Override>[
+            ...requiredFakePlayerPortOverrides(),
+            playerMediaEngineProvider.overrideWithValue(engine),
+            audioSessionBridgeProvider.overrideWithValue(
+              FakeAudioSessionBridge(),
+            ),
+            playerMediaMetadataWritePortProvider.overrideWithValue(writer),
+          ],
+        );
+
+        const request = PlayerLaunchRequest(
+          mediaId: 'episode-single-exit',
+          title: 'Single Exit Episode',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/single.mp4',
+          cues: <PlayerCueItem>[],
+        );
+        final keepAlive = container.listen(
+          intensivePlayerControllerProvider(request),
+          (_, __) {},
+        );
+        final controller =
+            container.read(intensivePlayerControllerProvider(request).notifier);
+        await tester.pump(const Duration(milliseconds: 50));
+
+        await inner.play();
+        inner.advance(const Duration(seconds: 12));
+        await tester.pump();
+
+        // Hold pause in-flight and invoke handleExitPlayer twice concurrently.
+        final pauseGate = Completer<void>();
+        engine.pauseGate = pauseGate;
+        engine.pauseCalls = 0;
+        engine.clearAbLoopCalls = 0;
+        writer.calls.clear();
+
+        final exit1 = controller.handleExitPlayer();
+        final exit2 = controller.handleExitPlayer();
+        await tester.pump();
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+
+        pauseGate.complete();
+        await Future.wait<void>(<Future<void>>[exit1, exit2]);
+        await tester.pump();
+
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+        expect(writer.calls.length, 1);
+        expect(writer.calls.single.positionMs, 12000);
+
+        // Repeat call after completion must be an immediate no-op.
+        engine.pauseGate = null;
+        await controller.handleExitPlayer();
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+        expect(writer.calls.length, 1);
+
+        // Disposing after a completed exit must NOT re-emit pause/clearAbLoop.
+        keepAlive.close();
+        container.dispose();
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+        expect(writer.calls.length, 1);
       },
     );
   });

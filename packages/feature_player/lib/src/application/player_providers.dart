@@ -1262,6 +1262,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     // A restored position (> 0) must survive open-settle ticks from a transport
     // that has not yet applied `start`; only a settled position may persist.
     _playbackSettled = request.initialPositionMs == 0;
+    _mediaId = request.mediaId;
+    _initialPositionMs = request.initialPositionMs;
     // Seed with the session's initial position so merely opening a media item
     // without advancing or seeking never emits a redundant write (and never
     // clobbers persisted progress with a stale 0 on open).
@@ -1373,6 +1375,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   static int _nextControllerToken = 0;
 
   late final int _controllerToken;
+  late final String _mediaId;
+  late final int _initialPositionMs;
   final IMediaEngine engine;
   final ShadowingEngine? _shadowingEngine;
   final TrackAndSkipPersistencePort? _trackAndSkipPersistence;
@@ -1510,6 +1514,8 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   int _lastPersistedPositionMs = -1;
   int _lastPersistedDurationMs = 0;
   Future<void> _persistQueue = Future<void>.value();
+  Future<void>? _inFlightExit;
+  bool _hasExited = false;
 
   void setExitBehavior(PlayerExitBehavior next) {
     _exitBehavior = next;
@@ -1594,14 +1600,14 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
             ? pendingDur
             : null;
     if (_lastPersistedPositionMs == pending &&
-        (durationToWrite == null || pending == state.launchRequest.initialPositionMs)) {
+        (durationToWrite == null || pending == _initialPositionMs)) {
       return _persistQueue;
     }
     _lastPersistedPositionMs = pending;
     if (durationToWrite != null) {
       _lastPersistedDurationMs = durationToWrite;
     }
-    final mediaId = state.launchRequest.mediaId;
+    final mediaId = _mediaId;
     final next = _persistQueue.then((_) async {
       await writer.updatePlaybackPosition(
         mediaId: mediaId,
@@ -1831,6 +1837,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       resolvePlayerCueIndexAtPosition(cues, posMs);
 
   Future<void> togglePlayPause() async {
+    _hasExited = false;
     if (state.isClipperExpanded) {
       if (state.playback.isPlaying) {
         await engine.pause();
@@ -1886,6 +1893,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   Future<void> jumpToCue(int index) async {
     final cues = state.launchRequest.cues;
     if (cues.isEmpty) return;
+    _hasExited = false;
     _playbackSettled = true;
     if (_hasActiveShadowComparison) {
       await _cancelShadowComparison(pause: false);
@@ -1939,6 +1947,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks to [cue]'s start timestamp and starts playback immediately (#137).
   Future<void> playCueFromStart(PlayerCueItem cue) async {
     final cues = state.launchRequest.cues;
+    _hasExited = false;
     _playbackSettled = true;
     final matchedIdx = cues.indexWhere(
       (c) => c.index == cue.index && c.startMs == cue.startMs,
@@ -1960,6 +1969,7 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Seeks without changing cue selection through an implicit cue jump.
   /// Playback ticks will resolve the cue from the resulting position.
   Future<void> seekToPosition(Duration position) async {
+    _hasExited = false;
     _playbackSettled = true;
     _invalidatePinnedJump();
     final targetMs = math.max(0, position.inMilliseconds);
@@ -2454,29 +2464,50 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   }
 
   /// Cleans up all player-owned transport state before the shell is closed.
-  Future<void> handleExitPlayer() async {
-    if (_disposed) return;
-    await _flushPlaybackPosition();
-    final pauseOnClose =
-        _currentExitBehavior() == PlayerExitBehavior.pauseAndClose;
-    if (pauseOnClose) {
-      unawaited(engine.pause());
-      unawaited(engine.clearAbLoop());
+  ///
+  /// Single-flight and idempotent: concurrent callers share the in-flight
+  /// cleanup, and repeat calls after completion return the settled persistence
+  /// queue without issuing extra transport or storage work.
+  Future<void> handleExitPlayer() {
+    if (_disposed || _hasExited) return _persistQueue;
+    final inFlight = _inFlightExit;
+    if (inFlight != null) return inFlight;
+    final future = _runExitPlayer();
+    _inFlightExit = future;
+    return future;
+  }
+
+  Future<void> _runExitPlayer() async {
+    try {
+      if (_disposed) return;
+      _progressPersistTimer?.cancel();
+      _progressPersistTimer = null;
+      _captureCurrentTransportPositionIfEligible();
+      final pauseOnClose =
+          _currentExitBehavior() == PlayerExitBehavior.pauseAndClose;
+      // Issue a single pause command (avoid queueing duplicate lock
+      // round-trips inside media_kit's NativePlayer.lock).
+      final Future<Result<void, EchoError>>? pauseFuture =
+          pauseOnClose ? engine.pause() : null;
+      await _cancelShadowComparison(pause: false);
+      if (_shadowingEngine?.state.isRecording ?? false) {
+        await _shadowingEngine!.stopRecording();
+      }
+      if (!_disposed && state.isSingleLoopEnabled) {
+        state = state.copyWith(isSingleLoopEnabled: false);
+      }
+      if (pauseFuture != null) {
+        await pauseFuture;
+      }
+      if (_disposed) {
+        await _flushPlaybackPosition();
+      } else {
+        await flushPlaybackPositionNow();
+      }
+      _hasExited = true;
+    } finally {
+      _inFlightExit = null;
     }
-    await _cancelShadowComparison(pause: false);
-    final clearFuture = engine.clearAbLoop();
-    unawaited(clearFuture);
-    if (_shadowingEngine?.state.isRecording ?? false) {
-      await _shadowingEngine!.stopRecording();
-    }
-    if (_disposed) return;
-    state = state.copyWith(isSingleLoopEnabled: false);
-    if (pauseOnClose) {
-      final pauseFuture = engine.pause();
-      unawaited(pauseFuture);
-      await pauseFuture;
-    }
-    await flushPlaybackPositionNow();
   }
 
   Future<void> playOriginalForShadowComparison() async {
@@ -2704,8 +2735,10 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
 
   @override
   void dispose() {
-    _captureCurrentTransportPositionIfEligible();
-    unawaited(_flushPlaybackPosition());
+    if (!_hasExited && _inFlightExit == null) {
+      _captureCurrentTransportPositionIfEligible();
+      unawaited(_flushPlaybackPosition());
+    }
     _progressPersistTimer?.cancel();
     _progressPersistTimer = null;
     _disposed = true;
@@ -2742,7 +2775,9 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     final stillLatestOwner = _latestEngineOwnerToken[engine] == _controllerToken;
     final uriMatches = activeEngineUri == null ||
         activeEngineUri == state.launchRequest.playableUri;
-    if (stillLatestOwner &&
+    if (!_hasExited &&
+        _inFlightExit == null &&
+        stillLatestOwner &&
         uriMatches &&
         _currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
       // Never await transport cleanup from StateNotifier.dispose().

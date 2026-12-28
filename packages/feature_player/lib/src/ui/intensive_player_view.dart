@@ -455,13 +455,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                 skipConfig: uiState.skipConfig,
                 onOpenSkipIntroOutro: () =>
                     _openSkipIntroOutroDialog(controller, uiState),
-                onBack: () {
-                  unawaited(
-                    controller.handleExitPlayer().then((_) {
-                      if (mounted) widget.onBack();
-                    }),
-                  );
-                },
+                onBack: widget.onBack,
               ),
               if (uiState.launchRequest.isPrimaryLanguageMismatch)
                 const _LanguageMismatchBanner(

@@ -2322,7 +2322,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
               autoPlayOnOpen: playback.isPlaying,
             )
           : liveReq;
-      unawaited(controller.flushPlaybackPositionNow().whenComplete(() {
+      unawaited(controller.handleExitPlayer().whenComplete(() {
         if (!mounted) return;
         ref.read(libraryRefreshTickProvider.notifier).state++;
       }));
@@ -2339,8 +2339,12 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         await controller.handleExitPlayer();
       } finally {
         _handlingPlayerExit = false;
-        releaseActivePlaybackBookmark();
-        releaseActiveProxyUri();
+        final isStillClosingRequest =
+            !mounted || identical(_activePlayerRequest, request);
+        if (isStillClosingRequest) {
+          releaseActivePlaybackBookmark();
+          releaseActiveProxyUri();
+        }
         if (!mounted) {
           _activePlayerRequest = null;
         } else {

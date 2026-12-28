@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,6 +7,7 @@ import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/providers.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
@@ -49,6 +51,79 @@ Future<int> _readDbPosition(
   String mediaId,
 ) async =>
     (await _readDbItem(root, libraryId, mediaId)).lastPositionMs;
+
+final class _CountingResumeEngine implements IMediaEngine {
+  _CountingResumeEngine(this.inner);
+
+  final FakeMediaEngine inner;
+  int pauseCalls = 0;
+  int clearAbLoopCalls = 0;
+  Completer<void>? pauseGate;
+
+  @override
+  MediaPlaybackState get currentState => inner.currentState;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => inner.stateStream;
+
+  @override
+  Stream<Duration> get positionStream => inner.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) =>
+      inner.open(
+        uri,
+        initialPosition: initialPosition,
+        httpHeaders: httpHeaders,
+      );
+
+  @override
+  Future<Result<void, EchoError>> play() => inner.play();
+
+  @override
+  Future<Result<void, EchoError>> pause() async {
+    pauseCalls++;
+    final gate = pauseGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    return inner.pause();
+  }
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      inner.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) => inner.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      inner.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) =>
+      inner.setAbLoop(start, end);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() {
+    clearAbLoopCalls++;
+    return inner.clearAbLoop();
+  }
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) =>
+      inner.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() => inner.dispose();
+}
 
 final class _FakeSmbVfsAdapter implements VfsAdapter {
   _FakeSmbVfsAdapter(this._bytes);
@@ -768,6 +843,169 @@ void main() {
         await _settleDbWork(tester, root: root);
         expect(find.byType(IntensivePlayerView), findsOneWidget);
         expect(engine.currentState.position.inMilliseconds, 28000);
+      },
+    );
+
+    testWidgets(
+      'single-owner exit chain runs one pause/clear/flush on rapid double-tap and preserves rapid jump to another episode',
+      timeout: const Timeout(Duration(seconds: 60)),
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final innerEngine =
+            FakeMediaEngine(duration: const Duration(seconds: 120));
+        final engine = _CountingResumeEngine(innerEngine);
+        addTearDown(innerEngine.dispose);
+
+        late String ep1Id;
+        late String ep2Id;
+        late EchoCompositionRoot root;
+        final ep1File = File('${tempDir.path}/fast_ep1.mp4')
+          ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+        final ep2File = File('${tempDir.path}/fast_ep2.mp4')
+          ..writeAsBytesSync(<int>[5, 6, 7, 8]);
+
+        await tester.runAsync(() async {
+          final seedBundle = SqliteStorageBundle.open(rootDir: tempDir);
+          await seedBundle.globalStorage.setActiveLibraryId(StudyLibraryId.en);
+          await seedBundle.globalStorage.setSetting(
+            SettingsRepository.onboardingCompletedKey,
+            jsonEncode(true),
+          );
+          ep1Id = (await seedBundle.mediaLibrary.importMediaItem(
+            StudyLibraryId.en,
+            NewMediaItemRequest(
+              mediaType: 'video',
+              title: 'Fast Exit Ep1',
+              sourceScheme: MediaSourceScheme.local,
+              sourceUri: ep1File.path,
+              durationMs: 120000,
+            ),
+          ))
+              .valueOrNull!
+              .id;
+          ep2Id = (await seedBundle.mediaLibrary.importMediaItem(
+            StudyLibraryId.en,
+            NewMediaItemRequest(
+              mediaType: 'video',
+              title: 'Fast Jump Ep2',
+              sourceScheme: MediaSourceScheme.local,
+              sourceUri: ep2File.path,
+              durationMs: 120000,
+            ),
+          ))
+              .valueOrNull!
+              .id;
+          await seedBundle.closeAll();
+
+          root = await bootstrapEchoCompositionRoot(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+            storageRoot: tempDir,
+            mediaEngine: engine,
+            playbackTransport: InMemoryPlaybackTransportPort(),
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+            animateDictationBreathing: false,
+          );
+        });
+        addTearDown(() => tester.runAsync(root.dispose));
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: root.container,
+            child: ProviderScope(
+              overrides: <Override>[
+                playerVideoRenderSurfaceProvider.overrideWithValue(null),
+              ],
+              child: const EchoApp(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await _settleDbWork(tester, root: root);
+        await _settleDbWork(tester, root: root);
+
+        // Open Ep1 and advance to 18s.
+        await tester.tap(find.byKey(ValueKey<String>('library_card_$ep1Id')));
+        await _settleDbWork(tester, root: root);
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        await innerEngine.play();
+        await tester.pump();
+        innerEngine.advance(const Duration(seconds: 18));
+        await tester.pump();
+
+        // Hold pause in-flight and double-tap player_back_btn rapidly.
+        final pauseGate1 = Completer<void>();
+        engine.pauseGate = pauseGate1;
+        engine.pauseCalls = 0;
+        engine.clearAbLoopCalls = 0;
+
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await tester.pump();
+
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+
+        pauseGate1.complete();
+        engine.pauseGate = null;
+        await _settleDbWork(tester, root: root);
+
+        expect(find.byType(IntensivePlayerView), findsNothing);
+        expect(find.byKey(const ValueKey<String>('detail_play_cta')),
+            findsOneWidget);
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+        expect(
+          await tester.runAsync(
+            () => _readDbPosition(root, StudyLibraryId.en, ep1Id),
+          ),
+          18000,
+        );
+
+        // Reopen Ep1, advance to 24s, initiate exit (pause held in-flight),
+        // then immediately trigger a rapid source jump to Ep2 at 31s.
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        expect(innerEngine.currentState.position.inMilliseconds, 18000);
+        await innerEngine.play();
+        await tester.pump();
+        innerEngine.advance(const Duration(seconds: 6));
+        await tester.pump();
+
+        final pauseGate2 = Completer<void>();
+        engine.pauseGate = pauseGate2;
+        engine.pauseCalls = 0;
+        engine.clearAbLoopCalls = 0;
+
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await tester.pump();
+
+        // Trigger rapid source jump to Ep2 while Ep1's exit is still awaiting pause.
+        root.container.read(pendingSourceJumpProvider.notifier).state = (
+          mediaId: ep2Id,
+          timestampMs: 31000,
+        );
+        await _settleDbWork(tester, root: root, rounds: 12);
+
+        // Now complete Ep1's exit pause: it must NOT close Ep2 or wipe Ep1's progress.
+        pauseGate2.complete();
+        engine.pauseGate = null;
+        await _settleDbWork(tester, root: root);
+
+        expect(find.byType(IntensivePlayerView), findsOneWidget);
+        expect(find.text('Fast Jump Ep2'), findsWidgets);
+        expect(innerEngine.currentState.sourceUri, ep2File.path);
+        expect(innerEngine.currentState.position.inMilliseconds, 31000);
+        expect(
+          await tester.runAsync(
+            () => _readDbPosition(root, StudyLibraryId.en, ep1Id),
+          ),
+          24000,
+        );
       },
     );
   });
