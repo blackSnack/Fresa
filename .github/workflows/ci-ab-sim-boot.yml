@@ -5,6 +5,9 @@ on:
 
 # Bounded sequential execution: only one manual A/B dispatch and one variant
 # iteration may occupy the macos-15-intel runner pool at any time.
+# Note: GitHub requires workflow_dispatch files to exist on the default branch
+# (master) before they can be dispatched; trigger only after merge to master.
+# Within this group, GitHub retains at most 1 running + 1 pending dispatch.
 concurrency:
   group: ci-ab-sim-boot
   cancel-in-progress: false
@@ -66,44 +69,64 @@ jobs:
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           echo "PIPELINE_START=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Boot iOS Simulator before device release build (Variant A_preboot)
-        if: ${{ matrix.variant == 'A_preboot' }}
+      - name: Execute variant boot, async bootstatus polling, and device release build
+        working-directory: apps/echo_app
+        env:
+          AB_VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          START_BOOT=$(date +%s)
-          xcrun simctl boot "$SIM_UDID" || true
-          BOOT_CMD_END=$(date +%s)
+          READY_FILE=$(mktemp /tmp/echo_ab_sim_ready.XXXXXX)
+          rm -f "$READY_FILE"
+          BOOTSTATUS_PID=""
+          cleanup_bootstatus() {
+            if [ -n "$BOOTSTATUS_PID" ] && kill -0 "$BOOTSTATUS_PID" >/dev/null 2>&1; then
+              kill "$BOOTSTATUS_PID" >/dev/null 2>&1 || true
+              wait "$BOOTSTATUS_PID" >/dev/null 2>&1 || true
+            fi
+            rm -f "$READY_FILE"
+          }
+          trap cleanup_bootstatus EXIT
+
+          start_boot_and_async_poll() {
+            START_BOOT=$(date +%s)
+            xcrun simctl boot "$SIM_UDID" || true
+            BOOT_CMD_END=$(date +%s)
+            (
+              xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1
+              date +%s > "$READY_FILE"
+            ) &
+            BOOTSTATUS_PID=$!
+          }
+
+          if [ "$AB_VARIANT" = "A_preboot" ]; then
+            start_boot_and_async_poll
+            DEVICE_BUILD_START=$(date +%s)
+            flutter build ios --release --no-codesign
+            DEVICE_BUILD_END=$(date +%s)
+            POST_BUILD_WAIT_START=$(date +%s)
+            wait "$BOOTSTATUS_PID"
+            BOOTSTATUS_PID=""
+            POST_BUILD_WAIT_END=$(date +%s)
+          else
+            DEVICE_BUILD_START=$(date +%s)
+            flutter build ios --release --no-codesign
+            DEVICE_BUILD_END=$(date +%s)
+            start_boot_and_async_poll
+            POST_BUILD_WAIT_START=$(date +%s)
+            wait "$BOOTSTATUS_PID"
+            BOOTSTATUS_PID=""
+            POST_BUILD_WAIT_END=$(date +%s)
+          fi
+
+          test -s "$READY_FILE"
+          READY=$(cat "$READY_FILE")
           echo "START_BOOT=$START_BOOT" >> "$GITHUB_ENV"
           echo "BOOT_CMD_END=$BOOT_CMD_END" >> "$GITHUB_ENV"
-
-      - name: Build iOS device release (no codesign)
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          DEVICE_BUILD_START=$(date +%s)
-          flutter build ios --release --no-codesign
-          DEVICE_BUILD_END=$(date +%s)
+          echo "READY=$READY" >> "$GITHUB_ENV"
           echo "DEVICE_BUILD_START=$DEVICE_BUILD_START" >> "$GITHUB_ENV"
           echo "DEVICE_BUILD_END=$DEVICE_BUILD_END" >> "$GITHUB_ENV"
-
-      - name: Boot iOS Simulator after device release build (Variant B_postbuild)
-        if: ${{ matrix.variant == 'B_postbuild' }}
-        run: |
-          set -euo pipefail
-          START_BOOT=$(date +%s)
-          xcrun simctl boot "$SIM_UDID" || true
-          BOOT_CMD_END=$(date +%s)
-          echo "START_BOOT=$START_BOOT" >> "$GITHUB_ENV"
-          echo "BOOT_CMD_END=$BOOT_CMD_END" >> "$GITHUB_ENV"
-
-      - name: Wait for iOS Simulator ready (bootstatus -b)
-        run: |
-          set -euo pipefail
-          BOOTSTATUS_START=$(date +%s)
-          xcrun simctl bootstatus "$SIM_UDID" -b
-          READY=$(date +%s)
-          echo "BOOTSTATUS_START=$BOOTSTATUS_START" >> "$GITHUB_ENV"
-          echo "READY=$READY" >> "$GITHUB_ENV"
+          echo "POST_BUILD_WAIT_START=$POST_BUILD_WAIT_START" >> "$GITHUB_ENV"
+          echo "POST_BUILD_WAIT_END=$POST_BUILD_WAIT_END" >> "$GITHUB_ENV"
 
       - name: Run E2E and record separated compile, boot, and runtime metrics
         timeout-minutes: 30
@@ -184,14 +207,14 @@ jobs:
           python3 - "$OUT_DIR/${AB_VARIANT}_r${AB_REPEAT}.json" "$LOG_FILE" "$SIM_DONE_FILE" \
             "$AB_VARIANT" "$AB_REPEAT" "$PINNED_SHA" "$SIM_UDID" "$TEST_EXIT" \
             "$PIPELINE_START" "$START_BOOT" "$BOOT_CMD_END" "$DEVICE_BUILD_START" "$DEVICE_BUILD_END" \
-            "$BOOTSTATUS_START" "$READY" "$FIXTURE_START" "$FIXTURE_END" "$E2E_START" "$E2E_END" <<'PY'
+            "$POST_BUILD_WAIT_START" "$POST_BUILD_WAIT_END" "$READY" "$FIXTURE_START" "$FIXTURE_END" "$E2E_START" "$E2E_END" <<'PY'
           import json, os, re, sys
 
           (
             out_json, log_file, sim_done_file,
             variant, repeat, sha, sim_udid, test_exit,
             pipeline_start, start_boot, boot_cmd_end, dev_start, dev_end,
-            bootstatus_start, ready, fixture_start, fixture_end, e2e_start, e2e_end
+            post_build_wait_start, post_build_wait_end, ready, fixture_start, fixture_end, e2e_start, e2e_end
           ) = sys.argv[1:]
 
           ints = {
@@ -200,7 +223,8 @@ jobs:
             "boot_cmd_end": int(boot_cmd_end),
             "dev_start": int(dev_start),
             "dev_end": int(dev_end),
-            "bootstatus_start": int(bootstatus_start),
+            "post_build_wait_start": int(post_build_wait_start),
+            "post_build_wait_end": int(post_build_wait_end),
             "ready": int(ready),
             "fixture_start": int(fixture_start),
             "fixture_end": int(fixture_end),
@@ -232,8 +256,9 @@ jobs:
             "sim_xcode_build_wall_sec": sim_xcode_wall_sec,
             "sim_xcode_build_reported_sec": sim_xcode_reported_sec,
             "boot_cmd_sec": ints["boot_cmd_end"] - ints["start_boot"],
-            "bootstatus_wait_sec": ints["ready"] - ints["bootstatus_start"],
-            "ready_minus_start_boot_sec": ints["ready"] - ints["start_boot"],
+            "bootstatus_wait_sec": ints["ready"] - ints["boot_cmd_end"],
+            "ready_minus_boot_start_sec": ints["ready"] - ints["start_boot"],
+            "post_build_blocking_wait_sec": ints["post_build_wait_end"] - ints["post_build_wait_start"],
             "fixture_prep_sec": ints["fixture_end"] - ints["fixture_start"],
             "e2e_runtime_sec": e2e_runtime_sec,
             "e2e_total_sec": ints["e2e_end"] - ints["e2e_start"],
@@ -254,7 +279,8 @@ jobs:
                 "sim_xcode_build_reported_sec",
                 "boot_cmd_sec",
                 "bootstatus_wait_sec",
-                "ready_minus_start_boot_sec",
+                "ready_minus_boot_start_sec",
+                "post_build_blocking_wait_sec",
                 "fixture_prep_sec",
                 "e2e_runtime_sec",
                 "e2e_total_sec",
@@ -307,7 +333,8 @@ jobs:
             "sim_xcode_build_reported_sec",
             "boot_cmd_sec",
             "bootstatus_wait_sec",
-            "ready_minus_start_boot_sec",
+            "ready_minus_boot_start_sec",
+            "post_build_blocking_wait_sec",
             "e2e_runtime_sec",
             "e2e_total_sec",
             "pipeline_total_sec",

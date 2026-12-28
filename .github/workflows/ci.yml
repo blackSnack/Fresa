@@ -9,8 +9,12 @@ on:
     branches:
       - master
 
+# PR runs are isolated per PR number (cancelling stale runs only within the
+# same PR). Non-PR runs (e.g. push to master) use a run-specific group key
+# containing github.run_id so GitHub's single-pending-slot replacement rule
+# never drops or replaces queued master baseline runs.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -75,22 +79,26 @@ jobs:
         run: flutter pub get
       - name: Build Windows release
         working-directory: apps/echo_app
-        run: flutter build windows --release --build-name=0.0.0 --build-number=${{ github.run_number }}
+        run: flutter build windows --release
       - name: Write build provenance
         shell: pwsh
         env:
-          PROVENANCE_SHA: ${{ github.sha }}
+          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
           PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PROVENANCE_FLUTTER: '3.50.3'
         run: |
           $ErrorActionPreference = 'Stop'
-          $shortSha = $env:PROVENANCE_SHA.Substring(0, 7)
+          $checkoutSha = (git rev-parse HEAD).Trim()
+          $treeSha = (git rev-parse 'HEAD^{tree}').Trim()
+          $shortSha = $checkoutSha.Substring(0, 7)
           Add-Content -Path $env:GITHUB_ENV -Value "SHORT_SHA=$shortSha"
           $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           $provenance = @(
-            "sha=$env:PROVENANCE_SHA",
+            "sha=$checkoutSha",
             "short_sha=$shortSha",
+            "tree=$treeSha",
+            "pr_head_sha=$env:PROVENANCE_PR_HEAD_SHA",
             "ref=$env:PROVENANCE_REF",
             "run=$env:PROVENANCE_RUN_URL",
             "built_at=$builtAt",
@@ -132,7 +140,9 @@ jobs:
       - name: Resolve short SHA
         run: |
           set -euo pipefail
-          echo "SHORT_SHA=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Pre-boot iOS Simulator in background
         run: |
           set -euo pipefail
@@ -157,7 +167,10 @@ jobs:
       - name: Build iOS release (no codesign)
         id: build_ios_release
         working-directory: apps/echo_app
-        run: flutter build ios --release --no-codesign --build-name=0.0.0 --build-number=${{ github.run_number }}
+        # Preserves pubspec.yaml version semantics (do not override --build-name/--build-number).
+        # Note: this compiles the iphoneos device release target only; each
+        # flutter test integration_test step below compiles its own iphonesimulator target.
+        run: flutter build ios --release --no-codesign
       - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
         timeout-minutes: 30
         working-directory: apps/echo_app
@@ -220,14 +233,44 @@ jobs:
         if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
         timeout-minutes: 15
         working-directory: apps/echo_app
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [ ! -f "integration_test/mobile_subtitle_layout_e2e_test.dart" ]; then
-            echo "Group 2 E2E file integration_test/mobile_subtitle_layout_e2e_test.dart not present on this branch (introduced by PR #299); skipping until #299 merges."
-            exit 0
-          fi
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
           mkdir -p "$OUT_DIR"
+          GROUP2_REL="apps/echo_app/integration_test/mobile_subtitle_layout_e2e_test.dart"
+          if [ ! -f "integration_test/mobile_subtitle_layout_e2e_test.dart" ]; then
+            BASELINE_REF=""
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+              git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+              BASELINE_REF="$PR_BASE_SHA"
+            elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE_SHA"
+              BASELINE_REF="$PUSH_BEFORE_SHA"
+            else
+              git fetch --no-tags --depth=1 origin master
+              BASELINE_REF="FETCH_HEAD"
+            fi
+            if git cat-file -e "${BASELINE_REF}:${GROUP2_REL}" 2>/dev/null; then
+              echo "::error::GATE FAIL: ${GROUP2_REL} exists in baseline (${BASELINE_REF}) but is missing from checkout ($(git rev-parse HEAD))."
+              exit 1
+            fi
+            echo "GROUP2_E2E_STATUS=NOT_RUN"
+            echo "::notice::GROUP2_E2E_STATUS=NOT_RUN (${GROUP2_REL} is absent in baseline ${BASELINE_REF}; PR #299 not yet merged into base — NOT a PASS; requires rerun after #299 merges)"
+            printf '%s\n' \
+              "status=NOT_RUN" \
+              "reason=absent_in_baseline_pre_pr299" \
+              "baseline_ref=${BASELINE_REF}" \
+              "checkout_sha=$(git rev-parse HEAD)" \
+              > "$OUT_DIR/GROUP2_NOT_RUN.txt"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              printf '### iOS E2E Group 2 (`mobile_subtitle_layout_e2e_test.dart`)\n- Status: **NOT_RUN** (baseline `%s` does not yet include this file from PR `#299`; **NOT a PASS** — rerun required after `#299` merges)\n\n' "$BASELINE_REF" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
           REC_PID_FILE=$(mktemp /tmp/echo_sim_rec_pid.XXXXXX)
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
@@ -300,17 +343,21 @@ jobs:
           retention-days: 14
       - name: Write build provenance
         env:
-          PROVENANCE_SHA: ${{ github.sha }}
+          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
           PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PROVENANCE_FLUTTER: '3.50.3'
         run: |
           set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
           BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           mkdir -p dist
           printf '%s\n' \
-            "sha=${PROVENANCE_SHA}" \
+            "sha=${CHECKOUT_SHA}" \
             "short_sha=${SHORT_SHA}" \
+            "tree=${TREE_SHA}" \
+            "pr_head_sha=${PROVENANCE_PR_HEAD_SHA}" \
             "ref=${PROVENANCE_REF}" \
             "run=${PROVENANCE_RUN_URL}" \
             "built_at=${BUILT_AT}" \
