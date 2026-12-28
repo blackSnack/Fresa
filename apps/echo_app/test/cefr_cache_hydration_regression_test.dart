@@ -598,4 +598,195 @@ void main() {
       expect(jaRes.valueOrNull, isNull);
     },
   );
+
+  test(
+    'upgrading from old en-blind-v1 cache invalidates stale maskedUnleveled EN rows without touching non-EN cache or user data (#291)',
+    () async {
+      final subDir = Directory(p.join(tempDir.path, 'upgrade_v1_to_v2'))
+        ..createSync(recursive: true);
+      final bundle = SqliteStorageBundle.open(rootDir: subDir);
+      addTearDown(bundle.closeAll);
+
+      // Seed an old-version EN A1 cache row (adapter=en-blind-v1) containing
+      // the pre-#291 buggy output for `pronunciation` (A2, empty meaning_zh ->
+      // mistakenly cached as maskedUnleveled with null layer0Difficulty).
+      const oldEnA1Version =
+          'v2|mode=basic|base=echo-en-base-lexicon-v1:1.0.0|pack=-|model=-|adapter=en-blind-v1|lvl=A1|fam=0';
+      final oldEnA1Rev = SubtitleRevision.create(
+        studyLanguage: StudyLibraryId.en,
+        mediaId: 'upgrade-ep1',
+        primaryTrackBindingId: 'bind-en-1',
+        effectiveSubtitleDigest: 'digest-en-1',
+        glossLanguage: LanguageTag('zh-Hans'),
+        activeResourcePackVersion: oldEnA1Version,
+      ).valueOrNull!;
+      final buggyPronunciation = CueGlossTokenSnapshot.create(
+        key: CueGlossEntryKey.create(
+          subtitleRevision: oldEnA1Rev,
+          cueId: 'cue-0',
+          occurrenceIndex: 0,
+          utf16Span: Utf16Span.create(start: 0, end: 13).valueOrNull!,
+        ).valueOrNull!,
+        surface: 'pronunciation',
+        lemma: 'pronunciation',
+        tokenIndices: const <int>[0],
+        decision: BlindRevealDecision.maskedUnleveled,
+        familiarity: PersonalFamiliarityState.unknown,
+        layer0Difficulty: null,
+        coarseSense: null,
+      ).valueOrNull!;
+      final oldEnSnap = CueGlossSnapshot.create(
+        subtitleRevision: oldEnA1Rev,
+        cueId: 'cue-0',
+        entries: <CueGlossTokenSnapshot>[buggyPronunciation],
+        computedAtMs: 1000,
+      ).valueOrNull!;
+      expect(
+        (await bundle.cueGlossCache.putSnapshot(StudyLibraryId.en, oldEnSnap))
+            .isOk,
+        isTrue,
+      );
+
+      // Also seed a non-EN (es) cache row under es-blind-v1 to prove it is untouched.
+      const esV1Version =
+          'v2|mode=basic|base=es-basic-lexicon:1.0.0|pack=-|model=-|adapter=es-blind-v1|lvl=A1|fam=0';
+      final esV1Rev = SubtitleRevision.create(
+        studyLanguage: StudyLibraryId.es,
+        mediaId: 'es-ep1',
+        primaryTrackBindingId: 'bind-es-1',
+        effectiveSubtitleDigest: 'digest-es-1',
+        glossLanguage: LanguageTag('zh-Hans'),
+        activeResourcePackVersion: esV1Version,
+      ).valueOrNull!;
+      final esSnap = CueGlossSnapshot.create(
+        subtitleRevision: esV1Rev,
+        cueId: 'cue-0',
+        entries: const <CueGlossTokenSnapshot>[],
+        computedAtMs: 1000,
+      ).valueOrNull!;
+      expect(
+        (await bundle.cueGlossCache.putSnapshot(StudyLibraryId.es, esSnap))
+            .isOk,
+        isTrue,
+      );
+
+      // New install opens over the same SQLite directory.
+      final root = await bootstrapEchoCompositionRoot(
+        storageRoot: subDir,
+        baseEnLexicon: diskLexicon,
+        mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
+        hostOs: HostOperatingSystem.windows,
+        hostFormFactor: DeviceFormFactor.desktop,
+        animateDictationBreathing: false,
+      );
+      addTearDown(root.dispose);
+
+      // English adapter version must have bumped past en-blind-v1; non-EN unchanged.
+      final registry = LanguageBlindAdapterRegistry.defaults();
+      expect(
+        registry.forLanguage(StudyLibraryId.en)?.adapterVersion,
+        isNot('en-blind-v1'),
+      );
+      expect(
+        registry.forLanguage(StudyLibraryId.es)?.adapterVersion,
+        'es-blind-v1',
+      );
+
+      root.container.read(activeCefrLevelProvider.notifier).state =
+          CefrLevel.a1;
+      final a1Avail =
+          root.container.read(playerBlindGlossPackAvailabilityProvider);
+      expect(a1Avail.version, isNot(oldEnA1Version));
+
+      final newA1Rev = SubtitleRevision.create(
+        studyLanguage: StudyLibraryId.en,
+        mediaId: 'upgrade-ep1',
+        primaryTrackBindingId: 'bind-en-1',
+        effectiveSubtitleDigest: 'digest-en-1',
+        glossLanguage: LanguageTag('zh-Hans'),
+        activeResourcePackVersion: a1Avail.version,
+      ).valueOrNull!;
+      final track = PreAnalysisTrackInput(
+        subtitleRevision: newA1Rev,
+        userLevel: ObjectiveCefrLevel.a1,
+        cues: const <PreAnalysisCueInput>[
+          PreAnalysisCueInput(
+            cueId: 'cue-0',
+            cueIndex: 0,
+            text: 'pronunciation environmentalist enthusiastically',
+          ),
+        ],
+      );
+
+      final analyzer = root.container.read(blindGlossPreAnalyzerProvider);
+      final a1Run = await analyzer.startFullTrack(track).result;
+      expect(a1Run.isOk, isTrue);
+      final a1Snap = analyzer.getReadySnapshot(newA1Rev, 'cue-0')!;
+      final a1Pron =
+          a1Snap.entries.firstWhere((e) => e.lemma == 'pronunciation');
+      expect(a1Pron.layer0Difficulty, ObjectiveCefrLevel.a2);
+      expect(a1Pron.decision, BlindRevealDecision.revealedByLayer0);
+      expect(a1Pron.shortGloss, isNull);
+
+      // Switch to B1: A2 `pronunciation` and B1 `environmentalist` masked,
+      // B2 `enthusiastically` revealed with blank shortGloss.
+      root.container.read(activeCefrLevelProvider.notifier).state =
+          CefrLevel.b1;
+      final b1Avail =
+          root.container.read(playerBlindGlossPackAvailabilityProvider);
+      final newB1Rev = SubtitleRevision.create(
+        studyLanguage: StudyLibraryId.en,
+        mediaId: 'upgrade-ep1',
+        primaryTrackBindingId: 'bind-en-1',
+        effectiveSubtitleDigest: 'digest-en-1',
+        glossLanguage: LanguageTag('zh-Hans'),
+        activeResourcePackVersion: b1Avail.version,
+      ).valueOrNull!;
+      final b1Run = await analyzer
+          .startFullTrack(
+            PreAnalysisTrackInput(
+              subtitleRevision: newB1Rev,
+              userLevel: ObjectiveCefrLevel.b1,
+              cues: track.cues,
+            ),
+          )
+          .result;
+      expect(b1Run.isOk, isTrue);
+      final b1Snap = analyzer.getReadySnapshot(newB1Rev, 'cue-0')!;
+      expect(
+        b1Snap.entries.firstWhere((e) => e.lemma == 'pronunciation').decision,
+        BlindRevealDecision.maskedByLayer0,
+      );
+      expect(
+        b1Snap.entries
+            .firstWhere((e) => e.lemma == 'environmentalist')
+            .decision,
+        BlindRevealDecision.maskedByLayer0,
+      );
+      expect(
+        b1Snap.entries
+            .firstWhere((e) => e.lemma == 'enthusiastically')
+            .decision,
+        BlindRevealDecision.revealedByLayer0,
+      );
+
+      // Switch back to A1: hydrates the new v2 cache row (never old v1).
+      final returnA1 = await analyzer.startFullTrack(track).result;
+      expect(returnA1.isOk, isTrue);
+      final returnA1Snap = analyzer.getReadySnapshot(newA1Rev, 'cue-0')!;
+      expect(
+        returnA1Snap.entries
+            .firstWhere((e) => e.lemma == 'pronunciation')
+            .layer0Difficulty,
+        ObjectiveCefrLevel.a2,
+      );
+
+      // Non-EN (es) cache row remains completely untouched.
+      final esCheck =
+          await bundle.cueGlossCache.getSnapshot(StudyLibraryId.es, esV1Rev, 'cue-0');
+      expect(esCheck.isOk, isTrue);
+      expect(esCheck.valueOrNull, isNotNull);
+    },
+  );
 }
