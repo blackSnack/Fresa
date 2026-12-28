@@ -196,7 +196,7 @@ void main() {
     });
 
     testWidgets(
-        'iPad portrait (768x1024) shows 2-column inspector below video stage',
+        'iPad portrait (768x1024) switches to compact single-column with transcript pill and anchored word popover (#290)',
         (tester) async {
       await tester.binding.setSurfaceSize(const Size(768, 1024));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -213,13 +213,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey<String>('tablet_two_col_inspector')),
+        find.byKey(const ValueKey<String>('tablet_transcript_floating_btn')),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey<String>('player_dict_card')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey<String>('player_transcript_card')),
-          findsOneWidget);
+          findsNothing);
     });
 
     testWidgets(
