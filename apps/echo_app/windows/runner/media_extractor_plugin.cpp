@@ -155,6 +155,9 @@ void MediaExtractorPlugin::HandleMethodCall(
           res.error_code == "CANCELLED" ||
           res.error_code == "NO_AUDIO_STREAM" ||
           res.error_code == "READ_FAILED" ||
+          res.error_code == "OPEN_TIMEOUT" ||
+          res.error_code == "READ_TIMEOUT" ||
+          res.error_code == "AUDIO_OUTPUT_UNAVAILABLE" ||
           (is_http && res.error_code == "SOURCE_OPEN_FAILED");
       if (!res.ok && !requires_libmpv_opts && !definitive_mpv_error &&
           !is_http && task_alive->load() && plugin_alive->load()) {

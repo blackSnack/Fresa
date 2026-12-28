@@ -452,4 +452,178 @@ void main() {
     expect(vadRuns, 2);
     expect(thirdRes.valueOrNull!.speechSpans.first.startMs, 2200);
   });
+
+  test(
+    'refreshes stale loopback SMB URI before native decode and retries once with forceRebind on SOURCE_OPEN_FAILED (#128/#263)',
+    () async {
+      const deadUri = 'http://127.0.0.1:57770/oldtok/4/Shameless.S01E01.mkv';
+      const firstLiveUri = 'http://127.0.0.1:57856/tok2/4/Shameless.S01E01.mkv';
+      const reboundUri = 'http://127.0.0.1:57999/tok3/4/Shameless.S01E01.mkv';
+      final seenNativePaths = <String>[];
+      final refreshForceFlags = <bool>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final src = args['sourcePath']! as String;
+          seenNativePaths.add(src);
+          if (src == firstLiveUri) {
+            throw PlatformException(
+              code: 'SOURCE_OPEN_FAILED',
+              message: 'Connection refused',
+            );
+          }
+          final outPath = args['outputPath']! as String;
+          final fakePcm = List<int>.filled(64, 3);
+          await File(outPath).writeAsBytes(fakePcm, flush: true);
+          return <String, Object?>{'byteLength': fakePcm.length};
+        }
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        loopbackUriRefresher: (uri, {bool forceRebind = false}) async {
+          refreshForceFlags.add(forceRebind);
+          return forceRebind ? reboundUri : firstLiveUri;
+        },
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 1200, endMs: 3600),
+          ],
+          durationMs: 30000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: deadUri,
+        audioTrackId: '1',
+      );
+      expect(res.isOk, isTrue);
+      expect(refreshForceFlags, <bool>[false, true]);
+      expect(seenNativePaths, <String>[firstLiveUri, reboundUri]);
+      expect(res.valueOrNull!.speechSpans.single.startMs, 1200);
+    },
+  );
+
+  test(
+    'fails fast with truthful error when loopback SMB proxy URI is expired/unregistered (#128/#263)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        loopbackUriRefresher: (_, {bool forceRebind = false}) async => null,
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:57770/deadtoken/4/Shameless.S01E01.mkv',
+      );
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, EchoErrorCode.networkError);
+      expect(res.errorOrNull!.message, contains('SMB 串流代理已失效'));
+      expect(recordedCalls, isEmpty);
+    },
+  );
+
+  test(
+    'maps native OPEN_TIMEOUT, READ_TIMEOUT, and AUDIO_OUTPUT_UNAVAILABLE cleanly and bounds hung native calls (#263)',
+    () async {
+      const smbUri = 'http://127.0.0.1:57856/tok/4/Shameless.S01E01.mkv';
+      for (final tc in <({
+        String code,
+        EchoErrorCode expectedCode,
+        String snippet,
+      })>[
+        (
+          code: 'OPEN_TIMEOUT',
+          expectedCode: EchoErrorCode.networkError,
+          snippet: '连接远程/SMB 媒体源超时',
+        ),
+        (
+          code: 'READ_TIMEOUT',
+          expectedCode: EchoErrorCode.networkError,
+          snippet: '提取远程/SMB 音轨长时间无进展',
+        ),
+        (
+          code: 'AUDIO_OUTPUT_UNAVAILABLE',
+          expectedCode: EchoErrorCode.unknown,
+          snippet: '系统音频解码输出组件不可用',
+        ),
+      ]) {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'extractPcm16ToFile') {
+            throw PlatformException(code: tc.code, message: 'native');
+          }
+          return null;
+        });
+        final extractor = PlatformAudioEnvelopeExtractor(
+          channel: channel,
+          cacheDirectory: tempDir,
+        );
+        final res = await extractor.extractSpeechEnvelope(sourceUri: smbUri);
+        expect(res.isErr, isTrue);
+        expect(res.errorOrNull!.code, tc.expectedCode);
+        expect(res.errorOrNull!.message, contains(tc.snippet));
+      }
+
+      // Hung native call ignoring cancelExtraction must still terminate via
+      // cancelGraceTimeout on cancel AND nativeCallTimeout on stall.
+      var cancelCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          return Completer<Map<String, Object?>?>().future;
+        }
+        if (call.method == 'cancelExtraction') {
+          cancelCalls++;
+          return null;
+        }
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        nativeCallTimeout: const Duration(milliseconds: 120),
+        cancelGraceTimeout: const Duration(milliseconds: 80),
+      );
+
+      final cancelToken = CancelToken();
+      final cancelFuture = extractor.extractSpeechEnvelope(
+        sourceUri: smbUri,
+        cancelToken: cancelToken,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      cancelToken.cancel('user cancelled');
+      final cancelledRes = await cancelFuture;
+      expect(cancelledRes.isErr, isTrue);
+      expect(cancelledRes.errorOrNull!.code, EchoErrorCode.cancelled);
+      expect(cancelCalls, greaterThanOrEqualTo(1));
+
+      final timedOutRes = await extractor.extractSpeechEnvelope(
+        sourceUri: smbUri,
+      );
+      expect(timedOutRes.isErr, isTrue);
+      expect(timedOutRes.errorOrNull!.code, EchoErrorCode.networkError);
+      expect(timedOutRes.errorOrNull!.message, contains('无进展'));
+      expect(cancelCalls, greaterThanOrEqualTo(2));
+    },
+  );
 }

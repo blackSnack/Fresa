@@ -61,6 +61,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     required this.onBack,
     this.onOpenTrackManager,
     this.onTrackUpdated,
+    this.onRetryPlayback,
     this.onTapWord,
     this.customWordLookupBuilder,
     this.onAdvanceToNextEpisode,
@@ -70,6 +71,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
   final VoidCallback onBack;
   final VoidCallback? onOpenTrackManager;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final VoidCallback? onRetryPlayback;
   final ValueChanged<String>? onTapWord;
   final Widget Function(
     BuildContext context,
@@ -273,6 +275,9 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       return;
     }
     final picker = ref.read(localSubtitlePickerProvider);
+    final externalTrackNotifier =
+        ref.read(playerExternalTrackUpdateProvider.notifier);
+    final hostOnTrackUpdated = widget.onTrackUpdated;
 
     await showEchoModal<void>(
       context: context,
@@ -287,9 +292,23 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         pickLocalSubtitle: picker,
         audioController: controller.audioTrackController,
         isSeriesEpisode: currentRequest.isSeriesEpisode,
-        onTrackUpdated: (aligned) => unawaited(
-          _applyAlignedTrack(controller, currentRequest, aligned),
-        ),
+        onTrackUpdated: (aligned) {
+          if (mounted) {
+            unawaited(_applyAlignedTrack(controller, currentRequest, aligned));
+          } else {
+            // Player view remounted (e.g., SMB loopback proxy rebind) while
+            // this modal remained open: forward to the live player instance.
+            if (externalTrackNotifier.mounted) {
+              final nextSeq = (externalTrackNotifier.state?.seq ?? 0) + 1;
+              externalTrackNotifier.state = (
+                mediaId: aligned.mediaId,
+                track: aligned,
+                seq: nextSeq,
+              );
+            }
+            hostOnTrackUpdated?.call(aligned);
+          }
+        },
       ),
     );
   }
@@ -351,6 +370,15 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                 : EchoToastTone.error,
           );
         }
+      },
+    );
+
+    ref.listen<({String mediaId, AlignedSubtitleTrack track, int seq})?>(
+      playerExternalTrackUpdateProvider,
+      (prev, next) {
+        if (next == null || next.seq == prev?.seq) return;
+        if (next.mediaId != widget.request.mediaId) return;
+        unawaited(_applyAlignedTrack(controller, uiState.launchRequest, next.track));
       },
     );
 
@@ -664,6 +692,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
               uiState: uiState,
               controllerRequest: player.request,
               onTrackUpdated: player.onTrackUpdated,
+              onRetryPlayback: player.onRetryPlayback,
               desktop: true,
               onTogglePlay: controller.togglePlayPause,
               onSeek: (position) => unawaited(
@@ -762,6 +791,7 @@ class _TabletPortraitLayout extends StatelessWidget {
                 uiState: uiState,
                 controllerRequest: player.request,
                 onTrackUpdated: player.onTrackUpdated,
+                onRetryPlayback: player.onRetryPlayback,
                 desktop: desktop,
                 onTogglePlay: controller.togglePlayPause,
                 onSeek: (position) => unawaited(
@@ -1005,6 +1035,7 @@ class _PhonePortraitLayout extends StatelessWidget {
           uiState: uiState,
           controllerRequest: player.request,
           onTrackUpdated: player.onTrackUpdated,
+          onRetryPlayback: player.onRetryPlayback,
           fillHeight: canPinBottom,
           onTogglePlay: controller.togglePlayPause,
           onSeek: (position) => unawaited(
@@ -1402,6 +1433,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
     required this.onSeek,
     this.controllerRequest,
     this.onTrackUpdated,
+    this.onRetryPlayback,
     this.onRateSelected,
     this.fillHeight = false,
     this.desktop = false,
@@ -1410,6 +1442,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
   final PlayerUiState uiState;
   final PlayerLaunchRequest? controllerRequest;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final VoidCallback? onRetryPlayback;
   final Future<void> Function() onTogglePlay;
   final ValueChanged<Duration> onSeek;
   final ValueChanged<double>? onRateSelected;
@@ -1547,6 +1580,34 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
                         ),
                       ),
                       const SizedBox(width: 6),
+                      if (widget.onRetryPlayback != null) ...<Widget>[
+                        InkWell(
+                          key: const ValueKey<String>(
+                            'player_media_error_retry_btn',
+                          ),
+                          borderRadius:
+                              BorderRadius.circular(tokens.pillRadius),
+                          onTap: () {
+                            setState(() => _dismissedErrorMessage = null);
+                            widget.onRetryPlayback!.call();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              '重试',
+                              style: TextStyle(
+                                color: tokens.mediaOverlayForeground,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                      ],
                       InkWell(
                         key: const ValueKey<String>(
                           'player_media_error_dismiss_btn',

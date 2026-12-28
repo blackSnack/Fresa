@@ -19,7 +19,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     VideoController? videoController,
     FrameThumbnailPort? thumbnailPort,
     Duration throttleInterval = const Duration(milliseconds: 30),
-    Duration loadWatchdogDelay = const Duration(seconds: 10),
+    Duration loadWatchdogDelay = const Duration(seconds: 20),
     this.onRecoverableLog,
   })  : _player = player ?? Player(),
         _throttler = PositionThrottler(interval: throttleInterval),
@@ -119,6 +119,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   bool _disposed = false;
   int _openGeneration = 0;
   String? _lastErrorText;
+  bool _hasMidPlaybackLoopbackError = false;
   Timer? _loadWatchdog;
 
   static const Result<void, EchoError> _cancelledOpenResult =
@@ -189,10 +190,26 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _reportError(log.text.trim());
   }
 
+  static bool _isLoopbackConnectivityError(String text) {
+    final lower = text.toLowerCase();
+    if (!lower.contains('127.0.0.1')) return false;
+    return lower.contains('connection refused') ||
+        lower.contains('failed to open') ||
+        lower.contains('broken pipe') ||
+        lower.contains('connection reset');
+  }
+
   void _reportError(String text) {
     if (text.isEmpty || text == _lastErrorText) return;
-    if (_state.duration > Duration.zero) return;
+    final isMidPlaybackLoopback =
+        _state.duration > Duration.zero && _isLoopbackConnectivityError(text);
+    if (_state.duration > Duration.zero && !isMidPlaybackLoopback) {
+      return;
+    }
     _lastErrorText = text;
+    if (isMidPlaybackLoopback) {
+      _hasMidPlaybackLoopbackError = true;
+    }
     _loadWatchdog?.cancel();
     _emitState(_state.copyWith(errorMessage: text));
   }
@@ -208,6 +225,9 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   Future<void> _configureNativePlayback() async {
     await _setMpvProperty('cache-on-disk', 'no');
+    // Override media_kit's hardcoded 5-second network-timeout so SMB Wi-Fi
+    // header/cue seeks over the loopback proxy do not abort prematurely.
+    await _setMpvProperty('network-timeout', '20');
   }
 
   Future<void> _applyNativeAudioProperties({
@@ -264,6 +284,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _loopController.clearLoop();
     _loadWatchdog?.cancel();
     _lastErrorText = null;
+    _hasMidPlaybackLoopbackError = false;
     _throttler.shouldEmit(force: true);
     _emitState(
       _state.copyWith(
@@ -683,7 +704,9 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   void _onRawPosition(Duration pos) {
     if (_isOpening) return;
-    if (pos > Duration.zero && _state.errorMessage != null) {
+    if (pos > Duration.zero &&
+        _state.errorMessage != null &&
+        !_hasMidPlaybackLoopbackError) {
       _lastErrorText = null;
       _emitState(_state.copyWith(clearErrorMessage: true));
     }

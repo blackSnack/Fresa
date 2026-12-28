@@ -258,9 +258,18 @@ bool _hasFfmpeg() {
   var mpvErr = 0;
 
   try {
+    setOpt(handle, alloc.cString('config'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('load-scripts'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('ytdl'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('terminal'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('pause'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('idle'), alloc.cString('once'));
+    setOpt(handle, alloc.cString('keep-open'), alloc.cString('no'));
+    setOpt(handle, alloc.cString('network-timeout'), alloc.cString('15'));
     setOpt(handle, alloc.cString('vid'), alloc.cString('no'));
     setOpt(handle, alloc.cString('sub'), alloc.cString('no'));
     setOpt(handle, alloc.cString('ao'), alloc.cString('pcm'));
+    setOpt(handle, alloc.cString('audio-fallback-to-null'), alloc.cString('no'));
     setOpt(handle, alloc.cString('ao-pcm-file'), alloc.cString(outputPcmPath));
     setOpt(handle, alloc.cString('ao-pcm-waveheader'), alloc.cString('no'));
     setOpt(handle, alloc.cString('ao-pcm-append'), alloc.cString('no'));
@@ -425,6 +434,7 @@ void main() {
 
   test(
     'real SMB loopback proxy + MKV English DD5.1 (AC-3 5.1) + multi-track + mute + unreachable classification (#263, #230)',
+    timeout: const Timeout(Duration(seconds: 90)),
     () async {
       final tempDir =
           await Directory.systemTemp.createTemp('echo_smb_real_media_');
@@ -726,6 +736,81 @@ void main() {
         reason:
             'Expected offset near ${-injectedShiftMs}ms, got ${alignRes.globalOffsetMs}ms',
       );
+
+      // 7. Real dead-port Connection refused -> proxy.rebind(force: true) +
+      //    resolveOrRebindUri -> real MKV DD5.1 decode succeeds on healed port,
+      //    and auth-denied SMB adapter returns SOURCE_OPEN_FAILED (never NO_AUDIO_STREAM).
+      expect(await proxy.rebind(force: true), isTrue);
+      final deadPortOut = await Isolate.run(
+        () => _decodePcmViaLibmpv(
+          dllPath: dllPath!,
+          sourceUri: dd51Uri.toString(),
+          outputPcmPath: '${tempDir.path}${Platform.pathSeparator}deadport.pcm',
+          audioTrackId: '1',
+        ),
+      );
+      expect(deadPortOut.ok, isFalse);
+      expect(deadPortOut.errorCode, 'SOURCE_OPEN_FAILED');
+
+      final healedUri = await proxy.resolveOrRebindUri(dd51Uri);
+      expect(healedUri, isNotNull);
+      expect(healedUri.toString(), isNot(dd51Uri.toString()));
+      final healedOut = await Isolate.run(
+        () => _decodePcmViaLibmpv(
+          dllPath: dllPath!,
+          sourceUri: healedUri!.toString(),
+          outputPcmPath: '${tempDir.path}${Platform.pathSeparator}healed.pcm',
+          audioTrackId: '1',
+        ),
+      );
+      expect(
+        healedOut.ok,
+        isTrue,
+        reason: 'Healed SMB DD5.1 decode failed: ${healedOut.errorCode}',
+      );
+      expect(healedOut.byteLength, greaterThan(16000 * 2 * 30));
+
+      final authDeniedTransport = InMemorySmbTransport(
+        expectedCredentials: const VfsCredentials(
+          username: 'admin',
+          password: 'correct-password',
+        ),
+        files: <String, Uint8List>{
+          '/Shameless/S01/Shameless.S01E01.DD51.mkv':
+              await dd51Mkv.readAsBytes(),
+        },
+      );
+      final authDeniedAdapter = SmbVfsAdapter(
+        config: const VfsConnectionConfig(
+          id: 'smb-auth-denied',
+          protocol: VfsProtocol.smb,
+          name: 'Auth Denied SMB',
+          endpointUrl: 'smb://192.168.1.99/TV',
+          updatedAt: 0,
+          hasCredentials: true,
+        ),
+        credentials: const VfsCredentials(
+          username: 'admin',
+          password: 'wrong-password',
+        ),
+        transport: authDeniedTransport,
+      );
+      final deniedUri = await proxy.register(
+        authDeniedAdapter,
+        '/Shameless/S01/Shameless.S01E01.DD51.mkv',
+        fileName: 'Shameless.S01E01.DD51.mkv',
+      );
+      final deniedOut = await Isolate.run(
+        () => _decodePcmViaLibmpv(
+          dllPath: dllPath!,
+          sourceUri: deniedUri.toString(),
+          outputPcmPath: '${tempDir.path}${Platform.pathSeparator}denied.pcm',
+          audioTrackId: '1',
+        ),
+      );
+      expect(deniedOut.ok, isFalse);
+      expect(deniedOut.fileLoaded, isFalse);
+      expect(deniedOut.errorCode, 'SOURCE_OPEN_FAILED');
 
       // Emit timing diagnostics for #230 verification log.
       // ignore: avoid_print

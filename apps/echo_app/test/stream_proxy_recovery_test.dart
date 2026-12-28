@@ -363,4 +363,573 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    '#128 EchoShell reconciles active SMB player when external rebind(force: true) changes proxy port',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final payload =
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final boundServers = <HttpServer>[];
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+      );
+      try {
+        await seedSmbMedia();
+        final engine = FakeMediaEngine();
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+                database: db,
+                storageBundle: storageBundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async =>
+                    File(path).readAsStringSync(),
+                mediaEngine: engine,
+                animateDictationBreathing: false,
+                seedBundledDemo: false,
+                hostOs: HostOperatingSystem.ios,
+                hostFormFactor: DeviceFormFactor.tablet,
+              ),
+              smbEnableWindowsUncProvider.overrideWithValue(false),
+              localVfsStreamProxyProvider.overrideWithValue(proxy),
+              vfsAdapterFactoryProvider.overrideWithValue(
+                (_, __) => _FakeSmbAdapter(payload),
+              ),
+            ],
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Recovery Clip'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        for (var i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+
+        final oldUri = Uri.parse(engine.currentState.sourceUri!);
+        await engine.seek(const Duration(seconds: 7));
+        await engine.play();
+        await tester.pump();
+
+        // Simulate external rebind (e.g. background metadata backfill) which
+        // emits onServerRebound without firing onServerInvalidated.
+        await tester.runAsync(() => proxy.rebind(force: true));
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        final playerWidget = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        final newUri = Uri.parse(playerWidget.request.sourceUri);
+        expect(newUri.port, boundServers.last.port);
+        expect(newUri.pathSegments.first, isNot(oldUri.pathSegments.first));
+        expect(playerWidget.request.initialPositionMs, 7000);
+        expect(engine.currentState.sourceUri, newUri.toString());
+        expect(engine.currentState.isPlaying, isTrue);
+      } finally {
+        await tester.runAsync(proxy.dispose);
+      }
+    },
+  );
+
+  testWidgets(
+    '#128 EchoShell auto-recovers once on loopback Connection refused and exposes manual retry without infinite loop',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final payload =
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final boundServers = <HttpServer>[];
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+      );
+      try {
+        await seedSmbMedia();
+        final engine = _ErrorInjectableMediaEngine();
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+                database: db,
+                storageBundle: storageBundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async =>
+                    File(path).readAsStringSync(),
+                mediaEngine: engine,
+                animateDictationBreathing: false,
+                seedBundledDemo: false,
+                hostOs: HostOperatingSystem.ios,
+                hostFormFactor: DeviceFormFactor.tablet,
+              ),
+              smbEnableWindowsUncProvider.overrideWithValue(false),
+              localVfsStreamProxyProvider.overrideWithValue(proxy),
+              vfsAdapterFactoryProvider.overrideWithValue(
+                (_, __) => _FakeSmbAdapter(payload),
+              ),
+            ],
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Recovery Clip'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        for (var i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+
+        expect(boundServers, hasLength(1));
+        final uri1 = engine.currentState.sourceUri!;
+
+        // 1. First loopback Connection refused triggers automatic force-rebind.
+        engine.injectError(
+          'tcp: Connection to tcp://127.0.0.1:${Uri.parse(uri1).port} failed: Connection refused',
+        );
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(boundServers, hasLength(2));
+        final uri2 = engine.currentState.sourceUri!;
+        expect(uri2, isNot(uri1));
+
+        // 2. Second failure on the rebound URI must NOT infinite-loop; it
+        //    keeps the error banner visible with a Retry button.
+        engine.injectError('Failed to open $uri2');
+        for (var i = 0; i < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(boundServers, hasLength(2));
+        expect(
+          find.byKey(const ValueKey<String>('player_media_error_banner')),
+          findsOneWidget,
+        );
+        final retryBtn = find.byKey(
+          const ValueKey<String>('player_media_error_retry_btn'),
+        );
+        expect(retryBtn, findsOneWidget);
+
+        // 3. Tapping Retry forces a fresh proxy rebind and reloads the player.
+        await tester.tap(retryBtn);
+        // Advance past kDoubleTapTimeout (300ms) on the non-desktop video stage
+        // GestureDetector so the single-tap InkWell wins the gesture arena.
+        await tester.pump(const Duration(milliseconds: 350));
+        for (var i = 0; i < 12; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(boundServers, hasLength(3));
+        expect(engine.currentState.sourceUri, isNot(uri2));
+        expect(engine.currentState.errorMessage, isNull);
+      } finally {
+        await tester.runAsync(proxy.dispose);
+      }
+    },
+  );
+
+  testWidgets(
+    '#128 EchoShell rapid episode switch prevents stale SMB open from clobbering newer player or unregistering live proxy URI',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final payload =
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final ep1ProbeStarted = Completer<void>();
+      final ep1ProbeRelease = Completer<void>();
+      final proxy = LocalVfsStreamProxy();
+      try {
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        await db.into(db.remoteConnections).insert(
+              RemoteConnectionsCompanion.insert(
+                id: 'smb_conn_rapid',
+                protocol: 'smb',
+                name: 'Lab SMB',
+                endpointUrl: 'smb://192.168.1.42/share',
+                updatedAt: now,
+              ),
+            );
+        await db.into(db.mediaItems).insert(
+              MediaItemsCompanion.insert(
+                id: 'smb_ep_1',
+                mediaType: 'video',
+                title: 'Episode One',
+                sourceScheme: 'smb',
+                sourceUri: 'smb://192.168.1.42/share/ep1.mkv',
+                sourceConnId: const Value('smb_conn_rapid'),
+                updatedAt: now,
+              ),
+            );
+        await db.into(db.mediaItems).insert(
+              MediaItemsCompanion.insert(
+                id: 'smb_ep_2',
+                mediaType: 'video',
+                title: 'Episode Two',
+                sourceScheme: 'smb',
+                sourceUri: 'smb://192.168.1.42/share/ep2.mkv',
+                sourceConnId: const Value('smb_conn_rapid'),
+                updatedAt: now + 1,
+              ),
+            );
+
+        final engine = FakeMediaEngine();
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+                database: db,
+                storageBundle: storageBundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async =>
+                    File(path).readAsStringSync(),
+                mediaEngine: engine,
+                animateDictationBreathing: false,
+                seedBundledDemo: false,
+                hostOs: HostOperatingSystem.ios,
+                hostFormFactor: DeviceFormFactor.tablet,
+              ),
+              smbEnableWindowsUncProvider.overrideWithValue(false),
+              localVfsStreamProxyProvider.overrideWithValue(proxy),
+              vfsAdapterFactoryProvider.overrideWithValue(
+                (_, __) => _GatedSmbAdapter(
+                  payload,
+                  gatedRemotePath: '/ep1.mkv',
+                  onGateEntered: () {
+                    if (!ep1ProbeStarted.isCompleted) {
+                      ep1ProbeStarted.complete();
+                    }
+                  },
+                  gate: ep1ProbeRelease.future,
+                ),
+              ),
+            ],
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.text('Episode One')),
+        );
+
+        // Kick off slow open of Episode One via pendingSourceJumpProvider.
+        container.read(pendingSourceJumpProvider.notifier).state = (
+          mediaId: 'smb_ep_1',
+          timestampMs: 0,
+        );
+        for (var i = 0; i < 30 && !ep1ProbeStarted.isCompleted; i++) {
+          await tester.pump();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+        }
+        expect(ep1ProbeStarted.isCompleted, isTrue);
+
+        // Before Episode One finishes probing, rapidly jump to Episode Two.
+        container.read(pendingSourceJumpProvider.notifier).state = (
+          mediaId: 'smb_ep_2',
+          timestampMs: 0,
+        );
+        await tester.pump();
+        await tester.pump();
+        for (var i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+          if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byType(IntensivePlayerView), findsOneWidget);
+        var playerWidget = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        expect(playerWidget.request.mediaId, 'smb_ep_2');
+        final ep2Uri = Uri.parse(playerWidget.request.sourceUri);
+
+        // Now release slow Episode One probe: must NOT clobber Episode Two or
+        // unregister Episode Two's live proxy URI.
+        ep1ProbeRelease.complete();
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 30)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        playerWidget = tester.widget<IntensivePlayerView>(
+          find.byType(IntensivePlayerView),
+        );
+        expect(playerWidget.request.mediaId, 'smb_ep_2');
+        expect(proxy.registeredCount, 1);
+        expect(proxy.isRegisteredUri(ep2Uri), isTrue);
+      } finally {
+        if (!ep1ProbeRelease.isCompleted) ep1ProbeRelease.complete();
+        await tester.runAsync(proxy.dispose);
+      }
+    },
+  );
+
+  testWidgets(
+    '#128 EchoShell manual Retry genuinely re-invokes engine.open() for non-proxy stream media',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      await db.into(db.mediaItems).insert(
+            MediaItemsCompanion.insert(
+              id: 'stream_media_retry',
+              mediaType: 'video',
+              title: 'Stream Retry Clip',
+              sourceScheme: 'stream',
+              sourceUri: 'https://example.com/live/clip.mp4',
+              updatedAt: now,
+            ),
+          );
+
+      final engine = _ErrorInjectableMediaEngine();
+      addTearDown(engine.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            ...buildRootProviderOverrides(
+              dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+              database: db,
+              storageBundle: storageBundle,
+              initialActiveLibraryId: StudyLibraryId.en,
+              storageRoot: tempDir,
+              assetStringLoader: (path) async => File(path).readAsStringSync(),
+              mediaEngine: engine,
+              animateDictationBreathing: false,
+              seedBundledDemo: false,
+              hostOs: HostOperatingSystem.ios,
+              hostFormFactor: DeviceFormFactor.tablet,
+            ),
+          ],
+          child: const EchoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Stream Retry Clip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        );
+        await tester.pump();
+        if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+      expect(engine.openCount, 1);
+
+      engine.injectError('Failed to open https://example.com/live/clip.mp4');
+      await tester.pumpAndSettle();
+
+      final retryBtn = find.byKey(
+        const ValueKey<String>('player_media_error_retry_btn'),
+      );
+      expect(retryBtn, findsOneWidget);
+      await tester.tap(retryBtn);
+      await tester.pump(const Duration(milliseconds: 350));
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(engine.openCount, 2);
+      expect(engine.currentState.errorMessage, isNull);
+    },
+  );
+}
+
+final class _GatedSmbAdapter extends _FakeSmbAdapter {
+  _GatedSmbAdapter(
+    super.bytes, {
+    required this.gatedRemotePath,
+    required this.onGateEntered,
+    required this.gate,
+  });
+
+  final String gatedRemotePath;
+  final VoidCallback onGateEntered;
+  final Future<void> gate;
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    String remotePath, {
+    required int offset,
+    required int length,
+    CancelToken? cancelToken,
+  }) async {
+    if (remotePath == gatedRemotePath) {
+      onGateEntered();
+      await gate;
+    }
+    return super.readRange(
+      remotePath,
+      offset: offset,
+      length: length,
+      cancelToken: cancelToken,
+    );
+  }
+}
+
+final class _ErrorInjectableMediaEngine implements IMediaEngine {
+  _ErrorInjectableMediaEngine() {
+    _sub = _inner.stateStream.listen((s) {
+      _state = s;
+      if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
+    });
+  }
+
+  final FakeMediaEngine _inner = FakeMediaEngine(duration: Duration.zero);
+  final StreamController<MediaPlaybackState> _stateCtrl =
+      StreamController<MediaPlaybackState>.broadcast();
+  late final StreamSubscription<MediaPlaybackState> _sub;
+  MediaPlaybackState _state = const MediaPlaybackState();
+  int openCount = 0;
+
+  void injectError(String message) {
+    _state = _state.copyWith(
+      duration: Duration.zero,
+      isPlaying: false,
+      errorMessage: message,
+    );
+    if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
+  }
+
+  @override
+  MediaPlaybackState get currentState => _state;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => _stateCtrl.stream;
+
+  @override
+  Stream<Duration> get positionStream => _inner.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) async {
+    openCount++;
+    final res = await _inner.open(
+      uri,
+      initialPosition: initialPosition,
+      httpHeaders: httpHeaders,
+    );
+    _state = _inner.currentState.copyWith(
+      duration: Duration.zero,
+      clearErrorMessage: true,
+    );
+    if (!_stateCtrl.isClosed) _stateCtrl.add(_state);
+    return res;
+  }
+
+  @override
+  Future<Result<void, EchoError>> play() => _inner.play();
+
+  @override
+  Future<Result<void, EchoError>> pause() => _inner.pause();
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      _inner.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) => _inner.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      _inner.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) =>
+      _inner.setAbLoop(start, end);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() => _inner.clearAbLoop();
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) =>
+      _inner.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() async {
+    await _sub.cancel();
+    await _stateCtrl.close();
+    await _inner.dispose();
+  }
 }

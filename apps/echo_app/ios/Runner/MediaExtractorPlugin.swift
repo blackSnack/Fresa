@@ -287,6 +287,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   private func cancelExtraction(_ id: String?) {
     guard let id = id, !id.isEmpty else { return }
     extractionLock.lock()
+    if cancelledExtractionIds.count > 256 {
+      cancelledExtractionIds = cancelledExtractionIds.filter { activeExtractions[$0] != nil }
+    }
     cancelledExtractionIds.insert(id)
     let handles = activeExtractions[id]
     if let mpvHandle = handles?.mpvHandle {
@@ -566,9 +569,18 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
 
     let srStr = String(Int64(sampleRate.rounded()))
     let chStr = channels == 2 ? "stereo" : "mono"
+    _ = bridge.setOption(handle, "config", "no")
+    _ = bridge.setOption(handle, "load-scripts", "no")
+    _ = bridge.setOption(handle, "ytdl", "no")
+    _ = bridge.setOption(handle, "terminal", "no")
+    _ = bridge.setOption(handle, "pause", "no")
+    _ = bridge.setOption(handle, "idle", "once")
+    _ = bridge.setOption(handle, "keep-open", "no")
+    _ = bridge.setOption(handle, "network-timeout", "15")
     _ = bridge.setOption(handle, "vid", "no")
     _ = bridge.setOption(handle, "sub", "no")
     _ = bridge.setOption(handle, "ao", "pcm")
+    _ = bridge.setOption(handle, "audio-fallback-to-null", "no")
     _ = bridge.setOption(handle, "ao-pcm-file", pcmOutputPath)
     _ = bridge.setOption(handle, "ao-pcm-waveheader", "no")
     _ = bridge.setOption(handle, "ao-pcm-append", "no")
@@ -620,6 +632,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       _ = "track-list".withCString { prop in
         obs(handle, 1, prop, Int32(ECHO_MPV_FORMAT_NODE.rawValue))
       }
+      _ = "time-pos".withCString { prop in
+        obs(handle, 2, prop, Int32(ECHO_MPV_FORMAT_DOUBLE.rawValue))
+      }
     }
 
     let loadStatus: Int32 = "loadfile".withCString { cmd0 in
@@ -648,73 +663,116 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     var requestedTrackFound = (safeAid == nil)
     var endFileError = false
     var mpvErr: Int32 = 0
+    var timedOutOpen = false
+    var timedOutStall = false
+    let isRemote = Self.isHttpSource(sourcePath)
+    let openTimeoutSec: Double = isRemote ? 20.0 : 15.0
+    let stallTimeoutSec: Double = 25.0
+    let decodeStartTime = CFAbsoluteTimeGetCurrent()
+    var lastProgressTime = decodeStartTime
+    var lastProgressCheckTime = decodeStartTime
+    var lastTimePos: Double = -1.0
+    var lastObservedBytes: Int64 = 0
 
     while !isExtractionCancelled(extractionId) {
-      guard let evPtr = bridge.waitEvent(handle, 0.25) else { continue }
-      let eventId = evPtr.pointee.event_id
-      if eventId == Int32(ECHO_MPV_EVENT_PROPERTY_CHANGE.rawValue),
-         evPtr.pointee.reply_userdata == 1,
-         let rawProp = evPtr.pointee.data {
-        let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
-        if prop.format == ECHO_MPV_FORMAT_NODE, let rawNode = prop.data {
-          let node = rawNode.assumingMemoryBound(to: echo_mpv_node.self).pointee
-          if node.format == ECHO_MPV_FORMAT_NODE_ARRAY,
-             let listPtr = node.u.list,
-             listPtr.pointee.num > 0,
-             let values = listPtr.pointee.values {
-            sawNonEmptyTrackList = true
-            var countInSnapshot: Int64 = 0
-            for i in 0..<Int(listPtr.pointee.num) {
-              let item = values[i]
-              guard item.format == ECHO_MPV_FORMAT_NODE_MAP,
-                    let mapPtr = item.u.list,
-                    let mapKeys = mapPtr.pointee.keys,
-                    let mapVals = mapPtr.pointee.values else { continue }
-              var isAudio = false
-              var idStr: String?
-              for j in 0..<Int(mapPtr.pointee.num) {
-                guard let kPtr = mapKeys[j] else { continue }
-                let key = String(cString: kPtr)
-                let val = mapVals[j]
-                if key == "type" && val.format == ECHO_MPV_FORMAT_STRING,
-                   let sPtr = val.u.string {
-                  if String(cString: sPtr) == "audio" {
-                    isAudio = true
+      let evPtr = bridge.waitEvent(handle, 0.25)
+      if let evPtr = evPtr {
+        let eventId = evPtr.pointee.event_id
+        if eventId == Int32(ECHO_MPV_EVENT_PROPERTY_CHANGE.rawValue),
+           evPtr.pointee.reply_userdata == 2,
+           let rawProp = evPtr.pointee.data {
+          let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
+          if prop.format == ECHO_MPV_FORMAT_DOUBLE, let rawDouble = prop.data {
+            let curPos = rawDouble.assumingMemoryBound(to: Double.self).pointee
+            if curPos > lastTimePos + 0.001 {
+              lastTimePos = curPos
+              lastProgressTime = CFAbsoluteTimeGetCurrent()
+            }
+          }
+        } else if eventId == Int32(ECHO_MPV_EVENT_PROPERTY_CHANGE.rawValue),
+           evPtr.pointee.reply_userdata == 1,
+           let rawProp = evPtr.pointee.data {
+          let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
+          if prop.format == ECHO_MPV_FORMAT_NODE, let rawNode = prop.data {
+            let node = rawNode.assumingMemoryBound(to: echo_mpv_node.self).pointee
+            if node.format == ECHO_MPV_FORMAT_NODE_ARRAY,
+               let listPtr = node.u.list,
+               listPtr.pointee.num > 0,
+               let values = listPtr.pointee.values {
+              sawNonEmptyTrackList = true
+              var countInSnapshot: Int64 = 0
+              for i in 0..<Int(listPtr.pointee.num) {
+                let item = values[i]
+                guard item.format == ECHO_MPV_FORMAT_NODE_MAP,
+                      let mapPtr = item.u.list,
+                      let mapKeys = mapPtr.pointee.keys,
+                      let mapVals = mapPtr.pointee.values else { continue }
+                var isAudio = false
+                var idStr: String?
+                for j in 0..<Int(mapPtr.pointee.num) {
+                  guard let kPtr = mapKeys[j] else { continue }
+                  let key = String(cString: kPtr)
+                  let val = mapVals[j]
+                  if key == "type" && val.format == ECHO_MPV_FORMAT_STRING,
+                     let sPtr = val.u.string {
+                    if String(cString: sPtr) == "audio" {
+                      isAudio = true
+                    }
+                  } else if key == "id" {
+                    if val.format == ECHO_MPV_FORMAT_INT64 {
+                      idStr = String(val.u.int64)
+                    } else if val.format == ECHO_MPV_FORMAT_STRING,
+                              let sPtr = val.u.string {
+                      idStr = String(cString: sPtr)
+                    }
                   }
-                } else if key == "id" {
-                  if val.format == ECHO_MPV_FORMAT_INT64 {
-                    idStr = String(val.u.int64)
-                  } else if val.format == ECHO_MPV_FORMAT_STRING,
-                            let sPtr = val.u.string {
-                    idStr = String(cString: sPtr)
+                }
+                if isAudio {
+                  countInSnapshot += 1
+                  if let wantAid = safeAid, idStr == wantAid {
+                    requestedTrackFound = true
                   }
                 }
               }
-              if isAudio {
-                countInSnapshot += 1
-                if let wantAid = safeAid, idStr == wantAid {
-                  requestedTrackFound = true
-                }
+              if countInSnapshot > audioTrackCount {
+                audioTrackCount = countInSnapshot
               }
             }
-            if countInSnapshot > audioTrackCount {
-              audioTrackCount = countInSnapshot
+          }
+        } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
+          fileLoaded = true
+          lastProgressTime = CFAbsoluteTimeGetCurrent()
+        } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
+          if let rawData = evPtr.pointee.data {
+            let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
+            if ef.reason == Int32(ECHO_MPV_END_FILE_REASON_ERROR.rawValue) {
+              endFileError = true
+              mpvErr = ef.error
             }
           }
+          break
+        } else if eventId == Int32(ECHO_MPV_EVENT_SHUTDOWN.rawValue) {
+          break
         }
-      } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
-        fileLoaded = true
-      } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
-        if let rawData = evPtr.pointee.data {
-          let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
-          if ef.reason == Int32(ECHO_MPV_END_FILE_REASON_ERROR.rawValue) {
-            endFileError = true
-            mpvErr = ef.error
-          }
+      }
+
+      let now = CFAbsoluteTimeGetCurrent()
+      if !fileLoaded {
+        if (now - decodeStartTime) >= openTimeoutSec {
+          timedOutOpen = true
+          break
         }
-        break
-      } else if eventId == Int32(ECHO_MPV_EVENT_SHUTDOWN.rawValue) {
-        break
+      } else if (now - lastProgressCheckTime) >= 1.0 {
+        lastProgressCheckTime = now
+        let attrs = try? FileManager.default.attributesOfItem(atPath: pcmOutputPath)
+        let curBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        if curBytes > lastObservedBytes {
+          lastObservedBytes = curBytes
+          lastProgressTime = now
+        } else if (now - lastProgressTime) >= stallTimeoutSec {
+          timedOutStall = true
+          break
+        }
       }
     }
 
@@ -731,7 +789,36 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     }
 
+    if timedOutOpen {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "OPEN_TIMEOUT",
+        errorMessage: "连接媒体源超时，无法提取音轨",
+        libmpvUnavailable: false
+      )
+    }
+
+    if timedOutStall {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "READ_TIMEOUT",
+        errorMessage: "读取或解码音轨超时无进展，请检查网络后重试",
+        libmpvUnavailable: false
+      )
+    }
+
     if endFileError {
+      if mpvErr == Int32(ECHO_MPV_ERROR_AO_INIT_FAILED) {
+        return LibmpvDecodeOutcome(
+          ok: false,
+          byteLength: 0,
+          errorCode: "AUDIO_OUTPUT_UNAVAILABLE",
+          errorMessage: "系统音频解码输出组件不可用",
+          libmpvUnavailable: false
+        )
+      }
       let nothingToPlay = (mpvErr == Int32(ECHO_MPV_ERROR_NOTHING_TO_PLAY))
       if (sawNonEmptyTrackList || nothingToPlay) && audioTrackCount == 0 {
         return LibmpvDecodeOutcome(

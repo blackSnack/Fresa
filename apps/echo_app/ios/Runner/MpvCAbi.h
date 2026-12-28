@@ -36,6 +36,7 @@ typedef enum echo_mpv_end_file_reason {
 } echo_mpv_end_file_reason;
 
 enum {
+  ECHO_MPV_ERROR_AO_INIT_FAILED = -10,
   ECHO_MPV_ERROR_LOADING_FAILED = -13,
   ECHO_MPV_ERROR_NOTHING_TO_PLAY = -16
 };

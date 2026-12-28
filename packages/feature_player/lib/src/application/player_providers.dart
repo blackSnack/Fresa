@@ -1353,6 +1353,11 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         openAction.targetPositionMs != null) {
       await engine.seek(Duration(milliseconds: openAction.targetPositionMs!));
     }
+    if (!_disposed &&
+        request.autoPlayOnOpen &&
+        engine.currentState.errorMessage == null) {
+      await engine.play();
+    }
   }
 
   final IMediaEngine engine;
@@ -2619,7 +2624,11 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     }
     unawaited(_shadowSub?.cancel());
     unawaited(_stateSub?.cancel());
-    if (_currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
+    final activeEngineUri = engine.currentState.sourceUri;
+    final ownsEngine = activeEngineUri == null ||
+        activeEngineUri == state.launchRequest.playableUri;
+    if (ownsEngine &&
+        _currentExitBehavior() == PlayerExitBehavior.pauseAndClose) {
       // Never await transport cleanup from StateNotifier.dispose().
       unawaited(engine.clearAbLoop());
       unawaited(engine.pause());
@@ -2705,4 +2714,12 @@ final intensivePlayerControllerProvider = StateNotifierProvider.autoDispose
     });
     return controller;
   },
+);
+
+/// Carries an aligned subtitle track update from a modal sheet that outlived a
+/// proxy-rebind remount of [IntensivePlayerView], so the newly mounted player
+/// reloads its authoritative `#153` subtitle snapshot without re-opening media.
+final playerExternalTrackUpdateProvider = StateProvider<
+    ({String mediaId, AlignedSubtitleTrack track, int seq})?>(
+  (_) => null,
 );

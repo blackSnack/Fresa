@@ -629,14 +629,145 @@ void main() {
         expect((await active1).isOk, isTrue);
       },
     );
+
+    test(
+      'hung SMB readInto hits ioTimeout, closes stale pooled session, reconnects once, and does not deadlock queue (#128/#263)',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(16384, (i) => i & 0xFF),
+        );
+        var connects = 0;
+        final conn1 = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (n) async {
+            if (n == 2) {
+              // Simulate a half-open Wi-Fi SMB socket hanging indefinitely.
+              await Completer<void>().future;
+            }
+          },
+        );
+        final conn2 = _BufferedFakeSmbConnect(payload);
+
+        final transport = SmbConnectTransport(
+          ioTimeout: const Duration(milliseconds: 120),
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (_, __) async {
+            connects++;
+            return connects == 1 ? conn1 : conn2;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        // Warm up conn1 with first read.
+        final r1 = await transport.readRange(endpoint, '/ep.mkv', offset: 0, length: 4096);
+        expect(r1.isOk, isTrue);
+        expect(connects, 1);
+
+        // Second read hangs on conn1 -> ioTimeout tears down conn1 and
+        // transparently reconnects on conn2, completing successfully.
+        final sw = Stopwatch()..start();
+        final r2 = await transport.readRange(endpoint, '/ep.mkv', offset: 4096, length: 4096);
+        sw.stop();
+        expect(r2.isOk, isTrue);
+        expect(r2.valueOrNull!.bytes, payload.sublist(4096, 8192));
+        expect(connects, 2);
+        expect(conn1.closeCalls, greaterThanOrEqualTo(1));
+        expect(sw.elapsedMilliseconds, lessThan(2000));
+      },
+    );
+
+    test(
+      'persistent SMB read stall returns finite networkError without deadlocking subsequent reads (#128/#263)',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(8192, (i) => i & 0xFF),
+        );
+        var connects = 0;
+        final hungConn = _BufferedFakeSmbConnect(
+          payload,
+          onBeforeRead: (_) => Completer<void>().future,
+        );
+        final healthyConn = _BufferedFakeSmbConnect(payload);
+
+        final transport = SmbConnectTransport(
+          ioTimeout: const Duration(milliseconds: 100),
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (_, __) async {
+            connects++;
+            return connects <= 1 ? hungConn : healthyConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final first = await transport.readRange(endpoint, '/stalled.mkv', offset: 0, length: 2048);
+        expect(first.isErr, isTrue);
+        expect(first.errorOrNull!.code, EchoErrorCode.networkError);
+        expect(hungConn.closeCalls, greaterThanOrEqualTo(1));
+
+        // Queue is unblocked and subsequent read recovers cleanly.
+        final second = await transport.readRange(endpoint, '/stalled.mkv', offset: 0, length: 2048);
+        expect(second.isOk, isTrue);
+        expect(second.valueOrNull!.bytes, payload.sublist(0, 2048));
+      },
+    );
+
+    test(
+      'hung raf.close() and conn.close() are bounded by closeTimeout and do not stall reconnect (#128/#263)',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(16384, (i) => i & 0xFF),
+        );
+        var connects = 0;
+        final hungConn = _BufferedFakeSmbConnect(
+          payload,
+          hangClose: true,
+          onBeforeRead: (n) async {
+            if (n == 2) {
+              await Completer<void>().future;
+            }
+          },
+        );
+        final freshConn = _BufferedFakeSmbConnect(payload);
+
+        final transport = SmbConnectTransport(
+          ioTimeout: const Duration(milliseconds: 100),
+          closeTimeout: const Duration(milliseconds: 80),
+          sessionIdleTimeout: const Duration(seconds: 30),
+          connectOverride: (_, __) async {
+            connects++;
+            return connects == 1 ? hungConn : freshConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final r1 = await transport.readRange(endpoint, '/ep.mkv', offset: 0, length: 4096);
+        expect(r1.isOk, isTrue);
+
+        final sw = Stopwatch()..start();
+        final r2 = await transport.readRange(endpoint, '/ep.mkv', offset: 4096, length: 4096);
+        sw.stop();
+        expect(r2.isOk, isTrue);
+        expect(r2.valueOrNull!.bytes, payload.sublist(4096, 8192));
+        expect(connects, 2);
+        // Must skip hung raf.close() on TimeoutException and bound conn.close().
+        expect(hungConn.rafCloseCalls, 0);
+        expect(hungConn.closeCalls, 1);
+        expect(sw.elapsedMilliseconds, lessThan(1500));
+      },
+    );
   });
 }
 
 final class _BufferedFakeSmbConnect implements SmbConnect {
-  _BufferedFakeSmbConnect(this._bytes, {this.onBeforeRead});
+  _BufferedFakeSmbConnect(
+    this._bytes, {
+    this.onBeforeRead,
+    this.hangClose = false,
+  });
 
   final Uint8List _bytes;
   final Future<void> Function(int readCallIndex)? onBeforeRead;
+  final bool hangClose;
   int fileCalls = 0;
   int openCalls = 0;
   int openReadCalls = 0;
@@ -678,8 +809,11 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
         final cb = onBeforeRead;
         if (cb != null) await cb(readIntoCalls);
       },
-      onClose: () {
+      onClose: () async {
         rafCloseCalls++;
+        if (hangClose) {
+          await Completer<void>().future;
+        }
       },
     );
   }
@@ -687,6 +821,9 @@ final class _BufferedFakeSmbConnect implements SmbConnect {
   @override
   Future<void> close() async {
     closeCalls++;
+    if (hangClose) {
+      await Completer<void>().future;
+    }
   }
 }
 
@@ -701,7 +838,7 @@ final class _InMemoryRandomAccessFile implements RandomAccessFile {
   final Uint8List _bytes;
   final Object? Function() _readError;
   final Future<void> Function()? onRead;
-  final void Function()? onClose;
+  final Future<void> Function()? onClose;
   int _position = 0;
 
   @override
@@ -731,6 +868,7 @@ final class _InMemoryRandomAccessFile implements RandomAccessFile {
 
   @override
   Future<void> close() async {
-    onClose?.call();
+    final cb = onClose;
+    if (cb != null) await cb();
   }
 }

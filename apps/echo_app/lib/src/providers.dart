@@ -1709,11 +1709,35 @@ List<Override> buildRootProviderOverrides({
     }),
     playerAudioEnvelopeExtractorProvider.overrideWith((ref) {
       final root = ref.watch(appStorageRootProvider);
+      final streamProxy = ref.watch(localVfsStreamProxyProvider);
       return PlatformAudioEnvelopeExtractor(
         bookmarkService: effectiveBookmarks,
         cacheDirectory: root != null
             ? Directory('${root.path}${Platform.pathSeparator}TempCache')
             : null,
+        loopbackUriRefresher: (rawUri, {bool forceRebind = false}) async {
+          final parsed = Uri.tryParse(rawUri);
+          if (parsed == null ||
+              parsed.scheme != 'http' ||
+              parsed.host != '127.0.0.1') {
+            return rawUri;
+          }
+          if (!streamProxy.isRegisteredUri(parsed)) {
+            // Distinguish an unregistered/expired loopback proxy URL
+            // (`/<32-hex-token>/<numeric-id>/...`) from unrelated local HTTP
+            // endpoints.
+            final segs = parsed.pathSegments;
+            final looksLikeProxy = segs.length >= 2 &&
+                RegExp(r'^[0-9a-f]{32}$').hasMatch(segs[0]) &&
+                RegExp(r'^\d+$').hasMatch(segs[1]);
+            return looksLikeProxy ? null : rawUri;
+          }
+          final refreshed = await streamProxy.resolveOrRebindUri(
+            parsed,
+            forceRebind: forceRebind,
+          );
+          return refreshed?.toString();
+        },
       );
     }),
     sourceExistsCheckProvider.overrideWith(

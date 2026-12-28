@@ -44,12 +44,12 @@ Future<({String? failure, bool isConnectivityError})> probeLoopbackStreamProxy(
   Uri uri,
 ) async {
   final client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 5)
+    ..connectionTimeout = const Duration(seconds: 6)
     ..findProxy = ((_) => 'DIRECT');
   try {
-    final req = await client.headUrl(uri).timeout(const Duration(seconds: 6));
-    final res = await req.close().timeout(const Duration(seconds: 6));
-    await res.drain<void>().timeout(const Duration(seconds: 6));
+    final req = await client.headUrl(uri).timeout(const Duration(seconds: 12));
+    final res = await req.close().timeout(const Duration(seconds: 12));
+    await res.drain<void>().timeout(const Duration(seconds: 12));
     if (res.statusCode != HttpStatus.ok) {
       return (failure: 'HTTP ${res.statusCode}', isConnectivityError: false);
     }
@@ -204,16 +204,36 @@ Future<Result<ResolvedPlayableMediaSource, EchoError>>
         normRel,
         fileName: proxyFileName,
       );
+      if (cancelToken?.isCancelled ?? false) {
+        streamProxy.unregister(proxyUri);
+        return const Err<ResolvedPlayableMediaSource, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '媒体解析已取消'),
+        );
+      }
 
       if (verifyProxyHealth) {
         var probe = await probeLoopbackStreamProxy(proxyUri);
-        if (probe.isConnectivityError && !(cancelToken?.isCancelled ?? false)) {
+        if (cancelToken?.isCancelled ?? false) {
+          streamProxy.unregister(proxyUri);
+          return const Err<ResolvedPlayableMediaSource, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '媒体解析已取消'),
+          );
+        }
+        if (probe.isConnectivityError) {
           try {
-            await streamProxy.rebind();
-            final retriedUri = streamProxy.resolveCurrentUri(proxyUri);
-            if (retriedUri != null) {
-              proxyUri = retriedUri;
-              probe = await probeLoopbackStreamProxy(retriedUri);
+            final rebound = await streamProxy.rebind();
+            if (cancelToken?.isCancelled ?? false) {
+              streamProxy.unregister(proxyUri);
+              return const Err<ResolvedPlayableMediaSource, EchoError>(
+                EchoError(code: EchoErrorCode.cancelled, message: '媒体解析已取消'),
+              );
+            }
+            if (rebound) {
+              final retriedUri = streamProxy.resolveCurrentUri(proxyUri);
+              if (retriedUri != null) {
+                proxyUri = retriedUri;
+                probe = await probeLoopbackStreamProxy(retriedUri);
+              }
             }
           } catch (e) {
             probe = (
@@ -221,6 +241,12 @@ Future<Result<ResolvedPlayableMediaSource, EchoError>>
               isConnectivityError: true,
             );
           }
+        }
+        if (cancelToken?.isCancelled ?? false) {
+          streamProxy.unregister(proxyUri);
+          return const Err<ResolvedPlayableMediaSource, EchoError>(
+            EchoError(code: EchoErrorCode.cancelled, message: '媒体解析已取消'),
+          );
         }
         if (probe.failure != null) {
           streamProxy.unregister(proxyUri);
