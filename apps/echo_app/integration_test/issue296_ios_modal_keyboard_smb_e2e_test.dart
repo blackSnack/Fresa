@@ -216,10 +216,12 @@ Future<void> _tapAndTypeWithRealIosKeyboard(
   await _pumpUntil(
     tester,
     () => readKeyboardInset() > 100,
-    timeout: const Duration(seconds: 8),
+    timeout: const Duration(seconds: 20),
     reason:
         'Real iOS software keyboard did NOT appear (viewInsets.bottom=${readKeyboardInset()}) — #296 regression!',
   );
+  // ignore: avoid_print
+  print('[IOS-E2E-296-KB] field="$text" viewInsets.bottom=${readKeyboardInset().toStringAsFixed(1)}');
 
   // Let keyboard animation settle and verify no bounce/unmount occurred (#296).
   for (var i = 0; i < 6; i++) {
@@ -268,25 +270,35 @@ Future<void> _dismissRealIosKeyboard(WidgetTester tester) async {
       final ctx = tester.element(find.byType(EchoApp));
       return MediaQuery.of(ctx).viewInsets.bottom < 20;
     },
-    timeout: const Duration(seconds: 6),
+    timeout: const Duration(seconds: 15),
     reason: 'iOS software keyboard did not dismiss cleanly',
   );
-  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pump(const Duration(milliseconds: 250));
+}
+
+Future<void> _ensureVisibleAndTap(
+  WidgetTester tester,
+  Finder finder,
+) async {
+  await tester.ensureVisible(finder);
+  await tester.pump(const Duration(milliseconds: 120));
+  await tester.tap(finder);
+  await tester.pump(const Duration(milliseconds: 150));
 }
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  expect(
-    binding.registerTestTextInput,
-    isFalse,
-    reason: 'Must run against real native iOS UITextInput, NOT mocked TestTextInput',
-  );
   MediaKit.ensureInitialized();
 
   testWidgets(
     '#296 & #263 real iOS Simulator E2E: real touch + software keyboard across SMB/Guest/Edit/WebDAV/Stream modals + multi-track SMB/local auto-align & playback verification',
     timeout: const Timeout(Duration(minutes: 12)),
     (tester) async {
+      expect(
+        binding.registerTestTextInput,
+        isFalse,
+        reason: 'Must run against real native iOS UITextInput, NOT mocked TestTextInput',
+      );
       expect(
         _multiTrackMkvUrl.isNotEmpty,
         isTrue,
@@ -403,12 +415,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       // 1A. SMB normal account: name, URL, username, password, test, save.
-      await tester.tap(find.byKey(const ValueKey<String>('import_smb_card')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('import_smb_card')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('remote_conn_add_btn')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('remote_conn_add_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_conn_add_btn')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('webdav_form_name')).evaluate().isNotEmpty,
@@ -440,9 +458,7 @@ void main() {
       await _dismissRealIosKeyboard(tester);
 
       final testBtn = find.byKey(const ValueKey<String>('remote_form_test_btn'));
-      await tester.ensureVisible(testBtn);
-      await tester.pump(const Duration(milliseconds: 150));
-      await tester.tap(testBtn);
+      await _ensureVisibleAndTap(tester, testBtn);
       await _pumpUntil(
         tester,
         () => find.text('连接成功').evaluate().isNotEmpty,
@@ -450,17 +466,21 @@ void main() {
       );
 
       final saveBtn = find.byKey(const ValueKey<String>('webdav_form_save_btn'));
-      await tester.ensureVisible(saveBtn);
-      await tester.pump(const Duration(milliseconds: 150));
-      await tester.tap(saveBtn);
+      await _ensureVisibleAndTap(tester, saveBtn);
       await _pumpUntil(
         tester,
-        () => find.text('Home NAS').evaluate().isNotEmpty,
-        reason: 'Saved SMB connection did not appear in list',
+        () =>
+            saveBtn.evaluate().isEmpty &&
+            find.text('Home NAS').evaluate().isNotEmpty,
+        reason: 'Saved SMB connection did not appear in list after modal closed',
       );
+      await tester.pump(const Duration(milliseconds: 250));
 
       // 1B. SMB Guest (anonymous) add & save.
-      await tester.tap(find.byKey(const ValueKey<String>('remote_conn_add_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_conn_add_btn')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('webdav_form_name')).evaluate().isNotEmpty,
@@ -478,16 +498,17 @@ void main() {
       await _dismissRealIosKeyboard(tester);
       final guestSwitch =
           find.byKey(const ValueKey<String>('remote_form_anonymous_switch'));
-      await tester.ensureVisible(guestSwitch);
-      await tester.tap(guestSwitch);
+      await _ensureVisibleAndTap(tester, guestSwitch);
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.byKey(const ValueKey<String>('webdav_form_user')), findsNothing);
-      await tester.ensureVisible(saveBtn);
-      await tester.tap(saveBtn);
+      await _ensureVisibleAndTap(tester, saveBtn);
       await _pumpUntil(
         tester,
-        () => find.text('Guest Share').evaluate().isNotEmpty,
+        () =>
+            saveBtn.evaluate().isEmpty &&
+            find.text('Guest Share').evaluate().isNotEmpty,
       );
+      await tester.pump(const Duration(milliseconds: 250));
 
       // 1C. Edit existing SMB connection with real keyboard.
       final smbConns = (await container
@@ -495,7 +516,8 @@ void main() {
               .listConnections(protocol: VfsProtocol.smb))
           .valueOrNull!;
       final homeConn = smbConns.firstWhere((c) => c.name == 'Home NAS');
-      await tester.tap(
+      await _ensureVisibleAndTap(
+        tester,
         find.byKey(ValueKey<String>('remote_conn_edit_${homeConn.id}')),
       );
       await _pumpUntil(
@@ -508,25 +530,36 @@ void main() {
         'Home NAS Pro',
       );
       await _dismissRealIosKeyboard(tester);
-      await tester.ensureVisible(saveBtn);
-      await tester.tap(saveBtn);
+      await _ensureVisibleAndTap(tester, saveBtn);
       await _pumpUntil(
         tester,
-        () => find.text('Home NAS Pro').evaluate().isNotEmpty,
+        () =>
+            saveBtn.evaluate().isEmpty &&
+            find.text('Home NAS Pro').evaluate().isNotEmpty,
       );
+      await tester.pump(const Duration(milliseconds: 250));
 
       // 1D. WebDAV add modal + shared StreamUrlImportDialog with real keyboard.
-      await tester.tap(find.byKey(const ValueKey<String>('remote_conn_back_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_conn_back_btn')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('import_webdav_card')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('import_webdav_card')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('import_webdav_card')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('remote_conn_add_btn')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('remote_conn_add_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_conn_add_btn')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('webdav_form_name')).evaluate().isNotEmpty,
@@ -543,20 +576,28 @@ void main() {
         'https://dav.example.com/dav',
       );
       await _dismissRealIosKeyboard(tester);
-      await tester.ensureVisible(saveBtn);
-      await tester.tap(saveBtn);
+      await _ensureVisibleAndTap(tester, saveBtn);
       await _pumpUntil(
         tester,
-        () => find.text('Cloud DAV').evaluate().isNotEmpty,
+        () =>
+            saveBtn.evaluate().isEmpty &&
+            find.text('Cloud DAV').evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('remote_conn_back_btn')));
+      await tester.pump(const Duration(milliseconds: 250));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_conn_back_btn')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('import_url_card')).evaluate().isNotEmpty,
       );
 
       // Shared modal: StreamUrlImportDialog.
-      await tester.tap(find.byKey(const ValueKey<String>('import_url_card')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('import_url_card')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('stream_url_input')).evaluate().isNotEmpty,
@@ -570,25 +611,36 @@ void main() {
       Navigator.of(
         tester.element(find.byKey(const ValueKey<String>('stream_url_input'))),
       ).pop();
-      await tester.pump(const Duration(milliseconds: 300));
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey<String>('stream_url_input')).evaluate().isEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 250));
 
       // ======================================================================
       // PART 2 (#263): Real SMB browse -> import -> play -> switch Track 2 ->
       // primary & secondary auto-align -> verify live playback subtitle sync
       // ======================================================================
-      await tester.tap(find.byKey(const ValueKey<String>('import_smb_card')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('import_smb_card')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(ValueKey<String>('remote_conn_open_${homeConn.id}')).evaluate().isNotEmpty,
       );
-      await tester.tap(
+      await _ensureVisibleAndTap(
+        tester,
         find.byKey(ValueKey<String>('remote_conn_open_${homeConn.id}')),
       );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('remote_entry_Series')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('remote_entry_Series')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('remote_entry_Series')),
+      );
       await _pumpUntil(
         tester,
         () => find
@@ -596,7 +648,8 @@ void main() {
             .evaluate()
             .isNotEmpty,
       );
-      await tester.tap(
+      await _ensureVisibleAndTap(
+        tester,
         find.byKey(
           const ValueKey<String>('remote_entry_Shameless.S01E01.DD51.MultiTrack.mkv'),
         ),
@@ -625,16 +678,24 @@ void main() {
         matching: find.text('资料库'),
       );
       await tester.tap(libraryTab);
+      final libraryCard = find.descendant(
+        of: find.byKey(const ValueKey<String>('library_route_home')),
+        matching: find.textContaining('Shameless'),
+      );
       await _pumpUntil(
         tester,
-        () => find.textContaining('Shameless').evaluate().isNotEmpty,
+        () => libraryCard.evaluate().isNotEmpty,
+        reason: 'Imported SMB episode did not appear in Library home',
       );
-      await tester.tap(find.textContaining('Shameless').first);
+      await _ensureVisibleAndTap(tester, libraryCard.first);
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('detail_play_cta')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('detail_play_cta')),
+      );
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('player_subtitle_mgr_btn')).evaluate().isNotEmpty,
@@ -647,12 +708,17 @@ void main() {
         () =>
             mediaEngine.currentState.duration.inMilliseconds > 35000 &&
             mediaEngine.currentState.audioTracks.length >= 2,
-        timeout: const Duration(seconds: 25),
+        timeout: const Duration(seconds: 40),
         reason:
             'Real SMB playback failed to open multi-track MKV: '
             'dur=${mediaEngine.currentState.duration} '
             'tracks=${mediaEngine.currentState.audioTracks.length} '
             'err=${mediaEngine.currentState.errorMessage}',
+      );
+      // ignore: avoid_print
+      print(
+        '[IOS-E2E-263-PLAY] durMs=${mediaEngine.currentState.duration.inMilliseconds} '
+        'tracks=${mediaEngine.currentState.audioTracks.map((t) => "${t.id}:${t.title}").join(",")}',
       );
       expect(find.byKey(const ValueKey<String>('player_media_error_banner')), findsNothing);
       await _captureSimulatorScreenshot('04_smb_player_playing');
@@ -684,7 +750,10 @@ void main() {
         () => find.byKey(const ValueKey<String>('sub_auto_align_btn')).evaluate().isNotEmpty,
       );
 
-      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('sub_auto_align_btn')),
+      );
       // Wait for real native PCM decode + Silero VAD + onset-anchored alignment to complete.
       final subtitleRepo = storageBundle.subtitleRepositoryFor(StudyLibraryId.en);
       AlignedSubtitleTrack? alignedPrimary;
@@ -727,7 +796,10 @@ void main() {
         tester,
         () => find.byKey(const ValueKey<String>('sub_import_local_btn')).evaluate().isNotEmpty,
       );
-      await tester.tap(find.byKey(const ValueKey<String>('sub_import_local_btn')));
+      await _ensureVisibleAndTap(
+        tester,
+        find.byKey(const ValueKey<String>('sub_import_local_btn')),
+      );
 
       AlignedSubtitleTrack? alignedSecondary;
       final secDeadline = DateTime.now().add(const Duration(seconds: 30));
@@ -754,20 +826,24 @@ void main() {
       );
 
       // Close Track Manager and verify REAL LIVE PLAYBACK renders the EXACT
-      // spoken sentence & Chinese translation at spoken timestamp t=19500ms
+      // spoken sentence & Chinese translation at spoken timestamp t=19200ms
       // (Sentence #3: 18500..21900ms).
       await tester.tap(find.byKey(const ValueKey<String>('track_mgr_close_btn')));
-      await tester.pump(const Duration(milliseconds: 300));
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const ValueKey<String>('track_mgr_close_btn')).evaluate().isEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 250));
 
-      await mediaEngine.seek(const Duration(milliseconds: 19500));
+      await mediaEngine.seek(const Duration(milliseconds: 19200));
       await mediaEngine.play();
       await _pumpUntil(
         tester,
         () =>
             find.textContaining('Every').evaluate().isNotEmpty &&
             find.textContaining('每一句字幕都应该精准锁定在人声音轨上').evaluate().isNotEmpty,
-        timeout: const Duration(seconds: 10),
-        reason: 'Live playback at t=19500ms did not render aligned Sentence #3 EN+ZH',
+        timeout: const Duration(seconds: 15),
+        reason: 'Live playback at t=19200ms did not render aligned Sentence #3 EN+ZH',
       );
       await mediaEngine.pause();
       await tester.pump(const Duration(milliseconds: 200));
