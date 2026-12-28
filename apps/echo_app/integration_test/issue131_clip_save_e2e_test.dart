@@ -133,15 +133,14 @@ final class _BytesVfsAdapter implements VfsAdapter {
       );
 }
 
-Future<
-    ({
-      HttpServer server,
-      Uri validUrl,
-      Uri missingUrl,
-      Map<String, String> authHeaders,
-      void Function(bool stall) setStall,
-      void Function() releaseStalled,
-    })> _startMockWebDavServer(Uint8List mediaBytes) async {
+Future<({
+  HttpServer server,
+  Uri validUrl,
+  Uri missingUrl,
+  Map<String, String> authHeaders,
+  void Function(bool stall) setStall,
+  void Function() releaseStalled,
+})> _startMockWebDavServer(Uint8List mediaBytes) async {
   final expectedAuth =
       'Basic ${base64Encode(utf8.encode('echo_user:echo_secret_131'))}';
   var stallRequests = false;
@@ -164,8 +163,7 @@ Future<
       // Hold connection open without committing a fixed Content-Length so
       // releasing the stalled response closes cleanly without HttpException.
       req.response.statusCode = HttpStatus.ok;
-      req.response.headers
-          .set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
+      req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/x-matroska');
       stalledResponses.add(req.response);
       await req.response.flush();
       return;
@@ -180,8 +178,7 @@ Future<
     }
     final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
     if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
-      final spec =
-          rangeHeader.substring('bytes='.length).split(',').first.trim();
+      final spec = rangeHeader.substring('bytes='.length).split(',').first.trim();
       final parts = spec.split('-');
       final start = int.tryParse(parts[0]) ?? 0;
       final end = parts.length > 1 && parts[1].isNotEmpty
@@ -551,9 +548,7 @@ void main() {
                 .byKey(const ValueKey<String>('trim_save_modal'))
                 .evaluate()
                 .isEmpty,
-            // Temporary #131 probe: observe through the modal's 70s product
-            // timeout instead of failing at the old 45s test-only window.
-            timeout: const Duration(seconds: 75),
+            timeout: const Duration(seconds: 45),
           );
           expect(
             find.byKey(const ValueKey<String>('clipper_status_text')),
@@ -652,8 +647,7 @@ void main() {
           mediaId: smbMedia.id,
           title: smbMedia.title,
           sourceScheme: 'smb',
-          sourceUri:
-              smbProxyUri.toString(), // intentionally pre-rebind stale URI!
+          sourceUri: smbProxyUri.toString(), // intentionally pre-rebind stale URI!
           initialPositionMs: _clipStartMs,
           cues: const <PlayerCueItem>[
             PlayerCueItem(
@@ -695,8 +689,7 @@ void main() {
 
       // Verify 4 clips persisted, CAS files valid, clip list & flashcards populated.
       // ignore: avoid_print
-      print(
-          '[E131] Step 3b: Verify DB, CAS file, clip list, flashcard & playback');
+      print('[E131] Step 3b: Verify DB, CAS file, clip list, flashcard & playback');
       final clipsBefore =
           (await root.bundle.learningRecords.listClips(StudyLibraryId.en))
               .valueOrNull!;
@@ -724,8 +717,7 @@ void main() {
         firstClip.audioBlobHash,
       ))
           .valueOrNull!;
-      final casFile =
-          root.bundle.paths.resolveRelativeFile(blobRow.localRelPath);
+      final casFile = root.bundle.paths.resolveRelativeFile(blobRow.localRelPath);
       expect(casFile.existsSync(), isTrue);
       final casBytes = casFile.readAsBytesSync();
       expect(Mp4ContainerHeader.isValidFtypHeader(casBytes), isTrue);

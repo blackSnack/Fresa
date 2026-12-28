@@ -809,10 +809,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     final translationText = segments.isNotEmpty
         ? ClipTranscriptCodec.joinTranslationText(segments)
         : fallbackTranslation;
-    print(
-      '[DEBUG-131] ui execute save start scheme=${request.sourceScheme} '
-      'range=${selection.startMs}..${selection.endMs}',
-    );
     final res = await useCase.createClip(
       CreateClipCommand(
         libraryId: originLibraryId,
@@ -831,10 +827,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         cancelToken: cancelToken,
         onProgress: onProgress,
       ),
-    );
-    print(
-      "[DEBUG-131] ui execute save result ok=${res.isOk} "
-      "code=${res.isErr ? res.errorOrNull!.code.name : 'ok'}",
     );
     final toastContext = mounted
         ? context
@@ -1072,10 +1064,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (!changed && _dragMode == _DragHandleMode.none) return;
     if (changed) _selectionEdited = true;
     int? detectedSnapMs;
-    if (_dragMode == _DragHandleMode.start ||
-        _dragMode == _DragHandleMode.end) {
-      final edgeMs =
-          _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
+    if (_dragMode == _DragHandleMode.start || _dragMode == _DragHandleMode.end) {
+      final edgeMs = _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
       for (final cue in _cueSpans) {
         if ((edgeMs - cue.startMs).abs() <= 2) {
           detectedSnapMs = cue.startMs;
@@ -1393,8 +1383,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                       width: viewportWidth,
                       height: timelineHeight,
                       decoration: BoxDecoration(
-                        borderRadius:
-                            BorderRadius.circular(tokens.controlRadius),
+                        borderRadius: BorderRadius.circular(tokens.controlRadius),
                         border: Border.fromBorderSide(tokens.subtleBorderSide),
                       ),
                       clipBehavior: Clip.antiAlias,
@@ -1692,9 +1681,7 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
               _controller.text,
               token,
               (progress) {
-                if (!mounted || token.isCancelled || progress.total <= 0) {
-                  return;
-                }
+                if (!mounted || token.isCancelled || progress.total <= 0) return;
                 final ratio =
                     (progress.completed / progress.total).clamp(0.0, 1.0);
                 setState(() => _progress = ratio);
@@ -1722,9 +1709,8 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final progressPct = _progress != null && _progress! > 0
-        ? ' ${(_progress! * 100).round()}%'
-        : '';
+    final progressPct =
+        _progress != null && _progress! > 0 ? ' ${(_progress! * 100).round()}%' : '';
     final extraSafeBottom = widget.applyPhoneSafeBottom
         ? (MediaQuery.viewInsetsOf(context).bottom > 0
             ? 0.0
@@ -1878,8 +1864,7 @@ class _ClipperWaveOverlayPainter extends CustomPainter {
     const barCount = 42;
     final paint = Paint()..color = color.withValues(alpha: 0.72);
     const gap = 2.0;
-    final barWidth =
-        math.max(1.5, (size.width - gap * (barCount - 1)) / barCount);
+    final barWidth = math.max(1.5, (size.width - gap * (barCount - 1)) / barCount);
     for (var i = 0; i < barCount; i++) {
       final norm =
           0.24 + 0.68 * (math.sin(i * 0.55 + 0.8) * math.cos(i * 0.21)).abs();
@@ -1986,8 +1971,7 @@ class _MagneticTimelinePainter extends CustomPainter {
 
     // 3. Cue track strip (`bgSurface` + top border)
     canvas.drawRect(
-      Rect.fromLTWH(
-          0, videoStripBottom, size.width, size.height - videoStripBottom),
+      Rect.fromLTWH(0, videoStripBottom, size.width, size.height - videoStripBottom),
       Paint()..color = tokens.bgSurface,
     );
     canvas.drawLine(
@@ -2006,8 +1990,7 @@ class _MagneticTimelinePainter extends CustomPainter {
     final sortedCues = cues.toList()
       ..sort((a, b) => a.startMs.compareTo(b.startMs));
     final laneEndMs = <int>[viewStartMs, viewStartMs];
-    final placed =
-        <({PlayerCueTimeSpan cue, double left, double right, int lane})>[];
+    final placed = <({PlayerCueTimeSpan cue, double left, double right, int lane})>[];
     for (final cue in sortedCues) {
       var left = _mapTime(cue.startMs, size.width);
       final right = _mapTime(cue.endMs, size.width);
@@ -2125,8 +2108,7 @@ class _TimelineSelectionOverlayPainter extends CustomPainter {
     final right = math.max(selectionLeft, selectionRight);
 
     // 1. Dim masks strictly outside the selected window (`.clip-dim-left/right`)
-    final dimPaint = Paint()
-      ..color = tokens.overlayScrim.withValues(alpha: 0.44);
+    final dimPaint = Paint()..color = tokens.overlayScrim.withValues(alpha: 0.44);
     if (left > 0) {
       canvas.drawRect(
         Rect.fromLTRB(0, trackTop, left, size.height),
