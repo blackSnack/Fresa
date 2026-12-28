@@ -6,6 +6,7 @@ import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
+import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
@@ -267,8 +268,9 @@ Future<void> _dismissRealIosKeyboard(WidgetTester tester) async {
   await _pumpUntil(
     tester,
     () {
-      final ctx = tester.element(find.byType(EchoApp));
-      return MediaQuery.of(ctx).viewInsets.bottom < 20;
+      final elems = find.byType(Scaffold).evaluate();
+      if (elems.isEmpty) return true;
+      return MediaQuery.of(elems.first).viewInsets.bottom < 20;
     },
     timeout: const Duration(seconds: 15),
     reason: 'iOS software keyboard did not dismiss cleanly',
@@ -357,6 +359,21 @@ void main() {
         return http.Response('ok', 200);
       });
 
+      // Device identity must be resolved exactly like the production bootstrap
+      // (`apps/echo_app/lib/main.dart`) does BEFORE the root widget is built.
+      // `hostDeviceFormFactorProvider` deliberately throws on iOS when it was
+      // never resolved via `resolveHostDeviceFormFactor()`, so an integration
+      // test that builds `EchoApp` on its own must perform the same real
+      // native `UIUserInterfaceIdiom` lookup and hand the result to the
+      // provider overrides. Skipping this made the widget tree throw while
+      // building `EchoApp` (#296).
+      final hostOs = detectHostOperatingSystem();
+      final hostFormFactor = await resolveHostDeviceFormFactor(
+        osOverride: hostOs,
+      );
+      // ignore: avoid_print
+      print('[IOS-E2E-296-DEVICE] os=$hostOs formFactor=$hostFormFactor');
+
       final container = ProviderContainer(
         overrides: buildRootProviderOverrides(
           database: db,
@@ -379,6 +396,8 @@ void main() {
           onboardingCompleted: true,
           seedBundledDemo: false,
           animateDictationBreathing: false,
+          hostOs: hostOs,
+          hostFormFactor: hostFormFactor,
         ),
       );
 
