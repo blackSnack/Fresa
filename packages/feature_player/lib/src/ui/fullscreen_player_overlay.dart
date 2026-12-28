@@ -27,6 +27,175 @@ enum FullscreenOverlayPanel {
   shortcuts,
 }
 
+/// Per-form-factor fullscreen geometry spec (#133).
+///
+/// Decouples iPhone landscape / portrait, iPadOS, and desktop (Windows/macOS)
+/// so compacting mobile controls or dropping the idle mic when controls hide
+/// never shifts Windows or macOS fullscreen layout.
+@immutable
+class _FullscreenLayoutSpec {
+  const _FullscreenLayoutSpec({
+    required this.barPadTop,
+    required this.barPadBottom,
+    required this.barPadH,
+    required this.scrubberHeight,
+    required this.scrubberToRowGap,
+    required this.buttonRowHeight,
+    required this.useFullSafeBottom,
+    required this.compactSafeBottom,
+    required this.subtitleGapVisible,
+    required this.subtitleHiddenBottom,
+    required this.subtitlePadH,
+    required this.subtitlePadV,
+    required this.subtitleFontSize,
+    required this.translationGap,
+    required this.cefrBaseHeight,
+    required this.micSize,
+    required this.micIconSize,
+    required this.micGapVisible,
+    required this.micDropsOnHide,
+    required this.micHiddenBottom,
+    required this.micRightExtra,
+  });
+
+  final double barPadTop;
+  final double barPadBottom;
+  final double barPadH;
+  final double scrubberHeight;
+  final double scrubberToRowGap;
+  final double buttonRowHeight;
+  final bool useFullSafeBottom;
+  final double compactSafeBottom;
+  final double subtitleGapVisible;
+  final double subtitleHiddenBottom;
+  final double subtitlePadH;
+  final double subtitlePadV;
+  final double subtitleFontSize;
+  final double translationGap;
+  final double cefrBaseHeight;
+  final double micSize;
+  final double micIconSize;
+  final double micGapVisible;
+  final bool micDropsOnHide;
+  final double micHiddenBottom;
+  final double micRightExtra;
+
+  double get contentHeight =>
+      barPadTop + scrubberHeight + scrubberToRowGap + buttonRowHeight + barPadBottom;
+
+  double effectiveSafeBottom(EdgeInsets safePadding) => useFullSafeBottom
+      ? safePadding.bottom
+      : (safePadding.bottom > 0 ? math.min(safePadding.bottom, compactSafeBottom) : 0.0);
+
+  double fallbackBarHeight(EdgeInsets safePadding) =>
+      contentHeight + effectiveSafeBottom(safePadding);
+
+  static const _FullscreenLayoutSpec phoneLandscape = _FullscreenLayoutSpec(
+    barPadTop: 4.0,
+    barPadBottom: 2.0,
+    barPadH: 14.0,
+    scrubberHeight: 24.0,
+    scrubberToRowGap: 2.0,
+    buttonRowHeight: 28.0,
+    useFullSafeBottom: false,
+    compactSafeBottom: 10.0,
+    subtitleGapVisible: 6.0,
+    subtitleHiddenBottom: 10.0,
+    subtitlePadH: 12.0,
+    subtitlePadV: 6.0,
+    subtitleFontSize: 16.0,
+    translationGap: 3.0,
+    cefrBaseHeight: 9.5,
+    micSize: 36.0,
+    micIconSize: 16.0,
+    micGapVisible: 6.0,
+    micDropsOnHide: true,
+    micHiddenBottom: 10.0,
+    micRightExtra: 12.0,
+  );
+
+  static const _FullscreenLayoutSpec phonePortrait = _FullscreenLayoutSpec(
+    barPadTop: 4.0,
+    barPadBottom: 4.0,
+    barPadH: 14.0,
+    scrubberHeight: 26.0,
+    scrubberToRowGap: 4.0,
+    buttonRowHeight: 32.0,
+    useFullSafeBottom: false,
+    compactSafeBottom: 22.0,
+    subtitleGapVisible: 8.0,
+    subtitleHiddenBottom: 24.0,
+    subtitlePadH: 14.0,
+    subtitlePadV: 7.0,
+    subtitleFontSize: 16.5,
+    translationGap: 3.0,
+    cefrBaseHeight: 10.0,
+    micSize: 38.0,
+    micIconSize: 17.0,
+    micGapVisible: 8.0,
+    micDropsOnHide: true,
+    micHiddenBottom: 24.0,
+    micRightExtra: 14.0,
+  );
+
+  static const _FullscreenLayoutSpec tablet = _FullscreenLayoutSpec(
+    barPadTop: 6.0,
+    barPadBottom: 4.0,
+    barPadH: 20.0,
+    scrubberHeight: 28.0,
+    scrubberToRowGap: 4.0,
+    buttonRowHeight: 32.0,
+    useFullSafeBottom: false,
+    compactSafeBottom: 16.0,
+    subtitleGapVisible: 10.0,
+    subtitleHiddenBottom: 18.0,
+    subtitlePadH: 18.0,
+    subtitlePadV: 8.0,
+    subtitleFontSize: 20.0,
+    translationGap: 4.0,
+    cefrBaseHeight: 10.5,
+    micSize: 42.0,
+    micIconSize: 18.0,
+    micGapVisible: 10.0,
+    micDropsOnHide: true,
+    micHiddenBottom: 18.0,
+    micRightExtra: 16.0,
+  );
+
+  // Preserves exact Windows & macOS fullscreen layout (zero regression).
+  static const _FullscreenLayoutSpec desktop = _FullscreenLayoutSpec(
+    barPadTop: 8.0,
+    barPadBottom: 6.0,
+    barPadH: 16.0,
+    scrubberHeight: 28.0,
+    scrubberToRowGap: 6.0,
+    buttonRowHeight: 32.0,
+    useFullSafeBottom: true,
+    compactSafeBottom: 0.0,
+    subtitleGapVisible: 12.0,
+    subtitleHiddenBottom: 20.0,
+    subtitlePadH: 18.0,
+    subtitlePadV: 10.0,
+    subtitleFontSize: 21.0,
+    translationGap: 5.0,
+    cefrBaseHeight: 11.0,
+    micSize: 44.0,
+    micIconSize: 19.0,
+    micGapVisible: 8.0,
+    micDropsOnHide: false,
+    micHiddenBottom: 8.0,
+    micRightExtra: 16.0,
+  );
+
+  static _FullscreenLayoutSpec resolve(DeviceClass deviceClass) {
+    if (deviceClass.formFactor == DeviceFormFactor.desktop) return desktop;
+    if (deviceClass.formFactor == DeviceFormFactor.tablet) return tablet;
+    return deviceClass.orientation == ScreenOrientation.portrait
+        ? phonePortrait
+        : phoneLandscape;
+  }
+}
+
 /// Fullscreen v4 immersive overlay implementing:
 /// - Pure empty-subtitle fullscreen (zero hint/buttons/mic/hidden-pill).
 /// - Subtitle-backdrop-anchored circular mic button whose idle opacity tracks
@@ -75,6 +244,7 @@ class _FullscreenPlayerOverlayState
   );
   Rect? _wordAnchorRect;
   double? _measuredBottomControlsHeight;
+  _FullscreenLayoutSpec? _measuredSpec;
   Timer? _hideTimer;
   Timer? _recordTickTimer;
   Timer? _exitResetTimer;
@@ -88,8 +258,6 @@ class _FullscreenPlayerOverlayState
   int _subtitleSettingsTab = 0;
   bool _isTempSlowActive = false;
   int _snapshotLoadGeneration = 0;
-
-  static const double _bottomControlsFallbackContentHeight = 80.0;
 
   static const List<double> _speedPresets = <double>[
     0.5,
@@ -603,6 +771,11 @@ class _FullscreenPlayerOverlayState
     final size = MediaQuery.sizeOf(context);
     final safePadding = MediaQuery.paddingOf(context);
     final deviceClass = EchoDeviceClassScope.of(context);
+    final layoutSpec = _FullscreenLayoutSpec.resolve(deviceClass);
+    if (!identical(_measuredSpec, layoutSpec)) {
+      _measuredSpec = layoutSpec;
+      _measuredBottomControlsHeight = null;
+    }
     final isPhonePortrait =
         deviceClass.formFactor == DeviceFormFactor.phone &&
             deviceClass.orientation == ScreenOrientation.portrait;
@@ -611,18 +784,17 @@ class _FullscreenPlayerOverlayState
             size.width >= 1024;
     final rightDrawerWidth = dockRightDrawer ? 348.0 : 0.0;
     final bottomControlsHeight = _measuredBottomControlsHeight ??
-        (safePadding.bottom + _bottomControlsFallbackContentHeight);
-    final contentBottomOffset = switch (prefs.verticalPosition) {
-      SubtitleVerticalPosition.bottom => _controlsVisible
-          ? (bottomControlsHeight + 12.0)
-          : (safePadding.bottom + 20.0),
-      SubtitleVerticalPosition.middle => _controlsVisible
-          ? (bottomControlsHeight + 48.0)
-          : (safePadding.bottom + 56.0),
-      SubtitleVerticalPosition.high => _controlsVisible
-          ? (bottomControlsHeight + 84.0)
-          : (safePadding.bottom + 94.0),
-    };
+        layoutSpec.fallbackBarHeight(safePadding);
+    // Product decision (#133): fullscreen subtitles only anchor at bottom
+    // ("靠下"); middle/high are removed as product options.
+    final contentBottomOffset = _controlsVisible
+        ? (bottomControlsHeight + layoutSpec.subtitleGapVisible)
+        : (layoutSpec.useFullSafeBottom
+            ? (safePadding.bottom + layoutSpec.subtitleHiddenBottom)
+            : layoutSpec.subtitleHiddenBottom);
+    final micBottomOffset = _controlsVisible || !layoutSpec.micDropsOnHide
+        ? (bottomControlsHeight + layoutSpec.micGapVisible)
+        : layoutSpec.micHiddenBottom;
 
     return Material(
       type: MaterialType.transparency,
@@ -693,7 +865,14 @@ class _FullscreenPlayerOverlayState
                   duration: const Duration(milliseconds: 220),
                   curve: const Cubic(0.22, 1.0, 0.36, 1.0),
                   left: math.max(16.0, safePadding.left + 12.0),
-                  right: math.max(16.0, safePadding.right + 12.0) +
+                  right: (isPhonePortrait
+                          ? (math.max(
+                                20.0,
+                                safePadding.right + layoutSpec.micRightExtra,
+                              ) +
+                              layoutSpec.micSize +
+                              8.0)
+                          : math.max(16.0, safePadding.right + 12.0)) +
                       rightDrawerWidth,
                   bottom: contentBottomOffset,
                   child: _buildSubtitleStage(
@@ -702,6 +881,7 @@ class _FullscreenPlayerOverlayState
                     controller: controller,
                     prefs: prefs,
                     isPhonePortrait: isPhonePortrait,
+                    layoutSpec: layoutSpec,
                   ),
                 ),
 
@@ -958,6 +1138,7 @@ class _FullscreenPlayerOverlayState
                       hasCues: hasCues,
                       isPhonePortrait: isPhonePortrait,
                       dockRightDrawer: dockRightDrawer,
+                      layoutSpec: layoutSpec,
                     ),
                   ),
                 ),
@@ -965,18 +1146,24 @@ class _FullscreenPlayerOverlayState
 
               // Fixed-position shadowing mic button (placed above L1 bottom
               // controls so transparent gradients never intercept taps, and
-              // anchored independently of subtitle height/visibility).
+              // drops down beside the subtitle on mobile when controls hide).
               if (hasCues)
-                Positioned(
-                  right: math.max(20.0, safePadding.right + 16.0) +
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                  right: math.max(
+                        20.0,
+                        safePadding.right + layoutSpec.micRightExtra,
+                      ) +
                       rightDrawerWidth,
-                  bottom: bottomControlsHeight + 8.0,
+                  bottom: micBottomOffset,
                   child: _buildFixedShadowMicButton(
                     tokens: tokens,
                     uiState: uiState,
                     controller: controller,
                     prefs: prefs,
                     isPhonePortrait: isPhonePortrait,
+                    layoutSpec: layoutSpec,
                   ),
                 ),
 
@@ -1165,6 +1352,7 @@ class _FullscreenPlayerOverlayState
     required IntensivePlayerController controller,
     required SubtitleAppearancePrefs prefs,
     required bool isPhonePortrait,
+    required _FullscreenLayoutSpec layoutSpec,
   }) {
     final shadow = uiState.shadowingState;
     final isRecording = shadow.isRecording;
@@ -1174,7 +1362,7 @@ class _FullscreenPlayerOverlayState
         shadow.comparisonTarget == ShadowComparisonTarget.selfRecording;
     final isComparing = isComparingOriginal || isComparingSelf;
     final micActive = isRecording || isComparing;
-    final micSize = isPhonePortrait ? 40.0 : 44.0;
+    final micSize = layoutSpec.micSize;
     final subAlpha = prefs.backdropStyle == SubtitleBackdropStyle.shadow
         ? 0.0
         : prefs.backdropOpacity;
@@ -1277,7 +1465,7 @@ class _FullscreenPlayerOverlayState
                         )
                       : EchoV6Icon(
                           EchoV6IconKind.mic,
-                          size: isPhonePortrait ? 17 : 19,
+                          size: layoutSpec.micIconSize,
                           color: tokens.mediaOverlayForeground,
                         ),
                 ),
@@ -1295,6 +1483,7 @@ class _FullscreenPlayerOverlayState
     required IntensivePlayerController controller,
     required SubtitleAppearancePrefs prefs,
     required bool isPhonePortrait,
+    required _FullscreenLayoutSpec layoutSpec,
   }) {
     final cue = uiState.activeCue;
     if (cue == null) return const SizedBox.shrink();
@@ -1321,7 +1510,7 @@ class _FullscreenPlayerOverlayState
         ? 0.0
         : prefs.backdropOpacity;
 
-    final primaryTextSize = (isPhonePortrait ? 17.0 : 21.0) * prefs.fontScale;
+    final primaryTextSize = layoutSpec.subtitleFontSize * prefs.fontScale;
     final secondaryTextSize = primaryTextSize * 0.74;
     final analyzed = cueAnalysis.tokens;
     final matchedGlossEntries = matchCueGlossEntriesForChunks(
@@ -1363,7 +1552,10 @@ class _FullscreenPlayerOverlayState
         constraints: prefs.backdropStyle == SubtitleBackdropStyle.band
             ? null
             : const BoxConstraints(maxWidth: 760),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        padding: EdgeInsets.symmetric(
+          horizontal: layoutSpec.subtitlePadH,
+          vertical: layoutSpec.subtitlePadV,
+        ),
         decoration: BoxDecoration(
           color: prefs.backdropStyle == SubtitleBackdropStyle.shadow
               ? Colors.transparent
@@ -1396,7 +1588,7 @@ class _FullscreenPlayerOverlayState
                     prefs: prefs,
                     fontSize: primaryTextSize,
                     cefrSlotHeight: math.max(
-                      11.0,
+                      layoutSpec.cefrBaseHeight,
                       MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
                     ),
                     shadows: textShadows,
@@ -1422,7 +1614,7 @@ class _FullscreenPlayerOverlayState
               ],
             ),
             if (showTranslation) ...<Widget>[
-              const SizedBox(height: 5),
+              SizedBox(height: layoutSpec.translationGap),
               Text(
                 cue.translation,
                 maxLines: 2,
@@ -1664,6 +1856,7 @@ class _FullscreenPlayerOverlayState
     required bool hasCues,
     required bool isPhonePortrait,
     required bool dockRightDrawer,
+    required _FullscreenLayoutSpec layoutSpec,
   }) {
     final durMs = math.max(1, uiState.playback.duration.inMilliseconds);
     final posMs = uiState.playback.position.inMilliseconds.clamp(0, durMs);
@@ -1683,12 +1876,12 @@ class _FullscreenPlayerOverlayState
     final compactIconStyle = IconButton.styleFrom(
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: EdgeInsets.zero,
-      minimumSize: const Size(32, 32),
-      fixedSize: const Size(32, 32),
+      minimumSize: Size(layoutSpec.buttonRowHeight, layoutSpec.buttonRowHeight),
+      fixedSize: Size(layoutSpec.buttonRowHeight, layoutSpec.buttonRowHeight),
     );
 
     final scrubberRow = SizedBox(
-      height: 28,
+      height: layoutSpec.scrubberHeight,
       child: Row(
         children: <Widget>[
           Text(
@@ -1705,7 +1898,9 @@ class _FullscreenPlayerOverlayState
               data: SliderTheme.of(context).copyWith(
                 trackHeight: 3,
                 thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                overlayShape: RoundSliderOverlayShape(
+                  overlayRadius: layoutSpec.scrubberHeight / 2,
+                ),
                 activeTrackColor: tokens.accentPrimary,
                 inactiveTrackColor: tokens.mediaOverlayTrack,
                 thumbColor: tokens.mediaOverlayForeground,
@@ -1838,16 +2033,27 @@ class _FullscreenPlayerOverlayState
           ),
           child: SafeArea(
             top: false,
+            bottom: layoutSpec.useFullSafeBottom,
             right: !dockRightDrawer,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              padding: EdgeInsets.fromLTRB(
+                layoutSpec.barPadH,
+                layoutSpec.barPadTop,
+                layoutSpec.barPadH,
+                layoutSpec.barPadBottom +
+                    (layoutSpec.useFullSafeBottom
+                        ? 0.0
+                        : layoutSpec.effectiveSafeBottom(
+                            MediaQuery.paddingOf(context),
+                          )),
+              ),
               child: Listener(
                 onPointerDown: (_) => _revealControls(),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     scrubberRow,
-                    const SizedBox(height: 6),
+                    SizedBox(height: layoutSpec.scrubberToRowGap),
                     if (isPhonePortrait)
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2671,29 +2877,7 @@ class _FullscreenPlayerOverlayState
                         onChanged: (v) =>
                             updatePrefs(prefs.copyWith(fontScale: v)),
                       ),
-                      const SizedBox(height: 8),
-                      const EchoSectionHeader(title: '垂直位置'),
-                      EchoSegmentedControl<SubtitleVerticalPosition>(
-                        value: prefs.verticalPosition,
-                        options: const <EchoSegmentOption<
-                            SubtitleVerticalPosition>>[
-                          EchoSegmentOption(
-                            value: SubtitleVerticalPosition.bottom,
-                            label: '贴底',
-                          ),
-                          EchoSegmentOption(
-                            value: SubtitleVerticalPosition.middle,
-                            label: '适中',
-                          ),
-                          EchoSegmentOption(
-                            value: SubtitleVerticalPosition.high,
-                            label: '偏上',
-                          ),
-                        ],
-                        onChanged: (pos) =>
-                            updatePrefs(prefs.copyWith(verticalPosition: pos)),
-                      ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 10),
                       const EchoSectionHeader(title: '背景衬底'),
                       EchoSegmentedControl<SubtitleBackdropStyle>(
                         value: prefs.backdropStyle,

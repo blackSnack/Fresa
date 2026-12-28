@@ -375,7 +375,7 @@ void main() {
       tester
           .getSize(find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')))
           .width,
-      40.0,
+      38.0,
     );
     await tester.tap(find.byKey(const ValueKey<String>('fullscreen_rate_menu')));
     await tester.pumpAndSettle();
@@ -401,7 +401,7 @@ void main() {
           orientation: ScreenOrientation.portrait,
         ),
         desktop: false,
-        expectedMic: 40.0,
+        expectedMic: 38.0,
       ),
       (
         size: Size(768, 1024),
@@ -411,7 +411,7 @@ void main() {
           orientation: ScreenOrientation.portrait,
         ),
         desktop: false,
-        expectedMic: 44.0,
+        expectedMic: 42.0,
       ),
       (
         size: Size(1024, 768),
@@ -421,7 +421,7 @@ void main() {
           orientation: ScreenOrientation.landscape,
         ),
         desktop: false,
-        expectedMic: 44.0,
+        expectedMic: 42.0,
       ),
       (
         size: Size(375, 1024),
@@ -431,7 +431,7 @@ void main() {
           orientation: ScreenOrientation.portrait,
         ),
         desktop: false,
-        expectedMic: 44.0,
+        expectedMic: 42.0,
       ),
       (
         size: Size(1280, 800),
@@ -777,7 +777,7 @@ void main() {
         final portraitBar = tester.getRect(
           find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
         );
-        expect(portraitBar.height, closeTo(114.0, 2.0));
+        expect(portraitBar.height, closeTo(92.0, 2.0));
 
         // Dragging the compact 28px slider still seeks cleanly.
         await tester.drag(
@@ -814,14 +814,14 @@ void main() {
           find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
         );
 
-        expect(landscapeBar.height, closeTo(101.0, 2.0));
+        expect(landscapeBar.height, closeTo(70.0, 2.0));
         expect(
           landscapeBar.top - landscapeSubtitle.bottom,
-          inInclusiveRange(6.0, 24.0),
+          inInclusiveRange(4.0, 12.0),
         );
         expect(
           landscapeBar.top - landscapeMic.bottom,
-          inInclusiveRange(4.0, 20.0),
+          inInclusiveRange(4.0, 12.0),
         );
         expect(tester.takeException(), isNull);
       },
