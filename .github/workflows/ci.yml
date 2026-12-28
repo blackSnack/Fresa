@@ -33,6 +33,7 @@ jobs:
         working-directory: apps/echo_app
         run: flutter gen-l10n
       - name: Architecture dependency guard
+        id: arch_guard
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -41,9 +42,82 @@ jobs:
           dart test tool/arch_guard_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
+        id: static_analysis
         run: dart run melos run analyze
       - name: Unit & widget tests
+        id: unit_tests
         run: dart run melos run test:unit
+      - name: Write Windows verify evidence
+        if: always()
+        shell: pwsh
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_ARCH_GUARD: ${{ steps.arch_guard.outcome }}
+          OUTCOME_ANALYZE: ${{ steps.static_analysis.outcome }}
+          OUTCOME_UNIT_TESTS: ${{ steps.unit_tests.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkoutSha = $env:FALLBACK_SHA
+          $treeSha = ''
+          try {
+            $gitHead = (git rev-parse HEAD 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitHead)) {
+              $checkoutSha = $gitHead.Trim()
+            }
+            $gitTree = (git rev-parse 'HEAD^{tree}' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitTree)) {
+              $treeSha = $gitTree.Trim()
+            }
+          } catch {}
+          $shortSha = $checkoutSha.Substring(0, 7)
+          Add-Content -Path $env:GITHUB_ENV -Value "VERIFY_SHORT_SHA=$shortSha"
+          $outcomes = @($env:OUTCOME_ARCH_GUARD, $env:OUTCOME_ANALYZE, $env:OUTCOME_UNIT_TESTS)
+          if ($outcomes -contains 'failure' -or $env:JOB_STATUS -eq 'failure') {
+            $verdict = 'FAIL'
+          } elseif (($outcomes | Where-Object { $_ -eq 'success' }).Count -eq 3 -and $env:JOB_STATUS -eq 'success') {
+            $verdict = 'PASS'
+          } else {
+            $verdict = 'NOT_RUN'
+          }
+          $payload = [ordered]@{
+            schema_version = 1
+            job            = 'verify'
+            runner_os      = 'windows-latest'
+            sha            = $checkoutSha
+            short_sha      = $shortSha
+            tree_sha       = $treeSha
+            pr_head_sha    = $env:EVIDENCE_PR_HEAD_SHA
+            event          = $env:EVIDENCE_EVENT
+            ref            = $env:EVIDENCE_REF
+            run_id         = $env:EVIDENCE_RUN_ID
+            run_url        = $env:EVIDENCE_RUN_URL
+            recorded_at    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            job_status     = $env:JOB_STATUS
+            status         = $verdict
+            steps          = [ordered]@{
+              architecture_guard    = $env:OUTCOME_ARCH_GUARD
+              static_analysis       = $env:OUTCOME_ANALYZE
+              unit_and_widget_tests = $env:OUTCOME_UNIT_TESTS
+            }
+            scope_note     = 'Windows hosted runner (windows-latest): architecture guard + melos analyze + melos test:unit. Windows release build is verified separately by build-windows (artifact echo-speak-dev-windows-x64-<sha7>). Interactive desktop GPU/audio live QA is not run on headless windows-latest.'
+          }
+          $outDir = 'dist/windows-verify-evidence'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $payload | ConvertTo-Json -Depth 4 | Set-Content -Path "$outDir/windows_verify_evidence.json" -Encoding UTF8
+      - name: Upload Windows verify evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-windows-verify-evidence-${{ env.VERIFY_SHORT_SHA || github.run_id }}
+          path: dist/windows-verify-evidence/windows_verify_evidence.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   verify-backend:
     runs-on: ubuntu-latest
