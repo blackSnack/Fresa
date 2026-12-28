@@ -685,4 +685,93 @@ void main() {
       expect(cancelCalls, greaterThanOrEqualTo(2));
     },
   );
+
+  test(
+    'forwards httpHeaders and caches remote SMB loopback VAD envelope across primary/secondary & proxy rebind while rejecting unregistered URIs (#263)',
+    () async {
+      var nativeDecodeCalls = 0;
+      Map<String, Object?>? lastArgs;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          nativeDecodeCalls++;
+          final args = (call.arguments as Map).cast<String, Object?>();
+          lastArgs = args;
+          final outPath = args['outputPath']! as String;
+          await File(outPath).writeAsBytes(List<int>.filled(64, 1), flush: true);
+          return <String, Object?>{'byteLength': 64};
+        }
+        return null;
+      });
+
+      var isRegistered = true;
+      var activePort = 51001;
+      var activeToken = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        loopbackUriRefresher: (rawUri, {bool forceRebind = false}) async {
+          if (!isRegistered) return null;
+          return 'http://127.0.0.1:$activePort/$activeToken/42/Shameless.S01E01.mkv';
+        },
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 4000, endMs: 7500),
+          ],
+          durationMs: 90000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      // 1. First SMB call decodes & caches.
+      final first = await extractor.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:$activePort/$activeToken/42/Shameless.S01E01.mkv',
+        httpHeaders: const <String, String>{'Authorization': 'Basic YWJj'},
+        audioTrackId: '2',
+      );
+      expect(first.isOk, isTrue);
+      expect(nativeDecodeCalls, 1);
+      expect(
+        (lastArgs?['httpHeaders'] as Map?)?['Authorization'],
+        'Basic YWJj',
+      );
+      expect(lastArgs?['audioTrackId'], '2');
+
+      // 2. Second call (e.g. secondary subtitle align after proxy rebind) hits session cache.
+      activePort = 52002;
+      activeToken = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      final second = await extractor.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:51001/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/42/Shameless.S01E01.mkv',
+        httpHeaders: const <String, String>{'Authorization': 'Basic YWJj'},
+        audioTrackId: '2',
+      );
+      expect(second.isOk, isTrue);
+      expect(nativeDecodeCalls, 1);
+
+      // 3. Different audioTrackId MUST miss cache and decode the new track.
+      final track1 = await extractor.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:$activePort/$activeToken/42/Shameless.S01E01.mkv',
+        httpHeaders: const <String, String>{'Authorization': 'Basic YWJj'},
+        audioTrackId: '1',
+      );
+      expect(track1.isOk, isTrue);
+      expect(nativeDecodeCalls, 2);
+
+      // 4. Unregistered proxy URI MUST fail fast instead of returning stale cache.
+      isRegistered = false;
+      final dead = await extractor.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:$activePort/$activeToken/42/Shameless.S01E01.mkv',
+        httpHeaders: const <String, String>{'Authorization': 'Basic YWJj'},
+        audioTrackId: '2',
+      );
+      expect(dead.isErr, isTrue);
+      expect(dead.errorOrNull!.code, EchoErrorCode.networkError);
+    },
+  );
 }

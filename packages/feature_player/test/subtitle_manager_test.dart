@@ -1449,6 +1449,7 @@ final class _FakeEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,

@@ -289,6 +289,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         title: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
         sourceUri: currentRequest.sourceUri,
+        httpHeaders: currentRequest.httpHeaders,
         repository: repo,
         pickLocalSubtitle: picker,
         audioController: controller.audioTrackController,
