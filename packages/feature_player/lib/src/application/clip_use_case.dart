@@ -180,10 +180,18 @@ final class ClipUseCase {
     final AtomicClipCommitResult committed;
     final String languageCode = command.libraryId.value;
     try {
+      print(
+        '[DEBUG-131] usecase extract start scheme=${command.source.scheme.name} '
+        'range=${command.startMs}..${command.endMs}',
+      );
       final extractRes = await audioExtractionPort.extractClip(
         extractRequest,
         cancelToken: command.cancelToken,
         onProgress: command.onProgress,
+      );
+      print(
+        "[DEBUG-131] usecase extract result ok=${extractRes.isOk} "
+        "code=${extractRes.isErr ? extractRes.errorOrNull!.code.name : 'ok'}",
       );
       if (extractRes.isErr) {
         return Err<AtomicClipCommitResult, EchoError>(
@@ -260,6 +268,10 @@ final class ClipUseCase {
           ),
         ),
         expectation: command.expectation,
+      );
+      print(
+        "[DEBUG-131] usecase commit result ok=${commitRes.isOk} "
+        "code=${commitRes.isErr ? commitRes.errorOrNull!.code.name : 'ok'}",
       );
       if (commitRes.isErr) {
         return Err<AtomicClipCommitResult, EchoError>(commitRes.errorOrNull!);
