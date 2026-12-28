@@ -114,6 +114,7 @@ def main() -> int:
     parser.add_argument("--ready-file", default="")
     parser.add_argument("--probe-only", action="store_true")
     parser.add_argument("--verify-shares", action="store_true")
+    parser.add_argument("--no-signing", action="store_true")
     args = parser.parse_args()
 
     if args.probe_only:
@@ -142,8 +143,43 @@ def main() -> int:
         print(f"ERROR: share directory does not exist: {share_dir}", file=sys.stderr)
         return 2
 
-    from impacket import smbserver  # type: ignore[import-untyped]
+    import impacket  # type: ignore[import-untyped]
+    from impacket import smb2, smbserver  # type: ignore[import-untyped]
     from impacket.ntlm import compute_lmhash, compute_nthash  # type: ignore[import-untyped]
+
+    print(f"impacket_version={getattr(impacket, '__version__', 'unknown')} no_signing={args.no_signing}", flush=True)
+
+    # Optionally emulate Samba `server signing = disabled` on the test LAN share
+    # so SMB2 clients (like smb_connect 0.0.9 using AuthenticationType.USER for
+    # blank guest creds) do not abort after SESSION_SETUP due to missing key.
+    if args.no_signing:
+        orig_neg = getattr(smbserver.SMB2Commands, "smb2Negotiate", None)
+        if orig_neg is not None:
+            def _neg_no_signing(self, connId, smbServer, recvPacket, transCommands):
+                resp_cmds, resp_err = orig_neg(self, connId, smbServer, recvPacket, transCommands)
+                try:
+                    for cmd in (resp_cmds or []):
+                        if isinstance(cmd, smb2.SMB2Negotiate_Response):
+                            cmd["SecurityMode"] = 0
+                except Exception as exc:  # noqa: BLE001
+                    print(f"WARN_NO_SIGNING_NEG={exc}", flush=True)
+                return resp_cmds, resp_err
+            smbserver.SMB2Commands.smb2Negotiate = _neg_no_signing
+            print("Patched smb2Negotiate SecurityMode=0 (server signing = disabled)", flush=True)
+
+        orig_ss = getattr(smbserver.SMB2Commands, "smb2SessionSetup", None)
+        if orig_ss is not None:
+            def _ss_no_signing(self, connId, smbServer, recvPacket, transCommands):
+                resp_cmds, resp_err = orig_ss(self, connId, smbServer, recvPacket, transCommands)
+                try:
+                    conn_data = smbServer.getConnectionData(connId)
+                    conn_data["SigningActivated"] = False
+                    smbServer.setConnectionData(connId, conn_data)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"WARN_NO_SIGNING_SS={exc}", flush=True)
+                return resp_cmds, resp_err
+            smbserver.SMB2Commands.smb2SessionSetup = _ss_no_signing
+            print("Patched smb2SessionSetup SigningActivated=False", flush=True)
 
     server = smbserver.SimpleSMBServer(listenAddress=args.host, listenPort=args.port)
     server.setSMB2Support(True)

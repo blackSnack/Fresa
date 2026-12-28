@@ -251,12 +251,62 @@ if [ "$SMB2_READY" = "1" ]; then
   run_dart_smb_probe "$OUT_DIR/smb_dart_probe_impacket.log"
 fi
 
-# Check whether guest share works with real Dart smb_connect on impacket.
+# Check whether guest share works with real Dart smb_connect on default impacket.
 DART_GUEST_OK=0
 if [ -f "$OUT_DIR/smb_dart_probe_impacket.log" ] && grep -q "\[PROBE:guest_user_type\] listFiles OK" "$OUT_DIR/smb_dart_probe_impacket.log"; then
   DART_GUEST_OK=1
 fi
 echo "IMPACKET_DART_GUEST_OK=$DART_GUEST_OK"
+
+# If default impacket fails guest smb_connect (signing/session-key mismatch),
+# restart impacket with --no-signing (equivalent to Samba `server signing = disabled`)
+# and re-probe with the exact same Dart smb_connect client.
+if [ "$DART_GUEST_OK" != "1" ] && [ "$SMB2_READY" = "1" ]; then
+  echo "Default impacket guest smb_connect failed; restarting impacket with --no-signing..."
+  if [ -n "$SMB_PID" ]; then
+    sudo kill -TERM "$SMB_PID" >/dev/null 2>&1 || true
+    wait "$SMB_PID" >/dev/null 2>&1 || true
+    SMB_PID=""
+  fi
+  sleep 1
+  sudo "$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+    --share-dir "$MEDIA_DIR" \
+    --host "$SMB_HOST" \
+    --port "$SMB_PORT" \
+    --share "$SMB_SHARE" \
+    --guest-share "$SMB_GUEST_SHARE" \
+    --username "$SMB_USER" \
+    --password "$SMB_PASS" \
+    --no-signing \
+    --log-file "$OUT_DIR/smbserver_nosign.log" \
+    --ready-file "$WORK_DIR/smb_nosign.ready" \
+    >"$OUT_DIR/smbserver_nosign_stdout.log" 2>&1 &
+  SMB_PID=$!
+  SMB2_READY=0
+  for attempt in $(seq 1 20); do
+    if "$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+      --verify-shares \
+      --host "$SMB_HOST" \
+      --port "$SMB_PORT" \
+      --share "$SMB_SHARE" \
+      --guest-share "$SMB_GUEST_SHARE" \
+      --username "$SMB_USER" \
+      --password "$SMB_PASS" >/dev/null 2>&1; then
+      SMB2_READY=1
+      break
+    fi
+    sleep 1
+  done
+  echo "IMPACKET_NOSIGN_SMB2_READY=$SMB2_READY"
+  if [ "$SMB2_READY" = "1" ]; then
+    SMB_BACKEND="impacket_no_signing"
+    run_dart_smb_probe "$OUT_DIR/smb_dart_probe_impacket_nosign.log"
+    if grep -q "\[PROBE:guest_user_type\] listFiles OK" "$OUT_DIR/smb_dart_probe_impacket_nosign.log"; then
+      DART_GUEST_OK=1
+    fi
+  fi
+fi
+echo "IMPACKET_FINAL_DART_GUEST_OK=$DART_GUEST_OK"
 
 # Prefer real Samba (smbd) if installed AND impacket guest fails with smb_connect.
 SMBD_BIN="${REHEARSAL_SMBD_BIN:-}"
