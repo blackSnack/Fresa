@@ -154,6 +154,34 @@ final class PlatformAudioEnvelopeExtractor
         parsed.host == '127.0.0.1';
   }
 
+  Future<Result<String, EchoError>> _refreshLoopbackUriSafely(
+    String uri, {
+    required bool forceRebind,
+  }) async {
+    final refresher = _loopbackUriRefresher;
+    if (refresher == null) return Ok<String, EchoError>(uri);
+    try {
+      final refreshed = await refresher(uri, forceRebind: forceRebind);
+      if (refreshed == null || refreshed.isEmpty) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.networkError,
+            message: 'SMB 串流代理已失效，请重新打开媒体后再试',
+          ),
+        );
+      }
+      return Ok<String, EchoError>(refreshed);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'SMB 串流代理重建失败，请检查网络或重新打开媒体后再试',
+          cause: e,
+        ),
+      );
+    }
+  }
+
   Future<Map<String, Object?>?> _invokeExtractPcmWithGuards({
     required String extractionId,
     required Map<String, Object?> args,
@@ -402,7 +430,7 @@ final class PlatformAudioEnvelopeExtractor
       if (isHttp &&
           _isLoopbackHttpUri(effectivePath) &&
           _loopbackUriRefresher != null) {
-        final refreshed = await _loopbackUriRefresher(
+        final refreshRes = await _refreshLoopbackUriSafely(
           effectivePath,
           forceRebind: false,
         );
@@ -411,15 +439,10 @@ final class PlatformAudioEnvelopeExtractor
             EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
           );
         }
-        if (refreshed == null || refreshed.isEmpty) {
-          return const Err(
-            EchoError(
-              code: EchoErrorCode.networkError,
-              message: 'SMB 串流代理已失效，请重新打开媒体后再试',
-            ),
-          );
+        if (refreshRes.isErr) {
+          return Err(refreshRes.errorOrNull!);
         }
-        effectivePath = refreshed;
+        effectivePath = refreshRes.valueOrNull!;
       }
       if (!isHttp && !File(effectivePath).existsSync()) {
         return const Err(
@@ -504,18 +527,15 @@ final class PlatformAudioEnvelopeExtractor
                     e.code == 'MPV_LOAD_FAILED' ||
                     e.code == 'OPEN_TIMEOUT');
             if (!canRebindRetry) break;
-            final rebound = await _loopbackUriRefresher!(
+            final rebindRes = await _refreshLoopbackUriSafely(
               effectivePath,
               forceRebind: true,
             );
-            if (rebound == null || rebound.isEmpty) {
-              lastNativeError = const EchoError(
-                code: EchoErrorCode.networkError,
-                message: 'SMB 串流代理已失效，请重新打开媒体后再试',
-              );
+            if (rebindRes.isErr) {
+              lastNativeError = rebindRes.errorOrNull!;
               break;
             }
-            effectivePath = rebound;
+            effectivePath = rebindRes.valueOrNull!;
             try {
               if (tempPcm.existsSync()) tempPcm.deleteSync();
             } catch (_) {}

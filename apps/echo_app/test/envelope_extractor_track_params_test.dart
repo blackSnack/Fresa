@@ -542,6 +542,65 @@ void main() {
   );
 
   test(
+    'converts loopback proxy refresh/rebind exceptions into Err(networkError) without throwing across package boundary (#128/#263)',
+    () async {
+      const deadUri = 'http://127.0.0.1:57770/oldtok/4/Shameless.S01E01.mkv';
+      const firstLiveUri = 'http://127.0.0.1:57856/tok2/4/Shameless.S01E01.mkv';
+
+      // 1. Initial refresh throws SocketException (e.g. HttpServer.bind fails).
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return null;
+      });
+      final failOnInitial = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        loopbackUriRefresher: (_, {bool forceRebind = false}) async {
+          throw const SocketException('bind failed');
+        },
+      );
+      final initialErr = await failOnInitial.extractSpeechEnvelope(
+        sourceUri: deadUri,
+      );
+      expect(initialErr.isErr, isTrue);
+      expect(initialErr.errorOrNull!.code, EchoErrorCode.networkError);
+      expect(initialErr.errorOrNull!.message, contains('SMB 串流代理重建失败'));
+      expect(recordedCalls, isEmpty);
+
+      // 2. Forced rebind during retry throws SocketException.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'extractPcm16ToFile') {
+          throw PlatformException(
+            code: 'SOURCE_OPEN_FAILED',
+            message: 'Connection refused',
+          );
+        }
+        return null;
+      });
+      final failOnRetryRebind = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        loopbackUriRefresher: (uri, {bool forceRebind = false}) async {
+          if (forceRebind) {
+            throw const SocketException('forced rebind failed');
+          }
+          return firstLiveUri;
+        },
+      );
+      final retryErr = await failOnRetryRebind.extractSpeechEnvelope(
+        sourceUri: deadUri,
+      );
+      expect(retryErr.isErr, isTrue);
+      expect(retryErr.errorOrNull!.code, EchoErrorCode.networkError);
+      expect(retryErr.errorOrNull!.message, contains('SMB 串流代理重建失败'));
+      expect(recordedCalls.map((c) => c.method), <String>['extractPcm16ToFile']);
+    },
+  );
+
+  test(
     'maps native OPEN_TIMEOUT, READ_TIMEOUT, and AUDIO_OUTPUT_UNAVAILABLE cleanly and bounds hung native calls (#263)',
     () async {
       const smbUri = 'http://127.0.0.1:57856/tok/4/Shameless.S01E01.mkv';
