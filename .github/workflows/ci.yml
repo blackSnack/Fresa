@@ -177,6 +177,7 @@ jobs:
           # behind a stdio buffer. (A plain `| tee file` buffers the file, and
           # a FIFO would block forever when a grandchild keeps the write end
           # open, so neither is safe here.)
+          command -v perl >/dev/null 2>&1 || { echo "::error::perl is required for the auto-flushing log tee"; exit 1; }
           IOS_E2E_LOG_TEE='BEGIN { $|=1; open(FH, ">>", $ENV{IOS_E2E_LOGFILE}) or die $!; select((select(FH), $|=1)[0]); } { print; print FH $_; }'
           run_device_test() {
             local label="$1"
