@@ -545,10 +545,10 @@ if [ -n "$VIDEO_PID" ]; then
   VIDEO_PID=""
 fi
 
-# 11b. Group 2 (PR #299 mobile_subtitle_layout_e2e_test.dart) — 3-state guard + real Simulator execution.
-echo "Step 5: Group 2 subtitle layout guard & real Simulator E2E..."
+# 11b. Group 2 (PR #299 mobile_subtitle_layout_e2e_test.dart) — guard (enforce-aware) + real Simulator execution.
+echo "Step 5: Group 2 subtitle layout guard & real Simulator E2E (enforce=${ENFORCE})..."
 GROUP2_LOG="$OUT_DIR/group2_subtitle_layout_e2e.log"
-if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SHA" "$OUT_DIR"; then
+if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SHA" "$OUT_DIR" "$ENFORCE"; then
   GROUP2_STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state","NOT_RUN"))' "$OUT_DIR/group2_guard.json")"
   if [ "$GROUP2_STATE" = "EXECUTE_REQUIRED" ]; then
     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -566,23 +566,37 @@ out_path, guard_path, log_path, rc_s = sys.argv[1:5]
 rc = int(rc_s)
 guard = json.load(open(guard_path, encoding="utf-8")) if os.path.exists(guard_path) else {}
 log_txt = open(log_path, encoding="utf-8", errors="replace").read() if os.path.exists(log_path) else ""
-has_pass = ("All tests passed!" in log_txt) or bool(re.search(r"\+\d+:", log_txt))
+has_terminal_line = "All tests passed!" in log_txt
+passed_counts = [int(n) for n in re.findall(r"\+(\d+):", log_txt)]
+passed_count = max(passed_counts) if passed_counts else 0
 zero_tests = ("No tests ran" in log_txt) or ("0 tests" in log_txt)
-if rc == 0 and has_pass and not zero_tests:
+if rc == 0 and has_terminal_line and passed_count >= 1 and not zero_tests:
     status = "PASS"
-    reason = "group2_e2e_passed"
+    reason = f"group2_e2e_passed_count={passed_count}"
 else:
     status = "FAIL"
-    reason = f"group2_e2e_failed_rc={rc}_has_pass={has_pass}_zero_tests={zero_tests}"
+    missing = []
+    if rc != 0:
+        missing.append(f"rc={rc}")
+    if not has_terminal_line:
+        missing.append("missing_terminal_line='All tests passed!'")
+    if passed_count < 1:
+        missing.append(f"passed_count={passed_count}<1")
+    if zero_tests:
+        missing.append("zero_tests_marker")
+    reason = f"group2_e2e_failed({','.join(missing)})"
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump({
         "status": status,
         "prereq_ready": True,
         "exit_code": rc,
+        "has_terminal_line": has_terminal_line,
+        "passed_count": passed_count,
+        "zero_tests_marker": zero_tests,
         "reason": reason,
         "baseline_has_group2": guard.get("baseline_has_group2", False),
         "baseline_ref": guard.get("baseline_ref", ""),
-        "evidence_basis": f"Real Simulator execution of mobile_subtitle_layout_e2e_test.dart (rc={rc}, log=group2_subtitle_layout_e2e.log); baseline_has_group2={guard.get('baseline_has_group2', False)}",
+        "evidence_basis": f"Real Simulator execution of mobile_subtitle_layout_e2e_test.dart (rc={rc}, has_terminal_line={has_terminal_line}, passed_count={passed_count}, log=group2_subtitle_layout_e2e.log); baseline_has_group2={guard.get('baseline_has_group2', False)}",
     }, fh, ensure_ascii=False, indent=2)
 PY
   else
@@ -595,7 +609,7 @@ with open(out_path, "w", encoding="utf-8") as fh:
         "status": "NOT_RUN",
         "prereq_ready": False,
         "exit_code": 0,
-        "reason": "absent_in_checkout_and_baseline_pre_pr299",
+        "reason": guard.get("reason", "absent_in_checkout_and_baseline_pre_pr299"),
         "baseline_has_group2": False,
         "baseline_ref": guard.get("baseline_ref", ""),
         "evidence_basis": guard.get("note", "Pre-#299 legacy NOT_RUN (NOT a PASS)"),
@@ -613,18 +627,20 @@ with open(out_path, "w", encoding="utf-8") as fh:
         "status": "FAIL",
         "prereq_ready": False,
         "exit_code": int(rc_s),
-        "reason": "group2_guard_gate_fail",
+        "reason": guard.get("reason", "group2_guard_gate_fail"),
         "baseline_has_group2": guard.get("baseline_has_group2", True),
         "baseline_ref": guard.get("baseline_ref", ""),
-        "evidence_basis": guard.get("note", "GATE FAIL: Group 2 test missing vs baseline"),
+        "evidence_basis": guard.get("note", "GATE FAIL: Group 2 test missing"),
     }, fh, ensure_ascii=False, indent=2)
 PY
 fi
 
-# 11c. Aggregate real same-SHA Windows CI evidence (bounded wait, never hardcoded PASS).
-echo "Step 6: Aggregating same-SHA Windows CI evidence (verify + build-windows + artifact)..."
+# 11c. Aggregate real same-SHA Windows CI evidence (bounded wait, bound to run_id & tree_sha, never hardcoded PASS).
+echo "Step 6: Aggregating same-SHA Windows CI evidence (verify + build-windows + artifacts)..."
+EXPECTED_TREE_SHA="$(git -C "$REPO_ROOT" rev-parse "${TREE_SHA}^{tree}" 2>/dev/null || echo "")"
 python3 "$REPO_ROOT/tool/rehearsal/aggregate_external_gates.py" \
   --sha "$TREE_SHA" \
+  --expected-tree-sha "$EXPECTED_TREE_SHA" \
   --out "$OUT_DIR/windows_gate_evidence.json" \
   --timeout-sec "${WINDOWS_WAIT_TIMEOUT_SEC:-1500}" \
   --poll-sec "${WINDOWS_WAIT_POLL_SEC:-30}" || true
@@ -959,9 +975,15 @@ coverage = {
         "status": win_status,
         "prereq_ready": win_prereq,
         "evidence_basis": win_note,
+        "scope_declaration": win_res.get(
+            "scope_declaration",
+            "本项只覆盖同 SHA 的 Windows 静态/单元/构建回归（verify 与 build-windows 两个 job 的结论与产物），不含原生 GPU/audio 实跑，也不是物理验收。",
+        ),
         "reason": win_res.get("reason"),
         "checks": win_res.get("checks"),
         "artifact": win_res.get("artifact"),
+        "verify_artifact": win_res.get("verify_artifact"),
+        "verify_evidence": win_res.get("verify_evidence"),
         "ci_run": win_res.get("ci_run"),
         "detail": win_note,
     },

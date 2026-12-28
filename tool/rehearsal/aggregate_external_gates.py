@@ -1,27 +1,37 @@
 #!/usr/bin/env python3
 """Aggregate real same-SHA Windows CI evidence for `windows_existing_behavior`.
 
-Reads GitHub REST API check-runs + workflow artifacts for the exact HEAD SHA:
+MANDATORY checks on the exact HEAD SHA (zero optional fallbacks, zero hardcoded PASS):
   1. Check-run `verify` (windows-latest) == completed/success
   2. Check-run `build-windows` (windows-latest) == completed/success
-  3. Non-expired, non-empty artifact `echo-speak-dev-windows-x64-<sha7>`
-     on the matching CI workflow run (head_sha == sha)
-  4. Non-expired, non-empty artifact `echo-windows-verify-evidence-<sha7>`
-     containing `windows_verify_evidence.json`, where:
-       - `sha == target_sha` (mismatch => fail-closed FAIL)
-       - `status == "PASS"` AND all 3 `steps` (`architecture_guard`,
-         `static_analysis`, `unit_and_widget_tests`) == `"success"`
+  3. Non-expired, non-empty preview artifact `echo-speak-dev-windows-x64-<sha7>`
+  4. Non-expired, non-empty artifact `echo-windows-verify-evidence-<sha7>` containing
+     `windows_verify_evidence.json`:
+       - `sha == target_sha`
+       - `tree_sha == expected_tree_sha`
+       - `run_id == matched_ci_run_id`
+       - `status == "PASS"`
+       - steps all `"success"`: `architecture_guard`, `static_analysis`,
+         `unit_and_widget_tests`
+  5. Non-expired, non-empty artifact `echo-windows-build-evidence-<sha7>` containing
+     `windows_build_evidence.json`:
+       - `sha == target_sha`
+       - `tree_sha == expected_tree_sha`
+       - `run_id == matched_ci_run_id`
+       - `status == "PASS"`
+       - steps all `"success"`: `build_windows_release`, `write_build_provenance`,
+         `package_windows_artifact`, `upload_windows_artifact`
 
-Strict 4-state verdict (NEVER hardcodes PASS):
-  - PASS    : all 4 requirements above satisfied
-  - FAIL    : any check failed, verify evidence SHA mismatch / status=FAIL /
-              step != success, OR required artifact missing/expired/empty/corrupt
-  - NOT_RUN : verify evidence status == NOT_RUN, bounded wait timed out before
-              Windows jobs completed, OR token/API unavailable
+Strict 4-state verdict:
+  - PASS    : all 5 requirements above satisfied
+  - FAIL    : any check failed, either evidence artifact missing/expired/empty/
+              unreadable, any identity field missing or mismatched, status=FAIL/invalid,
+              or any required step != "success"
+  - NOT_RUN : either evidence reports status=NOT_RUN (when no FAIL exists),
+              bounded wait timed out before Windows jobs completed, OR token/API unavailable
 
 Supports `--fixture-json` for deterministic offline static verification of
-bounded waiting and all verdict states (including verify evidence checks)
-without triggering CI.
+bounded waiting, identity binding, and both evidence payloads without triggering CI.
 """
 
 from __future__ import annotations
@@ -44,7 +54,18 @@ REQUIRED_VERIFY_STEPS = (
     "static_analysis",
     "unit_and_widget_tests",
 )
+REQUIRED_BUILD_STEPS = (
+    "build_windows_release",
+    "write_build_provenance",
+    "package_windows_artifact",
+    "upload_windows_artifact",
+)
 VERIFY_EVIDENCE_FILENAME = "windows_verify_evidence.json"
+BUILD_EVIDENCE_FILENAME = "windows_build_evidence.json"
+SCOPE_DECLARATION = (
+    "本项只覆盖同 SHA 的 Windows 静态/单元/构建回归（verify + build-windows 两 job 的结论与产物），"
+    "不含原生 GPU/audio 实跑，也不是物理验收。"
+)
 
 
 class _StripAuthOnCrossOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -76,7 +97,7 @@ def _http_get_json(url: str, token: str) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _download_verify_evidence_json(download_url: str, token: str) -> dict[str, Any]:
+def _download_json_from_artifact_zip(download_url: str, token: str, filename: str) -> dict[str, Any]:
     opener = urllib.request.build_opener(_StripAuthOnCrossOriginRedirect())
     req = urllib.request.Request(
         download_url,
@@ -90,11 +111,10 @@ def _download_verify_evidence_json(download_url: str, token: str) -> dict[str, A
     with opener.open(req, timeout=30) as resp:
         zip_bytes = resp.read()
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        matches = [n for n in zf.namelist() if os.path.basename(n) == VERIFY_EVIDENCE_FILENAME]
+        matches = [n for n in zf.namelist() if os.path.basename(n) == filename]
         if not matches:
-            raise ValueError(f"{VERIFY_EVIDENCE_FILENAME} not found in artifact zip: {zf.namelist()}")
-        raw = zf.read(matches[0])
-        return json.loads(raw.decode("utf-8-sig"))
+            raise ValueError(f"{filename} not found in artifact zip: {zf.namelist()}")
+        return json.loads(zf.read(matches[0]).decode("utf-8-sig"))
 
 
 def _find_valid_artifact(artifacts: list[dict[str, Any]], expected_name: str) -> dict[str, Any] | None:
@@ -114,67 +134,118 @@ def _find_valid_artifact(artifacts: list[dict[str, Any]], expected_name: str) ->
     return None
 
 
-def _evaluate_verify_payload(
-    sha: str,
-    expected_verify_artifact: str,
-    verify_artifact: dict[str, Any],
+def _validate_identity_binding(
+    label: str,
+    payload: dict[str, Any],
+    expected_sha: str,
+    expected_tree_sha: str,
+    expected_run_id: str,
+) -> tuple[str | None, str | None]:
+    """Return (reason_code, error_message) or (None, None) when sha/run_id/tree_sha match."""
+    mismatches: list[str] = []
+    reason: str | None = None
+
+    actual_sha = payload.get("sha")
+    if actual_sha != expected_sha:
+        mismatches.append(f"{label}.sha expected={expected_sha!r} actual={actual_sha!r}")
+        reason = reason or "sha_mismatch"
+
+    actual_run_id = payload.get("run_id")
+    if actual_run_id is None or str(actual_run_id).strip() == "":
+        mismatches.append(f"{label}.run_id expected={expected_run_id!r} actual={actual_run_id!r} (missing)")
+        reason = reason or "run_id_mismatch"
+    elif str(actual_run_id) != str(expected_run_id):
+        mismatches.append(f"{label}.run_id expected={expected_run_id!r} actual={actual_run_id!r}")
+        reason = reason or "run_id_mismatch"
+
+    actual_tree_sha = payload.get("tree_sha")
+    if not expected_tree_sha:
+        mismatches.append(f"{label}.tree_sha expected_tree_sha_missing actual={actual_tree_sha!r}")
+        reason = reason or "tree_sha_mismatch"
+    elif actual_tree_sha is None or str(actual_tree_sha).strip() == "":
+        mismatches.append(f"{label}.tree_sha expected={expected_tree_sha!r} actual={actual_tree_sha!r} (missing)")
+        reason = reason or "tree_sha_mismatch"
+    elif str(actual_tree_sha) != str(expected_tree_sha):
+        mismatches.append(f"{label}.tree_sha expected={expected_tree_sha!r} actual={actual_tree_sha!r}")
+        reason = reason or "tree_sha_mismatch"
+
+    if mismatches:
+        return reason, "; ".join(mismatches)
+    return None, None
+
+
+def _evaluate_evidence_payload(
+    prefix: str,
+    filename: str,
+    required_steps: tuple[str, ...],
+    artifact_name: str,
+    artifact_meta: dict[str, Any],
     payload: dict[str, Any] | None,
-    load_error: str = "",
+    load_error: str,
+    expected_sha: str,
+    expected_tree_sha: str,
+    expected_run_id: str,
 ) -> tuple[str, bool, str, str]:
-    """Return (status, prereq_ready, reason, evidence_basis_suffix)."""
+    """Return (status, prereq_ready, reason, basis_text)."""
     if load_error or payload is None:
         return (
             "FAIL",
             False,
-            "verify_evidence_unreadable",
-            f"artifact `{expected_verify_artifact}` (id={verify_artifact['id']}) could not be parsed: {load_error or 'empty payload'}",
+            f"{prefix}_evidence_unreadable",
+            f"artifact `{artifact_name}` (id={artifact_meta['id']}) could not be parsed: {load_error or 'empty payload'}",
         )
-    actual_sha = payload.get("sha")
-    if actual_sha != sha:
+    id_reason, id_err = _validate_identity_binding(
+        label=filename,
+        payload=payload,
+        expected_sha=expected_sha,
+        expected_tree_sha=expected_tree_sha,
+        expected_run_id=expected_run_id,
+    )
+    if id_err:
         return (
             "FAIL",
             False,
-            "verify_evidence_sha_mismatch",
-            f"artifact `{expected_verify_artifact}` {VERIFY_EVIDENCE_FILENAME} sha mismatch: got {actual_sha!r}, expected {sha!r}",
+            f"{prefix}_evidence_{id_reason}",
+            f"artifact `{artifact_name}` identity binding failed: {id_err}",
         )
     ev_status = payload.get("status")
     steps = payload.get("steps") if isinstance(payload.get("steps"), dict) else {}
-    step_states = {s: steps.get(s) for s in REQUIRED_VERIFY_STEPS}
-    bad_steps = [f"{s}={step_states[s]!r}" for s in REQUIRED_VERIFY_STEPS if step_states[s] != "success"]
+    step_states = {s: steps.get(s) for s in required_steps}
+    bad_steps = [f"{s}={step_states[s]!r}" for s in required_steps if step_states[s] != "success"]
 
     if ev_status == "NOT_RUN":
         return (
             "NOT_RUN",
             False,
-            "verify_evidence_not_run",
-            f"artifact `{expected_verify_artifact}` {VERIFY_EVIDENCE_FILENAME} sha={actual_sha} reported status=NOT_RUN steps={step_states}",
+            f"{prefix}_evidence_not_run",
+            f"artifact `{artifact_name}` {filename} sha={expected_sha} run_id={expected_run_id} tree_sha={expected_tree_sha} status=NOT_RUN steps={step_states}",
         )
     if ev_status == "FAIL":
         return (
             "FAIL",
             True,
-            "verify_evidence_failed",
-            f"artifact `{expected_verify_artifact}` {VERIFY_EVIDENCE_FILENAME} sha={actual_sha} reported status=FAIL steps={step_states}",
+            f"{prefix}_evidence_failed",
+            f"artifact `{artifact_name}` {filename} sha={expected_sha} run_id={expected_run_id} tree_sha={expected_tree_sha} status=FAIL steps={step_states}",
         )
     if ev_status != "PASS":
         return (
             "FAIL",
             False,
-            "verify_evidence_invalid_status",
-            f"artifact `{expected_verify_artifact}` {VERIFY_EVIDENCE_FILENAME} sha={actual_sha} invalid status={ev_status!r} steps={step_states}",
+            f"{prefix}_evidence_invalid_status",
+            f"artifact `{artifact_name}` {filename} invalid status={ev_status!r} steps={step_states}",
         )
     if bad_steps:
         return (
             "FAIL",
             True,
-            "verify_evidence_step_not_success",
-            f"artifact `{expected_verify_artifact}` {VERIFY_EVIDENCE_FILENAME} sha={actual_sha} status=PASS but non-success steps: {', '.join(bad_steps)}",
+            f"{prefix}_evidence_step_not_success",
+            f"artifact `{artifact_name}` {filename} status=PASS but non-success steps: {', '.join(bad_steps)}",
         )
     return (
         "PASS",
         True,
-        "windows_checks_and_both_artifacts_verified",
-        f"artifact `{expected_verify_artifact}` (id={verify_artifact['id']}, {verify_artifact['size_in_bytes']} B) {VERIFY_EVIDENCE_FILENAME} sha={actual_sha} status=PASS steps={step_states}",
+        f"{prefix}_evidence_verified",
+        f"artifact `{artifact_name}` (id={artifact_meta['id']}, {artifact_meta['size_in_bytes']} B) {filename} sha={expected_sha} run_id={expected_run_id} tree_sha={expected_tree_sha} status=PASS steps={step_states}",
     )
 
 
@@ -186,11 +257,14 @@ def evaluate_snapshot(
     elapsed_sec: float,
     timed_out: bool,
     verify_evidence_by_run: dict[str, dict[str, Any]] | None = None,
-    verify_evidence_loader: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    build_evidence_by_run: dict[str, dict[str, Any]] | None = None,
+    evidence_loader: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
+    expected_tree_sha: str = "",
 ) -> dict[str, Any]:
     short_sha = sha[:7]
-    expected_build_artifact = f"echo-speak-dev-windows-x64-{short_sha}"
+    expected_preview_artifact = f"echo-speak-dev-windows-x64-{short_sha}"
     expected_verify_artifact = f"echo-windows-verify-evidence-{short_sha}"
+    expected_build_artifact = f"echo-windows-build-evidence-{short_sha}"
 
     latest_checks: dict[str, dict[str, Any]] = {}
     for cr in check_runs:
@@ -224,13 +298,17 @@ def evaluate_snapshot(
             "status": "FAIL",
             "prereq_ready": True,
             "reason": "windows_check_failed",
+            "scope_declaration": SCOPE_DECLARATION,
             "evidence_basis": f"Windows check-run failure on {sha}: {', '.join(failed_checks)}",
             "checks": check_summary,
-            "expected_build_artifact": expected_build_artifact,
+            "expected_preview_artifact": expected_preview_artifact,
             "expected_verify_artifact": expected_verify_artifact,
+            "expected_build_artifact": expected_build_artifact,
             "artifact": None,
             "verify_artifact": None,
+            "build_artifact": None,
             "verify_evidence": None,
+            "build_evidence": None,
             "elapsed_sec": round(elapsed_sec, 1),
         }
 
@@ -245,16 +323,20 @@ def evaluate_snapshot(
                 "status": "NOT_RUN",
                 "prereq_ready": False,
                 "reason": "timeout_waiting_for_windows_ci",
+                "scope_declaration": SCOPE_DECLARATION,
                 "evidence_basis": (
                     f"Timed out after {round(elapsed_sec, 1)}s waiting for same-SHA Windows checks "
                     f"({', '.join(missing_or_pending)}) on {sha}"
                 ),
                 "checks": check_summary,
-                "expected_build_artifact": expected_build_artifact,
+                "expected_preview_artifact": expected_preview_artifact,
                 "expected_verify_artifact": expected_verify_artifact,
+                "expected_build_artifact": expected_build_artifact,
                 "artifact": None,
                 "verify_artifact": None,
+                "build_artifact": None,
                 "verify_evidence": None,
+                "build_evidence": None,
                 "elapsed_sec": round(elapsed_sec, 1),
             }
         return {
@@ -263,8 +345,6 @@ def evaluate_snapshot(
             "reason": "waiting_for_windows_ci",
             "pending_checks": missing_or_pending,
             "checks": check_summary,
-            "expected_build_artifact": expected_build_artifact,
-            "expected_verify_artifact": expected_verify_artifact,
             "elapsed_sec": round(elapsed_sec, 1),
         }
 
@@ -276,94 +356,126 @@ def evaluate_snapshot(
         matching_runs = [r for r in ci_runs if r.get("head_sha") == sha and r.get("name") == "CI"]
     matching_runs.sort(key=lambda r: r.get("id") or 0, reverse=True)
 
-    matched_build_art = None
+    matched_preview_art = None
     matched_verify_art = None
+    matched_build_art = None
     matched_run = None
-    matched_run_id = None
+    matched_run_id = ""
     for run in matching_runs:
         rid = str(run.get("id"))
         arts = artifacts_by_run.get(rid, [])
-        b_art = _find_valid_artifact(arts, expected_build_artifact)
+        p_art = _find_valid_artifact(arts, expected_preview_artifact)
         v_art = _find_valid_artifact(arts, expected_verify_artifact)
-        if b_art and v_art:
-            matched_build_art = b_art
-            matched_verify_art = v_art
-            matched_run = {
-                "id": run.get("id"),
-                "html_url": run.get("html_url"),
-                "conclusion": run.get("conclusion"),
-            }
+        b_art = _find_valid_artifact(arts, expected_build_artifact)
+        if p_art and v_art and b_art:
+            matched_preview_art, matched_verify_art, matched_build_art = p_art, v_art, b_art
+            matched_run = {"id": run.get("id"), "html_url": run.get("html_url"), "conclusion": run.get("conclusion")}
             matched_run_id = rid
             break
         if matched_run is None:
-            matched_build_art = b_art
-            matched_verify_art = v_art
-            matched_run = {
-                "id": run.get("id"),
-                "html_url": run.get("html_url"),
-                "conclusion": run.get("conclusion"),
-            }
+            matched_preview_art, matched_verify_art, matched_build_art = p_art, v_art, b_art
+            matched_run = {"id": run.get("id"), "html_url": run.get("html_url"), "conclusion": run.get("conclusion")}
             matched_run_id = rid
 
     missing_arts = []
-    if matched_build_art is None:
-        missing_arts.append(expected_build_artifact)
+    if matched_preview_art is None:
+        missing_arts.append(expected_preview_artifact)
     if matched_verify_art is None:
         missing_arts.append(expected_verify_artifact)
+    if matched_build_art is None:
+        missing_arts.append(expected_build_artifact)
     if missing_arts:
         return {
             "status": "FAIL",
             "prereq_ready": False,
             "reason": "missing_windows_evidence_artifact",
+            "scope_declaration": SCOPE_DECLARATION,
             "evidence_basis": (
                 f"Windows checks verify & build-windows succeeded on {sha}, "
                 f"but required non-expired non-empty artifact(s) missing: {', '.join(missing_arts)}"
             ),
             "checks": check_summary,
-            "expected_build_artifact": expected_build_artifact,
+            "expected_preview_artifact": expected_preview_artifact,
             "expected_verify_artifact": expected_verify_artifact,
-            "artifact": matched_build_art,
+            "expected_build_artifact": expected_build_artifact,
+            "artifact": matched_preview_art,
             "verify_artifact": matched_verify_art,
+            "build_artifact": matched_build_art,
             "verify_evidence": None,
+            "build_evidence": None,
             "ci_run": matched_run,
             "elapsed_sec": round(elapsed_sec, 1),
         }
 
-    # Load and validate windows_verify_evidence.json (strict fail-closed).
-    payload: dict[str, Any] | None = None
-    load_err = ""
-    if verify_evidence_by_run is not None and matched_run_id in verify_evidence_by_run:
-        payload = verify_evidence_by_run[matched_run_id]
-    elif verify_evidence_loader is not None:
-        try:
-            payload = verify_evidence_loader(matched_verify_art)
-        except Exception as exc:  # noqa: BLE001
-            load_err = f"{type(exc).__name__}: {exc}"
-    else:
-        load_err = "no verify evidence loader configured"
+    def _load(cache: dict[str, dict[str, Any]] | None, art_meta: dict[str, Any], fname: str):
+        if cache is not None and matched_run_id in cache:
+            return cache[matched_run_id], ""
+        if evidence_loader is not None:
+            try:
+                return evidence_loader(art_meta, fname), ""
+            except Exception as exc:  # noqa: BLE001
+                return None, f"{type(exc).__name__}: {exc}"
+        return None, "no evidence loader configured"
 
-    v_status, v_prereq, v_reason, v_basis = _evaluate_verify_payload(
-        sha=sha,
-        expected_verify_artifact=expected_verify_artifact,
-        verify_artifact=matched_verify_art,
-        payload=payload,
-        load_error=load_err,
+    v_payload, v_err = _load(verify_evidence_by_run, matched_verify_art, VERIFY_EVIDENCE_FILENAME)
+    b_payload, b_err = _load(build_evidence_by_run, matched_build_art, BUILD_EVIDENCE_FILENAME)
+
+    v_res = _evaluate_evidence_payload(
+        prefix="verify",
+        filename=VERIFY_EVIDENCE_FILENAME,
+        required_steps=REQUIRED_VERIFY_STEPS,
+        artifact_name=expected_verify_artifact,
+        artifact_meta=matched_verify_art,
+        payload=v_payload,
+        load_error=v_err,
+        expected_sha=sha,
+        expected_tree_sha=expected_tree_sha,
+        expected_run_id=matched_run_id,
     )
+    b_res = _evaluate_evidence_payload(
+        prefix="build",
+        filename=BUILD_EVIDENCE_FILENAME,
+        required_steps=REQUIRED_BUILD_STEPS,
+        artifact_name=expected_build_artifact,
+        artifact_meta=matched_build_art,
+        payload=b_payload,
+        load_error=b_err,
+        expected_sha=sha,
+        expected_tree_sha=expected_tree_sha,
+        expected_run_id=matched_run_id,
+    )
+
+    # Combine strictly: any FAIL => FAIL; else any NOT_RUN => NOT_RUN; else PASS.
+    if v_res[0] == "FAIL":
+        final_status, final_prereq, final_reason = "FAIL", v_res[1], v_res[2]
+    elif b_res[0] == "FAIL":
+        final_status, final_prereq, final_reason = "FAIL", b_res[1], b_res[2]
+    elif v_res[0] == "NOT_RUN":
+        final_status, final_prereq, final_reason = "NOT_RUN", False, v_res[2]
+    elif b_res[0] == "NOT_RUN":
+        final_status, final_prereq, final_reason = "NOT_RUN", False, b_res[2]
+    else:
+        final_status, final_prereq, final_reason = "PASS", True, "windows_checks_and_both_evidences_verified"
+
     return {
-        "status": v_status,
-        "prereq_ready": v_prereq,
-        "reason": v_reason,
+        "status": final_status,
+        "prereq_ready": final_prereq,
+        "reason": final_reason,
+        "scope_declaration": SCOPE_DECLARATION,
         "evidence_basis": (
-            f"CI run {matched_run['id']} on {sha}: verify & build-windows completed/success; "
-            f"build artifact `{expected_build_artifact}` (id={matched_build_art['id']}, {matched_build_art['size_in_bytes']} B); "
-            f"{v_basis}"
+            f"CI run {matched_run_id} on {sha}: verify & build-windows completed/success; "
+            f"preview artifact `{expected_preview_artifact}` (id={matched_preview_art['id']}, {matched_preview_art['size_in_bytes']} B); "
+            f"{v_res[3]}; {b_res[3]}"
         ),
         "checks": check_summary,
-        "expected_build_artifact": expected_build_artifact,
+        "expected_preview_artifact": expected_preview_artifact,
         "expected_verify_artifact": expected_verify_artifact,
-        "artifact": matched_build_art,
+        "expected_build_artifact": expected_build_artifact,
+        "artifact": matched_preview_art,
         "verify_artifact": matched_verify_art,
-        "verify_evidence": payload,
+        "build_artifact": matched_build_art,
+        "verify_evidence": v_payload,
+        "build_evidence": b_payload,
         "ci_run": matched_run,
         "elapsed_sec": round(elapsed_sec, 1),
     }
@@ -382,11 +494,13 @@ def aggregate_windows(
             list[dict[str, Any]],
             dict[str, list[dict[str, Any]]],
             dict[str, dict[str, Any]] | None,
+            dict[str, dict[str, Any]] | None,
         ],
     ],
-    verify_evidence_loader: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    evidence_loader: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
+    expected_tree_sha: str = "",
 ) -> dict[str, Any]:
     start = clock_fn()
     attempt = 0
@@ -394,20 +508,24 @@ def aggregate_windows(
         elapsed = clock_fn() - start
         timed_out = elapsed >= timeout_sec
         try:
-            check_runs, ci_runs, artifacts_by_run, verify_ev_by_run = fetch_snapshot(attempt)
+            check_runs, ci_runs, artifacts_by_run, verify_ev, build_ev = fetch_snapshot(attempt)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             if timed_out:
                 return {
                     "status": "NOT_RUN",
                     "prereq_ready": False,
                     "reason": "github_api_error_timeout",
+                    "scope_declaration": SCOPE_DECLARATION,
                     "evidence_basis": f"GitHub API error while waiting for Windows evidence on {sha}: {exc}",
                     "checks": {},
-                    "expected_build_artifact": f"echo-speak-dev-windows-x64-{sha[:7]}",
+                    "expected_preview_artifact": f"echo-speak-dev-windows-x64-{sha[:7]}",
                     "expected_verify_artifact": f"echo-windows-verify-evidence-{sha[:7]}",
+                    "expected_build_artifact": f"echo-windows-build-evidence-{sha[:7]}",
                     "artifact": None,
                     "verify_artifact": None,
+                    "build_artifact": None,
                     "verify_evidence": None,
+                    "build_evidence": None,
                     "elapsed_sec": round(elapsed, 1),
                 }
             sleep_fn(min(poll_sec, max(0.0, timeout_sec - elapsed)))
@@ -421,8 +539,10 @@ def aggregate_windows(
             artifacts_by_run=artifacts_by_run,
             elapsed_sec=elapsed,
             timed_out=timed_out,
-            verify_evidence_by_run=verify_ev_by_run,
-            verify_evidence_loader=verify_evidence_loader,
+            verify_evidence_by_run=verify_ev,
+            build_evidence_by_run=build_ev,
+            evidence_loader=evidence_loader,
+            expected_tree_sha=expected_tree_sha,
         )
         if verdict["status"] != "PENDING":
             return verdict
@@ -435,8 +555,10 @@ def aggregate_windows(
                 artifacts_by_run=artifacts_by_run,
                 elapsed_sec=clock_fn() - start,
                 timed_out=True,
-                verify_evidence_by_run=verify_ev_by_run,
-                verify_evidence_loader=verify_evidence_loader,
+                verify_evidence_by_run=verify_ev,
+                build_evidence_by_run=build_ev,
+                evidence_loader=evidence_loader,
+                expected_tree_sha=expected_tree_sha,
             )
         sleep_fn(min(poll_sec, remaining))
         attempt += 1
@@ -446,6 +568,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--expected-tree-sha", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--timeout-sec", type=int, default=int(os.environ.get("WINDOWS_WAIT_TIMEOUT_SEC", "1500")))
     parser.add_argument("--poll-sec", type=int, default=int(os.environ.get("WINDOWS_WAIT_POLL_SEC", "30")))
@@ -472,6 +595,7 @@ def main() -> int:
                 snap.get("ci_runs", []),
                 snap.get("artifacts_by_run", {}),
                 snap.get("verify_evidence_by_run"),
+                snap.get("build_evidence_by_run"),
             )
 
         res = aggregate_windows(
@@ -483,6 +607,7 @@ def main() -> int:
             fetch_snapshot=_fake_fetch,
             sleep_fn=_fake_sleep,
             clock_fn=lambda: fake_now[0],
+            expected_tree_sha=args.expected_tree_sha,
         )
     else:
         token = os.environ.get("GITHUB_TOKEN", "")
@@ -491,16 +616,20 @@ def main() -> int:
                 "status": "NOT_RUN",
                 "prereq_ready": False,
                 "reason": "missing_github_token_or_repo",
+                "scope_declaration": SCOPE_DECLARATION,
                 "evidence_basis": (
                     f"Cannot query same-SHA Windows evidence for {args.sha}: "
                     f"GITHUB_TOKEN_present={bool(token)} GITHUB_REPOSITORY={args.repo!r}"
                 ),
                 "checks": {},
-                "expected_build_artifact": f"echo-speak-dev-windows-x64-{args.sha[:7]}",
+                "expected_preview_artifact": f"echo-speak-dev-windows-x64-{args.sha[:7]}",
                 "expected_verify_artifact": f"echo-windows-verify-evidence-{args.sha[:7]}",
+                "expected_build_artifact": f"echo-windows-build-evidence-{args.sha[:7]}",
                 "artifact": None,
                 "verify_artifact": None,
+                "build_artifact": None,
                 "verify_evidence": None,
+                "build_evidence": None,
                 "elapsed_sec": 0.0,
             }
         else:
@@ -519,13 +648,13 @@ def main() -> int:
                         rid = str(run.get("id"))
                         art_resp = _http_get_json(f"{api}/repos/{args.repo}/actions/runs/{rid}/artifacts?per_page=100", token)
                         artifacts_by_run[rid] = art_resp.get("artifacts", [])
-                return check_runs, ci_runs, artifacts_by_run, None
+                return check_runs, ci_runs, artifacts_by_run, None, None
 
-            def _live_loader(verify_art: dict[str, Any]) -> dict[str, Any]:
-                dl_url = verify_art.get("archive_download_url")
+            def _live_loader(art_meta: dict[str, Any], filename: str) -> dict[str, Any]:
+                dl_url = art_meta.get("archive_download_url")
                 if not dl_url:
-                    raise ValueError("verify artifact missing archive_download_url")
-                return _download_verify_evidence_json(dl_url, token)
+                    raise ValueError(f"artifact {art_meta.get('name')} missing archive_download_url")
+                return _download_json_from_artifact_zip(dl_url, token, filename)
 
             res = aggregate_windows(
                 repo=args.repo,
@@ -534,7 +663,8 @@ def main() -> int:
                 timeout_sec=args.timeout_sec,
                 poll_sec=args.poll_sec,
                 fetch_snapshot=_live_fetch,
-                verify_evidence_loader=_live_loader,
+                evidence_loader=_live_loader,
+                expected_tree_sha=args.expected_tree_sha,
             )
 
     with open(args.out, "w", encoding="utf-8") as fh:
