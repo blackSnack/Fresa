@@ -50,9 +50,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TREE_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+TREE_SHA="$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')"
 echo "=== Fresa P0 Rehearsal R starting ==="
-echo "tree_sha=$TREE_SHA base_sha=$BASE_SHA enforce=$ENFORCE out_dir=$OUT_DIR"
+echo "commit_sha=$COMMIT_SHA tree_sha=$TREE_SHA base_sha=$BASE_SHA enforce=$ENFORCE out_dir=$OUT_DIR"
 
 # 1. Pick available iPhone Simulator & disable hardware keyboard BOTH globally
 #    and per-device BEFORE booting so native software keyboard is testable.
@@ -679,23 +680,23 @@ fi
 
 # 11c. Aggregate real same-SHA Windows CI evidence (bounded wait, bound to run_id & tree_sha, never hardcoded PASS).
 echo "Step 6: Aggregating same-SHA Windows CI evidence (verify + build-windows + artifacts)..."
-EXPECTED_TREE_SHA="$(git -C "$REPO_ROOT" rev-parse "${TREE_SHA}^{tree}" 2>/dev/null || echo "")"
+EXPECTED_TREE_SHA="$TREE_SHA"
 python3 "$REPO_ROOT/tool/rehearsal/aggregate_external_gates.py" \
-  --sha "$TREE_SHA" \
+  --sha "$COMMIT_SHA" \
   --expected-tree-sha "$EXPECTED_TREE_SHA" \
   --out "$OUT_DIR/windows_gate_evidence.json" \
   --timeout-sec "${WINDOWS_WAIT_TIMEOUT_SEC:-1500}" \
   --poll-sec "${WINDOWS_WAIT_POLL_SEC:-30}" || true
 
 # 12. Compute final structured rehearsal_result.json with hashes & coverage matrix.
-python3 - "$OUT_DIR" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" "$SMB_BACKEND" "$DART_GUEST_OK" <<'PY'
+python3 - "$OUT_DIR" "$COMMIT_SHA" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" "$SMB_BACKEND" "$DART_GUEST_OK" <<'PY'
 import hashlib, json, os, subprocess, sys
 
 (
-    out_dir, tree_sha, base_sha, enforce_s, smb2_ready_s,
+    out_dir, commit_sha, tree_sha, base_sha, enforce_s, smb2_ready_s,
     used_seed_s, hw_kb_setting, sim_meta_s, ipa_path, clip_name, repo_root,
     smb_backend, dart_guest_ok_s
-) = sys.argv[1:14]
+) = sys.argv[1:15]
 
 enforce = enforce_s == "1"
 smb2_ready = smb2_ready_s == "1"
@@ -1063,6 +1064,7 @@ for name in sorted(os.listdir(out_dir)):
 result = {
     "schema_version": 2,
     "rehearsal": "Fresa P0 release-chain rehearsal R (Phase A negative control unless enforce=1)",
+    "commit_sha": commit_sha,
     "tree_sha": tree_sha,
     "base_sha": base_sha,
     "diff_files_vs_base_sha": diff_files,
@@ -1129,6 +1131,7 @@ print(json.dumps({
     "coverage_summary": {k: v["status"] for k, v in coverage.items()},
     "required_gates": required_gates,
     "ipa_sha256": ipa_sha256,
+    "commit_sha": commit_sha,
     "tree_sha": tree_sha,
     "base_sha": base_sha,
 }, ensure_ascii=False, indent=2))
