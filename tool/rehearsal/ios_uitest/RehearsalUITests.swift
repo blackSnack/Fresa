@@ -621,6 +621,8 @@ final class RehearsalUITests: XCTestCase {
             return
         }
         nameField.tap()
+        usleep(400_000)
+        saveScreenshot("03a_smb_modal_after_tap_04s.png")
         sleep(3)
         saveScreenshot("03_smb_modal_after_tap_name.png")
         writeText(app.debugDescription, name: "g2_hierarchy.txt")
@@ -1238,7 +1240,7 @@ final class RehearsalUITests: XCTestCase {
         app.launch()
         // Wait for Flutter's first real frame before capturing the post-restart library shot.
         _ = findElement(app, labelContains: "资料库").waitForExistence(timeout: 15.0)
-        usleep(1_000_000)
+        sleep(2)
         saveScreenshot("11_after_restart_library.png")
 
         var result: [String: Any] = [

@@ -144,42 +144,113 @@ def main() -> int:
         return 2
 
     import impacket  # type: ignore[import-untyped]
-    from impacket import smb2, smbserver  # type: ignore[import-untyped]
+    from impacket import smbserver  # type: ignore[import-untyped]
     from impacket.ntlm import compute_lmhash, compute_nthash  # type: ignore[import-untyped]
 
-    print(f"impacket_version={getattr(impacket, '__version__', 'unknown')} no_signing={args.no_signing}", flush=True)
+    print(
+        f"impacket_version={getattr(impacket, '__version__', 'unknown')} "
+        f"no_signing={args.no_signing}",
+        flush=True,
+    )
 
     # Optionally emulate Samba `server signing = disabled` on the test LAN share
     # so SMB2 clients (like smb_connect 0.0.9 using AuthenticationType.USER for
     # blank guest creds) do not abort after SESSION_SETUP due to missing key.
     if args.no_signing:
-        orig_neg = getattr(smbserver.SMB2Commands, "smb2Negotiate", None)
-        if orig_neg is not None:
-            def _neg_no_signing(self, connId, smbServer, recvPacket, transCommands):
-                resp_cmds, resp_err = orig_neg(self, connId, smbServer, recvPacket, transCommands)
-                try:
-                    for cmd in (resp_cmds or []):
-                        if isinstance(cmd, smb2.SMB2Negotiate_Response):
-                            cmd["SecurityMode"] = 0
-                except Exception as exc:  # noqa: BLE001
-                    print(f"WARN_NO_SIGNING_NEG={exc}", flush=True)
-                return resp_cmds, resp_err
-            smbserver.SMB2Commands.smb2Negotiate = _neg_no_signing
-            print("Patched smb2Negotiate SecurityMode=0 (server signing = disabled)", flush=True)
+        try:
+            from impacket import smb3structs  # type: ignore[import-untyped]
+        except Exception as exc:  # noqa: BLE001
+            smb3structs = None
+            print(f"WARN_NO_SIGNING_SMB3STRUCTS={exc}", flush=True)
 
-        orig_ss = getattr(smbserver.SMB2Commands, "smb2SessionSetup", None)
-        if orig_ss is not None:
-            def _ss_no_signing(self, connId, smbServer, recvPacket, transCommands):
-                resp_cmds, resp_err = orig_ss(self, connId, smbServer, recvPacket, transCommands)
+        cmd_cls = getattr(smbserver, "SMB2Commands", None)
+        cmd_names = [m for m in dir(cmd_cls) if not m.startswith("__")] if cmd_cls else []
+        print(f"SMB2Commands_methods={cmd_names}", flush=True)
+
+        neg_patched = 0
+        ss_patched = 0
+
+        def _clear_neg_security_mode(resp_cmds) -> int:
+            changed = 0
+            for cmd in (resp_cmds or []):
                 try:
-                    conn_data = smbServer.getConnectionData(connId)
-                    conn_data["SigningActivated"] = False
-                    smbServer.setConnectionData(connId, conn_data)
+                    # Direct SMB2Negotiate_Response instance
+                    if type(cmd).__name__ == "SMB2Negotiate_Response":
+                        prev = cmd["SecurityMode"]
+                        cmd["SecurityMode"] = 0
+                        print(f"PATCHED_NEG_DIRECT prev={prev} new=0", flush=True)
+                        changed += 1
+                        continue
+                    # SMB2Packet wrapping Data (Structure or raw bytes)
+                    fields = getattr(cmd, "fields", None)
+                    if isinstance(fields, dict) and "Data" in fields:
+                        data = cmd["Data"]
+                        if type(data).__name__ == "SMB2Negotiate_Response":
+                            prev = data["SecurityMode"]
+                            data["SecurityMode"] = 0
+                            cmd["Data"] = data
+                            print(f"PATCHED_NEG_DATA_STRUCT prev={prev} new=0", flush=True)
+                            changed += 1
+                        elif isinstance(data, (bytes, bytearray)) and len(data) >= 4:
+                            cmd_code = cmd["Command"] if "Command" in fields else None
+                            neg_code = getattr(smb3structs, "SMB2_NEGOTIATE", 0) if smb3structs else 0
+                            if cmd_code == neg_code and data[:2] == b"\x41\x00":
+                                prev = int.from_bytes(data[2:4], "little")
+                                cmd["Data"] = bytes(data[:2]) + b"\x00\x00" + bytes(data[4:])
+                                print(f"PATCHED_NEG_DATA_BYTES prev={prev} new=0", flush=True)
+                                changed += 1
+                except Exception as exc:  # noqa: BLE001
+                    print(f"WARN_NO_SIGNING_NEG_ITEM={exc}", flush=True)
+            return changed
+
+        def _make_neg_wrapper(orig_fn):
+            def _wrapped(*fn_args, **fn_kwargs):
+                res = orig_fn(*fn_args, **fn_kwargs)
+                if isinstance(res, tuple):
+                    for item in res:
+                        if isinstance(item, list):
+                            _clear_neg_security_mode(item)
+                        elif item is not None:
+                            _clear_neg_security_mode([item])
+                elif isinstance(res, list):
+                    _clear_neg_security_mode(res)
+                elif res is not None:
+                    _clear_neg_security_mode([res])
+                return res
+            return staticmethod(_wrapped)
+
+        def _make_ss_wrapper(orig_fn):
+            def _wrapped(*fn_args, **fn_kwargs):
+                res = orig_fn(*fn_args, **fn_kwargs)
+                try:
+                    # Static SMB2Commands handler signature: (connId, smbServer, recvPacket, ...)
+                    conn_id = fn_args[0] if len(fn_args) >= 2 else fn_kwargs.get("connId")
+                    srv = fn_args[1] if len(fn_args) >= 2 else fn_kwargs.get("smbServer")
+                    if conn_id is not None and srv is not None:
+                        conn_data = srv.getConnectionData(conn_id)
+                        prev = conn_data.get("SigningActivated")
+                        conn_data["SigningActivated"] = False
+                        srv.setConnectionData(conn_id, conn_data)
+                        print(f"PATCHED_SS_SIGNING_ACTIVATED prev={prev} new=False", flush=True)
                 except Exception as exc:  # noqa: BLE001
                     print(f"WARN_NO_SIGNING_SS={exc}", flush=True)
-                return resp_cmds, resp_err
-            smbserver.SMB2Commands.smb2SessionSetup = _ss_no_signing
-            print("Patched smb2SessionSetup SigningActivated=False", flush=True)
+                return res
+            return staticmethod(_wrapped)
+
+        if cmd_cls is not None:
+            for name in ("smbNegotiate", "smb2Negotiate"):
+                orig = getattr(cmd_cls, name, None)
+                if orig is not None:
+                    setattr(cmd_cls, name, _make_neg_wrapper(orig))
+                    neg_patched += 1
+                    print(f"Patched SMB2Commands.{name} SecurityMode=0", flush=True)
+            for name in ("smb2SessionSetup", "smbSessionSetup"):
+                orig = getattr(cmd_cls, name, None)
+                if orig is not None:
+                    setattr(cmd_cls, name, _make_ss_wrapper(orig))
+                    ss_patched += 1
+                    print(f"Patched SMB2Commands.{name} SigningActivated=False", flush=True)
+        print(f"no_signing_patch_summary neg_patched={neg_patched} ss_patched={ss_patched}", flush=True)
 
     server = smbserver.SimpleSMBServer(listenAddress=args.host, listenPort=args.port)
     server.setSMB2Support(True)

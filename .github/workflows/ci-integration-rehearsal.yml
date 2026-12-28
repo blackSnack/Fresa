@@ -47,6 +47,8 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install --prefer-binary impacket imageio-ffmpeg
+          python -c "import impacket, impacket.smbserver, impacket.smb3structs; print('impacket ok:', getattr(impacket, '__version__', 'unknown'), [m for m in dir(impacket.smbserver.SMB2Commands) if not m.startswith('__')])"
+          python -m py_compile tool/rehearsal/start_smb_server.py tool/rehearsal/inspect_app_db.py tool/rehearsal/ios_uitest/build_uitest_proj.py
           echo "REHEARSAL_PYTHON=$(which python)" >> "$GITHUB_ENV"
 
       - name: Check preinstalled Samba (no source compile)

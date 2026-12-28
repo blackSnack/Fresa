@@ -245,6 +245,10 @@ for attempt in $(seq 1 30); do
 done
 echo "IMPACKET_SMB2_READY=$SMB2_READY"
 echo "IMPACKET_SMB2_DIAG=$SMB2_LAST_DIAG"
+if [ "$SMB2_READY" != "1" ] && [ -f "$OUT_DIR/smbserver_stdout.log" ]; then
+  echo "--- smbserver_stdout.log ---"
+  cat "$OUT_DIR/smbserver_stdout.log" || true
+fi
 
 if [ "$SMB2_READY" = "1" ]; then
   echo "Running Dart smb_connect diagnostic probe against impacket..."
