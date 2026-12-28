@@ -17,6 +17,7 @@ final class _InstantEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
@@ -364,6 +365,135 @@ void main() {
       expect(updatedCount, 0);
     },
   );
+
+  testWidgets(
+    'SubtitleTrackManagerSheet uses audioController active track + httpHeaders, displays live stage progress, isolates per-slot aligning, and surfaces post-bind failures (#263)',
+    (tester) async {
+      final repo = _SequencedAlignRepo();
+      String? capturedTrackId;
+      Map<String, String>? capturedHeaders;
+      final pending = Completer<Result<AudioSpeechEnvelope, EchoError>>();
+      void Function(TaskProgress)? capturedOnProgress;
+      final extractor = _CapturingEnvelopeExtractor((
+        trackId,
+        headers,
+        onProgress,
+      ) {
+        capturedTrackId = trackId;
+        capturedHeaders = headers;
+        capturedOnProgress = onProgress;
+        return pending.future;
+      });
+      final audioController = AudioTrackSessionController(
+        mediaId: 'm1',
+        tracks: const <AudioTrackDescriptor>[
+          AudioTrackDescriptor(id: '1', title: 'Music Only', languageCode: 'und'),
+          AudioTrackDescriptor(id: '2', title: 'English DD5.1', languageCode: 'eng'),
+        ],
+        initialActiveTrackId: '2',
+      );
+      addTearDown(audioController.dispose);
+      final slotController = ValueNotifier<SubtitleSlot?>(
+        SubtitleSlot.primaryTarget,
+      );
+      addTearDown(slotController.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...requiredFakePlayerPortOverrides(),
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults(),
+            ),
+            playerAudioEnvelopeExtractorProvider.overrideWithValue(extractor),
+          ],
+          child: MaterialApp(
+            theme: buildEchoTheme(
+              EchoStyleRegistry.resolve(brightness: Brightness.light),
+              Brightness.light,
+            ),
+            home: Scaffold(
+              body: SubtitleTrackManagerSheet(
+                mediaId: 'm1',
+                sourceScheme: 'webdav',
+                sourceUri: 'https://dav.example.com/ep1.mkv',
+                httpHeaders: const <String, String>{'Authorization': 'Basic dGVzdA=='},
+                audioController: audioController,
+                repository: PlayerSubtitleTrackFacade(repo),
+                pickLocalSubtitle: () async => null,
+                slotController: slotController,
+                onTrackUpdated: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap auto-align on Primary without touching Audio tab: MUST forward
+      // activeTrackId='2' and httpHeaders, and show live inline progress.
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pump();
+      expect(capturedTrackId, '2');
+      expect(capturedHeaders?['Authorization'], 'Basic dGVzdA==');
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+
+      capturedOnProgress?.call(
+        const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
+      );
+      await tester.pump();
+      expect(find.textContaining('正在解码全片音轨…'), findsOneWidget);
+
+      // Switching to Secondary while Primary aligns must NOT show Secondary as aligning.
+      slotController.value = SubtitleSlot.secondaryNative;
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+
+      // Switch back to Primary and finish cleanly.
+      slotController.value = SubtitleSlot.primaryTarget;
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+
+      pending.complete(
+        Ok(
+          AudioSpeechEnvelope.fromSpeechSpans(
+            const <AudioSpeechSpan>[
+              AudioSpeechSpan(startMs: 1000, endMs: 3000),
+            ],
+            durationMs: 10000,
+            frameMs: 100,
+            isNeuralVad: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+    },
+  );
+}
+
+final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
+  _CapturingEnvelopeExtractor(this.handler);
+
+  final Future<Result<AudioSpeechEnvelope, EchoError>> Function(
+    String? audioTrackId,
+    Map<String, String>? httpHeaders,
+    void Function(TaskProgress)? onProgress,
+  ) handler;
+
+  @override
+  Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
+    required String sourceUri,
+    int frameMs = 100,
+    int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) =>
+      handler(audioTrackId, httpHeaders, onProgress);
 }
 
 final class _CallbackEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
@@ -377,6 +507,7 @@ final class _CallbackEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,

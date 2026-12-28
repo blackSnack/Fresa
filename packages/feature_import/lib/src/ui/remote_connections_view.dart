@@ -802,6 +802,9 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
           TextField(
             key: const ValueKey<String>('webdav_form_url'),
             controller: _urlCtrl,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
             textInputAction: TextInputAction.next,
             style: TextStyle(
               color: tokens.textPrimary,
@@ -861,6 +864,8 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
             TextField(
               key: const ValueKey<String>('webdav_form_user'),
               controller: _userCtrl,
+              autocorrect: false,
+              enableSuggestions: false,
               textInputAction: TextInputAction.next,
               decoration: _fieldDecoration(
                 tokens,
@@ -872,6 +877,9 @@ class _ConnectionFormDialogState extends ConsumerState<_ConnectionFormDialog> {
               key: const ValueKey<String>('webdav_form_pass'),
               controller: _passCtrl,
               obscureText: _obscurePassword,
+              autocorrect: false,
+              enableSuggestions: false,
+              textInputAction: TextInputAction.done,
               decoration: _fieldDecoration(
                 tokens,
                 labelText: isEdit ? '密码（留空不修改）' : '密码（加密存储）',

@@ -243,6 +243,7 @@ abstract interface class MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
@@ -537,7 +538,7 @@ final class AudioSubtitleAligner {
       initialOffsetMs: globalOffsetMs,
       envelope: envelope,
       dpPrefix: dpPrefix,
-      rangeMs: 300,
+      rangeMs: 1200,
       stepMs: 50,
     );
 
@@ -617,11 +618,16 @@ final class AudioSubtitleAligner {
         ? (alignedCorr - bestSearch.bgMean) / bestSearch.bgStdDev
         : 0.0;
     final overlapRatio = _computeSpeechOverlapRatio(alignedCues, envelope);
-    // Extreme-value guard across thousands of lags: moderate correlations
-    // (0.25..0.42) require strong global separation (z >= 5.0), while high
-    // correlations (>= 0.42) remain valid even on short/periodic clips.
+    // Extreme-value guard across thousands of lags:
+    // - high correlations (>= 0.42) remain valid even on short/periodic clips
+    // - moderate correlations (>= 0.25) require strong global separation (z >= 5.0)
+    // - long noisy/music-heavy TV episodes with massive peak separation (z >= 6.0)
+    //   and healthy speech overlap (>= 0.45) remain valid down to corr >= 0.18.
+    //   Measured on the #263 BGM-faded VAD + TV trailing-hold fixture:
+    //   corr = 0.2459, z = 6.55 / 6.62, overlap = 0.527, offset error = 100ms.
     final reliable = (alignedCorr >= 0.42 && finalZ >= 2.3) ||
-        (alignedCorr >= 0.25 && finalZ >= 5.0);
+        (alignedCorr >= 0.25 && finalZ >= 5.0) ||
+        (alignedCorr >= 0.18 && finalZ >= 6.0 && overlapRatio >= 0.45);
 
     return AudioTimelineAlignResult(
       timelineMap: timelineMap,
@@ -1164,7 +1170,7 @@ final class AudioSubtitleAligner {
         initialOffsetMs: seg.offsetMs,
         envelope: envelope,
         dpPrefix: dpPrefix,
-        rangeMs: 300,
+        rangeMs: 1200,
         stepMs: 50,
       );
       working[i] = SubtitleTimelineSegment(
@@ -1233,6 +1239,13 @@ final class AudioSubtitleAligner {
     int offsetMs,
     List<AudioSpeechSpan> spans,
   ) {
+    // Real TV/film subtitles routinely hold 300..700ms after speech ends, and
+    // BGM/ambience causes VAD spans to trail off early. Pure interval overlap
+    // therefore forms a 500..1200ms flat plateau biased early. Anchoring each
+    // cue's start onto the onset of its overlapping VAD span resolves the
+    // plateau sharply onto true speech onset without hurting split or SDH cues.
+    const onsetRadiusMs = 450;
+    const onsetBonusMs = 450.0;
     var score = 0.0;
     var spIdx = 0;
     for (final c in cues) {
@@ -1244,14 +1257,25 @@ final class AudioSubtitleAligner {
         spIdx++;
       }
       var overlap = 0;
+      var bestOnsetDist = onsetRadiusMs + 1;
       var k = spIdx;
       while (k < spans.length && spans[k].startMs < ce) {
-        final lo = math.max<int>(cs, spans[k].startMs);
-        final hi = math.min<int>(ce, spans[k].endMs);
-        if (hi > lo) overlap += hi - lo;
+        final span = spans[k];
+        final lo = math.max<int>(cs, span.startMs);
+        final hi = math.min<int>(ce, span.endMs);
+        if (hi > lo) {
+          overlap += hi - lo;
+          final dist = (cs - span.startMs).abs();
+          if (dist < bestOnsetDist) {
+            bestOnsetDist = dist;
+          }
+        }
         k++;
       }
       score += overlap - _silencePenaltyWeight * (dur - overlap);
+      if (bestOnsetDist < onsetRadiusMs) {
+        score += onsetBonusMs * (1.0 - bestOnsetDist / onsetRadiusMs);
+      }
     }
     return score;
   }

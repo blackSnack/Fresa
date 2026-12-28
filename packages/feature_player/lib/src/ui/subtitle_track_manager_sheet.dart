@@ -4,6 +4,7 @@ import 'package:core_style/core_style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/audio_track_session_controller.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
@@ -25,6 +26,8 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
     this.initialSearchQuery = '',
     this.sourceScheme = 'local',
     this.sourceUri = '',
+    this.httpHeaders,
+    this.audioController,
     this.translationService,
     this.embeddedInDrawer = false,
     this.showOuterHeader = true,
@@ -40,6 +43,8 @@ class SubtitleTrackManagerSheet extends ConsumerStatefulWidget {
   final String initialSearchQuery;
   final String sourceScheme;
   final String sourceUri;
+  final Map<String, String>? httpHeaders;
+  final AudioTrackSessionController? audioController;
   final PlayerSmartTranslationFacade? translationService;
   final bool embeddedInDrawer;
   final bool showOuterHeader;
@@ -63,7 +68,8 @@ class _SubtitleTrackManagerSheetState
 
   bool _loading = true;
   bool _translating = false;
-  bool _aligning = false;
+  SubtitleSlot? _aligningSlot;
+  String? _alignProgressMessage;
   int _alignRunSeq = 0;
   VoidCallback? _dismissAlignToast;
   TaskProgress? _translateProgress;
@@ -98,13 +104,16 @@ class _SubtitleTrackManagerSheetState
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused &&
-        _aligning &&
+        _aligningSlot != null &&
         _isRemoteAutoAlignSource) {
       _alignRunSeq++;
       _alignCancelToken?.cancel('app backgrounded');
       _alignCancelToken = null;
       if (mounted) {
-        setState(() => _aligning = false);
+        setState(() {
+          _aligningSlot = null;
+          _alignProgressMessage = null;
+        });
         _showAlignToast(
           '应用进入后台，已中止自动对齐，返回后可点击重试',
           tone: EchoToastTone.warning,
@@ -198,7 +207,8 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken?.cancel('media or library changed');
       _alignCancelToken = null;
       _importCancelToken?.cancel('media or library changed');
-      _aligning = false;
+      _aligningSlot = null;
+      _alignProgressMessage = null;
       _clearAlignToast();
       _dismissActiveSelectionDialog();
       unawaited(_reload());
@@ -270,9 +280,36 @@ class _SubtitleTrackManagerSheetState
       ? (_track?.primaryOffsetMs ?? 0)
       : (_track?.secondaryOffsetMs ?? 0);
 
+  int _segmentCountFor(SubtitleSlot slot) => slot == SubtitleSlot.primaryTarget
+      ? (_track?.primarySegmentCount ?? 1)
+      : (_track?.secondarySegmentCount ?? 1);
+
+  double _scaleFor(SubtitleSlot slot) => slot == SubtitleSlot.primaryTarget
+      ? (_track?.primaryScale ?? 1.0)
+      : (_track?.secondaryScale ?? 1.0);
+
   bool _hasActiveTrack(SubtitleSlot slot) => slot == SubtitleSlot.primaryTarget
       ? (_track?.primaryBindingId != null)
       : (_track?.secondaryBindingId != null);
+
+  bool get _isBuiltinDemoSource {
+    final uri = widget.sourceUri.trim().toLowerCase();
+    return widget.sourceScheme == 'asset' ||
+        uri.startsWith('asset:///') ||
+        uri.startsWith('assets/');
+  }
+
+  ({String? trackId, int delayMs, int gainDb}) _resolveActiveAudioParams() {
+    final ctrlState = widget.audioController?.state;
+    final ctrlConfig = ctrlState?.activeConfig;
+    final providerConfig = ref.read(playerActiveAudioTrackConfigProvider);
+    final effectiveConfig = ctrlConfig ?? providerConfig;
+    return (
+      trackId: effectiveConfig?.trackId ?? ctrlState?.activeTrackId,
+      delayMs: effectiveConfig?.delayMs ?? 0,
+      gainDb: effectiveConfig?.gainDb ?? 0,
+    );
+  }
 
   Future<void> _nudgeTrackOffset(SubtitleSlot slot, int deltaMs) async {
     if (!_hasActiveTrack(slot)) return;
@@ -299,12 +336,13 @@ class _SubtitleTrackManagerSheetState
     SubtitleSlot slot, {
     bool silentOnUnsupported = false,
   }) async {
-    if (_aligning) {
+    if (_aligningSlot == slot) {
       _alignRunSeq++;
       _alignCancelToken?.cancel('user cancelled');
       _alignCancelToken = null;
       setState(() {
-        _aligning = false;
+        _aligningSlot = null;
+        _alignProgressMessage = null;
       });
       _showAlignToast('已取消自动对齐', tone: EchoToastTone.warning);
       return;
@@ -323,7 +361,8 @@ class _SubtitleTrackManagerSheetState
         widget.mediaId != targetMediaId;
 
     setState(() {
-      _aligning = true;
+      _aligningSlot = slot;
+      _alignProgressMessage = '正在准备音频对齐…';
     });
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
@@ -336,25 +375,42 @@ class _SubtitleTrackManagerSheetState
         }
         return;
       }
+      if (silentOnUnsupported && _isBuiltinDemoSource) {
+        return;
+      }
 
-      final activeAudio = ref.read(playerActiveAudioTrackConfigProvider);
+      final activeAudio = _resolveActiveAudioParams();
       final envRes = await extractor.extractSpeechEnvelope(
         sourceUri: widget.sourceUri,
         maxDurationMs: 0,
-        audioTrackId: activeAudio?.trackId,
-        delayMs: activeAudio?.delayMs ?? 0,
-        gainDb: activeAudio?.gainDb ?? 0,
+        httpHeaders: widget.httpHeaders,
+        audioTrackId: activeAudio.trackId,
+        delayMs: activeAudio.delayMs,
+        gainDb: activeAudio.gainDb,
         cancelToken: token,
+        onProgress: (progress) {
+          if (isStale()) return;
+          final text = progress.message.trim();
+          if (text.isNotEmpty && text != _alignProgressMessage) {
+            setState(() => _alignProgressMessage = text);
+          }
+        },
       );
       if (isStale()) return;
       if (envRes.isErr) {
         final msg = envRes.errorOrNull!.message;
-        if (!silentOnUnsupported) {
-          _showAlignToast(msg, tone: EchoToastTone.error);
-        }
+        _showAlignToast(
+          silentOnUnsupported ? '字幕已应用，自动对齐未完成：$msg' : msg,
+          tone: silentOnUnsupported
+              ? EchoToastTone.warning
+              : EchoToastTone.error,
+        );
         return;
       }
 
+      if (!isStale()) {
+        setState(() => _alignProgressMessage = '正在计算精准时间轴偏移…');
+      }
       final alignRes = await widget.repository.autoAlignTrackWithAudio(
         mediaId: targetMediaId,
         slot: slot,
@@ -364,9 +420,12 @@ class _SubtitleTrackManagerSheetState
       if (isStale()) return;
       if (alignRes.isErr) {
         final msg = alignRes.errorOrNull!.message;
-        if (!silentOnUnsupported) {
-          _showAlignToast(msg, tone: EchoToastTone.error);
-        }
+        _showAlignToast(
+          silentOnUnsupported ? '字幕已应用，自动对齐未完成：$msg' : msg,
+          tone: silentOnUnsupported
+              ? EchoToastTone.warning
+              : EchoToastTone.error,
+        );
         return;
       }
 
@@ -385,13 +444,23 @@ class _SubtitleTrackManagerSheetState
       widget.onTrackUpdated(outcome.track);
       _showAlignToast(msg, tone: EchoToastTone.success);
     } catch (e) {
-      if (!silentOnUnsupported && !isStale()) {
-        _showAlignToast('音频自动对齐失败：$e', tone: EchoToastTone.error);
+      if (!isStale()) {
+        _showAlignToast(
+          silentOnUnsupported
+              ? '字幕已应用，自动对齐未完成：$e'
+              : '音频自动对齐失败：$e',
+          tone: silentOnUnsupported
+              ? EchoToastTone.warning
+              : EchoToastTone.error,
+        );
       }
     } finally {
       if (mounted && _alignRunSeq == runSeq) {
         _alignCancelToken = null;
-        setState(() => _aligning = false);
+        setState(() {
+          _aligningSlot = null;
+          _alignProgressMessage = null;
+        });
       }
     }
   }
@@ -847,6 +916,21 @@ class _SubtitleTrackManagerSheetState
     final hasActive = _hasActiveTrack(slot);
     final offsetText = _formatDelay(_offsetFor(slot));
     final isSecondary = slot == SubtitleSlot.secondaryNative;
+    // Live auto-align progress is rendered INSIDE the existing "延迟时间" label
+    // slot instead of an extra row: issue #264 forbids added placeholder
+    // height and requires the panel layout never to jump while the spinner is
+    // running, so the sheet must not grow by a single pixel (#264/#265).
+    final alignProgressLabel = (_aligningSlot == slot &&
+            (_alignProgressMessage?.isNotEmpty ?? false))
+        ? '${_alignProgressMessage!}（再点一次可取消）'
+        : null;
+    final offsetLabel = !hasActive
+        ? '未开启'
+        : (_segmentCountFor(slot) > 1
+            ? '延迟微调（已分段）'
+            : ((_scaleFor(slot) - 1.0).abs() > 0.0005
+                ? '延迟微调（已校帧率）'
+                : '延迟时间'));
 
     final aiSourceOptions = <EchoSelectOption<String>>[
       if (isSecondary && _aiProviders.isNotEmpty)
@@ -918,11 +1002,16 @@ class _SubtitleTrackManagerSheetState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  hasActive ? '延迟时间' : '未开启',
+                  alignProgressLabel ?? offsetLabel,
+                  key: alignProgressLabel != null
+                      ? const ValueKey<String>('sub_auto_align_progress')
+                      : null,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: hasActive ? tokens.textPrimary : tokens.textTertiary,
+                    color: alignProgressLabel != null
+                        ? tokens.accentAcoustic
+                        : (hasActive ? tokens.textPrimary : tokens.textTertiary),
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
@@ -941,7 +1030,7 @@ class _SubtitleTrackManagerSheetState
               _AutoAlignIconButton(
                 key: const ValueKey<String>('sub_auto_align_btn'),
                 enabled: hasActive,
-                aligning: _aligning,
+                aligning: _aligningSlot == slot,
                 onTap: hasActive ? () => _autoAlignSlot(slot) : null,
               ),
             ],

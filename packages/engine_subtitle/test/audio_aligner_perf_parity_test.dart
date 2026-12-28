@@ -196,5 +196,87 @@ void main() {
       expect(zhCap, greaterThanOrEqualTo(4500));
       expect(enCap, inInclusiveRange(1000, 1800));
     });
+
+    test('onset-anchored refinement eliminates early plateau bias on BGM-faded VAD + TV trailing holds (#263)', () {
+      // Simulate real TV audio with BGM where VAD detects speech onset cleanly
+      // (+60..140ms) but trails off 350..600ms early while SRT cues add +450ms
+      // trailing reading hold, ±180ms jitter, 25% unsubtitled chatter, and 15% SDH.
+      final spans = <AudioSpeechSpan>[];
+      final cuesPos = <ParsedSubtitleCue>[];
+      final cuesNeg = <ParsedSubtitleCue>[];
+      var seed = 0x9e3779b9;
+      int nextRand(int max) {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        return seed % max;
+      }
+
+      var t = 6000;
+      var idx = 1;
+      const epDur = 45 * 60 * 1000;
+      while (t < epDur - 20000) {
+        final speechDur = 1400 + nextRand(2600);
+        final gap = 500 + nextRand(3200);
+        final kind = nextRand(100);
+        if (kind < 25) {
+          spans.add(AudioSpeechSpan(startMs: t, endMs: t + speechDur));
+        } else if (kind < 40) {
+          cuesPos.add(ParsedSubtitleCue(
+            index: idx,
+            startMs: (t - 3600).clamp(0, epDur),
+            endMs: (t - 3600 + speechDur + 400).clamp(200, epDur),
+            text: '[Music playing]',
+          ));
+          cuesNeg.add(ParsedSubtitleCue(
+            index: idx,
+            startMs: (t + 3600).clamp(0, epDur),
+            endMs: (t + 3600 + speechDur + 400).clamp(200, epDur),
+            text: '[Music playing]',
+          ));
+          idx++;
+        } else {
+          final vadS = t + 60 + nextRand(80);
+          final vadE = t + speechDur - 350 - nextRand(250);
+          if (vadE > vadS + 250) {
+            spans.add(AudioSpeechSpan(startMs: vadS, endMs: vadE));
+          }
+          final j = nextRand(360) - 180;
+          cuesPos.add(ParsedSubtitleCue(
+            index: idx,
+            startMs: (t - 3600 - 80 + j).clamp(0, epDur),
+            endMs: (t - 3600 + speechDur + 450 + j).clamp(200, epDur),
+            text: 'Dialogue line $idx.',
+          ));
+          cuesNeg.add(ParsedSubtitleCue(
+            index: idx,
+            startMs: (t + 3600 - 80 + j).clamp(0, epDur),
+            endMs: (t + 3600 + speechDur + 450 + j).clamp(200, epDur),
+            text: 'Dialogue line $idx.',
+          ));
+          idx++;
+        }
+        t += speechDur + gap;
+      }
+
+      final env = AudioSpeechEnvelope.fromSpeechSpans(
+        spans,
+        durationMs: epDur,
+        frameMs: 100,
+        isNeuralVad: true,
+      );
+
+      final posRes = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cuesPos,
+      );
+      expect(posRes.isReliable, isTrue, reason: 'z=${posRes.confidence}');
+      expect((posRes.globalOffsetMs - 3600).abs(), lessThanOrEqualTo(200));
+
+      final negRes = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: cuesNeg,
+      );
+      expect(negRes.isReliable, isTrue, reason: 'z=${negRes.confidence}');
+      expect((negRes.globalOffsetMs - (-3600)).abs(), lessThanOrEqualTo(200));
+    });
   });
 }

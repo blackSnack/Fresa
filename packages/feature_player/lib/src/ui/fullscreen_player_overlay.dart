@@ -3012,6 +3012,7 @@ class _FullscreenPlayerOverlayState
                       title: uiState.launchRequest.title,
                       sourceScheme: uiState.launchRequest.sourceScheme,
                       sourceUri: uiState.launchRequest.sourceUri,
+                      httpHeaders: uiState.launchRequest.httpHeaders,
                       repository: repo,
                       pickLocalSubtitle: picker,
                       audioController: ref

@@ -325,6 +325,7 @@ class UnifiedTrackManagerHost extends StatefulWidget {
     required this.title,
     required this.sourceScheme,
     required this.sourceUri,
+    this.httpHeaders,
     required this.repository,
     required this.pickLocalSubtitle,
     required this.audioController,
@@ -337,6 +338,7 @@ class UnifiedTrackManagerHost extends StatefulWidget {
   final String title;
   final String sourceScheme;
   final String sourceUri;
+  final Map<String, String>? httpHeaders;
   final PlayerSubtitleTrackFacade repository;
   final LocalSubtitlePicker pickLocalSubtitle;
   final AudioTrackSessionController audioController;
@@ -383,6 +385,8 @@ class _UnifiedTrackManagerHostState extends State<UnifiedTrackManagerHost> {
         initialSearchQuery: widget.title,
         sourceScheme: widget.sourceScheme,
         sourceUri: widget.sourceUri,
+        httpHeaders: widget.httpHeaders,
+        audioController: widget.audioController,
         embeddedInDrawer: widget.embeddedInDrawer,
         showOuterHeader: false,
         slotController: _slotController,
