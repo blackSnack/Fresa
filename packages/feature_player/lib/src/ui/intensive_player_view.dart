@@ -13,6 +13,7 @@ import '../application/player_models.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import 'anchored_word_popover.dart';
 import 'blind_gloss_hint.dart';
 import 'echo_audio_wave_widgets.dart';
 import 'fullscreen_player_overlay.dart';
@@ -443,22 +444,28 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                         deviceClass.formFactor == DeviceFormFactor.phone;
                     final width = constraints.maxWidth;
                     final height = constraints.maxHeight;
-                    // Short or narrow desktop windows fall back to the
-                    // scrollable stacked layout while preserving desktop
-                    // interaction & fullscreen appearance (ADR-0005).
-                    final desktopHeightOk = !height.isFinite || height >= 560;
-                    if (isPhoneDevice) {
-                      return _PhonePortraitLayout(
+                    // Responsive two-column side-rail threshold (#290):
+                    // decided purely by real available content space, NOT by OS
+                    // or device name. When space cannot comfortably hold both
+                    // columns, fall back to single-column + anchored word
+                    // popover + floating transcript trigger (ADR-0005).
+                    const sideRailMinWidth = 800.0;
+                    const sideRailMinHeight = 520.0;
+                    final canShowSideRail = width >= sideRailMinWidth &&
+                        (!height.isFinite || height >= sideRailMinHeight);
+                    if (canShowSideRail) {
+                      return _DesktopPlayerLayout(
                         uiState: uiState,
                         controller: controller,
                         player: widget,
                         clipperPanel: _clipperPanelHost,
+                        desktop: isDesktopDevice,
                         onOpenTrackManager: effectiveTrackManager,
                         onOpenSentenceStudy: () => _openSentenceStudy(uiState),
                       );
                     }
-                    if (isDesktopDevice && width > 1024 && desktopHeightOk) {
-                      return _DesktopPlayerLayout(
+                    if (isPhoneDevice) {
+                      return _PhonePortraitLayout(
                         uiState: uiState,
                         controller: controller,
                         player: widget,
@@ -630,6 +637,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
     required this.controller,
     required this.player,
     required this.clipperPanel,
+    this.desktop = true,
     this.onOpenTrackManager,
     this.onOpenSentenceStudy,
   });
@@ -638,6 +646,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
   final IntensivePlayerController controller;
   final IntensivePlayerView player;
   final Widget clipperPanel;
+  final bool desktop;
   final VoidCallback? onOpenTrackManager;
   final VoidCallback? onOpenSentenceStudy;
 
@@ -664,7 +673,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
               uiState: uiState,
               controllerRequest: player.request,
               onTrackUpdated: player.onTrackUpdated,
-              desktop: true,
+              desktop: desktop,
               onTogglePlay: controller.togglePlayPause,
               onSeek: (position) => unawaited(
                 controller.seekToPosition(position),
@@ -681,6 +690,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
           controller: controller,
           player: player,
           isPhone: false,
+          useAnchoredPopover: false,
           onOpenTrackManager: onOpenTrackManager,
         ),
         const SizedBox(height: 10),
@@ -750,108 +760,57 @@ class _TabletPortraitLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final stackInspector = constraints.maxWidth < 520;
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _LockedVideoStage(
+            uiState: uiState,
+            controllerRequest: player.request,
+            onTrackUpdated: player.onTrackUpdated,
+            desktop: desktop,
+            onTogglePlay: controller.togglePlayPause,
+            onSeek: (position) => unawaited(
+              controller.seekToPosition(position),
+            ),
+            onRateSelected: (rate) => unawaited(
+              controller.setSpeed(rate),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: <Widget>[
-              _LockedVideoStage(
-                uiState: uiState,
-                controllerRequest: player.request,
-                onTrackUpdated: player.onTrackUpdated,
-                desktop: desktop,
-                onTogglePlay: controller.togglePlayPause,
-                onSeek: (position) => unawaited(
-                  controller.seekToPosition(position),
-                ),
-                onRateSelected: (rate) => unawaited(
-                  controller.setSpeed(rate),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  Expanded(
-                    child: _SubtitleStageCard(
-                      uiState: uiState,
-                      controller: controller,
-                      player: player,
-                      isPhone: false,
-                      onOpenTrackManager: onOpenTrackManager,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  _TabletTranscriptFloatingButton(
-                    uiState: uiState,
-                    controller: controller,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (uiState.isClipperExpanded)
-                clipperPanel
-              else
-                _PlayerBottomArea(
+              Expanded(
+                child: _SubtitleStageCard(
                   uiState: uiState,
                   controller: controller,
+                  player: player,
+                  isPhone: false,
+                  useAnchoredPopover: true,
                   onOpenTrackManager: onOpenTrackManager,
-                  onOpenSentenceStudy: onOpenSentenceStudy,
                 ),
-              const SizedBox(height: 10),
-              if (stackInspector)
-                Column(
-                  key: const ValueKey<String>('tablet_stacked_inspector'),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _DictionaryInspectorCard(
-                      uiState: uiState,
-                      customBuilder: player.customWordLookupBuilder,
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      height: 300,
-                      child: _SyncedTranscriptCard(
-                        cues: uiState.launchRequest.cues,
-                        activeIndex: uiState.activeCueIndex,
-                        onTapCue: controller.jumpToCue,
-                      ),
-                    ),
-                  ],
-                )
-              else
-                SizedBox(
-                  key: const ValueKey<String>('tablet_two_col_inspector'),
-                  height: 360,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Expanded(
-                        child: SingleChildScrollView(
-                          child: _DictionaryInspectorCard(
-                            uiState: uiState,
-                            customBuilder: player.customWordLookupBuilder,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _SyncedTranscriptCard(
-                          cues: uiState.launchRequest.cues,
-                          activeIndex: uiState.activeCueIndex,
-                          onTapCue: controller.jumpToCue,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              ),
+              const SizedBox(width: 8),
+              _TabletTranscriptFloatingButton(
+                uiState: uiState,
+                controller: controller,
+              ),
             ],
           ),
-        );
-      },
+          const SizedBox(height: 10),
+          if (uiState.isClipperExpanded)
+            clipperPanel
+          else
+            _PlayerBottomArea(
+              uiState: uiState,
+              controller: controller,
+              onOpenTrackManager: onOpenTrackManager,
+              onOpenSentenceStudy: onOpenSentenceStudy,
+            ),
+        ],
+      ),
     );
   }
 }
@@ -1896,6 +1855,7 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
     required this.controller,
     required this.player,
     required this.isPhone,
+    this.useAnchoredPopover,
     this.fixedFrame = false,
     this.onOpenTrackManager,
   });
@@ -1904,6 +1864,10 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
   final IntensivePlayerController controller;
   final IntensivePlayerView player;
   final bool isPhone;
+
+  /// Whether tapping a word displays the word-anchored arrow popover (#290).
+  /// Defaults to [isPhone] when omitted.
+  final bool? useAnchoredPopover;
 
   /// When `true` (pinned phone portrait layout, #262/#269), fills the exact
   /// parent-allocated height and width so cue changes never shift the dock.
@@ -1918,8 +1882,10 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
 }
 
 class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
-  final LayerLink _popoverLink = LayerLink();
   final OverlayPortalController _popoverController = OverlayPortalController();
+  final GlobalKey _stageCardKey = GlobalKey(debugLabel: 'subtitle_stage_card');
+  final GlobalKey _activeWordKey = GlobalKey(debugLabel: 'inline_active_word');
+  Rect? _anchorRect;
 
   @override
   void initState() {
@@ -1927,13 +1893,57 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
     _popoverController.show();
   }
 
+  RenderBox? _overlayBox() {
+    final overlay = Overlay.maybeOf(context);
+    final renderObject = overlay?.context.findRenderObject();
+    return renderObject is RenderBox && renderObject.hasSize
+        ? renderObject
+        : null;
+  }
+
+  Rect? _rectInOverlay(RenderBox box) {
+    if (!box.hasSize) return null;
+    final overlayBox = _overlayBox();
+    final origin = box.localToGlobal(Offset.zero, ancestor: overlayBox);
+    return origin & box.size;
+  }
+
+  void _syncActiveWordAnchor() {
+    if (!mounted) return;
+    final wordBox = _activeWordKey.currentContext?.findRenderObject();
+    Rect? next;
+    if (wordBox is RenderBox && wordBox.hasSize) {
+      next = _rectInOverlay(wordBox);
+    } else {
+      final cardBox = _stageCardKey.currentContext?.findRenderObject();
+      if (cardBox is RenderBox && cardBox.hasSize) {
+        next = _rectInOverlay(cardBox);
+      }
+    }
+    if (next == null) return;
+    final prev = _anchorRect;
+    if (prev == null ||
+        (prev.left - next.left).abs() > 0.5 ||
+        (prev.top - next.top).abs() > 0.5 ||
+        (prev.width - next.width).abs() > 0.5 ||
+        (prev.height - next.height).abs() > 0.5) {
+      setState(() => _anchorRect = next);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
     final cue = widget.uiState.activeCue;
     final cuesEmpty = widget.uiState.launchRequest.cues.isEmpty;
+    final showAnchoredPopover = widget.useAnchoredPopover ?? widget.isPhone;
     final showPopover =
-        widget.isPhone && widget.uiState.popoverWord != null && cue != null;
+        showAnchoredPopover && widget.uiState.popoverWord != null && cue != null;
+    if (showPopover) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _syncActiveWordAnchor();
+      });
+    }
     final card = LayoutBuilder(
       builder: (context, cardConstraints) {
         final stageHeight = widget.fixedFrame
@@ -1962,9 +1972,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         ),
                         displayMode: widget.uiState.displayMode,
                         selectedWord: widget.uiState.selectedWord,
+                        activeTokenKey: _activeWordKey,
                         isPrimaryLanguageMismatch: widget
                             .uiState.launchRequest.isPrimaryLanguageMismatch,
                         compactPhone: widget.isPhone,
+                        onTapWordAnchor: (word, anchorRect) {
+                          if (mounted) {
+                            setState(() => _anchorRect = anchorRect);
+                          }
+                        },
                         onTapWord: (word) {
                           widget.controller.selectWord(word);
                           final hostCallback = widget.player.onTapWord;
@@ -2105,25 +2121,39 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
       },
     );
 
-    if (!widget.isPhone) return card;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final popoverMaxWidth = (screenWidth - 24).clamp(156.0, 320.0);
+    if (!showAnchoredPopover) return card;
+    final overlayBox = _overlayBox();
+    final viewportSize = overlayBox?.size ?? MediaQuery.sizeOf(context);
+    final safePadding = MediaQuery.paddingOf(context);
+    final preferredWidth = (viewportSize.width - safePadding.left - safePadding.right - 24.0)
+        .clamp(156.0, 300.0)
+        .toDouble();
+    final fallbackCardBox = _stageCardKey.currentContext?.findRenderObject();
+    final effectiveAnchor = _anchorRect ??
+        (fallbackCardBox is RenderBox && fallbackCardBox.hasSize
+            ? _rectInOverlay(fallbackCardBox)
+            : null);
     return OverlayPortal(
       controller: _popoverController,
       overlayChildBuilder: (_) {
-        if (!showPopover) return const SizedBox.shrink();
-        return CompositedTransformFollower(
-          link: _popoverLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topCenter,
-          followerAnchor: Alignment.bottomCenter,
-          offset: const Offset(0, -10),
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: popoverMaxWidth),
+        if (!showPopover || effectiveAnchor == null) {
+          return const SizedBox.shrink();
+        }
+        final placement = computeAnchoredWordPopoverPlacement(
+          anchorRect: effectiveAnchor,
+          viewportSize: viewportSize,
+          safePadding: safePadding,
+          preferredWidth: preferredWidth,
+        );
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              left: placement.left,
+              top: placement.top,
+              bottom: placement.bottom,
+              width: placement.width,
+              child: AnchoredWordPopoverFrame(
+                placement: placement,
                 child: _PhoneWordPopover(
                   word: widget.uiState.popoverWord!,
                   onDismiss: widget.controller.clearWordPopover,
@@ -2132,15 +2162,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                   isPrimaryLanguageMismatch:
                       widget.uiState.launchRequest.isPrimaryLanguageMismatch,
                   cue: cue,
-                  maxWidth: popoverMaxWidth,
+                  maxWidth: placement.width,
                 ),
               ),
             ),
-          ),
+          ],
         );
       },
-      child: CompositedTransformTarget(
-        link: _popoverLink,
+      child: KeyedSubtree(
+        key: _stageCardKey,
         child: card,
       ),
     );
@@ -2167,6 +2197,8 @@ class _InteractiveCueText extends ConsumerWidget {
     required this.displayMode,
     required this.selectedWord,
     required this.onTapWord,
+    this.onTapWordAnchor,
+    this.activeTokenKey,
     this.cueIndex,
     this.subtitleRevision,
     this.isPrimaryLanguageMismatch = false,
@@ -2177,6 +2209,8 @@ class _InteractiveCueText extends ConsumerWidget {
   final PlayerSubtitleDisplayMode displayMode;
   final String? selectedWord;
   final ValueChanged<String> onTapWord;
+  final void Function(String word, Rect anchorRect)? onTapWordAnchor;
+  final Key? activeTokenKey;
   final int? cueIndex;
   final SubtitleRevision? subtitleRevision;
   final bool isPrimaryLanguageMismatch;
@@ -2247,11 +2281,27 @@ class _InteractiveCueText extends ConsumerWidget {
         final parts = _splitTrailingPunctuation(surface);
 
         if (masked) {
-          return InkWell(
-            onTap:
-                tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
-            borderRadius: BorderRadius.circular(4),
-            child: Padding(
+          return Builder(
+            builder: (tokenContext) => InkWell(
+              key: isSelected ? activeTokenKey : null,
+              onTap: tok.normalized.isEmpty
+                  ? null
+                  : () {
+                      final box = tokenContext.findRenderObject();
+                      if (box is RenderBox && box.hasSize && onTapWordAnchor != null) {
+                        final overlay = Overlay.maybeOf(tokenContext);
+                        final overlayObj = overlay?.context.findRenderObject();
+                        final ancestor = overlayObj is RenderBox && overlayObj.hasSize
+                            ? overlayObj
+                            : null;
+                        final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
+                            box.size;
+                        onTapWordAnchor!(tok.normalized, rect);
+                      }
+                      onTapWord(tok.normalized);
+                    },
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2291,6 +2341,7 @@ class _InteractiveCueText extends ConsumerWidget {
                 ],
               ),
             ),
+          ),
           );
         }
 
@@ -2378,35 +2429,52 @@ class _InteractiveCueText extends ConsumerWidget {
         // Reserve real vertical headroom above every word so CEFR labels
         // (e.g. A2/B1) never escape the token bounds, clip at row 1, or
         // collide with the underline of the previous row (#262).
-        final tokenButton = InkWell(
-          onTap:
-              tok.normalized.isEmpty ? null : () => onTapWord(tok.normalized),
-          borderRadius: BorderRadius.circular(6),
-          child: Container(
-            padding: padding,
-            decoration: decoration,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                SizedBox(
-                  height: cefrSlotHeight,
-                  child: hasCefrLabel
-                      ? Text(
-                          label,
-                          maxLines: 1,
-                          style: TextStyle(
-                            color: tokens.accentAcoustic,
-                            fontFamily: tokens.monoFontFamily,
-                            fontSize: _cefrFontSize,
-                            fontWeight: FontWeight.w700,
-                            height: 1.0,
-                          ),
-                        )
-                      : null,
-                ),
-                wordLine,
-              ],
+        final tokenButton = Builder(
+          builder: (tokenContext) => InkWell(
+            key: isSelected ? activeTokenKey : null,
+            onTap: tok.normalized.isEmpty
+                ? null
+                : () {
+                    final box = tokenContext.findRenderObject();
+                    if (box is RenderBox && box.hasSize && onTapWordAnchor != null) {
+                      final overlay = Overlay.maybeOf(tokenContext);
+                      final overlayObj = overlay?.context.findRenderObject();
+                      final ancestor = overlayObj is RenderBox && overlayObj.hasSize
+                          ? overlayObj
+                          : null;
+                      final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
+                          box.size;
+                      onTapWordAnchor!(tok.normalized, rect);
+                    }
+                    onTapWord(tok.normalized);
+                  },
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: padding,
+              decoration: decoration,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  SizedBox(
+                    height: cefrSlotHeight,
+                    child: hasCefrLabel
+                        ? Text(
+                            label,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: tokens.accentAcoustic,
+                              fontFamily: tokens.monoFontFamily,
+                              fontSize: _cefrFontSize,
+                              fontWeight: FontWeight.w700,
+                              height: 1.0,
+                            ),
+                          )
+                        : null,
+                  ),
+                  wordLine,
+                ],
+              ),
             ),
           ),
         );
@@ -2563,17 +2631,7 @@ class _PhoneWordPopover extends ConsumerWidget {
         isUltraNarrow ? 10 : 14,
         isUltraNarrow ? 10 : 12,
       ),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        borderRadius: BorderRadius.circular(tokens.cardRadius),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: tokens.overlayScrim.withValues(alpha: 0.16),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
+      color: tokens.bgSurface,
       child: Material(
         color: Colors.transparent,
         child: Column(
@@ -2687,47 +2745,53 @@ class _PhoneWordPopover extends ConsumerWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            Text.rich(
-              TextSpan(
-                children: <InlineSpan>[
-                  if (posLabel.isNotEmpty)
-                    TextSpan(
-                      text: '$posLabel  ',
-                      style: TextStyle(
-                        color: tokens.accentPrimary,
-                        fontFamily: tokens.monoFontFamily,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+            const SizedBox(height: 8),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text.rich(
+                      TextSpan(
+                        children: <InlineSpan>[
+                          if (posLabel.isNotEmpty)
+                            TextSpan(
+                              text: '$posLabel  ',
+                              style: TextStyle(
+                                color: tokens.accentPrimary,
+                                fontFamily: tokens.monoFontFamily,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          TextSpan(
+                            text: displayMeaning,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: isUltraNarrow ? 12 : 13,
+                              fontWeight: FontWeight.w500,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  TextSpan(
-                    text: displayMeaning,
-                    style: TextStyle(
-                      color: tokens.textPrimary,
-                      fontSize: isUltraNarrow ? 12 : 13,
-                      fontWeight: FontWeight.w500,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (enGloss.isNotEmpty && !isUltraNarrow) ...<Widget>[
-              const SizedBox(height: 4),
-              Text(
-                enGloss,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.textSecondary,
-                  fontSize: 11.5,
-                  height: 1.35,
+                    if (enGloss.isNotEmpty && !isUltraNarrow) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        enGloss,
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 11.5,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ],
+            ),
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,

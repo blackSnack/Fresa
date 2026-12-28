@@ -522,15 +522,6 @@ void main() {
         ),
       ),
       (
-        name: 'iPad landscape 1024x768',
-        size: Size(1024, 768),
-        deviceClass: DeviceClass(
-          os: HostOperatingSystem.ios,
-          formFactor: DeviceFormFactor.tablet,
-          orientation: ScreenOrientation.landscape,
-        ),
-      ),
-      (
         name: 'iPad Slide Over 375x1024',
         size: Size(375, 1024),
         deviceClass: DeviceClass(
