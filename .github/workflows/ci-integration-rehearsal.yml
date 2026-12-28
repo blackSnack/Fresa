@@ -1,0 +1,99 @@
+name: Integration Rehearsal (P0 Release Chain)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref / commit SHA to rehearse'
+        required: false
+        default: ''
+      enforce:
+        description: 'Fail job when rehearsal does not PASS (1 for Phase B, 0 for Phase A negative control)'
+        required: false
+        default: '0'
+  push:
+    branches:
+      - 'feat/**'
+      - 'blackSnack/fresa-p0-integration-rehearsal'
+  pull_request:
+    branches:
+      - master
+
+jobs:
+  rehearsal-ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 65
+    env:
+      REHEARSAL_ENFORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce || '0' }}
+      REHEARSAL_BASE_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.ref != '') && inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip wheelhouse for rehearsal tools
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: macos-py312-impacket-ffmpeg-v1
+
+      - name: Install rehearsal Python tools (SMB2 + ffmpeg)
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install --prefer-binary impacket imageio-ffmpeg
+          python -c "import impacket, impacket.smbserver, impacket.smb3structs; print('impacket ok:', getattr(impacket, '__version__', 'unknown'), [m for m in dir(impacket.smbserver.SMB2Commands) if not m.startswith('__')])"
+          python -m py_compile tool/rehearsal/start_smb_server.py tool/rehearsal/inspect_app_db.py tool/rehearsal/ios_uitest/build_uitest_proj.py
+          echo "REHEARSAL_PYTHON=$(which python)" >> "$GITHUB_ENV"
+
+      - name: Check preinstalled Samba (no source compile)
+        run: |
+          SMBD_BIN="$(brew --prefix samba 2>/dev/null || echo /usr/local/opt/samba)/sbin/samba-dot-org-smbd"
+          if [ -x "$SMBD_BIN" ]; then
+            echo "REHEARSAL_SMBD_BIN=$SMBD_BIN" >> "$GITHUB_ENV"
+            echo "Found preinstalled Samba smbd: $SMBD_BIN"
+          else
+            echo "No preinstalled Samba smbd found; skipping Homebrew source build and using impacket SMB2."
+          fi
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Build unsigned iOS release IPA and record SHA-256
+        run: |
+          set -euo pipefail
+          (cd apps/echo_app && flutter build ios --release --no-codesign)
+          mkdir -p dist/rehearsal apps/echo_app/build/ipa/Payload
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa Payload)
+          shasum -a 256 dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa | tee dist/rehearsal/ipa.sha256
+
+      - name: Build real EchoApp for iOS Simulator
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          flutter build ios --simulator --debug
+
+      - name: Run P0 release-chain rehearsal (R)
+        timeout-minutes: 50
+        run: |
+          bash tool/rehearsal/run_rehearsal.sh
+
+      - name: Upload rehearsal evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-integration-rehearsal-evidence
+          path: dist/rehearsal/
+          retention-days: 30
