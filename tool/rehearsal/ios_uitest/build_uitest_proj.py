@@ -53,6 +53,7 @@ PBXPROJ = r"""// !$*UTF8*$!
 				AA0000000000000000000002 /* RehearsalUITests.swift */,
 				AA0000000000000000000003 /* Info.plist */,
 			);
+			path = RehearsalUITests;
 			sourceTree = "<group>";
 		};
 		AA0000000000000000000008 /* Products */ = {
@@ -152,7 +153,7 @@ PBXPROJ = r"""// !$*UTF8*$!
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_FILE = RehearsalUITests/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.echospeak.rehearsalUITests;

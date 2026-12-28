@@ -100,10 +100,16 @@ MEDIA_DIR="$WORK_DIR/smb_share"
 bash "$REPO_ROOT/tool/rehearsal/generate_media.sh" "$MEDIA_DIR"
 cp "$MEDIA_DIR/media_manifest.json" "$OUT_DIR/media_manifest.json"
 
-# 4. Install impacket & start real SMB2 server on 127.0.0.1:445.
-python3 -m venv "$WORK_DIR/smb_venv"
-"$WORK_DIR/smb_venv/bin/pip" install --quiet impacket
-sudo "$WORK_DIR/smb_venv/bin/python" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+# 4. Install impacket (or reuse REHEARSAL_PYTHON) & start real SMB2 server on 127.0.0.1:445.
+if [ -n "${REHEARSAL_PYTHON:-}" ] && "$REHEARSAL_PYTHON" -c "import impacket" >/dev/null 2>&1; then
+  SMB_PY="$REHEARSAL_PYTHON"
+  echo "Reusing preinstalled SMB Python: $SMB_PY ($("$SMB_PY" --version 2>&1))"
+else
+  python3 -m venv "$WORK_DIR/smb_venv"
+  "$WORK_DIR/smb_venv/bin/pip" install --quiet --prefer-binary impacket
+  SMB_PY="$WORK_DIR/smb_venv/bin/python"
+fi
+sudo "$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
   --share-dir "$MEDIA_DIR" \
   --host "$SMB_HOST" \
   --port "$SMB_PORT" \
@@ -117,14 +123,37 @@ sudo "$WORK_DIR/smb_venv/bin/python" "$REPO_ROOT/tool/rehearsal/start_smb_server
 SMB_PID=$!
 
 SMB2_READY=0
-for _ in $(seq 1 30); do
-  if "$WORK_DIR/smb_venv/bin/python" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" --probe-only --host "$SMB_HOST" --port "$SMB_PORT" >/dev/null 2>&1; then
-    SMB2_READY=1
-    break
-  fi
+SMB2_LAST_DIAG=""
+for attempt in $(seq 1 30); do
+  VERIFY_OUT="$("$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+    --verify-shares \
+    --host "$SMB_HOST" \
+    --port "$SMB_PORT" \
+    --share "$SMB_SHARE" \
+    --guest-share "$SMB_GUEST_SHARE" \
+    --username "$SMB_USER" \
+    --password "$SMB_PASS" 2>&1)" && {
+      SMB2_READY=1
+      SMB2_LAST_DIAG="$VERIFY_OUT"
+      break
+    }
+  PROBE_OUT="$("$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+    --probe-only \
+    --host "$SMB_HOST" \
+    --port "$SMB_PORT" 2>&1 || true)"
+  SMB2_LAST_DIAG="attempt=$attempt $PROBE_OUT | $VERIFY_OUT"
   sleep 1
 done
 echo "SMB2_READY=$SMB2_READY"
+echo "SMB2_DIAG=$SMB2_LAST_DIAG"
+if [ "$SMB2_READY" != "1" ]; then
+  echo "--- smbserver_stdout.log ---"
+  cat "$OUT_DIR/smbserver_stdout.log" || true
+  echo "--- smbserver.log ---"
+  cat "$OUT_DIR/smbserver.log" || true
+  echo "--- lsof :445 ---"
+  sudo lsof -nP -iTCP:"$SMB_PORT" -sTCP:LISTEN || true
+fi
 
 # 5. Build real EchoApp for iOS Simulator (real main.dart, zero fake overrides) and install.
 SIM_APP="$REPO_ROOT/apps/echo_app/build/ios/iphonesimulator/Runner.app"
@@ -231,7 +260,7 @@ python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
   --out "$OUT_DIR/db_before_restart.json" || true
 
 # Expected restored position = the real on-disk `media_items.last_position_ms`
-# for Ep01 read back from the reched (rejected/integration) tree BEFORE restart.
+# for Ep01 read back from the checked (rejected/integration) tree BEFORE restart.
 # Passed to the UI test so it compares the visible player time against it.
 DB_BEFORE_POS_MS="$(python3 -c '
 import json, os, sys
@@ -395,24 +424,24 @@ clean_note = ""
 if s3.get("clip_save_outcome") == "failure":
     retry = s3.get("clip_save_retry_outcome")
     modal_cleaned = s3.get("clip_modal_cancelled_after_failure") is True
-    orphun_rows = len(clips_named_before) if retry != "success" else 0
-    if modal_cleaned and orphun_rows == 0:
+    orphan_rows = len(clips_named_before) if retry != "success" else 0
+    if modal_cleaned and orphan_rows == 0:
         clip_cleanup_status = "PASS"
         clean_note = (
             "Real save failure constructed by product defect: error="
             + (s3.get("clip_save_error") or "no message")
             + "; retry_outcome=" + str(retry)
-            + "; modal cancled; no orphan clip row."
+            + "; modal cancelled; no orphan clip row."
         )
     else:
         clip_cleanup_status = "FAIL"
-        clean_note = f"modal_cleaned={modal_cleaned}; orphan_rows={orphun_rows}; retry={retry}"
+        clean_note = f"modal_cleaned={modal_cleaned}; orphan_rows={orphan_rows}; retry={retry}"
 elif s3.get("clip_cancel_modal_ok") is True:
     clip_cleanup_status = "NOT_RUN"
     clean_note = (
         "Cancel clean-up verified via real UI (save modal reopened -> cancel -> modal closed, no extra clip row). "
         "Failure clean-up NOT_RUN: no failure is reachable through valid UI inputs on this tree "
-        "(empty name falls back to 精听切片; selection span is clampped so 结束时间必须大于开始时间 cannot happen); "
+        "(empty name falls back to 精听切片; selection span is clamped so 结束时间必须大于开始时间 cannot happen); "
         "the real failure path is only exercised when the tree itself fails the save (seen on the rejected tree)."
     )
 elif s3.get("clip_save_attempted"):

@@ -19,9 +19,11 @@ mkdir -p "$SERIES_DIR"
 
 if command -v ffmpeg >/dev/null 2>&1; then
   FFMPEG="$(command -v ffmpeg)"
+elif [ -n "${REHEARSAL_PYTHON:-}" ] && "$REHEARSAL_PYTHON" -c "import imageio_ffmpeg" >/dev/null 2>&1; then
+  FFMPEG="$("$REHEARSAL_PYTHON" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
 else
   python3 -m venv "$WORK_DIR/venv"
-  "$WORK_DIR/venv/bin/pip" install --quiet imageio-ffmpeg
+  "$WORK_DIR/venv/bin/pip" install --quiet --prefer-binary imageio-ffmpeg
   FFMPEG="$("$WORK_DIR/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
 fi
 

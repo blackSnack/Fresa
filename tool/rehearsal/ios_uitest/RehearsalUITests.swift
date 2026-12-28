@@ -267,7 +267,7 @@ final class RehearsalUITests: XCTestCase {
             }
 
             // 4) Secondary symbols page (#+=).
-            let moreSym = kb.keys["more"].exists ? kb.keys["more"] : kb.buttons["#+= "]
+            let moreSym = kb.keys["more"].exists ? kb.keys["more"] : kb.buttons["#+="]
             if moreSym.exists && moreSym.isHittable {
                 moreSym.tap()
                 usleep(180_000)
@@ -1010,7 +1010,7 @@ final class RehearsalUITests: XCTestCase {
                             }
                         }
                         let afterClear = (clipNameField.value as? String) ?? ""
-                        result["clip_name_afte_cleare"] = afterClear
+                        result["clip_name_after_clear"] = afterClear
                         let typed = tapKeysViaSoftwareKeyboard(app: app, text: clipName)
                         result["clip_name_typed_ok"] = typed.ok
                         result["clip_name_missing"] = typed.missingChars
@@ -1022,22 +1022,29 @@ final class RehearsalUITests: XCTestCase {
                         saveScreenshot("15c_clip_modal_keyboard_dismissed.png")
 
                         result["clip_save_attempted"] = true
-                        let saveTapped = tapContaining(app, "保存", timeout: 4.0)
+                        let exactSaveBtn = app.buttons["保存"]
+                        let saveTapped: Bool
+                        if exactSaveBtn.waitForExistence(timeout: 3.0) && exactSaveBtn.isHittable {
+                            exactSaveBtn.tap()
+                            saveTapped = true
+                        } else {
+                            saveTapped = tapContaining(app, "保存", timeout: 4.0)
+                        }
                         result["clip_save_tapped"] = saveTapped
-                        var outcomme = "timeout"
+                        var outcome = "timeout"
                         var errText = ""
                         var waitedMs = 0
                         for _ in 0..<200 {
                             let toast = findElement(app, labelContains: "已保存切片")
                             if toast.exists && toast.label.contains(clipName) {
-                                outcomme = "success"
+                                outcome = "success"
                                 result["clip_save_toast"] = toast.label
                                 break
                             }
                             let saving = findElement(app, labelContains: "保存中").exists
                             let modalOpen = clipNameField.exists
                             if !saving && !modalOpen {
-                                outcomme = "success"
+                                outcome = "success"
                                 break
                             }
                             if !saving && modalOpen {
@@ -1048,12 +1055,12 @@ final class RehearsalUITests: XCTestCase {
                                         "切片名称不能为空", "结束时间必须大于开始时间",
                                     ]
                                 ) {
-                                    outcomme = "failure"
+                                    outcome = "failure"
                                     errText = e
                                     break
                                 }
                                 if let e2 = findVisibleText(app, containingAny: ["失败", "超时"]) {
-                                    outcomme = "failure"
+                                    outcome = "failure"
                                     errText = e2
                                     break
                                 }
@@ -1061,12 +1068,12 @@ final class RehearsalUITests: XCTestCase {
                             waitedMs += 350
                             usleep(350_000)
                         }
-                        result["clip_save_outcome"] = outcomme
+                        result["clip_save_outcome"] = outcome
                         result["clip_save_error"] = errText
                         result["clip_save_wait_ms"] = waitedMs
                         saveScreenshot("16_clip_after_save.png")
 
-                        if outcomme == "failure" {
+                        if outcome == "failure" {
                             // Recovery path: retry once from the still-open modal.
                             let retryBtn = app.buttons["保存"]
                             if retryBtn.exists && retryBtn.isHittable && clipNameField.exists {
@@ -1107,7 +1114,7 @@ final class RehearsalUITests: XCTestCase {
                                 sleep(1)
                                 result["clip_modal_cancelled_after_failure"] = !clipNameField.exists
                             }
-                        } else if outcomme == "success" {
+                        } else if outcome == "success" {
                             // Cancel-path check: reopen the save modal and cancel.
                             sleep(2)
                             let toggleAgain = findElement(app, labelContains: "打开切片器")

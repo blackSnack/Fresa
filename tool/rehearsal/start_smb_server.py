@@ -20,9 +20,8 @@ import sys
 import time
 
 
-def probe_smb2(host: str, port: int, timeout: float = 2.0) -> bool:
-    """Verify TCP listen + real SMB2 Negotiate response."""
-    # Minimal NetBIOS session service + SMB2 Negotiate Protocol Request.
+def probe_smb2(host: str, port: int, timeout: float = 2.0) -> tuple[bool, str]:
+    """Verify TCP listen + real SMB2 Negotiate response with diagnostics."""
     smb2_neg = (
         b"\xfeSMB"  # ProtocolId
         + b"\x40\x00"  # StructureSize = 64
@@ -40,7 +39,7 @@ def probe_smb2(host: str, port: int, timeout: float = 2.0) -> bool:
         # Negotiate Request body (36 bytes + 4 bytes dialects)
         + b"\x24\x00"  # StructureSize = 36
         + b"\x02\x00"  # DialectCount = 2
-        + b"\x01\x00"  # SecurityMode
+        + b"\x01\x00"  # SecurityMode = SIGNING_ENABLED
         + b"\x00\x00"  # Reserved
         + b"\x00\x00\x00\x00"  # Capabilities
         + b"\x11" * 16  # ClientGuid
@@ -53,15 +52,58 @@ def probe_smb2(host: str, port: int, timeout: float = 2.0) -> bool:
         with socket.create_connection((host, port), timeout=timeout) as sock:
             sock.settimeout(timeout)
             sock.sendall(frame)
-            resp = sock.recv(128)
-            return len(resp) >= 12 and resp[4:8] == b"\xfeSMB"
-    except OSError:
-        return False
+            resp = sock.recv(256)
+            if len(resp) >= 8 and resp[4:8] == b"\xfeSMB":
+                return True, f"SMB2_NEG_OK len={len(resp)}"
+            return False, f"BAD_MAGIC len={len(resp)} head={resp[:16].hex()}"
+    except OSError as exc:
+        return False, f"OSERROR {type(exc).__name__}: {exc}"
+
+
+def verify_shares_smb2(
+    host: str,
+    port: int,
+    share: str,
+    guest_share: str,
+    username: str,
+    password: str,
+) -> tuple[bool, str]:
+    """Verify real SMB2 login + directory listing via impacket SMBConnection."""
+    parts = []
+    try:
+        from impacket.smbconnection import SMBConnection  # type: ignore[import-untyped]
+
+        conn = SMBConnection(host, host, sess_port=port, timeout=5)
+        conn.login(username, password)
+        entries = [e.get_longname() for e in conn.listPath(share, "*")]
+        dialect = hex(conn.getDialect())
+        conn.logoff()
+        parts.append(f"auth_share={share} dialect={dialect} entries={entries}")
+        if "Series" not in entries:
+            return False, "MISSING_SERIES " + " ".join(parts)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"AUTH_VERIFY_ERR {type(exc).__name__}: {exc}"
+
+    if guest_share:
+        try:
+            gconn = SMBConnection(host, host, sess_port=port, timeout=5)
+            gconn.login("", "")
+            gentries = [e.get_longname() for e in gconn.listPath(guest_share, "*")]
+            gconn.logoff()
+            parts.append(f"guest_share={guest_share} guest_entries={gentries}")
+            if "Series" not in gentries:
+                return False, "MISSING_SERIES_GUEST " + " ".join(parts)
+        except Exception as exc:  # noqa: BLE001
+            parts.append(f"GUEST_VERIFY_ERR {type(exc).__name__}: {exc}")
+            # Authenticated share is healthy; still report guest error clearly.
+            return True, "PARTIAL_OK " + " ".join(parts)
+
+    return True, " ".join(parts)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--share-dir", required=True)
+    parser.add_argument("--share-dir", required=False, default="")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=445)
     parser.add_argument("--share", default="echo")
@@ -71,12 +113,29 @@ def main() -> int:
     parser.add_argument("--log-file", default="")
     parser.add_argument("--ready-file", default="")
     parser.add_argument("--probe-only", action="store_true")
+    parser.add_argument("--verify-shares", action="store_true")
     args = parser.parse_args()
 
     if args.probe_only:
-        ok = probe_smb2(args.host, args.port)
-        print("SMB2_PROBE=" + ("OK" if ok else "FAIL"))
+        ok, detail = probe_smb2(args.host, args.port)
+        print(f"SMB2_PROBE={'OK' if ok else 'FAIL'} {detail}", flush=True)
         return 0 if ok else 1
+
+    if args.verify_shares:
+        ok, detail = verify_shares_smb2(
+            args.host,
+            args.port,
+            args.share,
+            args.guest_share,
+            args.username,
+            args.password,
+        )
+        print(f"SMB2_VERIFY={'OK' if ok else 'FAIL'} {detail}", flush=True)
+        return 0 if ok else 1
+
+    if not args.share_dir:
+        print("ERROR: --share-dir is required", file=sys.stderr)
+        return 2
 
     share_dir = os.path.abspath(args.share_dir)
     if not os.path.isdir(share_dir):
@@ -119,7 +178,11 @@ def main() -> int:
         f"auth_user_present={bool(args.username)} time={time.time():.0f}",
         flush=True,
     )
-    server.start()
+    try:
+        server.start()
+    except Exception as exc:  # noqa: BLE001
+        print(f"SMB2_SERVER_FATAL {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return 3
     return 0
 
 
