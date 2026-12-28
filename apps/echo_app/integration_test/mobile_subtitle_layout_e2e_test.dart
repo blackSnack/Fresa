@@ -8,6 +8,7 @@ import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
+import 'package:engine_library/engine_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +21,9 @@ import 'package:path_provider/path_provider.dart';
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
 const String _kOctanoveAssetPath =
     'assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv';
+const String _kDemoVideoAssetPath = 'assets/demo/demo_sprite_fright.mp4';
+const String _kDemoEnSrtAssetPath = 'assets/demo/demo_sprite_fright_en.srt';
+const String _kDemoZhSrtAssetPath = 'assets/demo/demo_sprite_fright_zh.srt';
 
 Future<SqliteBaseEnLexiconBackend> _loadLexicon(Directory dir) async {
   final dictFile = File('${dir.path}${Platform.pathSeparator}en_base_lexicon.sqlite');
@@ -46,6 +50,72 @@ Future<SqliteBaseEnLexiconBackend> _loadLexicon(Directory dir) async {
   );
 }
 
+Future<String> _seedLocalDemoMedia(
+  ProviderContainer container,
+  Directory storageRoot,
+) async {
+  final videoFile = File(
+    '${storageRoot.path}${Platform.pathSeparator}demo_sprite_fright.mp4',
+  );
+  final videoData = await rootBundle.load(_kDemoVideoAssetPath);
+  await videoFile.writeAsBytes(
+    videoData.buffer.asUint8List(
+      videoData.offsetInBytes,
+      videoData.lengthInBytes,
+    ),
+    flush: true,
+  );
+  final enData = await rootBundle.load(_kDemoEnSrtAssetPath);
+  final enBytes = enData.buffer.asUint8List(
+    enData.offsetInBytes,
+    enData.lengthInBytes,
+  );
+  final zhData = await rootBundle.load(_kDemoZhSrtAssetPath);
+  final zhBytes = zhData.buffer.asUint8List(
+    zhData.offsetInBytes,
+    zhData.lengthInBytes,
+  );
+
+  final mediaLibrary = container.read(mediaLibraryPortProvider);
+  final importedRes = await mediaLibrary.importMediaItem(
+    StudyLibraryId.en,
+    NewMediaItemRequest(
+      mediaType: 'video',
+      title: 'S01E01 · Midnight in Eden',
+      sourceScheme: MediaSourceScheme.local,
+      sourceUri: videoFile.path,
+      durationMs: 30000,
+    ),
+  );
+  if (importedRes.isErr) {
+    throw StateError('Failed to seed local demo video: ${importedRes.errorOrNull?.message}');
+  }
+  final mediaId = importedRes.valueOrNull!.id;
+
+  final subtitleRepo = container.read(echoSubtitleRepositoryProvider);
+  final enBind = await subtitleRepo.bindLocalSubtitle(
+    mediaId: mediaId,
+    slot: SubtitleSlot.primaryTarget,
+    languageCode: 'en',
+    bytes: enBytes,
+    fileName: 'demo_sprite_fright_en.srt',
+  );
+  if (enBind.isErr) {
+    throw StateError('Failed to bind EN subtitle: ${enBind.errorOrNull?.message}');
+  }
+  final zhBind = await subtitleRepo.bindLocalSubtitle(
+    mediaId: mediaId,
+    slot: SubtitleSlot.secondaryNative,
+    languageCode: 'zh',
+    bytes: zhBytes,
+    fileName: 'demo_sprite_fright_zh.srt',
+  );
+  if (zhBind.isErr) {
+    throw StateError('Failed to bind ZH subtitle: ${zhBind.errorOrNull?.message}');
+  }
+  return mediaId;
+}
+
 Future<void> _pumpFrames(
   WidgetTester tester, {
   int count = 10,
@@ -62,22 +132,29 @@ Future<void> _captureShot(
   Directory shotDir,
   String fileName,
 ) async {
-  // Emit a clear marker so CI recordVideo logs align with each state.
+  await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 50));
+  // Emit a clear marker so the CI host captures a real simctl framebuffer PNG
+  // (including native video textures, Dynamic Island, home indicator, PingFang SC).
   // ignore: avoid_print
   print('ECHO_SIM_SHOT: $fileName');
-  await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 50));
+  await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 120));
   final boundary =
       boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
   if (boundary == null) return;
   try {
-    final image = await boundary.toImage(pixelRatio: 2.0);
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    final image = await boundary
+        .toImage(pixelRatio: 2.0)
+        .timeout(const Duration(seconds: 8));
+    final bytes = await image
+        .toByteData(format: ui.ImageByteFormat.png)
+        .timeout(const Duration(seconds: 8));
     image.dispose();
     if (bytes == null) return;
-    final out = File('${shotDir.path}${Platform.pathSeparator}$fileName');
+    final out = File('${shotDir.path}${Platform.pathSeparator}widget_$fileName');
     await out.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
   } catch (e) {
-    // Native texture surfaces may still be captured by simctl recordVideo.
+    // Expected on simulator if native video texture stalls RepaintBoundary.toImage;
+    // the host simctl screenshot marker above still captures the real screen.
     // ignore: avoid_print
     print('ECHO_SIM_SHOT_WARN ($fileName): $e');
   }
@@ -156,6 +233,12 @@ void main() {
         }
       });
 
+      // ignore: avoid_print
+      print('ECHO_SIM_REC_START');
+      final mediaId = await _seedLocalDemoMedia(root.container, storageRoot);
+      // ignore: avoid_print
+      print('ECHO_SIM_SEEDED mediaId=$mediaId');
+
       final boundaryKey = GlobalKey();
       await tester.pumpWidget(
         RepaintBoundary(
@@ -168,9 +251,9 @@ void main() {
       );
       await _pumpFrames(tester, count: 24, step: const Duration(milliseconds: 60));
 
-      // 1. Open real bundled demo video (demo_sprite_fright.mp4 + EN/ZH SRT).
+      // 1. Open seeded real demo video (demo_sprite_fright.mp4 + EN/ZH SRT).
       final demoCard =
-          find.byKey(const ValueKey<String>('library_card_demo-sprite-fright'));
+          find.byKey(ValueKey<String>('library_card_$mediaId'));
       expect(demoCard, findsOneWidget);
       await tester.tap(demoCard);
       await _pumpFrames(tester, count: 14);
@@ -382,7 +465,10 @@ void main() {
       ]);
       await _pumpFrames(tester, count: 12);
       // ignore: avoid_print
+      print('ECHO_SIM_REC_STOP');
+      // ignore: avoid_print
       print('ECHO_SIM_LAYOUT_E2E_COMPLETE shots=${shotDir.listSync().length}');
     },
+    timeout: const Timeout(Duration(minutes: 6)),
   );
 }
