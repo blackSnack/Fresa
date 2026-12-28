@@ -475,8 +475,50 @@ VIDEO_PID=$!
 sleep 2
 
 # 8. Execute rehearsal steps in order.
-echo "Step 1: Software keyboard positive control..."
-run_uitest_method "test01PositiveControlKeyboard" "uitest_01_positive_control.log"
+# Bounded precheck + single retry for XCTDaemonErrorDomain Code=18 ("Timed out
+# waiting for AX loaded notification") on test01 ONLY when step_01 JSON was
+# never produced. Never retries real assertion failures and never fakes PASS.
+echo "Step 1: Software keyboard positive control (with bounded AX-daemon precheck/retry)..."
+run_positive_control_with_retry() {
+  local max_attempts=2
+  local attempt=1
+  local ax_timeout_seen=0
+  local json_written=0
+  while [ "$attempt" -le "$max_attempts" ]; do
+    xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
+    local attempt_log="uitest_01_positive_control_attempt${attempt}.log"
+    run_uitest_method "test01PositiveControlKeyboard" "$attempt_log"
+    if [ -f "$OUT_DIR/$attempt_log" ]; then
+      cp -f "$OUT_DIR/$attempt_log" "$OUT_DIR/uitest_01_positive_control.log"
+    fi
+    if [ -f "$OUT_DIR/step_01_positive_control.json" ]; then
+      json_written=1
+      break
+    fi
+    if [ -f "$OUT_DIR/$attempt_log" ] && grep -qE "XCTDaemonErrorDomain Code=18|Timed out waiting for AX loaded notification" "$OUT_DIR/$attempt_log"; then
+      ax_timeout_seen=1
+      if [ "$attempt" -lt "$max_attempts" ]; then
+        echo "test01 attempt ${attempt}/${max_attempts} hit XCTDaemonErrorDomain Code=18 before JSON output; waiting 5s before retry..."
+        sleep 5
+        attempt=$((attempt + 1))
+        continue
+      fi
+    fi
+    break
+  done
+  python3 - "$OUT_DIR/uitest_01_positive_control_retries.json" "$attempt" "$max_attempts" "$ax_timeout_seen" "$json_written" <<'PY'
+import json, sys
+out_path, attempt, max_attempts, ax_timeout_seen, json_written = sys.argv[1:6]
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "attempts": int(attempt),
+        "max_attempts": int(max_attempts),
+        "ax_daemon_timeout_seen": ax_timeout_seen == "1",
+        "json_written": json_written == "1",
+    }, fh, indent=2)
+PY
+}
+run_positive_control_with_retry
 
 echo "Step 2: Real SMB connection modal keyboard & save (#296)..."
 run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log"

@@ -195,6 +195,37 @@ final class RehearsalUITests: XCTestCase {
         return false
     }
 
+    /// Dismisses the iOS 26.2 QuickPath welcome overlay (`UIContinuousPathIntroductionView`)
+    /// ONLY when that exact system overlay is actually present and its `Continue` button is hittable.
+    /// Never taps an in-app "Continue" button.
+    @discardableResult
+    private func dismissQuickPathIntroIfPresent(_ app: XCUIApplication) -> Bool {
+        let intro = app.otherElements["UIContinuousPathIntroductionView"]
+        let introText = app.staticTexts["Speed up your typing by sliding your finger across the letters to compose a word."]
+        guard intro.exists || introText.exists else {
+            return false
+        }
+        let btn: XCUIElement
+        if intro.exists {
+            let scoped = intro.buttons["Continue"]
+            btn = scoped.exists ? scoped : intro.descendants(matching: .button).matching(
+                NSPredicate(format: "label == %@", "Continue")
+            ).firstMatch
+        } else {
+            btn = app.buttons["Continue"].firstMatch
+        }
+        guard btn.exists && btn.isHittable else {
+            print("[QUICKPATH] overlay_present=true continue_hittable=false")
+            return false
+        }
+        print("[QUICKPATH] overlay_present=true tapping Continue")
+        btn.tap()
+        usleep(600_000)
+        let gone = !intro.exists && !introText.exists
+        print("[QUICKPATH] dismissed=\(gone)")
+        return gone
+    }
+
     /// Types `text` by tapping REAL iOS software keyboard keys (`app.keyboards.keys[...]`).
     private func tapKeysViaSoftwareKeyboard(
         app: XCUIApplication,
@@ -204,6 +235,7 @@ final class RehearsalUITests: XCTestCase {
         guard app.keyboards.count > 0 else {
             return (false, 0, ["KEYBOARD_NOT_VISIBLE"])
         }
+        _ = dismissQuickPathIntroIfPresent(app)
         let kb = app.keyboards.firstMatch
         var typed = 0
         var missing: [String] = []
@@ -864,15 +896,58 @@ final class RehearsalUITests: XCTestCase {
         sleep(3)
         saveScreenshot("05d_series_confirm.png")
 
-        let confirmBtn = findElement(app, labelContains: "完成导入")
-        guard confirmBtn.waitForExistence(timeout: 10.0) else {
+        // Bounded ~30s wait requiring BOTH:
+        //  (1) real `完成导入` Button exists AND is hittable, and
+        //  (2) both episodes (Ep01 and Ep02) show `主字幕已匹配`.
+        let confirmStart = Date()
+        let confirmDeadline = confirmStart.addingTimeInterval(30.0)
+        let confirmBtnPred = NSPredicate(format: "label CONTAINS[c] %@", "完成导入")
+        let ep1MatchedPred = NSPredicate(
+            format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
+            "Ep01",
+            "主字幕已匹配"
+        )
+        let ep2MatchedPred = NSPredicate(
+            format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
+            "Ep02",
+            "主字幕已匹配"
+        )
+        var confirmBtnExists = false
+        var confirmBtnHittable = false
+        var ep1Matched = false
+        var ep2Matched = false
+        var confirmBtn = app.buttons.matching(confirmBtnPred).firstMatch
+        while Date() < confirmDeadline {
+            confirmBtn = app.buttons.matching(confirmBtnPred).firstMatch
+            confirmBtnExists = confirmBtn.exists
+            confirmBtnHittable = confirmBtnExists && confirmBtn.isHittable
+            ep1Matched = app.descendants(matching: .any).matching(ep1MatchedPred).firstMatch.exists
+            ep2Matched = app.descendants(matching: .any).matching(ep2MatchedPred).firstMatch.exists
+            if confirmBtnExists && confirmBtnHittable && ep1Matched && ep2Matched {
+                break
+            }
+            usleep(500_000)
+        }
+        let confirmElapsed = Date().timeIntervalSince(confirmStart)
+        result["confirm_btn_exists"] = confirmBtnExists
+        result["confirm_btn_hittable"] = confirmBtnHittable
+        result["confirm_ep1_matched"] = ep1Matched
+        result["confirm_ep2_matched"] = ep2Matched
+        result["confirm_wait_elapsed_sec"] = (confirmElapsed * 100).rounded() / 100
+        saveScreenshot("05d_series_confirm.png")
+        guard confirmBtnExists && confirmBtnHittable && ep1Matched && ep2Matched else {
             result["status"] = "FAIL"
-            result["reason"] = "confirm_import_series_btn_not_found"
+            if !(confirmBtnExists && confirmBtnHittable) {
+                result["reason"] = "confirm_import_series_btn_not_ready_30s"
+            } else {
+                result["reason"] = "confirm_import_episodes_not_both_matched_30s"
+            }
+            saveScreenshot("05d_series_confirm_timeout.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
             writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
-        if confirmBtn.isHittable { confirmBtn.tap() }
+        confirmBtn.tap()
         sleep(5)
         result["series_imported"] = true
         saveScreenshot("05e_after_confirm_import.png")
