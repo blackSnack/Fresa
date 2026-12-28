@@ -110,6 +110,7 @@ final class DictionaryBasicGlossAdapter implements BasicLexiconGlossPort {
 
     final primarySubtag =
         glossLanguage.canonical.split('-').first.toLowerCase();
+    final isSupportedGlossLang = primarySubtag == 'en' || primarySubtag == 'zh';
     final String rawFirstMeaning;
     if (primarySubtag == 'en') {
       rawFirstMeaning = detail.meaningEn.trim();
@@ -121,13 +122,17 @@ final class DictionaryBasicGlossAdapter implements BasicLexiconGlossPort {
       // or English meanings under another target language tag (ADR-0010 Q1/Q2).
       rawFirstMeaning = '';
     }
-    if (rawFirstMeaning.isEmpty) {
-      return const Ok<BasicLexiconGlossEntry?, EchoError>(null);
-    }
 
     final cefr = detail.cefrLevel != null
         ? ObjectiveCefrLevel.tryParse(detail.cefrLevel!.label)
         : null;
+
+    // Preserve authoritative CEFR level even when a gloss string is missing
+    // (shortGloss stays blank; never fabricate a gloss or reject the level).
+    // Unmatched gloss languages still fail closed to null (ADR-0010 P1-1).
+    if (rawFirstMeaning.isEmpty && (!isSupportedGlossLang || cefr == null)) {
+      return const Ok<BasicLexiconGlossEntry?, EchoError>(null);
+    }
 
     final entryRes = BasicLexiconGlossEntry.create(
       lemma: detail.lemma,

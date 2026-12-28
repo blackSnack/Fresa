@@ -2523,8 +2523,15 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       _onCueGlossSnapshotUpdated?.call();
     });
     unawaited(
-      handle.result.then((_) {
+      handle.result.then((res) {
         if (_disposed || runSeq != _glossRunSeq) return;
+        if (res.isErr) {
+          final err = res.errorOrNull!;
+          _blindGlossPreAnalyzer?.onWarning?.call(
+            'Blind gloss pre-analysis failed: ${err.message}',
+            err,
+          );
+        }
         _onCueGlossSnapshotUpdated?.call();
       }),
     );

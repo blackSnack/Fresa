@@ -1394,10 +1394,50 @@ final class BlindGlossPreAnalyzer {
         final isHighPriority = step < priorityLimit;
 
         if (cachedIds.contains(cue.cueId)) {
-          skippedCachedCues++;
-          processed++;
-          emitProgress('复用已缓存字幕句 ${cue.cueId}');
-          continue;
+          final existing = _readyByCueId[cue.cueId];
+          if (existing != null &&
+              existing.subtitleRevision == rev &&
+              existing.cueId == cue.cueId) {
+            skippedCachedCues++;
+            processed++;
+            emitProgress('复用已缓存字幕句 ${cue.cueId}');
+            continue;
+          }
+          if (readSnapshot == null) {
+            skippedCachedCues++;
+            processed++;
+            emitProgress('复用已缓存字幕句 ${cue.cueId}');
+            continue;
+          }
+          final readRes =
+              await readSnapshot!(rev.studyLanguage, rev, cue.cueId);
+          if (_isStale(run)) {
+            await finishStale(countLate: true);
+            return;
+          }
+          if (readRes.isOk) {
+            final hydrated = readRes.valueOrNull;
+            if (hydrated != null &&
+                hydrated.subtitleRevision == rev &&
+                hydrated.cueId == cue.cueId) {
+              _readyByCueId[cue.cueId] = hydrated;
+              skippedCachedCues++;
+              processed++;
+              emitProgress('复用已缓存字幕句 ${cue.cueId}');
+              continue;
+            }
+            onWarning?.call(
+              'Cached cue gloss missing or mismatched for ${cue.cueId}; recomputing',
+              hydrated?.subtitleRevision.canonicalKey,
+            );
+          } else {
+            final err = readRes.errorOrNull!;
+            onWarning?.call(
+              'Failed to hydrate cached cue gloss ${cue.cueId}; recomputing: ${err.message}',
+              err,
+            );
+          }
+          // Fall through to recompute and overwrite corrupted/missing cache.
         }
 
         final langAdapter = adapterRegistry?.forLanguage(rev.studyLanguage);

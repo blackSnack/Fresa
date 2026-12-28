@@ -312,7 +312,7 @@ final class EnglishLanguageBlindAdapter implements LanguageBlindAdapter {
   StudyLibraryId get studyLanguage => StudyLibraryId.en;
 
   @override
-  String get adapterVersion => 'en-blind-v1';
+  String get adapterVersion => 'en-blind-v2';
 
   @override
   List<CueTokenInput> tokenizeCue(String cueText) =>
