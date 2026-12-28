@@ -189,9 +189,16 @@ jobs:
             ( "$@" 2>&1 | perl -ne "$IOS_E2E_LOG_TEE" ) &
             TEST_PID=$!
             local started=0
-            for _ in $(seq 1 300); do
+            local build_done=0
+            # Phase 1: wait for the Xcode build to finish (the device-side test
+            # cannot announce itself before that).
+            for _ in $(seq 1 600); do
               if grep -q "$marker" "$logf" 2>/dev/null; then
                 started=1
+                break
+              fi
+              if grep -q "Xcode build done" "$logf" 2>/dev/null; then
+                build_done=1
                 break
               fi
               if ! kill -0 "$TEST_PID" 2>/dev/null; then
@@ -199,6 +206,21 @@ jobs:
               fi
               sleep 2
             done
+            # Phase 2: the build is done, so the device-side announcement must
+            # follow shortly. Five minutes is far above the ~25s observed.
+            if [ "$started" != "1" ] && [ "$build_done" = "1" ]; then
+              for _ in $(seq 1 150); do
+                if grep -q "$marker" "$logf" 2>/dev/null; then
+                  started=1
+                  break
+                fi
+                if ! kill -0 "$TEST_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 2
+              done
+            fi
+            local stalled=0
             if [ "$started" = "1" ]; then
               stage "$label device-side-started"
               if [ "$want_recorder" = "1" ]; then
@@ -210,14 +232,27 @@ jobs:
                 REC_PID=$!
               fi
             else
-              stage "$label device-side-did-not-start (capturing stall diagnostics)"
-              xcrun simctl io "$SIM_UDID" screenshot "$EVIDENCE_DIR/${label}_stall.png" >/dev/null 2>&1 || true
-              log show --last 10m --style compact --predicate 'process == "Runner"' > "$EVIDENCE_DIR/${label}_simulator.log" 2>&1 || true
-              xcrun simctl listapps "$SIM_UDID" > "$EVIDENCE_DIR/${label}_installed_apps.txt" 2>&1 || true
+              if kill -0 "$TEST_PID" 2>/dev/null; then
+                stage "$label device-side-did-not-start (capturing stall diagnostics)"
+                stalled=1
+                xcrun simctl io "$SIM_UDID" screenshot "$EVIDENCE_DIR/${label}_stall.png" >/dev/null 2>&1 || true
+                log show --last 10m --style compact --predicate 'process == "Runner"' > "$EVIDENCE_DIR/${label}_simulator.log" 2>&1 || true
+                xcrun simctl listapps "$SIM_UDID" > "$EVIDENCE_DIR/${label}_installed_apps.txt" 2>&1 || true
+                stage "$label stopping the stalled test"
+                pkill -P "$TEST_PID" >/dev/null 2>&1 || true
+                kill "$TEST_PID" >/dev/null 2>&1 || true
+              else
+                # The test exited on its own (e.g. it failed to compile or
+                # failed fast); report its own status instead of a stall.
+                stage "$label exited before announcing itself (reporting the test's own status)"
+              fi
             fi
             local rc=0
             wait "$TEST_PID" || rc=$?
             TEST_PID=""
+            if [ "$stalled" = "1" ]; then
+              rc=124
+            fi
             return "$rc"
           }
           if command -v ffmpeg >/dev/null 2>&1; then
