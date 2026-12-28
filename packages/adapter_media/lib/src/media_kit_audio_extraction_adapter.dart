@@ -24,6 +24,13 @@ typedef MediaBookmarkAccessResolver
   String bookmarkUri,
 );
 
+/// Optional loopback SMB proxy URI refresher callback keeping `adapter_media`
+/// independent of `adapter_sources`.
+typedef MediaLoopbackUriRefresher = Future<String?> Function(
+  String uri, {
+  bool forceRebind,
+});
+
 /// Concrete `MethodChannel('app.echospeak/media_extractor')` implementation of
 /// [AudioExtractionPort].
 ///
@@ -36,6 +43,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     Directory? tempDirectory,
     MediaAssetBytesLoader? assetBytesLoader,
     MediaBookmarkAccessResolver? bookmarkResolver,
+    MediaLoopbackUriRefresher? loopbackUriRefresher,
     required bool supportsNative,
     this.channelTimeout = const Duration(seconds: 60),
   })  : _channel =
@@ -43,6 +51,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         _tempDirectory = tempDirectory,
         _assetBytesLoader = assetBytesLoader ?? _defaultLoadAssetBytes,
         _bookmarkResolver = bookmarkResolver,
+        _loopbackUriRefresher = loopbackUriRefresher,
         _supportsNative = supportsNative;
 
   static const String bookmarkSchemePrefix =
@@ -52,10 +61,65 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
   final Directory? _tempDirectory;
   final MediaAssetBytesLoader _assetBytesLoader;
   final MediaBookmarkAccessResolver? _bookmarkResolver;
+  final MediaLoopbackUriRefresher? _loopbackUriRefresher;
   final bool _supportsNative;
   final Duration channelTimeout;
 
   static int _seq = 0;
+
+  static bool _isLoopbackHttpUri(String uri) {
+    final parsed = Uri.tryParse(uri);
+    return parsed != null &&
+        parsed.scheme == 'http' &&
+        parsed.host == '127.0.0.1';
+  }
+
+  static bool _isRetryableLoopbackErrorCode(String code) =>
+      code == 'SOURCE_OPEN_FAILED' ||
+      code == 'MPV_LOAD_FAILED' ||
+      code == 'OPEN_TIMEOUT' ||
+      code == 'READ_FAILED' ||
+      code == 'READ_TIMEOUT';
+
+  static bool _isRemoteSource(MediaSourceHandle source) {
+    if (source.uri.startsWith('http://') || source.uri.startsWith('https://')) {
+      return true;
+    }
+    return source.scheme == MediaSourceScheme.smb ||
+        source.scheme == MediaSourceScheme.webdav ||
+        source.scheme == MediaSourceScheme.rss ||
+        source.scheme == MediaSourceScheme.stream;
+  }
+
+  Future<Result<String, EchoError>> _refreshLoopbackUriSafely(
+    String uri, {
+    required bool forceRebind,
+  }) async {
+    final refresher = _loopbackUriRefresher;
+    if (refresher == null || !_isLoopbackHttpUri(uri)) {
+      return Ok<String, EchoError>(uri);
+    }
+    try {
+      final refreshed = await refresher(uri, forceRebind: forceRebind);
+      if (refreshed == null || refreshed.isEmpty) {
+        return const Err<String, EchoError>(
+          EchoError(
+            code: EchoErrorCode.networkError,
+            message: 'SMB 串流代理已失效，请重新打开媒体后再试',
+          ),
+        );
+      }
+      return Ok<String, EchoError>(refreshed);
+    } catch (e) {
+      return Err<String, EchoError>(
+        EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'SMB 串流代理重建失败，请检查网络或重新打开媒体后再试',
+          cause: e,
+        ),
+      );
+    }
+  }
 
   static Future<Uint8List> _defaultLoadAssetBytes(String assetPath) async {
     final data = await rootBundle.load(assetPath);
@@ -113,6 +177,12 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     File? tempSourceFile;
     File? tempOutputFile;
     BookmarkAccessRelease? releaseBookmark;
+    // Temporary #131 probe; remove after the iOS CI runtime diagnosis.
+    print(
+      '[DEBUG-131] adapter start scheme=${request.source.scheme.name} '
+      'remote=${_isRemoteSource(request.source)} '
+      'range=${request.startMs}..${request.endMs}',
+    );
     try {
       onProgress?.call(
         const TaskProgress(completed: 1, total: 3, message: '正在准备媒体源'),
@@ -158,6 +228,17 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         }
       }
 
+      if (_isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null) {
+        final refreshedRes = await _refreshLoopbackUriSafely(
+          effectivePath,
+          forceRebind: false,
+        );
+        if (refreshedRes.isErr) {
+          return Err<ExtractedAudioClip, EchoError>(refreshedRes.errorOrNull!);
+        }
+        effectivePath = refreshedRes.valueOrNull!;
+      }
+
       if (cancelToken?.isCancelled ?? false) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(code: EchoErrorCode.cancelled, message: '音频剥离已取消'),
@@ -168,36 +249,79 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         const TaskProgress(completed: 2, total: 3, message: '正在编码 M4A 切片'),
       );
 
-      final seqId = _seq++;
-      final extractionId =
-          'clip_extract_${DateTime.now().microsecondsSinceEpoch}_$seqId';
-      tempOutputFile = File(
-        '${tmpDir.path}${Platform.pathSeparator}'
-        'clip_out_${DateTime.now().microsecondsSinceEpoch}_$seqId.m4a',
-      );
-
       final safeTrackId =
           MpvAudioFilterBuilder.sanitizeAudioTrackId(request.audioTrackId);
-      final raw = await _invokeExtractClipWithCancel(
-        extractionId: extractionId,
-        arguments: <String, Object?>{
-          'extractionId': extractionId,
-          'sourcePath': effectivePath,
-          'startMs': request.startMs,
-          'endMs': request.endMs,
-          'outputPath': tempOutputFile.path,
-          if (request.source.httpHeaders.isNotEmpty)
-            'httpHeaders': Map<String, String>.from(request.source.httpHeaders),
-          if (safeTrackId != null) 'audioTrackId': safeTrackId,
-          'delayMs': request.delayMs,
-          'gainDb': request.gainDb,
-          'preventClipping': request.preventClipping,
-          'targetBitrateBps': request.targetBitrateBps,
-          'sampleRateHz': request.sampleRateHz,
-          'channels': request.channels,
-        },
-        cancelToken: cancelToken,
-      );
+
+      Future<Map<String, Object?>?> invokeOnce(String targetPath) async {
+        final seqId = _seq++;
+        final extractionId =
+            'clip_extract_${DateTime.now().microsecondsSinceEpoch}_$seqId';
+        final outFile = File(
+          '${tmpDir.path}${Platform.pathSeparator}'
+          'clip_out_${DateTime.now().microsecondsSinceEpoch}_$seqId.m4a',
+        );
+        tempOutputFile = outFile;
+        print(
+          '[DEBUG-131] adapter native invoke attempt=$seqId '
+          'loopback=${_isLoopbackHttpUri(targetPath)}',
+        );
+        final nativeResult = await _invokeExtractClipWithCancel(
+          extractionId: extractionId,
+          outputFileToCleanupOnLateFinish: outFile,
+          arguments: <String, Object?>{
+            'extractionId': extractionId,
+            'sourcePath': targetPath,
+            'startMs': request.startMs,
+            'endMs': request.endMs,
+            'outputPath': outFile.path,
+            if (request.source.httpHeaders.isNotEmpty)
+              'httpHeaders':
+                  Map<String, String>.from(request.source.httpHeaders),
+            if (safeTrackId != null) 'audioTrackId': safeTrackId,
+            'delayMs': request.delayMs,
+            'gainDb': request.gainDb,
+            'preventClipping': request.preventClipping,
+            'targetBitrateBps': request.targetBitrateBps,
+            'sampleRateHz': request.sampleRateHz,
+            'channels': request.channels,
+          },
+          cancelToken: cancelToken,
+        );
+        print(
+          '[DEBUG-131] adapter native returned attempt=$seqId '
+          'hasResult=${nativeResult != null}',
+        );
+        return nativeResult;
+      }
+
+      Map<String, Object?>? raw;
+      try {
+        raw = await invokeOnce(effectivePath);
+      } on PlatformException catch (e) {
+        print(
+          '[DEBUG-131] adapter native error code=${e.code} '
+          'message=${e.message ?? ''}',
+        );
+        final canRetryLoopback = _loopbackUriRefresher != null &&
+            _isLoopbackHttpUri(effectivePath) &&
+            _isRetryableLoopbackErrorCode(e.code) &&
+            !(cancelToken?.isCancelled ?? false);
+        if (!canRetryLoopback) rethrow;
+        try {
+          if (tempOutputFile != null && tempOutputFile!.existsSync()) {
+            tempOutputFile!.deleteSync();
+          }
+        } catch (_) {}
+        final reboundRes = await _refreshLoopbackUriSafely(
+          effectivePath,
+          forceRebind: true,
+        );
+        if (reboundRes.isErr) {
+          return Err<ExtractedAudioClip, EchoError>(reboundRes.errorOrNull!);
+        }
+        effectivePath = reboundRes.valueOrNull!;
+        raw = await invokeOnce(effectivePath);
+      }
 
       if (cancelToken?.isCancelled ?? false) {
         return const Err<ExtractedAudioClip, EchoError>(
@@ -205,7 +329,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      if (!tempOutputFile.existsSync()) {
+      final outFile = tempOutputFile;
+      if (outFile == null || !outFile.existsSync()) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
             code: EchoErrorCode.storageError,
@@ -214,7 +339,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
-      final bytes = tempOutputFile.readAsBytesSync();
+      final bytes = outFile.readAsBytesSync();
       if (!Mp4ContainerHeader.isValidFtypHeader(bytes)) {
         return const Err<ExtractedAudioClip, EchoError>(
           EchoError(
@@ -245,6 +370,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         ),
       );
     } on _ExtractionCancelledException {
+      print('[DEBUG-131] adapter cancelled before native completion');
       return const Err<ExtractedAudioClip, EchoError>(
         EchoError(code: EchoErrorCode.cancelled, message: '音频剥离已取消'),
       );
@@ -265,25 +391,41 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         ),
       );
     } on PlatformException catch (e) {
+      final isRemote = _isRemoteSource(request.source);
       final localized = switch (e.code) {
         'CANCELLED' => '音频剥离已取消',
-        'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' => '无法打开源媒体文件进行音频剥离',
+        'SOURCE_OPEN_FAILED' ||
+        'MPV_LOAD_FAILED' =>
+          isRemote ? '无法连接远程媒体源进行音频剥离，请检查网络后重试' : '无法打开源媒体文件进行音频剥离',
+        'OPEN_TIMEOUT' => '连接媒体源超时，无法提取切片音频，请重试',
+        'READ_TIMEOUT' => '读取或解码切片音频超时，请检查网络后重试',
+        'READ_FAILED' => isRemote ? '读取远程媒体音轨中途中断，请重试' : '读取源媒体音轨中途失败',
         'NO_AUDIO_STREAM' => '源媒体文件不包含有效音轨',
         'EMPTY_SEGMENT' || 'EMPTY_PCM' => '所选时间区间未提取到有效音频帧',
         'INVALID_ARGS' => '音频剥离参数无效',
         'MPV_NOT_FOUND' || 'MPV_SYMBOL_MISSING' => 'libmpv 解码组件不可用',
         _ => e.message ?? '音频切片导出失败',
       };
+      final errorCode = switch (e.code) {
+        'CANCELLED' => EchoErrorCode.cancelled,
+        'INVALID_ARGS' => EchoErrorCode.invalidInput,
+        'OPEN_TIMEOUT' ||
+        'READ_TIMEOUT' ||
+        'READ_FAILED' ||
+        'SOURCE_OPEN_FAILED' ||
+        'MPV_LOAD_FAILED' when isRemote =>
+          EchoErrorCode.networkError,
+        _ => EchoErrorCode.storageError,
+      };
       return Err<ExtractedAudioClip, EchoError>(
         EchoError(
-          code: e.code == 'CANCELLED'
-              ? EchoErrorCode.cancelled
-              : EchoErrorCode.storageError,
+          code: errorCode,
           message: localized,
           cause: e,
         ),
       );
     } catch (e) {
+      print('[DEBUG-131] adapter unexpected error=$e');
       return Err<ExtractedAudioClip, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
@@ -301,8 +443,9 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         }
       } catch (_) {}
       try {
-        if (tempOutputFile != null && tempOutputFile.existsSync()) {
-          tempOutputFile.deleteSync();
+        final cleanupOut = tempOutputFile;
+        if (cleanupOut != null && cleanupOut.existsSync()) {
+          cleanupOut.deleteSync();
         }
       } catch (_) {}
     }
@@ -310,18 +453,17 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
 
   void _notifyNativeCancel(String extractionId) {
     unawaited(
-      _channel
-          .invokeMethod<void>(
-            'cancelExtraction',
-            <String, Object?>{'extractionId': extractionId},
-          )
-          .catchError((_) {}),
+      _channel.invokeMethod<void>(
+        'cancelExtraction',
+        <String, Object?>{'extractionId': extractionId},
+      ).catchError((_) {}),
     );
   }
 
   Future<Map<String, Object?>?> _invokeExtractClipWithCancel({
     required String extractionId,
     required Map<String, Object?> arguments,
+    File? outputFileToCleanupOnLateFinish,
     CancelToken? cancelToken,
   }) async {
     final raceCompleter = Completer<Map<String, Object?>?>();
@@ -338,6 +480,16 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       throw const _ExtractionCancelledException();
     }
 
+    void cleanupLateOutput() {
+      final file = outputFileToCleanupOnLateFinish;
+      if (file == null) return;
+      try {
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } catch (_) {}
+    }
+
     unawaited(
       _channel
           .invokeMapMethod<String, Object?>('extractClipToM4a', arguments)
@@ -346,6 +498,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         (value) {
           if (!raceCompleter.isCompleted) {
             raceCompleter.complete(value);
+          } else {
+            cleanupLateOutput();
           }
         },
         onError: (Object error, StackTrace stackTrace) {
@@ -354,6 +508,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           }
           if (!raceCompleter.isCompleted) {
             raceCompleter.completeError(error, stackTrace);
+          } else {
+            cleanupLateOutput();
           }
         },
       ),
@@ -452,8 +608,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       return Ok<ExtractedPcmAudio, EchoError>(
         ExtractedPcmAudio(
           outputPath: request.outputPath,
-          sampleRateHz: (raw?['sampleRate'] as num?)?.toInt() ??
-              request.sampleRateHz,
+          sampleRateHz:
+              (raw?['sampleRate'] as num?)?.toInt() ?? request.sampleRateHz,
           byteLength: byteLength,
           peakLimited: peakLimited,
         ),

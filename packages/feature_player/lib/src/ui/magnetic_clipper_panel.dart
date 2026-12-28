@@ -762,58 +762,65 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (mounted) widget.onClose();
   }
 
-  Future<String?> _saveNamedClip(
-    String rawTitle, {
+  Future<String?> _executeClipSave({
+    required String rawTitle,
+    required ClipUseCase? useCase,
+    required StudyLibraryId originLibraryId,
+    required PlayerLaunchRequest request,
+    required PlayerClipSelection selection,
+    required PlayerCueItem? activeCue,
+    required AudioTrackConfig? trackConfig,
+    required String? activeTrackId,
+    required VoidCallback onClose,
+    required BuildContext? modalContext,
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
-    final useCase = ref.read(clipUseCaseProvider);
     if (useCase == null) return '当前离线预览模式尚未挂载存储，无法保存切片';
-    final scheme = MediaSourceScheme.tryParse(widget.request.sourceScheme);
+    final scheme = MediaSourceScheme.tryParse(request.sourceScheme);
     if (scheme == null) {
-      return '不支持的媒体来源协议：${widget.request.sourceScheme}';
+      return '不支持的媒体来源协议：${request.sourceScheme}';
     }
+    final effectiveUri = request.playableUri;
     final sourceRes = MediaSourceHandle.create(
-      uri: widget.request.sourceUri,
+      uri: effectiveUri,
       scheme: scheme,
-      httpHeaders: widget.request.httpHeaders ?? const <String, String>{},
-      bookmarkRef:
-          MediaSourceHandle.isManagedLocalReference(widget.request.sourceUri)
-              ? widget.request.sourceUri
-              : null,
+      httpHeaders: request.httpHeaders ?? const <String, String>{},
+      bookmarkRef: MediaSourceHandle.isManagedLocalReference(effectiveUri)
+          ? effectiveUri
+          : null,
     );
     if (sourceRes.isErr) {
       return sourceRes.errorOrNull!.message;
     }
     final title = rawTitle.trim().isEmpty ? '精听切片' : rawTitle.trim();
-    final trackConfig = ref.read(playerActiveAudioTrackConfigProvider);
-    final activeTrackId =
-        trackConfig?.trackId ?? _mediaEngine?.currentState.activeAudioTrackId;
     final segments = collectIntersectingClipSegments(
-      cues: widget.request.cues,
-      startMs: _selection.startMs,
-      endMs: _selection.endMs,
+      cues: request.cues,
+      startMs: selection.startMs,
+      endMs: selection.endMs,
     );
-    final fallbackTranscript = widget.request.cues.isEmpty
-        ? (widget.activeCue?.text ?? '').trim()
-        : '';
-    final fallbackTranslation = widget.request.cues.isEmpty
-        ? (widget.activeCue?.translation ?? '').trim()
-        : '';
+    final fallbackTranscript =
+        request.cues.isEmpty ? (activeCue?.text ?? '').trim() : '';
+    final fallbackTranslation =
+        request.cues.isEmpty ? (activeCue?.translation ?? '').trim() : '';
     final transcriptText = segments.isNotEmpty
         ? ClipTranscriptCodec.joinOriginalText(segments)
         : fallbackTranscript;
     final translationText = segments.isNotEmpty
         ? ClipTranscriptCodec.joinTranslationText(segments)
         : fallbackTranslation;
+    print(
+      '[DEBUG-131] ui execute save start scheme=${request.sourceScheme} '
+      'range=${selection.startMs}..${selection.endMs}',
+    );
     final res = await useCase.createClip(
       CreateClipCommand(
-        libraryId: _originLibraryId,
-        mediaId: widget.request.mediaId,
+        libraryId: originLibraryId,
+        mediaId: request.mediaId,
         source: sourceRes.valueOrNull!,
         title: title,
-        startMs: _selection.startMs,
-        endMs: _selection.endMs,
+        startMs: selection.startMs,
+        endMs: selection.endMs,
         transcriptText: transcriptText,
         translationText: translationText,
         segments: segments,
@@ -825,13 +832,26 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         onProgress: onProgress,
       ),
     );
-    if (!mounted) return null;
+    print(
+      "[DEBUG-131] ui execute save result ok=${res.isOk} "
+      "code=${res.isErr ? res.errorOrNull!.code.name : 'ok'}",
+    );
+    final toastContext = mounted
+        ? context
+        : (modalContext != null && modalContext.mounted ? modalContext : null);
     return res.fold(
       onOk: (committed) {
-        // Always surface confirmation even if cancel raced past DB commit.
-        showEchoToast(context, '已保存切片：${committed.clip.title}');
+        // Always surface confirmation even if cancel raced past DB commit or
+        // the underlying panel remounted while the modal stayed open (#131).
+        if (toastContext != null) {
+          showEchoToast(toastContext, '已保存切片：${committed.clip.title}');
+        }
         if (!(cancelToken?.isCancelled ?? false)) {
-          _closePanel();
+          if (mounted) {
+            _closePanel();
+          } else {
+            onClose();
+          }
         }
         return null;
       },
@@ -841,24 +861,68 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   Future<void> _openSaveModal() async {
+    // Capture provider-backed dependencies and immutable clip inputs up front
+    // so saving remains immune to underlying layout/keyboard remounts (#131).
+    final capturedUseCase = ref.read(clipUseCaseProvider);
+    final capturedTrackConfig = ref.read(playerActiveAudioTrackConfigProvider);
+    final capturedActiveTrackId = capturedTrackConfig?.trackId ??
+        _mediaEngine?.currentState.activeAudioTrackId;
+    final capturedOriginLibraryId = _originLibraryId;
+    final capturedRequest = widget.request;
+    final capturedSelection = _selection;
+    final capturedActiveCue = widget.activeCue;
+    final capturedOnClose = widget.onClose;
+
     final segments = collectIntersectingClipSegments(
-      cues: widget.request.cues,
-      startMs: _selection.startMs,
-      endMs: _selection.endMs,
+      cues: capturedRequest.cues,
+      startMs: capturedSelection.startMs,
+      endMs: capturedSelection.endMs,
     );
     final initialName = buildDefaultClipTitle(
       segments: segments,
       fallbackText:
-          widget.request.cues.isEmpty ? widget.activeCue?.text : null,
+          capturedRequest.cues.isEmpty ? capturedActiveCue?.text : null,
     );
     await showEchoModal<void>(
       context: context,
       maxWidth: 420,
-      builder: (_) => TrimSaveModal(
+      contentPadding: EdgeInsets.zero,
+      builder: (modalContext) => TrimSaveModal(
         initialName: initialName,
-        onSave: _saveNamedClip,
-        onSaveWithCancel: (name, cancelToken, onProgress) => _saveNamedClip(
-          name,
+        applyPhoneSafeBottom: true,
+        onSave: (name) => _executeClipSave(
+          rawTitle: name,
+          useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
+          originLibraryId: mounted ? _originLibraryId : capturedOriginLibraryId,
+          request: mounted ? widget.request : capturedRequest,
+          selection: mounted ? _selection : capturedSelection,
+          activeCue: mounted ? widget.activeCue : capturedActiveCue,
+          trackConfig: mounted
+              ? ref.read(playerActiveAudioTrackConfigProvider)
+              : capturedTrackConfig,
+          activeTrackId: mounted
+              ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
+                  _mediaEngine?.currentState.activeAudioTrackId)
+              : capturedActiveTrackId,
+          onClose: mounted ? widget.onClose : capturedOnClose,
+          modalContext: modalContext,
+        ),
+        onSaveWithCancel: (name, cancelToken, onProgress) => _executeClipSave(
+          rawTitle: name,
+          useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
+          originLibraryId: mounted ? _originLibraryId : capturedOriginLibraryId,
+          request: mounted ? widget.request : capturedRequest,
+          selection: mounted ? _selection : capturedSelection,
+          activeCue: mounted ? widget.activeCue : capturedActiveCue,
+          trackConfig: mounted
+              ? ref.read(playerActiveAudioTrackConfigProvider)
+              : capturedTrackConfig,
+          activeTrackId: mounted
+              ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
+                  _mediaEngine?.currentState.activeAudioTrackId)
+              : capturedActiveTrackId,
+          onClose: mounted ? widget.onClose : capturedOnClose,
+          modalContext: modalContext,
           cancelToken: cancelToken,
           onProgress: onProgress,
         ),
@@ -1008,8 +1072,10 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (!changed && _dragMode == _DragHandleMode.none) return;
     if (changed) _selectionEdited = true;
     int? detectedSnapMs;
-    if (_dragMode == _DragHandleMode.start || _dragMode == _DragHandleMode.end) {
-      final edgeMs = _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
+    if (_dragMode == _DragHandleMode.start ||
+        _dragMode == _DragHandleMode.end) {
+      final edgeMs =
+          _dragMode == _DragHandleMode.start ? next.startMs : next.endMs;
       for (final cue in _cueSpans) {
         if ((edgeMs - cue.startMs).abs() <= 2) {
           detectedSnapMs = cue.startMs;
@@ -1327,7 +1393,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                       width: viewportWidth,
                       height: timelineHeight,
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(tokens.controlRadius),
+                        borderRadius:
+                            BorderRadius.circular(tokens.controlRadius),
                         border: Border.fromBorderSide(tokens.subtleBorderSide),
                       ),
                       clipBehavior: Clip.antiAlias,
@@ -1535,6 +1602,7 @@ class TrimSaveModal extends StatefulWidget {
     required this.onSave,
     this.onSaveWithCancel,
     this.saveTimeout = const Duration(seconds: 70),
+    this.applyPhoneSafeBottom = false,
   });
 
   final String initialName;
@@ -1545,6 +1613,12 @@ class TrimSaveModal extends StatefulWidget {
     void Function(TaskProgress) onProgress,
   )? onSaveWithCancel;
   final Duration saveTimeout;
+
+  /// When true, applies bottom safe-area padding directly inside the modal
+  /// when the keyboard is hidden so the host `showEchoModal` can pass
+  /// `contentPadding: EdgeInsets.zero` and keep child element identity stable
+  /// across keyboard `viewInsets.bottom` transitions (#131).
+  final bool applyPhoneSafeBottom;
 
   @override
   State<TrimSaveModal> createState() => _TrimSaveModalState();
@@ -1557,6 +1631,22 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   bool _saving = false;
   double? _progress;
   String? _error;
+
+  static String _classifyUnexpectedSaveError(Object error) {
+    if (error is EchoError) {
+      return error.message;
+    }
+    if (error is StateError) {
+      return '保存切片状态异常，请重新打开切片面板后重试（${error.message}）';
+    }
+    final detail = error.toString().trim();
+    if (detail.isEmpty) {
+      return '保存切片失败，请重试';
+    }
+    final compact =
+        detail.length > 120 ? '${detail.substring(0, 120)}...' : detail;
+    return '保存切片失败：$compact';
+  }
 
   @override
   void dispose() {
@@ -1602,7 +1692,9 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
               _controller.text,
               token,
               (progress) {
-                if (!mounted || token.isCancelled || progress.total <= 0) return;
+                if (!mounted || token.isCancelled || progress.total <= 0) {
+                  return;
+                }
                 final ratio =
                     (progress.completed / progress.total).clamp(0.0, 1.0);
                 setState(() => _progress = ratio);
@@ -1614,9 +1706,9 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
       token.cancel('save_timeout');
       _resetSaveError('保存切片超时，请重试');
       return;
-    } catch (_) {
+    } catch (e) {
       if (token.isCancelled) return;
-      _resetSaveError('保存切片失败，请重试');
+      _resetSaveError(_classifyUnexpectedSaveError(e));
       return;
     }
     if (!mounted || token.isCancelled) return;
@@ -1630,12 +1722,18 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final progressPct =
-        _progress != null && _progress! > 0 ? ' ${(_progress! * 100).round()}%' : '';
+    final progressPct = _progress != null && _progress! > 0
+        ? ' ${(_progress! * 100).round()}%'
+        : '';
+    final extraSafeBottom = widget.applyPhoneSafeBottom
+        ? (MediaQuery.viewInsetsOf(context).bottom > 0
+            ? 0.0
+            : MediaQuery.paddingOf(context).bottom)
+        : 0.0;
     return Padding(
       // showEchoModal already applies MediaQuery.viewInsets.bottom on phones;
       // do not double-add it here (#134).
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + extraSafeBottom),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Column(
@@ -1780,7 +1878,8 @@ class _ClipperWaveOverlayPainter extends CustomPainter {
     const barCount = 42;
     final paint = Paint()..color = color.withValues(alpha: 0.72);
     const gap = 2.0;
-    final barWidth = math.max(1.5, (size.width - gap * (barCount - 1)) / barCount);
+    final barWidth =
+        math.max(1.5, (size.width - gap * (barCount - 1)) / barCount);
     for (var i = 0; i < barCount; i++) {
       final norm =
           0.24 + 0.68 * (math.sin(i * 0.55 + 0.8) * math.cos(i * 0.21)).abs();
@@ -1887,7 +1986,8 @@ class _MagneticTimelinePainter extends CustomPainter {
 
     // 3. Cue track strip (`bgSurface` + top border)
     canvas.drawRect(
-      Rect.fromLTWH(0, videoStripBottom, size.width, size.height - videoStripBottom),
+      Rect.fromLTWH(
+          0, videoStripBottom, size.width, size.height - videoStripBottom),
       Paint()..color = tokens.bgSurface,
     );
     canvas.drawLine(
@@ -1906,7 +2006,8 @@ class _MagneticTimelinePainter extends CustomPainter {
     final sortedCues = cues.toList()
       ..sort((a, b) => a.startMs.compareTo(b.startMs));
     final laneEndMs = <int>[viewStartMs, viewStartMs];
-    final placed = <({PlayerCueTimeSpan cue, double left, double right, int lane})>[];
+    final placed =
+        <({PlayerCueTimeSpan cue, double left, double right, int lane})>[];
     for (final cue in sortedCues) {
       var left = _mapTime(cue.startMs, size.width);
       final right = _mapTime(cue.endMs, size.width);
@@ -2024,7 +2125,8 @@ class _TimelineSelectionOverlayPainter extends CustomPainter {
     final right = math.max(selectionLeft, selectionRight);
 
     // 1. Dim masks strictly outside the selected window (`.clip-dim-left/right`)
-    final dimPaint = Paint()..color = tokens.overlayScrim.withValues(alpha: 0.44);
+    final dimPaint = Paint()
+      ..color = tokens.overlayScrim.withValues(alpha: 0.44);
     if (left > 0) {
       canvas.drawRect(
         Rect.fromLTRB(0, trackTop, left, size.height),

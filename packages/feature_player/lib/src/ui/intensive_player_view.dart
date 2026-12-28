@@ -88,6 +88,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
 
 class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
+  final GlobalKey _clipperHostKey = GlobalKey(debugLabel: 'clipper_panel_host');
   late final _ClipperPanelHost _clipperPanelHost;
   int _snapshotLoadGeneration = 0;
 
@@ -95,9 +96,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   void initState() {
     super.initState();
     // Keep the clipper subtree identity stable while playback ticks update the
-    // surrounding player. The host below selects only cue/duration changes, so
-    // thumbnail work and timeline layout are not rebuilt on every position tick.
-    _clipperPanelHost = _ClipperPanelHost(request: widget.request);
+    // surrounding player or keyboard/viewport resizes switch layout branches
+    // (e.g., _PhonePortraitLayout pinning vs SingleChildScrollView, #131).
+    _clipperPanelHost = _ClipperPanelHost(
+      key: _clipperHostKey,
+      request: widget.request,
+    );
   }
 
   @override
@@ -632,7 +636,7 @@ class _PlayerHeader extends StatelessWidget {
 /// consumes high-frequency playback ticks, while this host only selects values
 /// that can actually change the clipper's input (cue, media request, duration).
 class _ClipperPanelHost extends ConsumerWidget {
-  const _ClipperPanelHost({required this.request});
+  const _ClipperPanelHost({super.key, required this.request});
 
   final PlayerLaunchRequest request;
 

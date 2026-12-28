@@ -1191,11 +1191,32 @@ List<Override> buildRootProviderOverrides({
     audioExtractionPortProvider.overrideWith((ref) {
       if (audioExtractionPort != null) return audioExtractionPort;
       final root = ref.watch(appStorageRootProvider);
+      final streamProxy = ref.watch(localVfsStreamProxyProvider);
       return PlatformAudioExtractor(
         tempDirectory: root != null
             ? Directory('${root.path}${Platform.pathSeparator}TempCache')
             : null,
         bookmarkService: effectiveBookmarks,
+        loopbackUriRefresher: (rawUri, {bool forceRebind = false}) async {
+          final parsed = Uri.tryParse(rawUri);
+          if (parsed == null ||
+              parsed.scheme != 'http' ||
+              parsed.host != '127.0.0.1') {
+            return rawUri;
+          }
+          if (!streamProxy.isRegisteredUri(parsed)) {
+            final segs = parsed.pathSegments;
+            final looksLikeProxy = segs.length >= 2 &&
+                RegExp(r'^[0-9a-f]{32}$').hasMatch(segs[0]) &&
+                RegExp(r'^\d+$').hasMatch(segs[1]);
+            return looksLikeProxy ? null : rawUri;
+          }
+          final refreshed = await streamProxy.resolveOrRebindUri(
+            parsed,
+            forceRebind: forceRebind,
+          );
+          return refreshed?.toString();
+        },
       ).port;
     }),
     videoSurfaceWidgetBuilderProvider.overrideWithValue(
