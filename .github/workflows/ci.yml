@@ -142,15 +142,18 @@ jobs:
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign
       - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
-        timeout-minutes: 45
+        timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          stage() { echo "[ios-e2e][$(date -u +%H:%M:%S)] $*"; }
+          stage "step-start"
           TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
           EVIDENCE_DIR="$GITHUB_WORKSPACE/dist/ios-sim-evidence"
           mkdir -p "$EVIDENCE_DIR"
           HTTP_PID=""
           REC_PID=""
+          TEST_PID=""
           stop_recorder() {
             if [ -n "$REC_PID" ]; then
               kill -INT "$REC_PID" >/dev/null 2>&1 || true
@@ -160,12 +163,63 @@ jobs:
           }
           cleanup() {
             stop_recorder
+            if [ -n "$TEST_PID" ]; then
+              kill "$TEST_PID" >/dev/null 2>&1 || true
+            fi
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
             rm -rf "$TMP_WORK"
           }
           trap cleanup EXIT
+          # Auto-flushing tee: mirrors the child output to the CI log AND to a
+          # log file, flushing every line, so the marker grep below never lags
+          # behind a stdio buffer. (A plain `| tee file` buffers the file, and
+          # a FIFO would block forever when a grandchild keeps the write end
+          # open, so neither is safe here.)
+          IOS_E2E_LOG_TEE='BEGIN { $|=1; open(FH, ">>", $ENV{IOS_E2E_LOGFILE}) or die $!; select((select(FH), $|=1)[0]); } { print; print FH $_; }'
+          run_device_test() {
+            local label="$1"
+            local marker="$2"
+            local want_recorder="$3"
+            shift 3
+            local logf="$TMP_WORK/${label}.log"
+            : > "$logf"
+            export IOS_E2E_LOGFILE="$logf"
+            ( "$@" 2>&1 | perl -ne "$IOS_E2E_LOG_TEE" ) &
+            TEST_PID=$!
+            local started=0
+            for _ in $(seq 1 300); do
+              if grep -q "$marker" "$logf" 2>/dev/null; then
+                started=1
+                break
+              fi
+              if ! kill -0 "$TEST_PID" 2>/dev/null; then
+                break
+              fi
+              sleep 2
+            done
+            if [ "$started" = "1" ]; then
+              stage "$label device-side-started"
+              if [ "$want_recorder" = "1" ]; then
+                # Record only from the moment the device-side test is really
+                # running, so the evidence video shows the interaction under
+                # test instead of minutes of idle Simulator.
+                stage "$label recorder-start"
+                xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" >/dev/null 2>&1 &
+                REC_PID=$!
+              fi
+            else
+              stage "$label device-side-did-not-start (capturing stall diagnostics)"
+              xcrun simctl io "$SIM_UDID" screenshot "$EVIDENCE_DIR/${label}_stall.png" >/dev/null 2>&1 || true
+              log show --last 10m --style compact --predicate 'process == "Runner"' > "$EVIDENCE_DIR/${label}_simulator.log" 2>&1 || true
+              xcrun simctl listapps "$SIM_UDID" > "$EVIDENCE_DIR/${label}_installed_apps.txt" 2>&1 || true
+            fi
+            local rc=0
+            wait "$TEST_PID" || rc=$?
+            TEST_PID=""
+            return "$rc"
+          }
           if command -v ffmpeg >/dev/null 2>&1; then
             FFMPEG=$(command -v ffmpeg)
           else
@@ -230,18 +284,36 @@ jobs:
           ' "$HTTP_PORT" "$TMP_WORK" "$EVIDENCE_DIR" "$SIM_UDID" &
           HTTP_PID=$!
           xcrun simctl bootstatus "$SIM_UDID" -b
-          flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
+          stage "smb-align-test-start"
+          SMB_RC=0
+          run_device_test smb_align "media_kit: NativeReferenceHolder" 0 \
+            flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
-          xcrun simctl io "$SIM_UDID" recordVideo --codec=h264 --force "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" >/dev/null 2>&1 &
-          REC_PID=$!
-          sleep 1
-          flutter test -r expanded integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            || SMB_RC=$?
+          stage "smb-align-test-done rc=$SMB_RC"
+          if [ "$SMB_RC" != "0" ]; then
+            exit "$SMB_RC"
+          fi
+          # The alignment run leaves a ~4.4 GB native media_kit allocation
+          # inside the Simulator app process. Terminate it before the next
+          # relaunch so the second launch cannot stall behind the previous
+          # process (run 52345528858: the relaunch never produced any
+          # device-side output).
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          sleep 5
+          stage "issue296-test-start"
+          E296_RC=0
+          run_device_test issue296 "IOS-E2E-296-STAGE] body-start" 1 \
+            flutter test -r expanded integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
-            --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}"
+            --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
+            || E296_RC=$?
           stop_recorder
+          stage "issue296-test-done rc=$E296_RC"
           ls -lh "$EVIDENCE_DIR"
+          exit "$E296_RC"
       - name: Upload iOS Simulator visual evidence (#296/#263)
         if: always()
         uses: actions/upload-artifact@v4

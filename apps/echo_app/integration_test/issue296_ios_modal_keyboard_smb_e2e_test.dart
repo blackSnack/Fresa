@@ -147,6 +147,17 @@ Future<void> _captureSimulatorScreenshot(String name) async {
   }
 }
 
+/// Emits a bounded stage marker.
+///
+/// The CI harness waits for these markers to tell "the Simulator never
+/// launched the app / the VM service never attached" apart from "the test
+/// body is running but stuck". Without them an aborted run is indistinguishable
+/// from a hung one (see CI run 52345528858).
+void _stage(String message) {
+  // ignore: avoid_print
+  print('[IOS-E2E-296-STAGE] $message');
+}
+
 /// Minimal manual tap-to-lookup dictionary stub ([DictionaryPort], ADR-0009).
 /// The blind-gloss pipeline is out of scope for this E2E, so every lookup
 /// resolves to "no entry" while still satisfying the port contract.
@@ -296,6 +307,7 @@ void main() {
     '#296 & #263 real iOS Simulator E2E: real touch + software keyboard across SMB/Guest/Edit/WebDAV/Stream modals + multi-track SMB/local auto-align & playback verification',
     timeout: const Timeout(Duration(minutes: 12)),
     (tester) async {
+      _stage('body-start');
       expect(
         binding.registerTestTextInput,
         isFalse,
@@ -368,9 +380,20 @@ void main() {
       // provider overrides. Skipping this made the widget tree throw while
       // building `EchoApp` (#296).
       final hostOs = detectHostOperatingSystem();
+      _stage('device-identity-resolving');
+      // Bounded on purpose: a native channel that never answers must fail this
+      // test with a readable error instead of stalling the whole CI step.
       final hostFormFactor = await resolveHostDeviceFormFactor(
         osOverride: hostOs,
+      ).timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => throw StateError(
+          'resolveHostDeviceFormFactor() did not answer within 30s: the native '
+          'app.echospeak/device_identity channel is not responding on this '
+          'Simulator build.',
+        ),
       );
+      _stage('device-identity-resolved');
       // ignore: avoid_print
       print('[IOS-E2E-296-DEVICE] os=$hostOs formFactor=$hostFormFactor');
 
@@ -422,10 +445,12 @@ void main() {
         timeout: const Duration(seconds: 90),
         reason: 'EchoShell bottom navigation did not mount on iPhone Simulator',
       );
+      _stage('app-ready');
 
       // ======================================================================
       // PART 1 (#296): Real touch + REAL iOS software keyboard on Import modals
       // ======================================================================
+      _stage('part1-real-keyboard-modals-start');
       final importTab = find.descendant(
         of: find.byKey(const ValueKey<String>('echo_bottom_nav')),
         matching: find.text('导入'),
@@ -640,6 +665,7 @@ void main() {
       // PART 2 (#263): Real SMB browse -> import -> play -> switch Track 2 ->
       // primary & secondary auto-align -> verify live playback subtitle sync
       // ======================================================================
+      _stage('part2-smb-alignment-start');
       await _ensureVisibleAndTap(
         tester,
         find.byKey(const ValueKey<String>('import_smb_card')),
@@ -871,6 +897,7 @@ void main() {
       // ======================================================================
       // PART 3 (#263): Local file alignment + vad512 disk cache verification
       // ======================================================================
+      _stage('part3-local-alignment-start');
       final extractor = container.read(playerAudioEnvelopeExtractorProvider)!;
       final localEnvRes = await extractor.extractSpeechEnvelope(
         sourceUri: localMkvFile.path,
@@ -892,6 +919,7 @@ void main() {
         'expected=1900ms err=${localErrMs}ms',
       );
       expect(localErrMs, lessThanOrEqualTo(350));
+      _stage('all-parts-done');
     },
   );
 }
