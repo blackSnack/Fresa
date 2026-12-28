@@ -49,6 +49,17 @@ jobs:
           python -m pip install --prefer-binary impacket imageio-ffmpeg
           echo "REHEARSAL_PYTHON=$(which python)" >> "$GITHUB_ENV"
 
+      - name: Install real Samba (smbd) for SMB2 interoperability
+        run: |
+          set +e
+          brew install samba || echo "WARN: brew install samba failed; will fall back to impacket with diagnostics"
+          SMBD_BIN="$(brew --prefix samba 2>/dev/null)/sbin/samba-dot-org-smbd"
+          if [ -x "$SMBD_BIN" ]; then
+            echo "REHEARSAL_SMBD_BIN=$SMBD_BIN" >> "$GITHUB_ENV"
+            echo "Installed Samba smbd: $SMBD_BIN"
+          fi
+          exit 0
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.3'

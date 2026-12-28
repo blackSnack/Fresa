@@ -240,7 +240,16 @@ final class RehearsalUITests: XCTestCase {
                 usleep(70_000)
                 continue
             }
-            if !ch.isUppercase {
+            // iOS 26.2 initial letter keyboards often render Shift-on uppercase
+            // labels ("A", "B", "C") even when the logical input is lowercase.
+            if ch.isLowercase {
+                let upperAlt = kb.keys[s.uppercased()]
+                if upperAlt.exists && upperAlt.isHittable {
+                    upperAlt.tap()
+                    typed += 1
+                    usleep(70_000)
+                    continue
+                }
                 let directBtn = kb.buttons[s]
                 if directBtn.exists && directBtn.isHittable {
                     directBtn.tap()
@@ -476,7 +485,8 @@ final class RehearsalUITests: XCTestCase {
                 result["settings_typed_count"] = res.typedCount
                 result["settings_missing_chars"] = res.missingChars
                 usleep(500_000)
-                if let v = searchField.value as? String {
+                let liveSearch = settings.searchFields.firstMatch
+                if liveSearch.exists, let v = liveSearch.value as? String {
                     result["settings_typed_value"] = v
                 }
                 saveScreenshot("01a_positive_control_settings_typed.png")
@@ -487,6 +497,9 @@ final class RehearsalUITests: XCTestCase {
         }
         writeText(settings.debugDescription, name: "g1_settings_hierarchy.txt")
         settings.terminate()
+
+        // Always persist partial positive-control results before touching Flutter.
+        writeJSON(result, name: "step_01_positive_control.json")
 
         // 1b. Non-modal TextField inside EchoApp itself (Library search box).
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
@@ -513,10 +526,17 @@ final class RehearsalUITests: XCTestCase {
                 result["echo_library_typed_count"] = res.typedCount
                 result["echo_library_missing_chars"] = res.missingChars
                 usleep(500_000)
-                if let v = libSearch.value as? String {
-                    result["echo_library_typed_value"] = v
-                }
+                // Capture typed screenshot BEFORE inspecting element value to avoid
+                // XCTest Automation type mismatch crashes on Flutter TextInputSemanticsObject.
                 saveScreenshot("01c_positive_control_library_search_typed.png")
+                let matchingTf = app.textFields.matching(
+                    NSPredicate(format: "label CONTAINS[c] %@ OR placeholderValue CONTAINS[c] %@", "搜索", "搜索")
+                )
+                if matchingTf.count > 0, let v = matchingTf.firstMatch.value as? String {
+                    result["echo_library_typed_value"] = v
+                } else {
+                    result["echo_library_typed_value"] = "<skipped_text_input_semantics_mismatch>"
+                }
                 _ = dismissKeyboard(app)
             }
         } else {
@@ -794,6 +814,10 @@ final class RehearsalUITests: XCTestCase {
         guard seriesFolder.waitForExistence(timeout: 15.0) else {
             result["status"] = "FAIL"
             result["reason"] = "series_folder_not_found_over_real_smb"
+            if let errText = findVisibleText(app, containingAny: ["失败", "错误", "超时", "拒绝", "无法"]) {
+                result["smb_error_text"] = errText
+            }
+            saveScreenshot("05b_smb_root_dir_failed.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
             writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
             return
@@ -1212,7 +1236,9 @@ final class RehearsalUITests: XCTestCase {
 
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
         app.launch()
-        sleep(4)
+        // Wait for Flutter's first real frame before capturing the post-restart library shot.
+        _ = findElement(app, labelContains: "资料库").waitForExistence(timeout: 15.0)
+        usleep(1_000_000)
         saveScreenshot("11_after_restart_library.png")
 
         var result: [String: Any] = [

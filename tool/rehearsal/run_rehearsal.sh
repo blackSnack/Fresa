@@ -29,7 +29,9 @@ EP_DURATION_SEC="40"
 mkdir -p "$OUT_DIR"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/echo_rehearsal.XXXXXX")"
 SMB_PID=""
+SMBD_PID=""
 VIDEO_PID=""
+SMB_BACKEND="impacket"
 
 cleanup() {
   if [ -n "$VIDEO_PID" ]; then
@@ -39,6 +41,10 @@ cleanup() {
   if [ -n "$SMB_PID" ]; then
     sudo kill -TERM "$SMB_PID" >/dev/null 2>&1 || kill -TERM "$SMB_PID" >/dev/null 2>&1 || true
     wait "$SMB_PID" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$SMBD_PID" ]; then
+    sudo kill -TERM "$SMBD_PID" >/dev/null 2>&1 || kill -TERM "$SMBD_PID" >/dev/null 2>&1 || true
+    wait "$SMBD_PID" >/dev/null 2>&1 || true
   fi
   rm -rf "$WORK_DIR"
 }
@@ -116,9 +122,83 @@ echo "SIM_META=$SIM_META"
 # 3. Generate deterministic synthetic media (Ep01 DD5.1 +2400ms shift + Ep02).
 MEDIA_DIR="$WORK_DIR/smb_share"
 bash "$REPO_ROOT/tool/rehearsal/generate_media.sh" "$MEDIA_DIR"
+chmod -R a+rX "$MEDIA_DIR" || true
 cp "$MEDIA_DIR/media_manifest.json" "$OUT_DIR/media_manifest.json"
 
-# 4. Install impacket (or reuse REHEARSAL_PYTHON) & start real SMB2 server on 127.0.0.1:445.
+# Helper: run the REAL Dart `smb_connect` package directly against 127.0.0.1:445
+# (matching SmbConnectTransport.buildConnectConfiguration) to record exact failure stage.
+run_dart_smb_probe() {
+  local log_file="$1"
+  local probe_dart="$WORK_DIR/probe_smb.dart"
+  cat >"$probe_dart" <<'DART'
+import 'dart:io';
+import 'package:smb_connect/smb_connect.dart';
+import 'package:smb_connect/src/connect/impl/base_configuration.dart';
+import 'package:smb_connect/src/smb/authentication_type.dart';
+import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
+
+Future<void> probeOne(String label, String host, String share, String user, String pass) async {
+  SmbConnect? conn;
+  final sw = Stopwatch()..start();
+  try {
+    print('[PROBE:$label] start host=$host share=$share hasUser=${user.isNotEmpty}');
+    final cfg = BaseConfiguration(
+      credentials: NtlmPasswordAuthenticator(
+        type: AuthenticationType.USER,
+        domain: '',
+        username: user,
+        password: pass,
+      ),
+      username: user,
+      password: pass,
+      domain: '',
+      bufferCacheSize: 0x1FFF,
+      debugPrint: true,
+    );
+    conn = await SmbConnect.connect(cfg, host).timeout(const Duration(seconds: 6));
+    print('[PROBE:$label] connected isSMB2=${conn.transport.isSMB2()} ms=${sw.elapsedMilliseconds}');
+    final folder = await conn.file('/$share/').timeout(const Duration(seconds: 12));
+    print('[PROBE:$label] file exists=${folder.isExists} isDir=${folder.isDirectory()} ms=${sw.elapsedMilliseconds}');
+    final files = await conn.listFiles(folder).timeout(const Duration(seconds: 12));
+    print('[PROBE:$label] listFiles OK count=${files.length} names=${files.map((e) => e.name).toList()} ms=${sw.elapsedMilliseconds}');
+  } catch (e, st) {
+    print('[PROBE:$label] FAIL type=${e.runtimeType} err=$e ms=${sw.elapsedMilliseconds}');
+    final firstLines = st.toString().split('\n').take(6).join(' | ');
+    print('[PROBE:$label] stack=$firstLines');
+  } finally {
+    if (conn != null) {
+      try {
+        await conn.close().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
+  }
+}
+
+Future<void> main(List<String> args) async {
+  final host = args[0];
+  final authShare = args[1];
+  final guestShare = args[2];
+  final user = args[3];
+  final pass = args[4];
+  await probeOne('auth', host, authShare, user, pass);
+  await probeOne('guest_user_type', host, guestShare, '', '');
+  exit(0);
+}
+DART
+  local pkg_cfg="$REPO_ROOT/.dart_tool/package_config.json"
+  if [ ! -f "$pkg_cfg" ]; then
+    pkg_cfg="$REPO_ROOT/apps/echo_app/.dart_tool/package_config.json"
+  fi
+  if [ ! -f "$pkg_cfg" ]; then
+    echo "WARN: package_config.json not found; skipping Dart SMB probe" >"$log_file"
+    return 1
+  fi
+  dart --packages="$pkg_cfg" "$probe_dart" "$SMB_HOST" "$SMB_SHARE" "$SMB_GUEST_SHARE" "$SMB_USER" "$SMB_PASS" >"$log_file" 2>&1 || true
+  echo "--- $log_file ---"
+  cat "$log_file" || true
+}
+
+# 4. Install impacket (or reuse REHEARSAL_PYTHON) & run SMB2 diagnostic against impacket first.
 if [ -n "${REHEARSAL_PYTHON:-}" ] && "$REHEARSAL_PYTHON" -c "import impacket" >/dev/null 2>&1; then
   SMB_PY="$REHEARSAL_PYTHON"
   echo "Reusing preinstalled SMB Python: $SMB_PY ($("$SMB_PY" --version 2>&1))"
@@ -127,6 +207,7 @@ else
   "$WORK_DIR/smb_venv/bin/pip" install --quiet --prefer-binary impacket
   SMB_PY="$WORK_DIR/smb_venv/bin/python"
 fi
+
 sudo "$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
   --share-dir "$MEDIA_DIR" \
   --host "$SMB_HOST" \
@@ -162,13 +243,117 @@ for attempt in $(seq 1 30); do
   SMB2_LAST_DIAG="attempt=$attempt $PROBE_OUT | $VERIFY_OUT"
   sleep 1
 done
-echo "SMB2_READY=$SMB2_READY"
-echo "SMB2_DIAG=$SMB2_LAST_DIAG"
+echo "IMPACKET_SMB2_READY=$SMB2_READY"
+echo "IMPACKET_SMB2_DIAG=$SMB2_LAST_DIAG"
+
+if [ "$SMB2_READY" = "1" ]; then
+  echo "Running Dart smb_connect diagnostic probe against impacket..."
+  run_dart_smb_probe "$OUT_DIR/smb_dart_probe_impacket.log"
+fi
+
+# Check whether guest share works with real Dart smb_connect on impacket.
+DART_GUEST_OK=0
+if [ -f "$OUT_DIR/smb_dart_probe_impacket.log" ] && grep -q "\[PROBE:guest_user_type\] listFiles OK" "$OUT_DIR/smb_dart_probe_impacket.log"; then
+  DART_GUEST_OK=1
+fi
+echo "IMPACKET_DART_GUEST_OK=$DART_GUEST_OK"
+
+# Prefer real Samba (smbd) if installed AND impacket guest fails with smb_connect.
+SMBD_BIN="${REHEARSAL_SMBD_BIN:-}"
+if [ -z "$SMBD_BIN" ] && command -v brew >/dev/null 2>&1; then
+  CAND="$(brew --prefix samba 2>/dev/null || true)/sbin/samba-dot-org-smbd"
+  if [ -x "$CAND" ]; then SMBD_BIN="$CAND"; fi
+fi
+
+if [ "$DART_GUEST_OK" != "1" ] && [ -n "$SMBD_BIN" ] && [ -x "$SMBD_BIN" ]; then
+  echo "Switching to real Samba smbd ($SMBD_BIN) for full POSIX SMB2 guest/auth compatibility..."
+  if [ -n "$SMB_PID" ]; then
+    sudo kill -TERM "$SMB_PID" >/dev/null 2>&1 || true
+    wait "$SMB_PID" >/dev/null 2>&1 || true
+    SMB_PID=""
+  fi
+  sleep 1
+  SAMBA_DIR="$WORK_DIR/samba"
+  mkdir -p "$SAMBA_DIR/run" "$SAMBA_DIR/lock" "$SAMBA_DIR/state" "$SAMBA_DIR/cache" "$SAMBA_DIR/private"
+  chmod 755 "$SAMBA_DIR" "$SAMBA_DIR/run" "$SAMBA_DIR/lock" "$SAMBA_DIR/state" "$SAMBA_DIR/cache" "$SAMBA_DIR/private"
+  CURRENT_USER="$(id -un)"
+  SMB_PASSWD_BIN="$(dirname "$(dirname "$SMBD_BIN")")/bin/smbpasswd"
+  cat >"$SAMBA_DIR/usermap" <<EOF
+$CURRENT_USER = $SMB_USER
+EOF
+  cat >"$SAMBA_DIR/smb.conf" <<EOF
+[global]
+   workgroup = WORKGROUP
+   server role = standalone server
+   interfaces = $SMB_HOST
+   bind interfaces only = yes
+   smb ports = $SMB_PORT
+   server min protocol = SMB2
+   server max protocol = SMB3
+   server signing = disabled
+   ntlm auth = ntlmv2-only
+   map to guest = Bad User
+   guest account = nobody
+   passdb backend = tdbsam:$SAMBA_DIR/private/passdb.tdb
+   username map = $SAMBA_DIR/usermap
+   load printers = no
+   disable spoolss = yes
+   log file = $OUT_DIR/smbd.log
+   log level = 2
+   pid directory = $SAMBA_DIR/run
+   lock directory = $SAMBA_DIR/lock
+   state directory = $SAMBA_DIR/state
+   cache directory = $SAMBA_DIR/cache
+   private dir = $SAMBA_DIR/private
+
+[$SMB_SHARE]
+   path = $MEDIA_DIR
+   read only = yes
+   guest ok = no
+   browsable = yes
+   valid users = $CURRENT_USER
+
+[$SMB_GUEST_SHARE]
+   path = $MEDIA_DIR
+   read only = yes
+   guest ok = yes
+   browsable = yes
+   force user = nobody
+EOF
+  if [ -x "$SMB_PASSWD_BIN" ]; then
+    printf "%s\n%s\n" "$SMB_PASS" "$SMB_PASS" | sudo "$SMB_PASSWD_BIN" -c "$SAMBA_DIR/smb.conf" -a -s "$CURRENT_USER" >/dev/null 2>&1 || true
+  fi
+  sudo "$SMBD_BIN" --configfile="$SAMBA_DIR/smb.conf" --foreground --no-process-group >"$OUT_DIR/smbd_stdout.log" 2>&1 &
+  SMBD_PID=$!
+  SAMBA_READY=0
+  for attempt in $(seq 1 20); do
+    if "$SMB_PY" "$REPO_ROOT/tool/rehearsal/start_smb_server.py" \
+      --probe-only --host "$SMB_HOST" --port "$SMB_PORT" >/dev/null 2>&1; then
+      SAMBA_READY=1
+      break
+    fi
+    sleep 1
+  done
+  echo "SAMBA_READY=$SAMBA_READY"
+  if [ "$SAMBA_READY" = "1" ]; then
+    SMB_BACKEND="samba"
+    SMB2_READY=1
+    echo "Running Dart smb_connect diagnostic probe against Samba..."
+    run_dart_smb_probe "$OUT_DIR/smb_dart_probe_samba.log"
+    if grep -q "\[PROBE:guest_user_type\] listFiles OK" "$OUT_DIR/smb_dart_probe_samba.log"; then
+      DART_GUEST_OK=1
+    fi
+  else
+    echo "--- smbd_stdout.log ---"
+    cat "$OUT_DIR/smbd_stdout.log" || true
+    echo "--- smbd.log ---"
+    cat "$OUT_DIR/smbd.log" || true
+    SMB2_READY=0
+  fi
+fi
+
+echo "FINAL_SMB_BACKEND=$SMB_BACKEND SMB2_READY=$SMB2_READY DART_GUEST_OK=$DART_GUEST_OK"
 if [ "$SMB2_READY" != "1" ]; then
-  echo "--- smbserver_stdout.log ---"
-  cat "$OUT_DIR/smbserver_stdout.log" || true
-  echo "--- smbserver.log ---"
-  cat "$OUT_DIR/smbserver.log" || true
   echo "--- lsof :445 ---"
   sudo lsof -nP -iTCP:"$SMB_PORT" -sTCP:LISTEN || true
 fi
@@ -307,17 +492,19 @@ if [ -n "$VIDEO_PID" ]; then
 fi
 
 # 12. Compute final structured rehearsal_result.json with hashes & coverage matrix.
-python3 - "$OUT_DIR" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" <<'PY'
+python3 - "$OUT_DIR" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" "$SMB_BACKEND" "$DART_GUEST_OK" <<'PY'
 import hashlib, json, os, subprocess, sys
 
 (
     out_dir, tree_sha, base_sha, enforce_s, smb2_ready_s,
-    used_seed_s, hw_kb_setting, sim_meta_s, ipa_path, clip_name, repo_root
-) = sys.argv[1:12]
+    used_seed_s, hw_kb_setting, sim_meta_s, ipa_path, clip_name, repo_root,
+    smb_backend, dart_guest_ok_s
+) = sys.argv[1:14]
 
 enforce = enforce_s == "1"
 smb2_ready = smb2_ready_s == "1"
 used_anon_seed = used_seed_s == "1"
+dart_guest_ok = dart_guest_ok_s == "1"
 sim_meta = json.loads(sim_meta_s)
 
 def load_json(name):
@@ -421,7 +608,9 @@ elif clip_save_status == "FAIL":
 else:
     clip_disk_status = "NOT_RUN"
 
-if s4.get("clip_in_series_tab_after_restart") and s4.get("flashcard_clip_visible") and s4.get("flashcard_play_tapped"):
+if clip_save_status != "PASS":
+    clip_list_play_status = "NOT_RUN" if clip_save_status == "NOT_RUN" else "FAIL"
+elif s4.get("clip_in_series_tab_after_restart") and s4.get("flashcard_clip_visible") and s4.get("flashcard_play_tapped"):
     clip_list_play_status = "PASS"
 elif s4.get("status"):
     clip_list_play_status = "FAIL"
@@ -494,7 +683,9 @@ if ipa_path and os.path.exists(ipa_path):
 coverage = {
     "real_smb2_server": {
         "status": "PASS" if smb2_ready else "FAIL",
-        "detail": "Real impacket SMB2 server on 127.0.0.1:445 with real NTLM share `echo`",
+        "backend": smb_backend,
+        "dart_guest_probe_ok": dart_guest_ok,
+        "detail": f"Real {smb_backend} SMB2 server on 127.0.0.1:445 (auth share `echo` + guest share `echo_ro`; dart_guest_ok={dart_guest_ok})",
     },
     "software_keyboard_positive_control": {
         "status": s1.get("status", "NOT_RUN"),
@@ -633,6 +824,8 @@ result = {
     "tree_sha": tree_sha,
     "base_sha": base_sha,
     "diff_files_vs_base_sha": diff_files,
+    "smb_backend": smb_backend,
+    "dart_guest_probe_ok": dart_guest_ok,
     "enforce": enforce,
     "overall_status": "PASS" if overall_pass else "FAIL",
     "simulator": sim_meta,
@@ -688,6 +881,8 @@ with open(out_path, "w", encoding="utf-8") as fh:
 
 print(json.dumps({
     "overall_status": result["overall_status"],
+    "smb_backend": smb_backend,
+    "dart_guest_probe_ok": dart_guest_ok,
     "enforce": enforce,
     "coverage_summary": {k: v["status"] for k, v in coverage.items()},
     "required_gates": required_gates,
