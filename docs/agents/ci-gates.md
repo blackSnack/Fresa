@@ -1,0 +1,155 @@
+# CI Gates & Runner Measurement Manual
+
+Operational manual for Echo Speak CI checks, isolated macOS runner wait measurement, artifact retention, A/B simulator boot experiments, and proposed two-tier gate changes.
+
+> **Anti-Doc-Drift Rule**: Sections below strictly distinguish **`[CURRENT / 现状]`** (verified against `.github/workflows/ci.yml` blob `bd7729cb766537cc4a74768941b801a4c8d008d4` and `.github/workflows/release.yml` on `origin/master` `1b7cca23e0c5f49c746a0a87f9d37e107cae18ae`) from **`[PROPOSED / 拟议未实施]`**. Never treat any `PROPOSED` item as active until the corresponding `.github/workflows/*` change is merged onto `origin/master`.
+
+---
+
+## 1. Current Active CI Structure `[CURRENT / 现状]`
+
+### `.github/workflows/ci.yml` (Active on Every PR and `master` Push)
+
+```text
+verify (windows-latest)         ──┐
+                                  ├── build-windows (windows-latest)
+verify-backend (ubuntu-latest)  ──┘── build-ios (macos-15-intel)
+```
+
+| Job | Runner | `needs` | Triggers (Current) | Key Steps |
+| :--- | :--- | :--- | :--- | :--- |
+| `verify` | `windows-latest` | — | `push: [master, 'feat/**']`, `pull_request: [master]` | `flutter pub get`, `flutter gen-l10n`, `dart run tool/check_architecture.dart`, `dart test tool/arch_guard_test.dart`, `dart run melos run analyze`, `dart run melos run test:unit` |
+| `verify-backend` | `ubuntu-latest` | — | Same as above | `npm ci`, `npm run typecheck`, `npm test` (`apps/echo_backend`) |
+| `build-windows` | `windows-latest` | `[verify, verify-backend]` | Same as above | `flutter build windows --release`, zip & upload dev artifact |
+| `build-ios` | `macos-15-intel` | `[verify, verify-backend]` | Same as above | Pre-boot iOS Simulator (`xcrun simctl boot`), `flutter build ios --release --no-codesign`, `integration_test/smb_align_and_proxy_e2e_test.dart` (`timeout-minutes: 30`), package & upload unsigned IPA |
+
+**Verified Current Caveats**:
+- **All 4 jobs currently run on every PR**: `verify`, `verify-backend`, `build-windows`, and `build-ios` are all part of the current PR workflow.
+- **No `concurrency` block exists**: Pushing a new commit to a PR does not automatically cancel an older in-flight run on the same PR head.
+- **Serial `needs` coupling**: `build-ios` does not even begin queuing for `macos-15-intel` until `verify` completes.
+- **Dormant dual-trigger hazard**: `on.push.branches` currently includes `'feat/**'`. Naming a PR branch `feat/<anything>` triggers duplicate `push` and `pull_request` runs on the same SHA.
+- **No dev build provenance**: `ci.yml` omits `--build-name` / `--build-number` and `PROVENANCE.txt` (unlike `release.yml`, which sets `--build-name` / `--build-number` and emits `SHA256SUMS.txt`).
+
+### `.github/workflows/release.yml` (Active on `v*` Tags and Manual Dispatch)
+
+- Triggers: `push: tags: ['v*']` and `workflow_dispatch` (`tag_name`).
+- Jobs: `verify` + `verify-backend` → `package-windows` & `package-ios` → `publish-release` (computes `SHA256SUMS.txt` and creates/updates the GitHub Release).
+- Note: `release.yml` validates `BUILD_NAME` against `^\d+\.\d+\.\d+$` and falls back to `0.1.0` for 4-segment tags (use 3-segment `vX.Y.Z`; see `docs/agents/branch-lifecycle.md`).
+
+---
+
+## 2. Runner Wait Measurement Method `[CURRENT / 现状]`
+
+Always report **macOS runner acquisition wait** separately from job execution time so runner pool congestion is never conflated with build/test regressions.
+
+### Formula
+
+```text
+iOS runner wait = build-ios.startedAt − verify.completedAt
+```
+
+*(Strictly `build-ios.startedAt − max(verify.completedAt, verify-backend.completedAt)`; in practice `verify-backend` finishes in <1 min while `verify` finishes in 11–19 min, so `verify.completedAt` is the upstream gate.)*
+
+### Reproducible Query Commands
+
+**Bash / jq**:
+
+```bash
+gh run view <run_id> --json databaseId,headSha,event,status,conclusion,createdAt,updatedAt,jobs \
+  --jq '{
+    id: .databaseId, sha: .headSha[0:7], event, status, conclusion,
+    jobs: [.jobs[] | {name, conclusion, startedAt, completedAt}]
+  }'
+```
+
+**Windows PowerShell 5.1+**:
+
+```powershell
+$r = gh run view <run_id> --json databaseId,headSha,event,status,conclusion,createdAt,updatedAt,jobs | ConvertFrom-Json
+$v   = $r.jobs | Where-Object { $_.name -eq 'verify' }
+$win = $r.jobs | Where-Object { $_.name -eq 'build-windows' }
+$ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
+[pscustomobject]@{
+  RunId      = $r.databaseId
+  Sha        = $r.headSha.Substring(0, 7)
+  Status     = "$($r.status)/$($r.conclusion)"
+  WallMin    = [math]::Round(((Get-Date $r.updatedAt) - (Get-Date $r.createdAt)).TotalMinutes, 1)
+  VerifyMin  = [math]::Round(((Get-Date $v.completedAt) - (Get-Date $v.startedAt)).TotalMinutes, 1)
+  WinMin     = [math]::Round(((Get-Date $win.completedAt) - (Get-Date $win.startedAt)).TotalMinutes, 1)
+  IosWaitMin = [math]::Round(((Get-Date $ios.startedAt) - (Get-Date $v.completedAt)).TotalMinutes, 1)
+  IosDurMin  = [math]::Round(((Get-Date $ios.completedAt) - (Get-Date $ios.startedAt)).TotalMinutes, 1)
+}
+```
+
+### Verified Baseline Snapshot (2026-12-29)
+
+- **Sampling Window**: `2026-12-28T07:29:19Z` – `2026-12-28T17:20:47Z` UTC (近 20 次 `ci.yml` run 含在途：run `52248200272` – `52346349345`).
+- **Complete Terminal Sample (`n = 15`)**: **可完整统计终态样本 15 条**（不含 20 条全称口径）。排除：
+  - 1 条在 `verify` 阶段即取消、未进入构建的 run：`52314529739`；
+  - 4 条在 2026-12-29 健康审计快照时刻仍处于 `in_progress` 的在途 run：`52344483712`（`iosWait=15.9m`）、`52345528858`（`iosWait=5.1m`）、`52346189107`（`iosWait=0.1m`）、`52346349345`（`iosWait=5.1m`，后续终态 `success`、`wall=49.0m`）。
+- **15 Source Terminal Run IDs**: `52248200272`, `52252729932`, `52254035812`, `52260564507`, `52268991960`, `52283423506`, `52285976978`, `52294969270`, `52306780132`, `52309383472`, `52316618037`, `52323949655`, `52328497655`, `52328712791`, `52328923956`.
+
+| 指标（单位：分钟；最近秩分位，n = 15 终态样本） | P50 | P90 | Max | 来源窗口与备注 |
+| :--- | :---: | :---: | :---: | :--- |
+| **Run 墙钟时长** (`updatedAt − createdAt`) | **60.7** | **86.4** | **86.5** | 上述 15 条终态 run（`52268991960` 达 86.5m，`52309383472` 取消前 86.4m） |
+| **`verify` 执行时长** | **16.8** | **18.2** | **18.3** | 上述 15 条终态 run |
+| **`build-windows` 执行时长** | **5.0** | **5.3** | **5.6** | 上述 15 条终态 run |
+| **`iOS runner 等待`（单列）** (`build-ios.startedAt − verify.completedAt`) | **0.2** | **19.9** | **25.6** | 上述 15 条终态 run（7/15 条 ≥5.1m，含 `52294969270` 10.1m、`52323949655` 19.9m、`52268991960` 25.6m；若并入快照时 4 条在途已获机样本 `n=19`，中位数升至 5.1m） |
+| **`build-ios` 执行时长** (`completedAt − startedAt`) | **40.5** | **43.2** | **70.2** | 上述 15 条终态 run（70.2m 为被取消的 `52309383472`） |
+
+*Always re-run the query above to establish a fresh before/after window whenever evaluating workflow changes.*
+
+---
+
+## 3. Artifact Naming & Retention
+
+| Workflow | Status | Artifact Name | File Path / Pattern | Retention | Notes |
+| :--- | :---: | :--- | :--- | :---: | :--- |
+| `ci.yml` | `[CURRENT]` | `echo-speak-dev-windows-x64` | `dist/EchoSpeak-dev-windows-x64.zip` | 14 days | No SHA in filename; no `PROVENANCE.txt` yet |
+| `ci.yml` | `[CURRENT]` | `echo-speak-dev-ios-unsigned` | `dist/EchoSpeak-dev-ios-unsigned.ipa` | 14 days | Unsigned IPA; no SHA in filename yet |
+| `release.yml` | `[CURRENT]` | `release-windows` | `dist/EchoSpeak-<tag>-windows-x64.zip` | 7 days | Published to GitHub Release with `SHA256SUMS.txt` |
+| `release.yml` | `[CURRENT]` | `release-ios` | `dist/EchoSpeak-<tag>-ios-unsigned.ipa` | 7 days | Published to GitHub Release with `SHA256SUMS.txt` |
+| `ci.yml` | `[PROPOSED]` | `echo-speak-dev-windows-x64` | `dist/EchoSpeak-dev-windows-x64-<sha7>.zip` | 14 days | Add `--build-name=0.0.0-dev --build-number=<run_number>` + bundled `PROVENANCE.txt` |
+| `ci.yml` | `[PROPOSED]` | `echo-speak-dev-ios-unsigned` | `dist/EchoSpeak-dev-ios-unsigned-<sha7>.ipa` | 14 days | Same provenance bundle as Windows dev package |
+| Integration / Rehearsal | `[PROPOSED]` | `ios-e2e-evidence` | `dist/e2e/` | 30 days | Upload with `if: always()` so failing runs preserve logs/screenshots |
+
+---
+
+## 4. A/B Experiment Protocol `[PROPOSED / 未实施]`
+
+> **Precondition**: **`PROPOSED` — 未实施；A/B 实验待 runner 有界释放后实施。** Do not run while active PR queues are saturating the `macos-15-intel` pool.
+
+**Objective**: Measure whether booting the iOS Simulator before `flutter build ios --release --no-codesign` (Variant A, current `ci.yml` behavior) vs booting after the build completes (Variant B) yields lower total time on hosted `macos-15-intel` runners without CPU contention.
+
+**Protocol**:
+1. **Isolation**: Implement strictly as a disposable `workflow_dispatch` matrix job (`variant: [A_preboot, B_postbuild]`); never alter production PR checks during measurement.
+2. **Locked SHA**: Pin both variants to the exact same `origin/master` commit SHA (`actions/checkout` with explicit `ref`).
+3. **Sample Size**: Run `N >= 3` paired executions per variant and compare medians (not single runs).
+4. **Recorded Metrics**:
+   - `iOS runner wait` (listed separately per §2);
+   - `READY − START_BOOT` (time until `xcrun simctl bootstatus "$SIM_UDID" -b` returns);
+   - `flutter build ios --release --no-codesign` duration;
+   - E2E test step duration.
+5. **Cleanup**: Delete the temporary experiment job immediately after archiving results and run IDs.
+
+---
+
+## 5. Proposed CI Changes `[PROPOSED / 拟议未实施 — 待 Ethan 决定]`
+
+> **Status**: ALL items below are **`PROPOSED` (not yet implemented)** and await Ethan's decision and execution by the CI workflow track. **Workflow files (`.github/workflows/*`) are owned exclusively by the CI workflow track**; docs owners do not edit workflows and must not flip any item to `[CURRENT]` until the corresponding workflow PR merges to `origin/master`.
+
+| ID | Proposed Change (`PROPOSED`) | Goal / Expected Impact | Rollback |
+| :---: | :--- | :--- | :--- |
+| **A** | Add top-level `concurrency` group with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` (`false` on `push: master`) | Eliminate superseded 60–86m zombie PR runs and relieve `macos-15-intel` queue contention without cancelling `master` evidence runs | Remove 5-line `concurrency` block |
+| **B** | Decouple `build-windows` / `build-ios` `needs` from `verify` (depend only on fast `verify-backend`) and add explicit `timeout-minutes` (`build-windows: 25`, `build-ios: 60`) | Overlap macOS runner acquisition with `verify` and cap hung jobs | Restore `needs: [verify, verify-backend]` |
+| **C** | **Two-tier gate (待 Ethan 决定)**: Tier-1 PR fast gate (`verify` + `verify-backend` + `build-windows`) vs Tier-2 release-blocking integration (`build-ios` real E2E + rehearsal on `master` push, `v*` tag, `run-ios-e2e` PR label, and nightly — blocking release rather than every PR) | Bring PR wall time down toward ≤25–30m while preserving all verification gates at release/integration tier | Remove `if:` condition on `build-ios` |
+| **D** | Single `flutter build ios --release --no-codesign` followed by sequential Simulator E2E groups in the same job + `if: always()` evidence upload (`retention-days: 30`) | Avoid paying 2× ~22m iOS builds and 2× macOS queue waits when adding E2E suites | Split second E2E group back into separate job |
+| **E** | Narrow `on.push.branches` in `ci.yml` to `[master]` only (remove `'feat/**'`) | Remove duplicate `push` + `pull_request` double-trigger hazard | Re-add `'feat/**'` if ever needed |
+| **F** | Add `--build-name=0.0.0-dev --build-number=${{ github.run_number }}`, `<sha7>` filenames, and `PROVENANCE.txt` (`sha`, `ref`, `run`, `built_at`, `flutter`) to dev artifacts | Make Windows zip and unsigned IPA dev builds self-identifying for batch verification records | Revert filename and build-arg additions |
+
+**Proposed Sequencing (CI Workflow Track)**:
+1. Merge existing fail-closed architecture guard fix first (`ci.yml` minimal diff).
+2. Land Proposals A + C + E as a single small workflow PR (after Ethan approves Tier-1 vs Tier-2 split).
+3. Land Proposals B + D reusing verified multi-group Simulator E2E steps.
+4. Run A/B experiment (§4) **only after runner pool contention is bounded/released** (`待 runner 有界释放后实施`).
+5. Land Proposal F aligned with `release.yml` artifact provenance.

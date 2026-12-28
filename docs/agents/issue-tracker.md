@@ -44,3 +44,17 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+
+## PR linking (`Fixes`/`Closes` vs `Ref`) and physical-device acceptance
+
+- **`Fixes` / `Closes` (strict scope)**: Use ONLY for "merge-equals-done" engineering tickets (architecture, guards, pure logic/code fixes, CI, docs) AND cite a green CI `run id` in the PR body.
+- **`Ref` (mandatory for unverified gates)**: Use `Ref #<n>` so the ticket stays OPEN after merge for:
+  - Physical-device verification tickets (e.g. `#133`, `#159`, `#214`, `#262`, `#269`, `#296`, `#297`);
+  - Any ticket depending on physical device form factor or hardware behavior (audio routing, Bluetooth, soft keyboard, Split View, physical-screen layout);
+  - Design hard-gate tickets awaiting human confirmation (e.g. `#290`, `#292`).
+- **Prohibitions**:
+  - **FORBIDDEN**: using `Closes` or `Fixes` on physical-device tickets in PR bodies or commit messages.
+  - **FORBIDDEN**: closing any physical-device or `ready-for-human` ticket by substituting green CI for physical-device verification (keep status as `待真集成` until physical-device sign-off).
+- **Mandatory batch-binding comment format**: Every physical-device acceptance comment MUST record `批次 Bx / 基线 SHA / 构建 run id / 包 SHA-256` alongside the 4-value verification table (`docs/testing/verification-records.md`).
+- **Invalidation rule**: If the batch baseline SHA changes, prior acceptance comments for that batch are **invalidated** and MUST be re-verified on the new SHA and rebuilt package.
+

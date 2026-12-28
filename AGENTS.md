@@ -57,6 +57,21 @@
 - **Stage 1**: Use stock prebuilt `media_kit` packages. Do NOT touch C++ cross-compilation, LGPL rebuilds, custom `libmpv` `stream_cb`, or Cloudflare backend until Stage 1 single-device English loop is complete.
 - **Stage 2**: Implement WebDAV/RSS before SMB. Keep iOS native Swift plugins (`SecurityBookmarkPlugin`, `AudioSessionPlugin`) under 150 lines each and test in isolation on physical hardware.
 
+## 5. CI Gates, Verification Records & Release Lifecycle
+- **Current CI Checks (Active Reality)**: `.github/workflows/ci.yml` currently runs all 4 jobs (`verify`, `verify-backend`, `build-windows`, `build-ios`) on every PR and `master` push with no `concurrency` cancel. See `docs/agents/ci-gates.md`.
+- **Two-Tier Gate (`PROPOSED` / 待 Ethan 决定，未实施)**: Proposed split—PR fast gate (`verify`, `verify-backend`, `build-windows`) vs release-blocking integration (`build-ios` real E2E + rehearsal blocking release rather than PR). Do NOT treat as active until workflow changes merge.
+- **Verification Records (4-Value Contract)**: Record every item strictly as `PASS`, `FAIL`, `NOT_RUN`, or `ENV_BLOCKED` with evidence (`run id` / screenshot / `SHA-256`) and batch ID; never mark `NOT_RUN` or `ENV_BLOCKED` as `PASS`. See `docs/testing/verification-records.md`.
+- **Tags, Batches & Ticket Closure**: Place `vX.Y.Z` tags ONLY on a green `origin/master` SHA (never stale local `master`). Release/issue state stays `待真集成` until verified; changing a batch's baseline SHA invalidates prior acceptance. Use `Fixes`/`Closes` only for merge-equals-done tickets with a green run ID; physical-device & design-gate tickets MUST use `Ref` with `批次 Bx / 基线 SHA / 构建 run id / 包 SHA-256`. See `docs/agents/issue-tracker.md` & `docs/agents/triage-labels.md`.
+- **Branch Cleanup Criterion**: `git branch --merged` is **FORBIDDEN** (broken by squash-merge). Verify **ancestor (`ahead=0`) OR tree identity (`^{tree}`) + not in `git worktree list` + not an open PR head**; candidates require human review before `git push origin --delete` (no tag/worktree delete, no `git branch -D`; see `docs/agents/branch-lifecycle.md`):
+  ```bash
+  BASE=$(git rev-parse origin/master); BT=$(git rev-parse "$BASE^{tree}")
+  for b in $(git ls-remote --heads origin | awk '{sub("^refs/heads/","",$2); print $2}'); do
+    s=$(git rev-parse "origin/$b" 2>/dev/null) || continue
+    [ "$(git rev-list --count "$BASE..$s")" = 0 ] && echo "ANCESTOR $b"
+    [ "$(git rev-parse "$s^{tree}")" = "$BT" ] && echo "SAME-TREE $b"
+  done # also exclude git worktree list --porcelain and gh pr list --state open
+  ```
+
 ## Agent skills
 
 ### Issue tracker
