@@ -177,12 +177,6 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
     File? tempSourceFile;
     File? tempOutputFile;
     BookmarkAccessRelease? releaseBookmark;
-    // Temporary #131 probe; remove after the iOS CI runtime diagnosis.
-    print(
-      '[DEBUG-131] adapter start scheme=${request.source.scheme.name} '
-      'remote=${_isRemoteSource(request.source)} '
-      'range=${request.startMs}..${request.endMs}',
-    );
     try {
       onProgress?.call(
         const TaskProgress(completed: 1, total: 3, message: '正在准备媒体源'),
@@ -261,11 +255,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           'clip_out_${DateTime.now().microsecondsSinceEpoch}_$seqId.m4a',
         );
         tempOutputFile = outFile;
-        print(
-          '[DEBUG-131] adapter native invoke attempt=$seqId '
-          'loopback=${_isLoopbackHttpUri(targetPath)}',
-        );
-        final nativeResult = await _invokeExtractClipWithCancel(
+        return _invokeExtractClipWithCancel(
           extractionId: extractionId,
           outputFileToCleanupOnLateFinish: outFile,
           arguments: <String, Object?>{
@@ -287,21 +277,12 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
           },
           cancelToken: cancelToken,
         );
-        print(
-          '[DEBUG-131] adapter native returned attempt=$seqId '
-          'hasResult=${nativeResult != null}',
-        );
-        return nativeResult;
       }
 
       Map<String, Object?>? raw;
       try {
         raw = await invokeOnce(effectivePath);
       } on PlatformException catch (e) {
-        print(
-          '[DEBUG-131] adapter native error code=${e.code} '
-          'message=${e.message ?? ''}',
-        );
         final canRetryLoopback = _loopbackUriRefresher != null &&
             _isLoopbackHttpUri(effectivePath) &&
             _isRetryableLoopbackErrorCode(e.code) &&
@@ -370,7 +351,6 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         ),
       );
     } on _ExtractionCancelledException {
-      print('[DEBUG-131] adapter cancelled before native completion');
       return const Err<ExtractedAudioClip, EchoError>(
         EchoError(code: EchoErrorCode.cancelled, message: '音频剥离已取消'),
       );
@@ -394,8 +374,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       final isRemote = _isRemoteSource(request.source);
       final localized = switch (e.code) {
         'CANCELLED' => '音频剥离已取消',
-        'SOURCE_OPEN_FAILED' ||
-        'MPV_LOAD_FAILED' =>
+        'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' =>
           isRemote ? '无法连接远程媒体源进行音频剥离，请检查网络后重试' : '无法打开源媒体文件进行音频剥离',
         'OPEN_TIMEOUT' => '连接媒体源超时，无法提取切片音频，请重试',
         'READ_TIMEOUT' => '读取或解码切片音频超时，请检查网络后重试',
@@ -413,7 +392,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         'READ_TIMEOUT' ||
         'READ_FAILED' ||
         'SOURCE_OPEN_FAILED' ||
-        'MPV_LOAD_FAILED' when isRemote =>
+        'MPV_LOAD_FAILED'
+            when isRemote =>
           EchoErrorCode.networkError,
         _ => EchoErrorCode.storageError,
       };
@@ -425,7 +405,6 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         ),
       );
     } catch (e) {
-      print('[DEBUG-131] adapter unexpected error=$e');
       return Err<ExtractedAudioClip, EchoError>(
         EchoError(
           code: EchoErrorCode.storageError,
@@ -453,10 +432,12 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
 
   void _notifyNativeCancel(String extractionId) {
     unawaited(
-      _channel.invokeMethod<void>(
-        'cancelExtraction',
-        <String, Object?>{'extractionId': extractionId},
-      ).catchError((_) {}),
+      _channel
+          .invokeMethod<void>(
+            'cancelExtraction',
+            <String, Object?>{'extractionId': extractionId},
+          )
+          .catchError((_) {}),
     );
   }
 
@@ -608,8 +589,8 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       return Ok<ExtractedPcmAudio, EchoError>(
         ExtractedPcmAudio(
           outputPath: request.outputPath,
-          sampleRateHz:
-              (raw?['sampleRate'] as num?)?.toInt() ?? request.sampleRateHz,
+          sampleRateHz: (raw?['sampleRate'] as num?)?.toInt() ??
+              request.sampleRateHz,
           byteLength: byteLength,
           peakLimited: peakLimited,
         ),
