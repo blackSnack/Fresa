@@ -545,6 +545,90 @@ if [ -n "$VIDEO_PID" ]; then
   VIDEO_PID=""
 fi
 
+# 11b. Group 2 (PR #299 mobile_subtitle_layout_e2e_test.dart) — 3-state guard + real Simulator execution.
+echo "Step 5: Group 2 subtitle layout guard & real Simulator E2E..."
+GROUP2_LOG="$OUT_DIR/group2_subtitle_layout_e2e.log"
+if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SHA" "$OUT_DIR"; then
+  GROUP2_STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state","NOT_RUN"))' "$OUT_DIR/group2_guard.json")"
+  if [ "$GROUP2_STATE" = "EXECUTE_REQUIRED" ]; then
+    xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+    xcrun simctl bootstatus "$SIM_UDID" -b || true
+    set +e
+    (
+      cd "$REPO_ROOT/apps/echo_app" && \
+      flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart -d "$SIM_UDID"
+    ) >"$GROUP2_LOG" 2>&1
+    GROUP2_RC=$?
+    set -e
+    python3 - "$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json" "$GROUP2_LOG" "$GROUP2_RC" <<'PY'
+import json, os, re, sys
+out_path, guard_path, log_path, rc_s = sys.argv[1:5]
+rc = int(rc_s)
+guard = json.load(open(guard_path, encoding="utf-8")) if os.path.exists(guard_path) else {}
+log_txt = open(log_path, encoding="utf-8", errors="replace").read() if os.path.exists(log_path) else ""
+has_pass = ("All tests passed!" in log_txt) or bool(re.search(r"\+\d+:", log_txt))
+zero_tests = ("No tests ran" in log_txt) or ("0 tests" in log_txt)
+if rc == 0 and has_pass and not zero_tests:
+    status = "PASS"
+    reason = "group2_e2e_passed"
+else:
+    status = "FAIL"
+    reason = f"group2_e2e_failed_rc={rc}_has_pass={has_pass}_zero_tests={zero_tests}"
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "status": status,
+        "prereq_ready": True,
+        "exit_code": rc,
+        "reason": reason,
+        "baseline_has_group2": guard.get("baseline_has_group2", False),
+        "baseline_ref": guard.get("baseline_ref", ""),
+        "evidence_basis": f"Real Simulator execution of mobile_subtitle_layout_e2e_test.dart (rc={rc}, log=group2_subtitle_layout_e2e.log); baseline_has_group2={guard.get('baseline_has_group2', False)}",
+    }, fh, ensure_ascii=False, indent=2)
+PY
+  else
+    python3 - "$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json" <<'PY'
+import json, os, sys
+out_path, guard_path = sys.argv[1:3]
+guard = json.load(open(guard_path, encoding="utf-8")) if os.path.exists(guard_path) else {}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "status": "NOT_RUN",
+        "prereq_ready": False,
+        "exit_code": 0,
+        "reason": "absent_in_checkout_and_baseline_pre_pr299",
+        "baseline_has_group2": False,
+        "baseline_ref": guard.get("baseline_ref", ""),
+        "evidence_basis": guard.get("note", "Pre-#299 legacy NOT_RUN (NOT a PASS)"),
+    }, fh, ensure_ascii=False, indent=2)
+PY
+  fi
+else
+  GROUP2_GUARD_RC=$?
+  python3 - "$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json" "$GROUP2_GUARD_RC" <<'PY'
+import json, os, sys
+out_path, guard_path, rc_s = sys.argv[1:4]
+guard = json.load(open(guard_path, encoding="utf-8")) if os.path.exists(guard_path) else {}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "status": "FAIL",
+        "prereq_ready": False,
+        "exit_code": int(rc_s),
+        "reason": "group2_guard_gate_fail",
+        "baseline_has_group2": guard.get("baseline_has_group2", True),
+        "baseline_ref": guard.get("baseline_ref", ""),
+        "evidence_basis": guard.get("note", "GATE FAIL: Group 2 test missing vs baseline"),
+    }, fh, ensure_ascii=False, indent=2)
+PY
+fi
+
+# 11c. Aggregate real same-SHA Windows CI evidence (bounded wait, never hardcoded PASS).
+echo "Step 6: Aggregating same-SHA Windows CI evidence (verify + build-windows + artifact)..."
+python3 "$REPO_ROOT/tool/rehearsal/aggregate_external_gates.py" \
+  --sha "$TREE_SHA" \
+  --out "$OUT_DIR/windows_gate_evidence.json" \
+  --timeout-sec "${WINDOWS_WAIT_TIMEOUT_SEC:-1500}" \
+  --poll-sec "${WINDOWS_WAIT_POLL_SEC:-30}" || true
+
 # 12. Compute final structured rehearsal_result.json with hashes & coverage matrix.
 python3 - "$OUT_DIR" "$TREE_SHA" "$BASE_SHA" "$ENFORCE" "$SMB2_READY" "$USED_ANON_SEED" "$HW_KB_SETTING" "$SIM_META" "$IPA_PATH" "$CLIP_NAME" "$REPO_ROOT" "$SMB_BACKEND" "$DART_GUEST_OK" <<'PY'
 import hashlib, json, os, subprocess, sys
@@ -712,20 +796,24 @@ else:
     clip_cleanup_status = "NOT_RUN"
     clean_note = "Clip save never reached; clean-up not exercised."
 
-# Subtitle visual comparison status: division of labor with PR #299.
+# Subtitle layout & CEFR (Group 2 — Option C required gate, real execution via check_group2_guard.sh).
 sub_1line_exists = os.path.exists(os.path.join(out_dir, "08_subtitle_1line.png"))
 sub_3line_exists = os.path.exists(os.path.join(out_dir, "09_subtitle_3line.png"))
-subtitle_status = "NOT_RUN"
-subtitle_note = (
-    "Division of labor with PR #299 (blackSnack/fresa-262-269-av2-parity-1b7cca2; "
-    "artifacts echo-ios-sim-subtitle-layout-evidence, recording ios_layout_session.mp4): "
-    "PR #299 owns subtitle/mobile-layout Simulator E2E (1/3/5-cue stages, mode cycling, fullscreen, word-tap popover). "
-    "R only captures its own playback cue shots (08a/09a pre-align, 08/09 post-align via 字幕流 jump, 08_player_after_align) "
-    "and references the closest repo baselines: docs/design/echo-speak-v7.html, docs/design/fullscreen-player-design.md, "
-    "docs/qa/assets/stage-295-windows-acceptance/round2_c17f7d0/d16_iphone_player_portrait.png. "
-    "Reasons for NOT_RUN: no machine-checkable confirmed prototype golden PNG exists in the repo, and only ONE sidecar "
-    "subtitle is auto-bound per media (Ep01.en.srt; the secondary zh track is not auto-bound by folder-as-series import), "
-    "so automated bilingual pixel parity cannot be asserted here; visual review of the captured shots is manual."
+group2_res = load_json("group2_status.json")
+subtitle_status = group2_res.get("status", "NOT_RUN")
+subtitle_prereq = bool(group2_res.get("prereq_ready", False))
+subtitle_note = group2_res.get(
+    "evidence_basis",
+    "Group 2 guard/execution output missing (group2_status.json not generated).",
+)
+
+# Windows same-SHA CI evidence (Option C required gate, never hardcoded PASS).
+win_res = load_json("windows_gate_evidence.json")
+win_status = win_res.get("status", "NOT_RUN")
+win_prereq = bool(win_res.get("prereq_ready", False))
+win_note = win_res.get(
+    "evidence_basis",
+    "windows_gate_evidence.json not generated; Windows evidence unavailable.",
 )
 
 ipa_sha256 = None
@@ -737,12 +825,16 @@ if ipa_path and os.path.exists(ipa_path):
 coverage = {
     "real_smb2_server": {
         "status": "PASS" if smb2_ready else "FAIL",
+        "prereq_ready": smb2_ready,
+        "evidence_basis": "smbserver_stdout.log + SMB2_VERIFY probe",
         "backend": smb_backend,
         "dart_guest_probe_ok": dart_guest_ok,
         "detail": f"Real {smb_backend} SMB2 server on 127.0.0.1:445 (auth share `echo` + guest share `echo_ro`; dart_guest_ok={dart_guest_ok})",
     },
     "software_keyboard_positive_control": {
         "status": s1.get("status", "NOT_RUN"),
+        "prereq_ready": hw_kb_setting == "0",
+        "evidence_basis": "step_01_positive_control.json + 01a/01c screenshots (valid for itself only)",
         "detail": (
             f"ConnectHardwareKeyboard={hw_kb_setting}; "
             f"settings_kb={s1.get('settings_keyboard_visible')}; "
@@ -753,6 +845,8 @@ coverage = {
     },
     "ui_real_keyboard_input_smb_modal": {
         "status": s2.get("status", "NOT_RUN"),
+        "prereq_ready": smb2_ready and (s1.get("status") == "PASS"),
+        "evidence_basis": "step_02_g2_smb_modal.json + 02/03a/03 screenshots",
         "detail": s2.get("reason") or (
             f"kb_visible={s2.get('keyboard_visible_on_name')}; "
             f"real_key_typing_ok={s2.get('real_key_typing_ok')}; "
@@ -763,12 +857,16 @@ coverage = {
     "real_smb_authenticated_import": {
         "status": "PASS" if (s2.get("saved_connection_ok") and s3.get("series_imported") and not used_anon_seed)
             else ("FAIL" if (smb2_ready and not used_anon_seed) else "NOT_RUN"),
+        "prereq_ready": smb2_ready and bool(s2.get("saved_connection_ok")),
+        "evidence_basis": "step_03_g3_g5_pre_kill.json + db_before_restart.json",
         "used_anonymous_smb_seed": used_anon_seed,
         "detail": "Authenticated share `echo` imported via real UI" if not used_anon_seed
             else "Fell back to anonymous real-SMB2 share `echo_ro` seed solely because G2 blocked UI credential entry; NOT counted as G1/G2 pass",
     },
     "known_offset_auto_align": {
         "status": align_status,
+        "prereq_ready": bool(s3.get("series_imported")),
+        "evidence_basis": "step_03_g3_g5_pre_kill.json + db_before_restart.json subtitle_bindings",
         "expected_offset_ms": expected_offset,
         "applied_offset_ms": applied_offset,
         "error_ms": align_error_ms,
@@ -778,14 +876,19 @@ coverage = {
     },
     "subtitle_1line_3line_bilingual_cefr": {
         "status": subtitle_status,
+        "prereq_ready": subtitle_prereq,
+        "evidence_basis": subtitle_note,
         "screenshot_1line_exists": sub_1line_exists,
         "screenshot_3line_exists": sub_3line_exists,
         "bilingual_mode_visible": s3.get("bilingual_mode_visible", False),
+        "baseline_has_group2": group2_res.get("baseline_has_group2"),
         "reference_pr299": "https://github.com/blackSnack/Fresa/pull/299",
         "detail": subtitle_note,
     },
     "progress_persistence_kill_restart_continue": {
         "status": persistence_status,
+        "prereq_ready": bool(s3.get("series_imported")) and bool(s3.get("player_opened")),
+        "evidence_basis": "db_before_restart.json + step_04_g5_after_restart.json",
         "ep1_media_id": ep1_id,
         "ep1_last_position_ms_before_restart": ep1_last_pos_before,
         "saved_nonzero": saved_nonzero,
@@ -797,6 +900,8 @@ coverage = {
     },
     "clip_save_real_ui_keyboard": {
         "status": clip_save_status,
+        "prereq_ready": bool(s3.get("player_opened")),
+        "evidence_basis": "step_03_g3_g5_pre_kill.json + 14..17 clip screenshots",
         "clip_name": clip_name,
         "attempted": s3.get("clip_save_attempted", False),
         "outcome": s3.get("clip_save_outcome", "NOT_RUN"),
@@ -810,6 +915,8 @@ coverage = {
     },
     "clip_disk_persistence": {
         "status": clip_disk_status,
+        "prereq_ready": clip_save_status == "PASS",
+        "evidence_basis": "db_before_restart.json clips/asset_blobs/asset_files_on_disk",
         "clip_id": clip_id,
         "clip_media_id_matches_ep1": clip_media_ok,
         "clip_row_in_db": clip_row,
@@ -822,6 +929,8 @@ coverage = {
     },
     "clip_list_and_flashcard_playback": {
         "status": clip_list_play_status,
+        "prereq_ready": clip_save_status == "PASS",
+        "evidence_basis": "step_04_g5_after_restart.json + 18..19 screenshots",
         "clip_in_series_tab_after_restart": s4.get("clip_in_series_tab_after_restart", False),
         "flashcard_clip_visible": s4.get("flashcard_clip_visible", False),
         "flashcard_play_tapped": s4.get("flashcard_play_tapped", False),
@@ -829,6 +938,8 @@ coverage = {
     },
     "clip_persists_after_restart": {
         "status": clip_after_status,
+        "prereq_ready": clip_save_status == "PASS",
+        "evidence_basis": "db_after_restart.json + step_04_g5_after_restart.json",
         "clips_count_before_restart": len(clips_before),
         "clips_count_after_restart": len(clips_after),
         "clip_rows_after_restart": clips_named_after,
@@ -837,14 +948,22 @@ coverage = {
     },
     "clip_failure_cancel_cleanup": {
         "status": clip_cleanup_status,
+        "prereq_ready": bool(s3.get("clip_save_attempted")),
+        "evidence_basis": "step_03_g3_g5_pre_kill.json + db_before_restart.json",
         "cancel_modal_ok": s3.get("clip_cancel_modal_ok", False),
         "failure_observed": s3.get("clip_save_outcome") == "failure",
         "modal_cancelled_after_failure": s3.get("clip_modal_cancelled_after_failure", False),
         "detail": clean_note,
     },
     "windows_existing_behavior": {
-        "status": "NOT_RUN",
-        "detail": "Out of scope for macOS iOS Simulator rehearsal job; Windows release build covered separately by ci.yml build-windows",
+        "status": win_status,
+        "prereq_ready": win_prereq,
+        "evidence_basis": win_note,
+        "reason": win_res.get("reason"),
+        "checks": win_res.get("checks"),
+        "artifact": win_res.get("artifact"),
+        "ci_run": win_res.get("ci_run"),
+        "detail": win_note,
     },
 }
 
@@ -854,12 +973,17 @@ required_gates = [
     "ui_real_keyboard_input_smb_modal",
     "real_smb_authenticated_import",
     "known_offset_auto_align",
+    "subtitle_1line_3line_bilingual_cefr",
     "progress_persistence_kill_restart_continue",
     "clip_save_real_ui_keyboard",
     "clip_disk_persistence",
     "clip_list_and_flashcard_playback",
     "clip_persists_after_restart",
+    "clip_failure_cancel_cleanup",
+    "windows_existing_behavior",
 ]
+assert len(required_gates) == 13
+assert set(required_gates) == set(coverage.keys())
 overall_pass = all(coverage[k]["status"] == "PASS" for k in required_gates)
 
 evidence_files = []

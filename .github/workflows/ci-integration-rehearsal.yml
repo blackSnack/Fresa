@@ -22,13 +22,23 @@ on:
 jobs:
   rehearsal-ios:
     runs-on: macos-15-intel
-    timeout-minutes: 65
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      checks: read
+      actions: read
     env:
-      REHEARSAL_ENFORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce || '0' }}
+      # Option C branch-sensitive enforcement:
+      # - workflow_dispatch: honors inputs.enforce ('0' or '1'; empty defaults to '0')
+      # - push to feat/fresa-candidate-2026-12-29: explicit '1' (Phase B hard gate)
+      # - any other push (incl. blackSnack/fresa-p0-integration-rehearsal): '0' (Phase A negative control)
+      REHEARSAL_ENFORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.enforce != '' && inputs.enforce || '0') || (github.ref == 'refs/heads/feat/fresa-candidate-2026-12-29' && '1' || '0') }}
       REHEARSAL_BASE_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+      WINDOWS_WAIT_TIMEOUT_SEC: '1500'
     steps:
       - uses: actions/checkout@v4
         with:
+          # Candidate push is always pinned to github.sha; workflow_dispatch uses inputs.ref when provided.
           ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.ref != '') && inputs.ref || github.sha }}
           fetch-depth: 0
 
@@ -48,7 +58,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --prefer-binary impacket imageio-ffmpeg
           python -c "import impacket, impacket.smbserver, impacket.smb3structs; print('impacket ok:', getattr(impacket, '__version__', 'unknown'), [m for m in dir(impacket.smbserver.SMB2Commands) if not m.startswith('__')])"
-          python -m py_compile tool/rehearsal/start_smb_server.py tool/rehearsal/inspect_app_db.py tool/rehearsal/ios_uitest/build_uitest_proj.py
+          python -m py_compile tool/rehearsal/start_smb_server.py tool/rehearsal/inspect_app_db.py tool/rehearsal/aggregate_external_gates.py tool/rehearsal/ios_uitest/build_uitest_proj.py
+          bash -n tool/rehearsal/run_rehearsal.sh tool/rehearsal/check_group2_guard.sh
           echo "REHEARSAL_PYTHON=$(which python)" >> "$GITHUB_ENV"
 
       - name: Check preinstalled Samba (no source compile)
@@ -86,7 +97,12 @@ jobs:
           flutter build ios --simulator --debug
 
       - name: Run P0 release-chain rehearsal (R)
-        timeout-minutes: 50
+        timeout-minutes: 75
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
         run: |
           bash tool/rehearsal/run_rehearsal.sh
 
