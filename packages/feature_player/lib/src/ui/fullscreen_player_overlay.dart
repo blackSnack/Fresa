@@ -12,6 +12,7 @@ import '../application/player_models.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import 'anchored_word_popover.dart';
 import 'blind_gloss_hint.dart';
 import 'echo_audio_wave_widgets.dart';
 import 'sentence_study_sheet.dart';
@@ -63,6 +64,16 @@ class _FullscreenPlayerOverlayState
   final GlobalKey _bottomControlsKey = GlobalKey(
     debugLabel: 'fullscreen_bottom_controls',
   );
+  final GlobalKey _overlayStackKey = GlobalKey(
+    debugLabel: 'fullscreen_overlay_stack',
+  );
+  final GlobalKey _activeWordKey = GlobalKey(
+    debugLabel: 'fullscreen_active_word',
+  );
+  final GlobalKey _subtitleBoxKey = GlobalKey(
+    debugLabel: 'fullscreen_subtitle_box_anchor',
+  );
+  Rect? _wordAnchorRect;
   double? _measuredBottomControlsHeight;
   Timer? _hideTimer;
   Timer? _recordTickTimer;
@@ -130,6 +141,37 @@ class _FullscreenPlayerOverlayState
     final prev = _measuredBottomControlsHeight;
     if (prev == null || (measured - prev).abs() > 0.5) {
       setState(() => _measuredBottomControlsHeight = measured);
+    }
+  }
+
+  Rect? _rectInOverlayStack(RenderBox box) {
+    if (!box.hasSize) return null;
+    final stackObj = _overlayStackKey.currentContext?.findRenderObject();
+    final ancestor =
+        stackObj is RenderBox && stackObj.hasSize ? stackObj : null;
+    return box.localToGlobal(Offset.zero, ancestor: ancestor) & box.size;
+  }
+
+  void _syncWordAnchorRect() {
+    if (!mounted) return;
+    final tokenObj = _activeWordKey.currentContext?.findRenderObject();
+    Rect? next;
+    if (tokenObj is RenderBox && tokenObj.hasSize) {
+      next = _rectInOverlayStack(tokenObj);
+    } else {
+      final subObj = _subtitleBoxKey.currentContext?.findRenderObject();
+      if (subObj is RenderBox && subObj.hasSize) {
+        next = _rectInOverlayStack(subObj);
+      }
+    }
+    if (next == null) return;
+    final prev = _wordAnchorRect;
+    if (prev == null ||
+        (prev.left - next.left).abs() > 0.5 ||
+        (prev.top - next.top).abs() > 0.5 ||
+        (prev.width - next.width).abs() > 0.5 ||
+        (prev.height - next.height).abs() > 0.5) {
+      setState(() => _wordAnchorRect = next);
     }
   }
 
@@ -555,6 +597,7 @@ class _FullscreenPlayerOverlayState
       if (!mounted) return;
       _syncRecordTimer(isRecording);
       _syncBottomControlsHeight();
+      if (uiState.popoverWord != null) _syncWordAnchorRect();
     });
 
     final size = MediaQuery.sizeOf(context);
@@ -598,6 +641,7 @@ class _FullscreenPlayerOverlayState
             if (widget.desktop) _freezeVisibility();
           },
           child: Stack(
+            key: _overlayStackKey,
             fit: StackFit.expand,
             children: <Widget>[
               // Base tap/double-tap video backdrop (disabled play/pause while recording)
@@ -1358,6 +1402,15 @@ class _FullscreenPlayerOverlayState
                     shadows: textShadows,
                     isSelected: uiState.popoverWord?.toLowerCase() ==
                         analyzed[i].surface.toLowerCase(),
+                    activeTokenKey: _activeWordKey,
+                    onTapWithAnchor: isRecording || !analyzed[i].isWord
+                        ? null
+                        : (anchorRect) {
+                            setState(() => _wordAnchorRect = anchorRect);
+                            // Silent lookup — zero toast/snackbar!
+                            unawaited(controller.selectWord(analyzed[i].surface));
+                            _hideTimer?.cancel();
+                          },
                     onTap: isRecording || !analyzed[i].isWord
                         ? null
                         : () {
@@ -1392,7 +1445,10 @@ class _FullscreenPlayerOverlayState
 
     return Align(
       alignment: Alignment.bottomCenter,
-      child: subtitleBackdrop,
+      child: KeyedSubtree(
+        key: _subtitleBoxKey,
+        child: subtitleBackdrop,
+      ),
     );
   }
 
@@ -1420,6 +1476,8 @@ class _FullscreenPlayerOverlayState
     required double cefrSlotHeight,
     required List<Shadow> shadows,
     required bool isSelected,
+    Key? activeTokenKey,
+    ValueChanged<Rect>? onTapWithAnchor,
     required VoidCallback? onTap,
   }) {
     final revealInBlind = vocabPrefs.blindRevealUnfamiliarOnly &&
@@ -1576,11 +1634,26 @@ class _FullscreenPlayerOverlayState
       );
     }
 
-    if (onTap == null) return child;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: child,
+    if (onTap == null && onTapWithAnchor == null) return child;
+    return Builder(
+      builder: (tokenContext) => GestureDetector(
+        key: isSelected ? activeTokenKey : null,
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (onTapWithAnchor != null) {
+            final box = tokenContext.findRenderObject();
+            if (box is RenderBox && box.hasSize) {
+              final rect = _rectInOverlayStack(box);
+              if (rect != null) {
+                onTapWithAnchor(rect);
+                return;
+              }
+            }
+          }
+          onTap?.call();
+        },
+        child: child,
+      ),
     );
   }
 
@@ -2090,22 +2163,43 @@ class _FullscreenPlayerOverlayState
     final palette =
         displayCefr != null ? EchoV6Palettes.cefrLevel(displayCefr.label) : null;
 
-    final availableWidth = math.max(
-      200.0,
-      MediaQuery.sizeOf(context).width - rightDrawerWidth - 24.0,
+    final safePadding = MediaQuery.paddingOf(context);
+    final stackObj = _overlayStackKey.currentContext?.findRenderObject();
+    final fullSize = stackObj is RenderBox && stackObj.hasSize
+        ? stackObj.size
+        : MediaQuery.sizeOf(context);
+    final viewportSize = Size(
+      math.max(200.0, fullSize.width - rightDrawerWidth),
+      fullSize.height,
     );
+    final subObj = _subtitleBoxKey.currentContext?.findRenderObject();
+    final fallbackAnchor = subObj is RenderBox && subObj.hasSize
+        ? _rectInOverlayStack(subObj)
+        : Rect.fromCenter(
+            center: Offset(
+              viewportSize.width / 2,
+              math.max(80.0, viewportSize.height - bottomOffset),
+            ),
+            width: 80,
+            height: 24,
+          );
+    final effectiveAnchor = _wordAnchorRect ?? fallbackAnchor!;
+    final preferredWidth = (viewportSize.width - safePadding.left - safePadding.right - 24.0)
+        .clamp(180.0, 300.0)
+        .toDouble();
+    final placement = computeAnchoredWordPopoverPlacement(
+      anchorRect: effectiveAnchor,
+      viewportSize: viewportSize,
+      safePadding: safePadding,
+      preferredWidth: preferredWidth,
+      estimatedHeight: 196.0,
+    );
+
     final card = Container(
       key: const ValueKey<String>('fullscreen_word_popover'),
-      width: isPhonePortrait ? double.infinity : math.min(300.0, availableWidth),
+      width: double.infinity,
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tokens.bgSurface,
-        borderRadius: isPhonePortrait
-            ? BorderRadius.vertical(top: Radius.circular(tokens.sheetRadius))
-            : BorderRadius.circular(tokens.cardRadius),
-        border: Border.fromBorderSide(tokens.subtleBorderSide),
-        boxShadow: tokens.cardShadows,
-      ),
+      color: tokens.bgSurface,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2153,6 +2247,7 @@ class _FullscreenPlayerOverlayState
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
+            runSpacing: 6,
             children: <Widget>[
               EchoPillButton(
                 label: ipaUk.isEmpty ? 'UK' : 'UK $ipaUk',
@@ -2173,24 +2268,37 @@ class _FullscreenPlayerOverlayState
             ],
           ),
           const SizedBox(height: 8),
-          Text(
-            displayPos.isEmpty ? displayMeaning : '$displayPos $displayMeaning',
-            style: TextStyle(
-              color: tokens.textPrimary,
-              fontSize: 13,
-              height: 1.4,
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    displayPos.isEmpty
+                        ? displayMeaning
+                        : '$displayPos $displayMeaning',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (meaningEn.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Text(
+                      meaningEn,
+                      style: TextStyle(
+                        color: tokens.textSecondary,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-          if (meaningEn.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 3),
-            Text(
-              meaningEn,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: tokens.textSecondary, fontSize: 11.5),
-            ),
-          ],
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Row(
             children: <Widget>[
               Expanded(
@@ -2252,20 +2360,15 @@ class _FullscreenPlayerOverlayState
       ),
     );
 
-    if (isPhonePortrait) {
-      return Positioned(
-        left: 0,
-        right: 0,
-        bottom: 0,
-        child: SafeArea(top: false, child: card),
-      );
-    }
-
     return Positioned(
-      left: 0,
-      right: rightDrawerWidth,
-      bottom: bottomOffset,
-      child: Center(child: card),
+      left: placement.left,
+      top: placement.top,
+      bottom: placement.bottom,
+      width: placement.width,
+      child: AnchoredWordPopoverFrame(
+        placement: placement,
+        child: card,
+      ),
     );
   }
 
