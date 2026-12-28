@@ -83,21 +83,29 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 
 ### Verified Baseline Snapshot (2026-12-29)
 
-- **Sampling Window**: `2026-12-28T07:29:19Z` – `2026-12-28T17:20:47Z` UTC (近 20 次 `ci.yml` run 含在途：run `52248200272` – `52346349345`).
-- **Complete Terminal Sample (`n = 15`)**: **可完整统计终态样本 15 条**（不含 20 条全称口径）。排除：
-  - 1 条在 `verify` 阶段即取消、未进入构建的 run：`52314529739`；
-  - 4 条在 2026-12-29 健康审计快照时刻仍处于 `in_progress` 的在途 run：`52344483712`（`iosWait=15.9m`）、`52345528858`（`iosWait=5.1m`）、`52346189107`（`iosWait=0.1m`）、`52346349345`（`iosWait=5.1m`，后续终态 `success`、`wall=49.0m`）。
-- **15 Source Terminal Run IDs**: `52248200272`, `52252729932`, `52254035812`, `52260564507`, `52268991960`, `52283423506`, `52285976978`, `52294969270`, `52306780132`, `52309383472`, `52316618037`, `52323949655`, `52328497655`, `52328712791`, `52328923956`.
+**Statistical Method & Percentile Contract**:
+- **Run wall time**: `workflow_runs` `updated_at − created_at` (`created`/`updated`).
+- **Per-job execution duration**: job `completed_at − started_at` (`verify`, `build-ios`).
+- **Isolated `iOS runner wait`**: `build-ios.started_at − verify.completed_at` (listed separately from job execution time).
+- **Percentile definition**: **nearest-rank percentile** (最近秩分位).
+- **Two parallel windows (strictly terminal CI runs only)**:
+  - **Window A (`n = 48`)**: all terminal `ci.yml` runs within the most recent 60 `workflow_runs`.
+  - **Window B (`n = 20`)**: the most recent 20 terminal `ci.yml` runs within Window A.
 
-| 指标（单位：分钟；最近秩分位，n = 15 终态样本） | P50 | P90 | Max | 来源窗口与备注 |
-| :--- | :---: | :---: | :---: | :--- |
-| **Run 墙钟时长** (`updatedAt − createdAt`) | **60.7** | **86.4** | **86.5** | 上述 15 条终态 run（`52268991960` 达 86.5m，`52309383472` 取消前 86.4m） |
-| **`verify` 执行时长** | **16.8** | **18.2** | **18.3** | 上述 15 条终态 run |
-| **`build-windows` 执行时长** | **5.0** | **5.3** | **5.6** | 上述 15 条终态 run |
-| **`iOS runner 等待`（单列）** (`build-ios.startedAt − verify.completedAt`) | **0.2** | **19.9** | **25.6** | 上述 15 条终态 run（7/15 条 ≥5.1m，含 `52294969270` 10.1m、`52323949655` 19.9m、`52268991960` 25.6m；若并入快照时 4 条在途已获机样本 `n=19`，中位数升至 5.1m） |
-| **`build-ios` 执行时长** (`completedAt − startedAt`) | **40.5** | **43.2** | **70.2** | 上述 15 条终态 run（70.2m 为被取消的 `52309383472`） |
+| 指标（单位：分钟；最近秩分位） | 窗口 A (`n = 48`, 近 60 runs 内全部 CI 终态) | 窗口 B (`n = 20`, 其中最近 20 条终态) |
+| :--- | :---: | :---: |
+| **Run 墙钟时长** (`updated_at − created_at`) | P50 = **27.5** / P90 = **64.8** / max = **86.5** | P50 = **49.9** / P90 = **71.4** / max = **86.5** |
+| **`verify` 执行时长** (`completed_at − started_at`) | P50 = **16.2** / P90 = **18.0** | P50 = **17.3** / P90 = **18.1** |
+| **`build-ios` 执行时长** (`completed_at − started_at`) | P50 = **10.5** / P90 = **41.9** | P50 = **33.4** / P90 = **43.0** |
+| **`iOS runner 等待`（单列）** (`build-ios.started_at − verify.completed_at`) | P50 = **0.1** / P90 = **10.1** / max = **25.6**（**12/48** ≥ 5m） | P50 = **0.1** / P90 = **10.1** / max = **25.6**（**8/20** ≥ 5m） |
 
-*Always re-run the query above to establish a fresh before/after window whenever evaluating workflow changes.*
+**Queue-Acquisition & Window-Sensitivity Conclusions**:
+- **Bimodal wait distribution**: Most runs experience virtually zero macOS queue wait (`0.1m`), while occasional **5–25.6m contention spikes** (`12/48` in Window A, `8/20` in Window B) correlate directly with the number of concurrent PR runs competing for `macos-15-intel`.
+- **Small-sample artifact retired**: The earlier small-sample/in-flight median claim is a statistical artifact and MUST NOT be cited; across both terminal windows (A and B), median wait is **`0.1m`**.
+- **Primary leverage**: The effective lever is **cancelling superseded PR heads (`concurrency`) to shed concurrent demand**, rather than optimizing baseline single-run queuing itself.
+- **Window sensitivity of wall time**: Choice of window substantially shifts wall-time P50 because earlier runs in Window A predate the iOS Simulator E2E suites (when `build-ios` took ~10 min, giving Window A `build-ios` P50 = `10.5m` and wall P50 = `27.5m`), whereas Window B reflects post-E2E workloads (`build-ios` P50 = `33.4m`, wall P50 = `49.9m`).
+
+*Always re-run the query above over explicit terminal windows whenever evaluating workflow changes.*
 
 ---
 
@@ -115,14 +123,17 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 
 ---
 
-## 4. A/B Experiment Protocol `[PROPOSED / 未实施]`
+## 4. A/B Experiment Protocol `[PROPOSED / NOT_RUN]`
 
-> **Precondition**: **`PROPOSED` — 未实施；A/B 实验待 runner 有界释放后实施。** Do not run while active PR queues are saturating the `macos-15-intel` pool.
+> **Current Status**: **`NOT_RUN`** (`PROPOSED` — 未实施，不得写成已执行).
+> **Blocking Reasons**:
+> 1. GitHub Actions requires a newly added `workflow_dispatch` workflow file to exist on the default branch (`master`) before it can be triggered;
+> 2. The hosted `macos-15-intel` runner pool is currently occupied by active PR runs (**待 runner 有界释放后实施**).
 
 **Objective**: Measure whether booting the iOS Simulator before `flutter build ios --release --no-codesign` (Variant A, current `ci.yml` behavior) vs booting after the build completes (Variant B) yields lower total time on hosted `macos-15-intel` runners without CPU contention.
 
 **Protocol**:
-1. **Isolation**: Implement strictly as a disposable `workflow_dispatch` matrix job (`variant: [A_preboot, B_postbuild]`); never alter production PR checks during measurement.
+1. **Isolation**: Implement strictly as a disposable `workflow_dispatch` matrix job (`variant: [A_preboot, B_postbuild]`) merged onto `master` first; never alter production PR checks during measurement.
 2. **Locked SHA**: Pin both variants to the exact same `origin/master` commit SHA (`actions/checkout` with explicit `ref`).
 3. **Sample Size**: Run `N >= 3` paired executions per variant and compare medians (not single runs).
 4. **Recorded Metrics**:
@@ -140,9 +151,9 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 
 | ID | Proposed Change (`PROPOSED`) | Goal / Expected Impact | Rollback |
 | :---: | :--- | :--- | :--- |
-| **A** | Add top-level `concurrency` group with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` (`false` on `push: master`) | Eliminate superseded 60–86m zombie PR runs and relieve `macos-15-intel` queue contention without cancelling `master` evidence runs | Remove 5-line `concurrency` block |
+| **A** | Add top-level `concurrency` group with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` (`false` on `push: master`) | Cancel superseded PR heads to shed concurrent macOS demand and eliminate 5–25.6m contention spikes and zombie runs without cancelling `master` evidence runs | Remove 5-line `concurrency` block |
 | **B** | Decouple `build-windows` / `build-ios` `needs` from `verify` (depend only on fast `verify-backend`) and add explicit `timeout-minutes` (`build-windows: 25`, `build-ios: 60`) | Overlap macOS runner acquisition with `verify` and cap hung jobs | Restore `needs: [verify, verify-backend]` |
-| **C** | **Two-tier gate (待 Ethan 决定)**: Tier-1 PR fast gate (`verify` + `verify-backend` + `build-windows`) vs Tier-2 release-blocking integration (`build-ios` real E2E + rehearsal on `master` push, `v*` tag, `run-ios-e2e` PR label, and nightly — blocking release rather than every PR) | Bring PR wall time down toward ≤25–30m while preserving all verification gates at release/integration tier | Remove `if:` condition on `build-ios` |
+| **C** | **Two-tier gate (`PROPOSED`, 待 Ethan 决定)**: Tier-1 PR fast gate (`verify` + `verify-backend` + `build-windows`) vs Tier-2 release-blocking integration (`build-ios` real E2E + rehearsal on `master` push, `v*` tag, `run-ios-e2e` PR label, and nightly — blocking release rather than every PR) | Bring PR wall time down toward ≤25–30m while preserving all verification gates at release/integration tier | Remove `if:` condition on `build-ios` |
 | **D** | Single `flutter build ios --release --no-codesign` followed by sequential Simulator E2E groups in the same job + `if: always()` evidence upload (`retention-days: 30`) | Avoid paying 2× ~22m iOS builds and 2× macOS queue waits when adding E2E suites | Split second E2E group back into separate job |
 | **E** | Narrow `on.push.branches` in `ci.yml` to `[master]` only (remove `'feat/**'`) | Remove duplicate `push` + `pull_request` double-trigger hazard | Re-add `'feat/**'` if ever needed |
 | **F** | Add `--build-name=0.0.0-dev --build-number=${{ github.run_number }}`, `<sha7>` filenames, and `PROVENANCE.txt` (`sha`, `ref`, `run`, `built_at`, `flutter`) to dev artifacts | Make Windows zip and unsigned IPA dev builds self-identifying for batch verification records | Revert filename and build-arg additions |
@@ -151,5 +162,5 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 1. Merge existing fail-closed architecture guard fix first (`ci.yml` minimal diff).
 2. Land Proposals A + C + E as a single small workflow PR (after Ethan approves Tier-1 vs Tier-2 split).
 3. Land Proposals B + D reusing verified multi-group Simulator E2E steps.
-4. Run A/B experiment (§4) **only after runner pool contention is bounded/released** (`待 runner 有界释放后实施`).
+4. Run A/B experiment (§4, currently `NOT_RUN`) **only after the `workflow_dispatch` file exists on `master` and macOS runner pool contention is bounded/released** (`待 runner 有界释放后实施`).
 5. Land Proposal F aligned with `release.yml` artifact provenance.
