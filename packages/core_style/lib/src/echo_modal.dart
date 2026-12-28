@@ -118,15 +118,16 @@ Future<T?> showEchoModal<T>({
                                   ? 0
                                   : effectiveSafeBottom,
                             ),
-                        child: contentPadding == null &&
-                                !clipScrollContent &&
-                                effectiveSafeBottom > 0
-                            ? MediaQuery.removePadding(
-                                context: sheetContext,
-                                removeBottom: true,
-                                child: Builder(builder: builder),
-                              )
-                            : builder(sheetContext),
+                        // Always keep the MediaQuery -> Builder wrapper in place
+                        // so transitioning viewInsets.bottom (0 <-> >0) never
+                        // changes the child element type and unmounts focused
+                        // form fields or dismisses the iOS software keyboard (#296).
+                        child: MediaQuery.removePadding(
+                          context: sheetContext,
+                          removeBottom:
+                              contentPadding == null && !clipScrollContent,
+                          child: Builder(builder: builder),
+                        ),
                       ),
                     ),
                   ],

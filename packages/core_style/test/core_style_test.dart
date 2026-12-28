@@ -1234,5 +1234,156 @@ void main() {
         expect(find.byType(EchoV6Icon), findsOneWidget);
       }
     });
+
+    testWidgets(
+      '#296 showEchoModal phone sheet keeps child State, TextField focus, and typed input alive across keyboard inset 0 -> 24 -> 336 -> 0 with bottom safe area',
+      (tester) async {
+        tester.view.physicalSize = const Size(393, 852);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        var initCount = 0;
+        var disposeCount = 0;
+        final insetNotifier = ValueNotifier<double>(0.0);
+        addTearDown(insetNotifier.dispose);
+
+        await tester.pumpWidget(
+          ValueListenableBuilder<double>(
+            valueListenable: insetNotifier,
+            builder: (_, kbHeight, __) => MediaQuery(
+              data: MediaQueryData(
+                size: const Size(393, 852),
+                padding: EdgeInsets.only(
+                  top: 59,
+                  bottom: kbHeight >= 34 ? 0 : (34 - kbHeight),
+                ),
+                viewPadding: const EdgeInsets.only(top: 59, bottom: 34),
+                viewInsets: EdgeInsets.only(bottom: kbHeight),
+              ),
+              child: EchoDeviceClassScope(
+                deviceClass: const DeviceClass(
+                  os: HostOperatingSystem.ios,
+                  formFactor: DeviceFormFactor.phone,
+                  orientation: ScreenOrientation.portrait,
+                ),
+                child: MaterialApp(
+                  theme: buildEchoTheme(
+                    EchoStyleRegistry.cobaltLight,
+                    Brightness.light,
+                  ),
+                  home: Scaffold(
+                    body: Builder(
+                      builder: (context) => ElevatedButton(
+                        key: const ValueKey<String>('open_296_modal'),
+                        onPressed: () => showEchoModal<void>(
+                          context: context,
+                          maxWidth: 460,
+                          builder: (_) => _Issue296StatefulInputProbe(
+                            onInit: () => initCount++,
+                            onDispose: () => disposeCount++,
+                          ),
+                        ),
+                        child: const Text('打开'),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const ValueKey<String>('open_296_modal')));
+        await tester.pumpAndSettle();
+
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+
+        // Tap field -> focus acquired.
+        final fieldFinder = find.byKey(const ValueKey<String>('probe_296_field'));
+        await tester.tap(fieldFinder);
+        await tester.pump();
+        final focusNode = tester.widget<TextField>(fieldFinder).focusNode!;
+        expect(focusNode.hasPrimaryFocus, isTrue);
+
+        // Simulate real iOS software keyboard rising: 0 -> 24 -> 180 -> 336.
+        for (final h in <double>[24.0, 180.0, 336.0]) {
+          insetNotifier.value = h;
+          await tester.pump();
+          expect(
+            initCount,
+            1,
+            reason: 'Modal child State must NOT be recreated at kbHeight=$h',
+          );
+          expect(
+            disposeCount,
+            0,
+            reason: 'Modal child State must NOT be disposed at kbHeight=$h',
+          );
+          expect(
+            focusNode.hasPrimaryFocus,
+            isTrue,
+            reason: 'TextField focus must NOT drop at kbHeight=$h',
+          );
+        }
+
+        // Type while keyboard is open, then dismiss keyboard (336 -> 0).
+        tester.testTextInput.enterText('My NAS SMB');
+        await tester.pump();
+        expect(find.text('My NAS SMB'), findsOneWidget);
+
+        insetNotifier.value = 0.0;
+        await tester.pump();
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+        expect(find.text('My NAS SMB'), findsOneWidget);
+      },
+    );
   });
+}
+
+class _Issue296StatefulInputProbe extends StatefulWidget {
+  const _Issue296StatefulInputProbe({
+    required this.onInit,
+    required this.onDispose,
+  });
+
+  final VoidCallback onInit;
+  final VoidCallback onDispose;
+
+  @override
+  State<_Issue296StatefulInputProbe> createState() =>
+      _Issue296StatefulInputProbeState();
+}
+
+class _Issue296StatefulInputProbeState
+    extends State<_Issue296StatefulInputProbe> {
+  final TextEditingController _ctrl = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    _ctrl.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: TextField(
+        key: const ValueKey<String>('probe_296_field'),
+        controller: _ctrl,
+        focusNode: _focusNode,
+      ),
+    );
+  }
 }
