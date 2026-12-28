@@ -97,8 +97,32 @@ jobs:
           cache: true
       - name: Bootstrap workspace
         run: flutter pub get
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
+      - name: Build iOS release (no codesign)
+        working-directory: apps/echo_app
+        run: flutter build ios --release --no-codesign
       - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
-        timeout-minutes: 20
+        timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
@@ -140,30 +164,10 @@ jobs:
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
           HTTP_PID=$!
-          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          d = json.load(sys.stdin)["devices"]
-          cands = []
-          for rt, xs in d.items():
-              if "iOS" not in rt:
-                  continue
-              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
-              for x in xs:
-                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
-                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
-          cands.sort(reverse=True)
-          print(cands[0][2] if cands else "")
-          ')
-          echo "Selected iOS Simulator UDID: $SIM_UDID"
-          test -n "$SIM_UDID"
-          xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
-          flutter test integration_test/smb_align_and_proxy_e2e_test.dart \
+          flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
-      - name: Build iOS release (no codesign)
-        working-directory: apps/echo_app
-        run: flutter build ios --release --no-codesign
       - name: Package iOS unsigned IPA preview artifact
         run: |
           mkdir -p dist apps/echo_app/build/ipa/Payload
