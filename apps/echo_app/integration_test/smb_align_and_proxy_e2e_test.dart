@@ -47,14 +47,16 @@ Future<Uint8List> _loadTestMkvBytes() async {
   return File(_testMkvPath).readAsBytes();
 }
 
-/// Known true speech start timestamps (ms) encoded into the test MKV.
+/// Known true speech start timestamps (ms) encoded into the test MKV using
+/// realistic aperiodic dialogue spacing so FFT correlation has a single unique peak.
 const List<({int startMs, int endMs, String text})> _groundTruthCues =
     <({int startMs, int endMs, String text})>[
-  (startMs: 3000, endMs: 5600, text: 'Welcome back to the morning language practice session.'),
-  (startMs: 8500, endMs: 11200, text: 'Today we are checking subtitle synchronization over the network.'),
-  (startMs: 14000, endMs: 16800, text: 'Every sentence should lock cleanly onto the spoken audio track.'),
-  (startMs: 19500, endMs: 22300, text: 'Even when the video uses Dolby Digital five point one audio.'),
-  (startMs: 25000, endMs: 27800, text: 'Thank you for listening carefully to this alignment test.'),
+  (startMs: 2000, endMs: 4500, text: 'Welcome back to the morning language practice session.'),
+  (startMs: 6800, endMs: 9400, text: 'Today we are checking subtitle synchronization over the network.'),
+  (startMs: 13500, endMs: 16100, text: 'Every sentence should lock cleanly onto the spoken audio track.'),
+  (startMs: 17600, endMs: 20100, text: 'Even when the video uses Dolby Digital five point one audio.'),
+  (startMs: 26500, endMs: 29000, text: 'Aperiodic dialogue pauses let the aligner lock onto one unique peak.'),
+  (startMs: 32000, endMs: 34600, text: 'Thank you for listening carefully to this alignment test.'),
 ];
 
 const int _injectedSubtitleShiftMs = 2400;
@@ -224,8 +226,8 @@ void main() {
       );
       final envelope = envRes.valueOrNull!;
       expect(envelope.isNeuralVad, isTrue);
-      expect(envelope.speechSpans.length, greaterThanOrEqualTo(4));
-      expect(envelope.durationMs, greaterThan(25000));
+      expect(envelope.speechSpans.length, greaterThanOrEqualTo(5));
+      expect(envelope.durationMs, greaterThan(34000));
       expect(vfs.rangeRequests, greaterThan(0));
 
       // 2. Full repository alignment + #153 snapshot persistence.
@@ -236,7 +238,7 @@ void main() {
           mediaType: 'video',
           sourceScheme: MediaSourceScheme.smb,
           sourceUri: 'smb://192.168.1.42/Share/ep1.mkv',
-          durationMs: 30000,
+          durationMs: 40000,
         ),
       );
       expect(importedRes.isOk, isTrue);
@@ -260,9 +262,17 @@ void main() {
       expect(
         alignRes.isOk,
         isTrue,
-        reason: 'autoAlignTrackWithAudio failed: ${alignRes.errorOrNull?.message}',
+        reason:
+            'autoAlignTrackWithAudio failed: ${alignRes.errorOrNull?.message}; '
+            'spans=${envelope.speechSpans.map((s) => "${s.startMs}-${s.endMs}").join(",")}',
       );
       final outcome = alignRes.valueOrNull!;
+      // ignore: avoid_print
+      print(
+        '[IOS-E2E-ALIGN] spans=${envelope.speechSpans.length} '
+        'durMs=${envelope.durationMs} offsetMs=${outcome.appliedOffsetMs} '
+        'truthMs=-$_injectedSubtitleShiftMs z=${outcome.confidence.toStringAsFixed(2)}',
+      );
       expect(outcome.isReliable, isTrue);
       // Subtitles were shifted +2400 ms late, so aligner must apply ~ -2400 ms.
       final errorMs = (outcome.appliedOffsetMs - (-_injectedSubtitleShiftMs)).abs();
