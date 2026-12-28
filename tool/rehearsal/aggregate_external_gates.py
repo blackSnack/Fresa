@@ -12,7 +12,7 @@ MANDATORY checks on the exact HEAD SHA (zero optional fallbacks, zero hardcoded 
        - `run_id == matched_ci_run_id`
        - `status == "PASS"`
        - steps all `"success"`: `architecture_guard`, `static_analysis`,
-         `unit_and_widget_tests`
+         `unit_and_widget_tests`, `smb_connect_strict_signature_tests`
   5. Non-expired, non-empty artifact `echo-windows-build-evidence-<sha7>` containing
      `windows_build_evidence.json`:
        - `sha == target_sha`
@@ -53,6 +53,7 @@ REQUIRED_VERIFY_STEPS = (
     "architecture_guard",
     "static_analysis",
     "unit_and_widget_tests",
+    "smb_connect_strict_signature_tests",
 )
 REQUIRED_BUILD_STEPS = (
     "build_windows_release",
