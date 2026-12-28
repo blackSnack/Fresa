@@ -48,12 +48,8 @@ TREE_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 echo "=== Fresa P0 Rehearsal R starting ==="
 echo "tree_sha=$TREE_SHA base_sha=$BASE_SHA enforce=$ENFORCE out_dir=$OUT_DIR"
 
-# 1. Disable Simulator hardware keyboard BEFORE booting so native software keyboard is testable.
-defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
-HW_KB_SETTING="$(defaults read com.apple.iphonesimulator ConnectHardwareKeyboard 2>/dev/null || echo unknown)"
-echo "ConnectHardwareKeyboard=$HW_KB_SETTING"
-
-# 2. Pick & boot an available iPhone Simulator.
+# 1. Pick available iPhone Simulator & disable hardware keyboard BOTH globally
+#    and per-device BEFORE booting so native software keyboard is testable.
 if [ -n "${REHEARSAL_SIM_UDID:-}" ]; then
   SIM_UDID="$REHEARSAL_SIM_UDID"
 else
@@ -77,6 +73,28 @@ if [ -z "$SIM_UDID" ]; then
   exit 2
 fi
 echo "Selected SIM_UDID=$SIM_UDID"
+
+# Ensure Simulator hardware keyboard is off globally and for this UDID before boot.
+defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+python3 - "$SIM_UDID" <<'PY' || true
+import os, plistlib, sys
+udid = sys.argv[1]
+plist_path = os.path.expanduser("~/Library/Preferences/com.apple.iphonesimulator.plist")
+data = {}
+if os.path.exists(plist_path):
+    with open(plist_path, "rb") as fh:
+        data = plistlib.load(fh)
+data["ConnectHardwareKeyboard"] = False
+prefs = data.setdefault("DevicePreferences", {})
+dev = prefs.setdefault(udid, {})
+dev["ConnectHardwareKeyboard"] = False
+with open(plist_path, "wb") as fh:
+    plistlib.dump(data, fh)
+print(f"Wrote ConnectHardwareKeyboard=False globally and for {udid}")
+PY
+HW_KB_SETTING="$(defaults read com.apple.iphonesimulator ConnectHardwareKeyboard 2>/dev/null || echo unknown)"
+echo "ConnectHardwareKeyboard=$HW_KB_SETTING"
+
 xcrun simctl boot "$SIM_UDID" || true
 open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
 xcrun simctl bootstatus "$SIM_UDID" -b

@@ -22,7 +22,7 @@ on:
 jobs:
   rehearsal-ios:
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    timeout-minutes: 65
     env:
       REHEARSAL_ENFORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.enforce || '0' }}
       REHEARSAL_BASE_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
@@ -35,6 +35,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Cache pip wheelhouse for rehearsal tools
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: macos-py312-impacket-ffmpeg-v1
 
       - name: Install rehearsal Python tools (SMB2 + ffmpeg)
         run: |
@@ -68,7 +74,7 @@ jobs:
           flutter build ios --simulator --debug
 
       - name: Run P0 release-chain rehearsal (R)
-        timeout-minutes: 45
+        timeout-minutes: 50
         run: |
           bash tool/rehearsal/run_rehearsal.sh
 

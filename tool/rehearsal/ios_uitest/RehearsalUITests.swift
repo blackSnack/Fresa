@@ -64,30 +64,56 @@ final class RehearsalUITests: XCTestCase {
 
     // MARK: - Element helpers
 
+    private func findExactElement(_ app: XCUIApplication, label exact: String) -> XCUIElement {
+        let pred = NSPredicate(format: "label == %@", exact)
+        let btn = app.buttons.matching(pred).firstMatch
+        if btn.exists { return btn }
+        let st = app.staticTexts.matching(pred).firstMatch
+        if st.exists { return st }
+        return app.descendants(matching: .any).matching(pred).firstMatch
+    }
+
+    private func tapExactLabel(_ app: XCUIApplication, _ exact: String, timeout: Double = 3.0) -> Bool {
+        let el = findExactElement(app, label: exact)
+        if !el.waitForExistence(timeout: timeout) { return false }
+        if el.isHittable {
+            el.tap()
+            return true
+        }
+        el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        return true
+    }
+
     private func dismissOnboardingIfNeeded(_ app: XCUIApplication) {
+        // Wait briefly for the first Flutter frame to paint accessibility nodes.
+        usleep(800_000)
         for _ in 0..<5 {
-            let nextBtn = app.buttons["下一步"]
-            if nextBtn.waitForExistence(timeout: 2.0) && nextBtn.isHittable {
-                nextBtn.tap()
-                usleep(450_000)
-                continue
-            }
-            let finishBtn = app.buttons["开始使用"]
-            if finishBtn.waitForExistence(timeout: 2.0) && finishBtn.isHittable {
-                finishBtn.tap()
-                usleep(700_000)
-                continue
-            }
-            let skipBtn = app.buttons["跳过"]
-            if skipBtn.waitForExistence(timeout: 1.0) && skipBtn.isHittable {
-                skipBtn.tap()
-                usleep(700_000)
-                continue
-            }
-            if app.staticTexts["资料库"].exists || app.buttons["导入"].exists {
+            if app.staticTexts["资料库"].exists && !app.staticTexts["跳过"].exists {
                 return
             }
-            usleep(400_000)
+            // Prefer exact "跳过" (rendered as StaticText in Flutter, NOT Button).
+            let skip = findExactElement(app, label: "跳过")
+            if skip.exists && skip.isHittable {
+                skip.tap()
+                usleep(900_000)
+                continue
+            }
+            let finish = findExactElement(app, label: "开始使用")
+            if finish.exists && finish.isHittable {
+                finish.tap()
+                usleep(900_000)
+                continue
+            }
+            let next = findExactElement(app, label: "下一步")
+            if next.exists && next.isHittable {
+                next.tap()
+                usleep(600_000)
+                continue
+            }
+            if app.staticTexts["资料库"].exists || findExactElement(app, label: "导入").exists {
+                return
+            }
+            usleep(600_000)
         }
     }
 
@@ -420,28 +446,29 @@ final class RehearsalUITests: XCTestCase {
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
         sleep(2)
-        let firstCell = settings.tables.firstMatch
-        if firstCell.exists {
-            firstCell.swipeDown()
-            usleep(700_000)
-        }
-        var searchField = settings.searchFields.firstMatch
-        if !searchField.waitForExistence(timeout: 3.0) {
-            let fallback = settings.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS[c] 'Search'"))
-                .firstMatch
-            if fallback.waitForExistence(timeout: 2.0) && fallback.isHittable {
-                fallback.tap()
-                usleep(500_000)
-            }
+        // iOS 26 places the floating Search pill at the bottom; pick the bottom-most
+        // hittable SearchField rather than swiping down or hitting the "Search" row.
+        let allSearchFields = settings.searchFields.allElementsBoundByIndex
+        let searchField: XCUIElement
+        if let bottomField = allSearchFields.filter({ $0.exists && $0.isHittable }).max(by: { $0.frame.minY < $1.frame.minY }) {
+            searchField = bottomField
+        } else {
             searchField = settings.searchFields.firstMatch
         }
         if searchField.waitForExistence(timeout: 4.0) {
             result["settings_search_found"] = true
+            result["settings_search_frame"] = "\(searchField.frame)"
             searchField.tap()
             sleep(2)
-            let kbVisible = settings.keyboards.count > 0
+            var kbVisible = settings.keyboards.count > 0
+            if !kbVisible {
+                // Retry once via center coordinate tap for iOS 26 floating pill.
+                searchField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                sleep(2)
+                kbVisible = settings.keyboards.count > 0
+            }
             result["settings_keyboard_visible"] = kbVisible
+            result["settings_keyboards_count"] = settings.keyboards.count
             saveScreenshot("01_positive_control_settings_kb.png")
             if kbVisible {
                 let res = tapKeysViaSoftwareKeyboard(app: settings, text: "abc")
@@ -458,6 +485,7 @@ final class RehearsalUITests: XCTestCase {
         } else {
             saveScreenshot("01_positive_control_settings_no_search.png")
         }
+        writeText(settings.debugDescription, name: "g1_settings_hierarchy.txt")
         settings.terminate()
 
         // 1b. Non-modal TextField inside EchoApp itself (Library search box).
@@ -465,14 +493,19 @@ final class RehearsalUITests: XCTestCase {
         app.launch()
         sleep(3)
         dismissOnboardingIfNeeded(app)
-        sleep(1)
-        let libSearch = findTextField(app, labelContains: "搜索")
+        sleep(2)
+        var libSearch = findTextField(app, labelContains: "搜索")
+        if !libSearch.exists {
+            libSearch = app.textFields.firstMatch
+        }
         if libSearch.waitForExistence(timeout: 6.0) {
             result["echo_library_search_found"] = true
+            result["echo_library_search_frame"] = "\(libSearch.frame)"
             libSearch.tap()
             sleep(2)
             let kbVisible = app.keyboards.count > 0
             result["echo_library_keyboard_visible"] = kbVisible
+            result["echo_library_keyboards_count"] = app.keyboards.count
             saveScreenshot("01b_positive_control_library_search_kb.png")
             if kbVisible {
                 let res = tapKeysViaSoftwareKeyboard(app: app, text: "ab")
@@ -1022,14 +1055,8 @@ final class RehearsalUITests: XCTestCase {
                         saveScreenshot("15c_clip_modal_keyboard_dismissed.png")
 
                         result["clip_save_attempted"] = true
-                        let exactSaveBtn = app.buttons["保存"]
-                        let saveTapped: Bool
-                        if exactSaveBtn.waitForExistence(timeout: 3.0) && exactSaveBtn.isHittable {
-                            exactSaveBtn.tap()
-                            saveTapped = true
-                        } else {
-                            saveTapped = tapContaining(app, "保存", timeout: 4.0)
-                        }
+                        let saveTapped = tapExactLabel(app, "保存", timeout: 4.0)
+                            || tapContaining(app, "保存", timeout: 2.0)
                         result["clip_save_tapped"] = saveTapped
                         var outcome = "timeout"
                         var errText = ""
@@ -1075,9 +1102,7 @@ final class RehearsalUITests: XCTestCase {
 
                         if outcome == "failure" {
                             // Recovery path: retry once from the still-open modal.
-                            let retryBtn = app.buttons["保存"]
-                            if retryBtn.exists && retryBtn.isHittable && clipNameField.exists {
-                                retryBtn.tap()
+                            if clipNameField.exists && tapExactLabel(app, "保存", timeout: 3.0) {
                                 var retryOutcome = "timeout"
                                 for _ in 0..<130 {
                                     let toast = findElement(app, labelContains: "已保存切片")
@@ -1108,9 +1133,7 @@ final class RehearsalUITests: XCTestCase {
                                 saveScreenshot("16b_clip_after_retry.png")
                             }
                             // Cancel/collapse the still-open modal (cleanup path).
-                            let cancelBtn = app.buttons["取消"]
-                            if cancelBtn.exists && cancelBtn.isHittable {
-                                cancelBtn.tap()
+                            if tapExactLabel(app, "取消", timeout: 3.0) {
                                 sleep(1)
                                 result["clip_modal_cancelled_after_failure"] = !clipNameField.exists
                             }
@@ -1128,9 +1151,7 @@ final class RehearsalUITests: XCTestCase {
                                 if modalField2.waitForExistence(timeout: 4.0) {
                                     _ = dismissKeyboard(app)
                                     usleep(400_000)
-                                    let cancelBtn2 = app.buttons["取消"]
-                                    if cancelBtn2.exists && cancelBtn2.isHittable {
-                                        cancelBtn2.tap()
+                                    if tapExactLabel(app, "取消", timeout: 3.0) {
                                         usleep(900_000)
                                         result["clip_cancel_modal_ok"] = !modalField2.exists
                                         saveScreenshot("17_clip_cancel_closed.png")
@@ -1140,19 +1161,15 @@ final class RehearsalUITests: XCTestCase {
                         }
                     } else {
                         result["clip_modal_no_keyboard"] = true
-                        let cancelBtn = app.buttons["取消"]
-                        if cancelBtn.exists && cancelBtn.isHittable { cancelBtn.tap() }
+                        _ = tapExactLabel(app, "取消", timeout: 2.0)
                     }
                 }
             }
             // Collapse the clipper panel if it is still open.
             let stillOpen = findElement(app, labelContains: "保存切片")
             if stillOpen.exists {
-                let cancelBtn = app.buttons["取消"]
-                if cancelBtn.exists && cancelBtn.isHittable {
-                    cancelBtn.tap()
-                    usleep(700_000)
-                }
+                _ = tapExactLabel(app, "取消", timeout: 2.0)
+                usleep(700_000)
             }
         }
         saveScreenshot("10b_after_clip_panel_closed.png")
