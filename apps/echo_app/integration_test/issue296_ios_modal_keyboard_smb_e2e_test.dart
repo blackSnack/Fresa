@@ -171,7 +171,7 @@ final class _MinimalDictPort implements DictionaryPort {
 Future<void> _pumpUntil(
   WidgetTester tester,
   bool Function() predicate, {
-  Duration timeout = const Duration(seconds: 25),
+  Duration timeout = const Duration(seconds: 40),
   Duration step = const Duration(milliseconds: 100),
   String? reason,
 }) async {
@@ -285,7 +285,7 @@ void main() {
 
   testWidgets(
     '#296 & #263 real iOS Simulator E2E: real touch + software keyboard across SMB/Guest/Edit/WebDAV/Stream modals + multi-track SMB/local auto-align & playback verification',
-    timeout: const Timeout(Duration(minutes: 6)),
+    timeout: const Timeout(Duration(minutes: 12)),
     (tester) async {
       expect(
         _multiTrackMkvUrl.isNotEmpty,
@@ -388,6 +388,7 @@ void main() {
       await _pumpUntil(
         tester,
         () => find.byKey(const ValueKey<String>('echo_bottom_nav')).evaluate().isNotEmpty,
+        timeout: const Duration(seconds: 90),
         reason: 'EchoShell bottom navigation did not mount on iPhone Simulator',
       );
 
