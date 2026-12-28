@@ -614,6 +614,15 @@ void main() {
 
       // Exit Player & Detail back to Shell
       await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+      final backWaitDeadline = DateTime.now().add(const Duration(seconds: 25));
+      while (DateTime.now().isBefore(backWaitDeadline) &&
+          find
+              .byKey(const ValueKey<String>('detail_back_btn'))
+              .evaluate()
+              .isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await tester.pump();
+      }
       await _pumpFrames(tester, count: 6);
       await tester.tap(find.byKey(const ValueKey<String>('detail_back_btn')));
       await _pumpFrames(tester, count: 6);
