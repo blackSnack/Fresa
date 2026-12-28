@@ -17,19 +17,42 @@ import 'support/fake_player_ports.dart';
 Future<void> _loadRealFontsIfCapturing() async {
   final dir = Platform.environment['FRESA_133_SCREENSHOT_DIR'];
   if (dir == null || dir.isEmpty) return;
-  for (final entry in const <({String family, String path})>[
-    (family: 'Inter', path: r'C:\Windows\Fonts\segoeui.ttf'),
-    (family: 'JetBrains Mono', path: r'C:\Windows\Fonts\consola.ttf'),
-    (family: 'Microsoft YaHei', path: r'C:\Windows\Fonts\msyh.ttc'),
-  ]) {
-    final file = File(entry.path);
-    if (!file.existsSync()) continue;
-    final loader = FontLoader(entry.family);
-    loader.addFont(
-      file.readAsBytes().then((b) => ByteData.sublistView(b)),
-    );
-    await loader.load();
+
+  Future<void> loadFont(String family, List<String> paths) async {
+    final loader = FontLoader(family);
+    var loaded = false;
+    for (final p in paths) {
+      final f = File(p);
+      if (!f.existsSync()) continue;
+      loader.addFont(f.readAsBytes().then((b) => ByteData.sublistView(b)));
+      loaded = true;
+    }
+    if (loaded) await loader.load();
   }
+
+  // Load real Latin UI, mono, standalone CJK TTF (not TTC), and MaterialIcons
+  // strictly inside the test harness so screenshots are readable without
+  // touching production font configuration.
+  await loadFont('Inter', const <String>[
+    r'C:\Windows\Fonts\segoeui.ttf',
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('SF Mono', const <String>[
+    r'C:\Windows\Fonts\consola.ttf',
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('Deng', const <String>[
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('Microsoft YaHei', const <String>[
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('PingFang SC', const <String>[
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('MaterialIcons', const <String>[
+    r'E:\flutter\bin\cache\artifacts\material_fonts\materialicons-regular.otf',
+  ]);
 }
 
 Future<void> _maybeCapture(
@@ -88,11 +111,17 @@ void main() {
     required TargetPlatform platform,
     required DeviceClass deviceClass,
     required bool desktop,
+    PlayerLaunchRequest request = req,
     SubtitleVerticalPosition initialPos = SubtitleVerticalPosition.bottom,
   }) {
     final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
-    final theme = buildEchoTheme(tokens, Brightness.dark).copyWith(
+    final baseTheme = buildEchoTheme(tokens, Brightness.dark);
+    final theme = baseTheme.copyWith(
       platform: platform,
+      textTheme: baseTheme.textTheme.apply(
+        fontFamily: 'Inter',
+        fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
+      ),
     );
     return ProviderScope(
       overrides: <Override>[
@@ -120,7 +149,7 @@ void main() {
               home: ColoredBox(
                 color: const Color(0xFF141C2B),
                 child: FullscreenPlayerOverlay(
-                  request: req,
+                  request: request,
                   desktop: desktop,
                   onExitFullscreen: () {},
                 ),
@@ -269,6 +298,66 @@ void main() {
         expect(bar.top - mic.bottom, closeTo(8.0, 1.5));
         expect(mic.width, closeTo(44.0, 0.5));
         await _maybeCapture(tester, key, '133_desktop_visible.png');
+        await tester.tapAt(const Offset(640, 240));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'iPhone landscape 852x393 long subtitle beside 36pt mic checks horizontal clearance',
+      (tester) async {
+        const size = Size(852, 393);
+        const safe = EdgeInsets.only(left: 59, right: 59, bottom: 21);
+        const longReq = PlayerLaunchRequest(
+          mediaId: 'fs-133-long-land',
+          title: 'Shameless S01E01',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 0,
+              endMs: 5000,
+              text:
+                  "Seriously, you're gonna let that bouncer treat you like that tonight in front of everybody waiting outside?",
+              translation: '说真的，你今晚就要让那个保安当着外面所有排队人的面那样对你吗？',
+            ),
+          ],
+        );
+        final key = GlobalKey();
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          buildOverlay(
+            boundaryKey: key,
+            size: size,
+            safePadding: safe,
+            platform: TargetPlatform.iOS,
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.landscape,
+            ),
+            desktop: false,
+            request: longReq,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final sub = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+        );
+        final mic = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+        );
+        expect(
+          sub.overlaps(mic),
+          isFalse,
+          reason: 'Long landscape subtitle ($sub) overlaps 36pt mic ($mic)',
+        );
+        await _maybeCapture(tester, key, '133_iphone_land_long_visible.png');
         expect(tester.takeException(), isNull);
       },
     );

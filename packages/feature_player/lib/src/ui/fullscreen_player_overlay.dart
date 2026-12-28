@@ -865,7 +865,7 @@ class _FullscreenPlayerOverlayState
                   duration: const Duration(milliseconds: 220),
                   curve: const Cubic(0.22, 1.0, 0.36, 1.0),
                   left: math.max(16.0, safePadding.left + 12.0),
-                  right: (isPhonePortrait
+                  right: (deviceClass.formFactor == DeviceFormFactor.phone
                           ? (math.max(
                                 20.0,
                                 safePadding.right + layoutSpec.micRightExtra,
