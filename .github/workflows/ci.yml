@@ -169,6 +169,43 @@ jobs:
           flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
+      - name: Run iOS Simulator real-runtime #131 clip save E2E
+        timeout-minutes: 25
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          TMP_WORK=$(mktemp -d /tmp/echo_ios_131_e2e.XXXXXX)
+          HTTP_PID=""
+          cleanup() {
+            if [ -n "$HTTP_PID" ]; then
+              kill "$HTTP_PID" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+          }
+          trap cleanup EXIT
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            python3 -m venv "$TMP_WORK/venv"
+            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
+            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          fi
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
+            -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
+            "$TMP_WORK/echo_ios_131_32min.mkv"
+          test -s "$TMP_WORK/echo_ios_131_32min.mkv"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          HTTP_PID=$!
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          flutter test -r expanded integration_test/issue131_clip_save_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+            --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
+            --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
+            --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000
       - name: Package iOS unsigned IPA preview artifact
         run: |
           mkdir -p dist apps/echo_app/build/ipa/Payload

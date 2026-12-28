@@ -24,6 +24,7 @@ final class PlatformAudioExtractor implements AudioExtractor {
     Directory? tempDirectory,
     AssetBytesLoader? assetBytesLoader,
     SecurityBookmarkService? bookmarkService,
+    LoopbackUriRefresher? loopbackUriRefresher,
     bool? isSupportedPlatformOverride,
   }) : _delegate = PlatformAudioExtractionAdapter(
           channel: channel,
@@ -45,6 +46,7 @@ final class PlatformAudioExtractor implements AudioExtractor {
                     release: handle.release,
                   ));
                 },
+          loopbackUriRefresher: loopbackUriRefresher,
           supportsNative: isSupportedPlatformOverride ??
               (Platform.isWindows || Platform.isIOS),
         );
