@@ -1820,6 +1820,9 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       isSingleLoopEnabled: completedSingleLoop ? false : null,
       cueLoopMode: completedSingleLoop ? PlayerCueLoopMode.off : null,
     );
+    if (next.isPlaying && _inFlightExit == null) {
+      _hasExited = false;
+    }
     final settled = _isPlaybackSettled(next);
     if (settled) _playbackSettled = true;
     final openReady = _initialOpenSucceeded ||

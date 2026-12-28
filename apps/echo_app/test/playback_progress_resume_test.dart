@@ -125,6 +125,84 @@ final class _CountingResumeEngine implements IMediaEngine {
   Future<void> dispose() => inner.dispose();
 }
 
+final class _LoopbackOnlySmbTransport implements SmbTransport {
+  _LoopbackOnlySmbTransport(this._bytes);
+
+  final Uint8List _bytes;
+
+  void _assertLoopbackHost(SmbEndpoint endpoint) {
+    if (endpoint.host != '127.0.0.1' && endpoint.host != 'localhost') {
+      throw StateError(
+        'Synthetic SMB test transport refused non-loopback host: '
+        '${endpoint.host}',
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, EchoError>> probe(
+    SmbEndpoint endpoint, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<List<VfsEntry>, EchoError>> list(
+    SmbEndpoint endpoint,
+    String dirPath, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return const Ok<List<VfsEntry>, EchoError>(<VfsEntry>[]);
+  }
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int offset,
+    required int length,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    if (offset >= _bytes.length) {
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(
+          offset: offset,
+          bytes: Uint8List(0),
+          totalSize: _bytes.length,
+        ),
+      );
+    }
+    final end =
+        (offset + length) > _bytes.length ? _bytes.length : offset + length;
+    return Ok<VfsByteSlice, EchoError>(
+      VfsByteSlice(
+        offset: offset,
+        bytes: Uint8List.sublistView(_bytes, offset, end),
+        totalSize: _bytes.length,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<Uint8List, EchoError>> readFile(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int maxBytes,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return Ok<Uint8List, EchoError>(Uint8List.fromList(_bytes));
+  }
+}
+
 final class _FakeSmbVfsAdapter implements VfsAdapter {
   _FakeSmbVfsAdapter(this._bytes);
 
@@ -592,7 +670,7 @@ void main() {
             id: 'smb-conn-1',
             protocol: VfsProtocol.smb,
             name: 'Test SMB',
-            endpointUrl: 'smb://192.168.1.50/Media',
+            endpointUrl: 'smb://127.0.0.1/Media',
           );
           expect(connRes.isOk, isTrue, reason: '${connRes.errorOrNull}');
           final imported = await seedBundle.mediaLibrary.importMediaItem(
@@ -601,7 +679,7 @@ void main() {
               mediaType: 'video',
               title: 'SMB Drama Ep3',
               sourceScheme: MediaSourceScheme.smb,
-              sourceUri: 'smb://192.168.1.50/Media/Show/Ep3.mkv',
+              sourceUri: 'smb://127.0.0.1/Media/Show/Ep3.mkv',
               sourceConnId: 'smb-conn-1',
               durationMs: 0, // SMB import often starts with unknown duration.
             ),
@@ -615,6 +693,7 @@ void main() {
             storageRoot: tempDir,
             mediaEngine: engine1,
             playbackTransport: InMemoryPlaybackTransportPort(),
+            smbTransport: _LoopbackOnlySmbTransport(fakeBytes),
             hostOs: HostOperatingSystem.ios,
             hostFormFactor: DeviceFormFactor.phone,
             animateDictationBreathing: false,
@@ -700,6 +779,7 @@ void main() {
             storageRoot: tempDir,
             mediaEngine: engine2,
             playbackTransport: InMemoryPlaybackTransportPort(),
+            smbTransport: _LoopbackOnlySmbTransport(fakeBytes),
             hostOs: HostOperatingSystem.ios,
             hostFormFactor: DeviceFormFactor.phone,
             animateDictationBreathing: false,
@@ -843,6 +923,191 @@ void main() {
         await _settleDbWork(tester, root: root);
         expect(find.byType(IntensivePlayerView), findsOneWidget);
         expect(engine.currentState.position.inMilliseconds, 28000);
+
+        // Collapse to mini player again, advance 9s (to 37s) inside the 750ms
+        // debounce window, then close via mini close button -> must pause,
+        // flush 37s immediately, hide mini bar, and refresh detail.
+        await engine.play();
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await _settleDbWork(tester, root: root);
+        expect(
+          find.byKey(const ValueKey<String>('echo_mini_player_bar')),
+          findsOneWidget,
+        );
+        engine.advance(const Duration(seconds: 9));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('echo_mini_player_close_btn')),
+        );
+        await _settleDbWork(tester, root: root);
+        expect(
+          find.byKey(const ValueKey<String>('echo_mini_player_bar')),
+          findsNothing,
+        );
+        expect(engine.currentState.isPlaying, isFalse);
+        expect(
+          await tester.runAsync(
+            () => _readDbPosition(root, StudyLibraryId.en, mediaId),
+          ),
+          37000,
+          reason: 'closing mini player must immediately flush pending progress',
+        );
+      },
+    );
+
+    testWidgets(
+      're-entering an identical PlayerLaunchRequest after exit rebuilds a fresh lifecycle and persists on the second exit',
+      timeout: const Timeout(Duration(seconds: 60)),
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final innerEngine =
+            FakeMediaEngine(duration: const Duration(seconds: 120));
+        final engine = _CountingResumeEngine(innerEngine);
+        addTearDown(innerEngine.dispose);
+
+        late String mediaId;
+        late String otherId;
+        late EchoCompositionRoot root;
+        final fileA = File('${tempDir.path}/reenter_a.mp4')
+          ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+        final fileB = File('${tempDir.path}/reenter_b.mp4')
+          ..writeAsBytesSync(<int>[5, 6, 7, 8]);
+
+        await tester.runAsync(() async {
+          final seedBundle = SqliteStorageBundle.open(rootDir: tempDir);
+          await seedBundle.globalStorage.setActiveLibraryId(StudyLibraryId.en);
+          await seedBundle.globalStorage.setSetting(
+            SettingsRepository.onboardingCompletedKey,
+            jsonEncode(true),
+          );
+          mediaId = (await seedBundle.mediaLibrary.importMediaItem(
+            StudyLibraryId.en,
+            NewMediaItemRequest(
+              mediaType: 'video',
+              title: 'Reenter Video A',
+              sourceScheme: MediaSourceScheme.local,
+              sourceUri: fileA.path,
+              durationMs: 120000,
+            ),
+          ))
+              .valueOrNull!
+              .id;
+          otherId = (await seedBundle.mediaLibrary.importMediaItem(
+            StudyLibraryId.en,
+            NewMediaItemRequest(
+              mediaType: 'video',
+              title: 'Other Video B',
+              sourceScheme: MediaSourceScheme.local,
+              sourceUri: fileB.path,
+              durationMs: 120000,
+            ),
+          ))
+              .valueOrNull!
+              .id;
+          await seedBundle.closeAll();
+
+          root = await bootstrapEchoCompositionRoot(
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+            storageRoot: tempDir,
+            mediaEngine: engine,
+            playbackTransport: InMemoryPlaybackTransportPort(),
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+            animateDictationBreathing: false,
+          );
+        });
+        addTearDown(() => tester.runAsync(root.dispose));
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: root.container,
+            child: ProviderScope(
+              overrides: <Override>[
+                playerVideoRenderSurfaceProvider.overrideWithValue(null),
+              ],
+              child: const EchoApp(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await _settleDbWork(tester, root: root);
+        await _settleDbWork(tester, root: root);
+
+        // 1. Open Video A (initialPositionMs=0), exit immediately at 0s.
+        await tester.tap(find.byKey(ValueKey<String>('library_card_$mediaId')));
+        await _settleDbWork(tester, root: root);
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        engine.pauseCalls = 0;
+        engine.clearAbLoopCalls = 0;
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await _settleDbWork(tester, root: root);
+        expect(find.byType(IntensivePlayerView), findsNothing);
+        expect(engine.pauseCalls, 1);
+
+        // 2. Re-enter identical PlayerLaunchRequest (still initialPositionMs=0),
+        // play via transport to 19s, and exit again -> must pause & persist 19s!
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        expect(find.byType(IntensivePlayerView), findsOneWidget);
+        await innerEngine.play();
+        await tester.pump();
+        innerEngine.advance(const Duration(seconds: 19));
+        await tester.pump();
+
+        engine.pauseCalls = 0;
+        engine.clearAbLoopCalls = 0;
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await _settleDbWork(tester, root: root);
+        expect(find.byType(IntensivePlayerView), findsNothing);
+        expect(engine.pauseCalls, 1);
+        expect(engine.clearAbLoopCalls, 1);
+        expect(
+          await tester.runAsync(
+            () => _readDbPosition(root, StudyLibraryId.en, mediaId),
+          ),
+          19000,
+        );
+
+        // 3. Mini player replacement: enter mini player on Video A, advance 5s
+        // (24s) inside debounce window, then directly open Video B -> Video A's
+        // 24s progress must be flushed before switching!
+        root.container.read(playerExitBehaviorProvider.notifier).state =
+            PlayerExitBehavior.miniFloatingPlayer;
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        await innerEngine.play();
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey<String>('player_back_btn')));
+        await _settleDbWork(tester, root: root);
+        expect(
+          find.byKey(const ValueKey<String>('echo_mini_player_bar')),
+          findsOneWidget,
+        );
+        innerEngine.advance(const Duration(seconds: 5));
+        await tester.pump(const Duration(milliseconds: 100));
+
+        await tester.tap(find.byKey(const ValueKey<String>('detail_back_btn')));
+        await _settleDbWork(tester, root: root);
+        await tester.tap(find.byKey(ValueKey<String>('library_card_$otherId')));
+        await _settleDbWork(tester, root: root);
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        await _settleDbWork(tester, root: root);
+        expect(
+          find.byKey(const ValueKey<String>('echo_mini_player_bar')),
+          findsNothing,
+        );
+        expect(
+          await tester.runAsync(
+            () => _readDbPosition(root, StudyLibraryId.en, mediaId),
+          ),
+          24000,
+          reason:
+              'replacing an active mini player with another media must flush pending mini progress',
+        );
       },
     );
 

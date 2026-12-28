@@ -82,6 +82,84 @@ final class _MinimalEnDict implements DictionaryPort {
       const Ok<DictionaryEntryDetail?, EchoError>(null);
 }
 
+final class _LoopbackOnlySmbTransport implements SmbTransport {
+  _LoopbackOnlySmbTransport(this._bytes);
+
+  final Uint8List _bytes;
+
+  void _assertLoopbackHost(SmbEndpoint endpoint) {
+    if (endpoint.host != '127.0.0.1' && endpoint.host != 'localhost') {
+      throw StateError(
+        'Synthetic E2E SMB transport refused non-loopback host: '
+        '${endpoint.host}',
+      );
+    }
+  }
+
+  @override
+  Future<Result<void, EchoError>> probe(
+    SmbEndpoint endpoint, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return const Ok<void, EchoError>(null);
+  }
+
+  @override
+  Future<Result<List<VfsEntry>, EchoError>> list(
+    SmbEndpoint endpoint,
+    String dirPath, {
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return const Ok<List<VfsEntry>, EchoError>(<VfsEntry>[]);
+  }
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int offset,
+    required int length,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    if (offset >= _bytes.length) {
+      return Ok<VfsByteSlice, EchoError>(
+        VfsByteSlice(
+          offset: offset,
+          bytes: Uint8List(0),
+          totalSize: _bytes.length,
+        ),
+      );
+    }
+    final end =
+        (offset + length) > _bytes.length ? _bytes.length : offset + length;
+    return Ok<VfsByteSlice, EchoError>(
+      VfsByteSlice(
+        offset: offset,
+        bytes: Uint8List.sublistView(_bytes, offset, end),
+        totalSize: _bytes.length,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<Uint8List, EchoError>> readFile(
+    SmbEndpoint endpoint,
+    String remotePath, {
+    required int maxBytes,
+    VfsCredentials? credentials,
+    CancelToken? cancelToken,
+  }) async {
+    _assertLoopbackHost(endpoint);
+    return Ok<Uint8List, EchoError>(Uint8List.fromList(_bytes));
+  }
+}
+
 final class _BytesSmbVfsAdapter implements VfsAdapter {
   _BytesSmbVfsAdapter(this._bytes);
 
@@ -310,7 +388,7 @@ void main() {
         id: 'e2e-smb-conn',
         protocol: VfsProtocol.smb,
         name: 'E2E SMB',
-        endpointUrl: 'smb://192.168.1.99/Media',
+        endpointUrl: 'smb://127.0.0.1/Media',
       );
       expect(smbConn.isOk, isTrue, reason: '${smbConn.errorOrNull}');
       final smbImport = await seedBundle.mediaLibrary.importMediaItem(
@@ -319,7 +397,7 @@ void main() {
           mediaType: 'video',
           title: 'SMB Drama Ep3',
           sourceScheme: MediaSourceScheme.smb,
-          sourceUri: 'smb://192.168.1.99/Media/Show/Ep3.$ext',
+          sourceUri: 'smb://127.0.0.1/Media/Show/Ep3.$ext',
           sourceConnId: 'e2e-smb-conn',
           durationMs: 0,
         ),
@@ -336,6 +414,7 @@ void main() {
       final hostFormFactor1 =
           await resolveHostDeviceFormFactor(osOverride: hostOs1);
       final vfs1 = _BytesSmbVfsAdapter(videoBytes);
+      final smbTransport1 = _LoopbackOnlySmbTransport(videoBytes);
       final transport1 = MediaKitEngineAdapter();
       activeTransport = transport1;
       final root1 = await bootstrapEchoCompositionRoot(
@@ -344,6 +423,7 @@ void main() {
         },
         storageRoot: storageRoot,
         playbackTransport: transport1,
+        smbTransport: smbTransport1,
         hostOs: hostOs1,
         hostFormFactor: hostFormFactor1,
         animateDictationBreathing: false,
@@ -592,6 +672,7 @@ void main() {
       final hostFormFactor2 =
           await resolveHostDeviceFormFactor(osOverride: hostOs2);
       final vfs2 = _BytesSmbVfsAdapter(videoBytes);
+      final smbTransport2 = _LoopbackOnlySmbTransport(videoBytes);
       final transport2 = MediaKitEngineAdapter();
       activeTransport = transport2;
       final root2 = await bootstrapEchoCompositionRoot(
@@ -600,6 +681,7 @@ void main() {
         },
         storageRoot: storageRoot,
         playbackTransport: transport2,
+        smbTransport: smbTransport2,
         hostOs: hostOs2,
         hostFormFactor: hostFormFactor2,
         animateDictationBreathing: false,

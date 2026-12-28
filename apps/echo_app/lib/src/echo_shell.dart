@@ -903,6 +903,18 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   void _handleMiniPlayerChanged(PlayerLaunchRequest? request) {
     if (!mounted) return;
+    if (request == null) {
+      final prevMini = ref.read(echoMiniPlayerRequestProvider);
+      if (prevMini != null) {
+        _miniProgressPersistTimer?.cancel();
+        _miniProgressPersistTimer = null;
+        _queueMiniPlayerProgress(
+          prevMini,
+          ref.read(playerMediaEngineProvider).currentState,
+          immediate: true,
+        );
+      }
+    }
     ref.read(echoMiniPlayerRequestProvider.notifier).state = request;
     setState(() {
       _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
@@ -950,15 +962,26 @@ class _EchoShellState extends ConsumerState<EchoShell>
     _miniProgressPersistTimer = null;
     final miniReq = ref.read(echoMiniPlayerRequestProvider);
     final engine = ref.read(playerMediaEngineProvider);
-    if (miniReq != null) {
-      _queueMiniPlayerProgress(miniReq, engine.currentState, immediate: true);
+    final closingState = engine.currentState;
+    if (mounted) {
+      ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
     }
-    unawaited(engine.pause());
-    _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
-    _libraryHostKey.currentState?.releaseActiveProxyUri();
+    if (miniReq != null) {
+      _queueMiniPlayerProgress(miniReq, closingState, immediate: true);
+    }
     _clearTrackedPosition();
+    unawaited(
+      engine.pause().whenComplete(() {
+        final noActiveSession = !mounted ||
+            (_libraryHostKey.currentState?.activePlayerRequest == null &&
+                ref.read(echoMiniPlayerRequestProvider) == null);
+        if (noActiveSession) {
+          _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
+          _libraryHostKey.currentState?.releaseActiveProxyUri();
+        }
+      }),
+    );
     if (!mounted) return;
-    ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
     unawaited(_miniPersistQueue.whenComplete(() {
       if (!mounted) return;
       ref.read(libraryRefreshTickProvider.notifier).state++;
@@ -1566,6 +1589,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   void reopenPlayer(PlayerLaunchRequest request) {
     _openGeneration++;
     if (!mounted) return;
+    ref.invalidate(intensivePlayerControllerProvider(request));
     setState(() => _activePlayerRequest = request);
   }
 
@@ -2266,30 +2290,34 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     pendingProxyUri = null;
     widget.onMiniPlayerChanged?.call(null);
     widget.onMediaOpenCommitted?.call();
+    final nextRequest = PlayerLaunchRequest(
+      mediaId: detail.id,
+      title: detail.title,
+      sourceScheme: detail.sourceScheme,
+      sourceUri: effectiveUri,
+      initialPositionMs: initialPositionMs,
+      primaryLanguageCode: primaryLanguageCode,
+      primaryTrackBindingId: primaryTrackBindingId,
+      effectiveSubtitleDigest: effectiveSubtitleDigest,
+      primarySlotLabel: primarySlotLabel,
+      secondarySlotLabel: secondarySlotLabel,
+      secondaryOffsetMs: secondaryOffsetMs,
+      primaryLanguageMatchStatus: primaryLanguageMatchStatus,
+      httpHeaders: playbackHeaders,
+      containerId: containerId,
+      skipIntroMs: skipIntroMs,
+      skipOutroMs: skipOutroMs,
+      nextEpisodeId: nextEpisodeId,
+      autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
+      autoPlayOnOpen: autoPlayOnOpen,
+      cues: playerCues,
+    );
+    // Ensure immediate re-entry of an identical PlayerLaunchRequest never
+    // reuses an exited autoDispose controller awaiting disposal.
+    ref.invalidate(intensivePlayerControllerProvider(nextRequest));
     setState(() {
       _selectedMediaId = mediaId;
-      _activePlayerRequest = PlayerLaunchRequest(
-        mediaId: detail.id,
-        title: detail.title,
-        sourceScheme: detail.sourceScheme,
-        sourceUri: effectiveUri,
-        initialPositionMs: initialPositionMs,
-        primaryLanguageCode: primaryLanguageCode,
-        primaryTrackBindingId: primaryTrackBindingId,
-        effectiveSubtitleDigest: effectiveSubtitleDigest,
-        primarySlotLabel: primarySlotLabel,
-        secondarySlotLabel: secondarySlotLabel,
-        secondaryOffsetMs: secondaryOffsetMs,
-        primaryLanguageMatchStatus: primaryLanguageMatchStatus,
-        httpHeaders: playbackHeaders,
-        containerId: containerId,
-        skipIntroMs: skipIntroMs,
-        skipOutroMs: skipOutroMs,
-        nextEpisodeId: nextEpisodeId,
-        autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
-        autoPlayOnOpen: autoPlayOnOpen,
-        cues: playerCues,
-      );
+      _activePlayerRequest = nextRequest;
     });
     } finally {
       releasePendingHandles();
