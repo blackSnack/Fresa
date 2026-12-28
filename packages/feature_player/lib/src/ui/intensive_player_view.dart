@@ -1947,6 +1947,8 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   final GlobalKey _stageCardKey = GlobalKey(debugLabel: 'subtitle_stage_card');
   final GlobalKey _activeWordKey = GlobalKey(debugLabel: 'inline_active_word');
   Rect? _anchorRect;
+  int? _activeTokenIndex;
+  int? _activeTokenCueIndex;
 
   @override
   void initState() {
@@ -2034,12 +2036,19 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         displayMode: widget.uiState.displayMode,
                         selectedWord: widget.uiState.selectedWord,
                         activeTokenKey: _activeWordKey,
+                        activeTokenIndex: _activeTokenCueIndex == cue?.index
+                            ? _activeTokenIndex
+                            : null,
                         isPrimaryLanguageMismatch: widget
                             .uiState.launchRequest.isPrimaryLanguageMismatch,
                         compactPhone: widget.isPhone,
-                        onTapWordAnchor: (word, anchorRect) {
+                        onTapWordAnchor: (word, anchorRect, tokenIndex) {
                           if (mounted) {
-                            setState(() => _anchorRect = anchorRect);
+                            setState(() {
+                              _anchorRect = anchorRect;
+                              _activeTokenIndex = tokenIndex;
+                              _activeTokenCueIndex = cue?.index;
+                            });
                           }
                         },
                         onTapWord: (word) {
@@ -2260,6 +2269,7 @@ class _InteractiveCueText extends ConsumerWidget {
     required this.onTapWord,
     this.onTapWordAnchor,
     this.activeTokenKey,
+    this.activeTokenIndex,
     this.cueIndex,
     this.subtitleRevision,
     this.isPrimaryLanguageMismatch = false,
@@ -2270,8 +2280,10 @@ class _InteractiveCueText extends ConsumerWidget {
   final PlayerSubtitleDisplayMode displayMode;
   final String? selectedWord;
   final ValueChanged<String> onTapWord;
-  final void Function(String word, Rect anchorRect)? onTapWordAnchor;
+  final void Function(String word, Rect anchorRect, int tokenIndex)?
+      onTapWordAnchor;
   final Key? activeTokenKey;
+  final int? activeTokenIndex;
   final int? cueIndex;
   final SubtitleRevision? subtitleRevision;
   final bool isPrimaryLanguageMismatch;
@@ -2311,6 +2323,8 @@ class _InteractiveCueText extends ConsumerWidget {
     const primaryLineHeight = 1.15;
     final blankSlotHeight = primaryFontSize * primaryLineHeight;
 
+    var anchorKeyAssigned = false;
+
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.start,
@@ -2324,6 +2338,13 @@ class _InteractiveCueText extends ConsumerWidget {
         final isSelected = selectedWord != null &&
             tok.normalized.isNotEmpty &&
             tok.normalized == selectedWord!.toLowerCase();
+        // Attach the single GlobalKey to at most one token occurrence so cues
+        // with repeated words (e.g. "you ... you") never trigger a duplicate
+        // GlobalKey exception (#290).
+        final attachAnchorKey = !anchorKeyAssigned &&
+            isSelected &&
+            (activeTokenIndex == null || index == activeTokenIndex);
+        if (attachAnchorKey) anchorKeyAssigned = true;
         final revealInBlind = !isPrimaryLanguageMismatch &&
             prefs.blindRevealUnfamiliarOnly &&
             (snapshotEntry != null ? snapshotEntry.isRevealed : tok.isUnfamiliar);
@@ -2344,7 +2365,7 @@ class _InteractiveCueText extends ConsumerWidget {
         if (masked) {
           return Builder(
             builder: (tokenContext) => InkWell(
-              key: isSelected ? activeTokenKey : null,
+              key: attachAnchorKey ? activeTokenKey : null,
               onTap: tok.normalized.isEmpty
                   ? null
                   : () {
@@ -2357,7 +2378,7 @@ class _InteractiveCueText extends ConsumerWidget {
                             : null;
                         final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
                             box.size;
-                        onTapWordAnchor!(tok.normalized, rect);
+                        onTapWordAnchor!(tok.normalized, rect, index);
                       }
                       onTapWord(tok.normalized);
                     },
@@ -2492,7 +2513,7 @@ class _InteractiveCueText extends ConsumerWidget {
         // collide with the underline of the previous row (#262).
         final tokenButton = Builder(
           builder: (tokenContext) => InkWell(
-            key: isSelected ? activeTokenKey : null,
+            key: attachAnchorKey ? activeTokenKey : null,
             onTap: tok.normalized.isEmpty
                 ? null
                 : () {
@@ -2505,7 +2526,7 @@ class _InteractiveCueText extends ConsumerWidget {
                           : null;
                       final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
                           box.size;
-                      onTapWordAnchor!(tok.normalized, rect);
+                      onTapWordAnchor!(tok.normalized, rect, index);
                     }
                     onTapWord(tok.normalized);
                   },

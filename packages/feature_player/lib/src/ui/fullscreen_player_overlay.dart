@@ -243,6 +243,8 @@ class _FullscreenPlayerOverlayState
     debugLabel: 'fullscreen_subtitle_box_anchor',
   );
   Rect? _wordAnchorRect;
+  int? _activeTokenIndex;
+  int? _activeTokenCueIndex;
   double? _measuredBottomControlsHeight;
   _FullscreenLayoutSpec? _measuredSpec;
   Timer? _hideTimer;
@@ -1574,44 +1576,76 @@ class _FullscreenPlayerOverlayState
               runAlignment: WrapAlignment.center,
               spacing: 4,
               runSpacing: isBlind ? 8 : 4,
-              children: <Widget>[
-                for (var i = 0; i < analyzed.length; i++)
-                  _buildSubtitleToken(
-                    tokens: tokens,
-                    token: analyzed[i],
-                    vocabPrefs: vocabPrefs,
-                    snapshotEntry: i < matchedGlossEntries.length
-                        ? matchedGlossEntries[i]
-                        : null,
-                    isBlind: isBlind,
-                    blindGlossAvailable: blindGlossAvailable,
-                    prefs: prefs,
-                    fontSize: primaryTextSize,
-                    cefrSlotHeight: math.max(
-                      layoutSpec.cefrBaseHeight,
-                      MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
-                    ),
-                    shadows: textShadows,
-                    isSelected: uiState.popoverWord?.toLowerCase() ==
-                        analyzed[i].surface.toLowerCase(),
-                    activeTokenKey: _activeWordKey,
-                    onTapWithAnchor: isRecording || !analyzed[i].isWord
-                        ? null
-                        : (anchorRect) {
-                            setState(() => _wordAnchorRect = anchorRect);
-                            // Silent lookup — zero toast/snackbar!
-                            unawaited(controller.selectWord(analyzed[i].surface));
-                            _hideTimer?.cancel();
-                          },
-                    onTap: isRecording || !analyzed[i].isWord
-                        ? null
-                        : () {
-                            // Silent lookup — zero toast/snackbar!
-                            unawaited(controller.selectWord(analyzed[i].surface));
-                            _hideTimer?.cancel();
-                          },
-                  ),
-              ],
+              children: () {
+                var anchorKeyAssigned = false;
+                final popoverLower = uiState.popoverWord?.toLowerCase();
+                final effectiveActiveIndex =
+                    _activeTokenCueIndex == cue.index ? _activeTokenIndex : null;
+                return <Widget>[
+                  for (var i = 0; i < analyzed.length; i++)
+                    () {
+                      final isTokenSelected = popoverLower != null &&
+                          (popoverLower == analyzed[i].surface.toLowerCase() ||
+                              (analyzed[i].normalized.isNotEmpty &&
+                                  popoverLower ==
+                                      analyzed[i].normalized.toLowerCase()));
+                      // Attach the single GlobalKey to at most one token
+                      // occurrence so repeated words never throw a duplicate
+                      // GlobalKey exception (#290).
+                      final attachAnchorKey = !anchorKeyAssigned &&
+                          isTokenSelected &&
+                          (effectiveActiveIndex == null ||
+                              i == effectiveActiveIndex);
+                      if (attachAnchorKey) anchorKeyAssigned = true;
+                      return _buildSubtitleToken(
+                        tokens: tokens,
+                        token: analyzed[i],
+                        vocabPrefs: vocabPrefs,
+                        snapshotEntry: i < matchedGlossEntries.length
+                            ? matchedGlossEntries[i]
+                            : null,
+                        isBlind: isBlind,
+                        blindGlossAvailable: blindGlossAvailable,
+                        prefs: prefs,
+                        fontSize: primaryTextSize,
+                        cefrSlotHeight: math.max(
+                          layoutSpec.cefrBaseHeight,
+                          MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
+                        ),
+                        shadows: textShadows,
+                        isSelected: isTokenSelected,
+                        activeTokenKey: attachAnchorKey ? _activeWordKey : null,
+                        onTapWithAnchor: isRecording || !analyzed[i].isWord
+                            ? null
+                            : (anchorRect) {
+                                setState(() {
+                                  _wordAnchorRect = anchorRect;
+                                  _activeTokenIndex = i;
+                                  _activeTokenCueIndex = cue.index;
+                                });
+                                // Silent lookup — zero toast/snackbar!
+                                unawaited(
+                                  controller.selectWord(analyzed[i].surface),
+                                );
+                                _hideTimer?.cancel();
+                              },
+                        onTap: isRecording || !analyzed[i].isWord
+                            ? null
+                            : () {
+                                setState(() {
+                                  _activeTokenIndex = i;
+                                  _activeTokenCueIndex = cue.index;
+                                });
+                                // Silent lookup — zero toast/snackbar!
+                                unawaited(
+                                  controller.selectWord(analyzed[i].surface),
+                                );
+                                _hideTimer?.cancel();
+                              },
+                      );
+                    }(),
+                ];
+              }(),
             ),
             if (showTranslation) ...<Widget>[
               SizedBox(height: layoutSpec.translationGap),
@@ -1829,7 +1863,7 @@ class _FullscreenPlayerOverlayState
     if (onTap == null && onTapWithAnchor == null) return child;
     return Builder(
       builder: (tokenContext) => GestureDetector(
-        key: isSelected ? activeTokenKey : null,
+        key: activeTokenKey,
         behavior: HitTestBehavior.opaque,
         onTap: () {
           if (onTapWithAnchor != null) {
