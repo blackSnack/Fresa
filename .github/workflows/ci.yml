@@ -47,6 +47,128 @@ jobs:
       - name: Unit & widget tests
         id: unit_tests
         run: dart run melos run test:unit
+      - name: Third-party smb_connect strict signature tests
+        id: smb_signature_tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgDir = 'third_party/smb_connect'
+          $requiredTest = 'test/smb2_signature_padding_test.dart'
+          $outDir = Join-Path (Get-Location) 'dist/windows-verify-evidence'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $ndjsonRel = '../../dist/windows-verify-evidence/smb_connect_strict_signature_tests.ndjson'
+          $logPath = Join-Path $outDir 'smb_connect_strict_signature_tests.log'
+          $ndjsonPath = Join-Path $outDir 'smb_connect_strict_signature_tests.ndjson'
+          $summaryPath = Join-Path $outDir 'smb_connect_strict_signature_tests.json'
+
+          if (-not (Test-Path (Join-Path $pkgDir 'pubspec.yaml'))) {
+            Write-Output "::error::Missing $pkgDir/pubspec.yaml"
+            exit 1
+          }
+          if (-not (Test-Path (Join-Path $pkgDir $requiredTest))) {
+            Write-Output "::error::Missing required strict signature test $pkgDir/$requiredTest"
+            exit 1
+          }
+
+          Push-Location $pkgDir
+          try {
+            $pkgRoot = (Get-Location).Path
+            $testFiles = @(
+              Get-ChildItem -Path 'test' -Recurse -File -Filter '*_test.dart' |
+                ForEach-Object {
+                  [System.IO.Path]::GetRelativePath($pkgRoot, $_.FullName).Replace('\', '/')
+                } |
+                Sort-Object
+            )
+            if ($testFiles -notcontains $requiredTest) {
+              Write-Output "::error::Discovered test set does not include $requiredTest"
+              exit 1
+            }
+
+            Write-Output "Running $pkgDir strict signature tests ($($testFiles.Count) file(s)): $($testFiles -join ', ')"
+            dart pub get
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $testExit = 0
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              & dart test -r expanded --file-reporter="json:$ndjsonRel" @testFiles 2>&1 | Tee-Object -FilePath $logPath
+              $testExit = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $prevEap
+            }
+          } finally {
+            Pop-Location
+          }
+
+          $startedById = @{}
+          $testResults = New-Object System.Collections.Generic.List[object]
+          $passedCount = 0
+          $failedCount = 0
+          $skippedCount = 0
+          $doneSuccess = $false
+
+          if (Test-Path $ndjsonPath) {
+            foreach ($line in Get-Content -Path $ndjsonPath -Encoding UTF8) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              $ev = $line | ConvertFrom-Json
+              if ($ev.type -eq 'testStart' -and $null -ne $ev.test) {
+                $startedById[[string]$ev.test.id] = $ev.test
+              } elseif ($ev.type -eq 'testDone') {
+                if ($ev.hidden -eq $true) { continue }
+                $tid = [string]$ev.testID
+                $meta = $startedById[$tid]
+                $tname = if ($null -ne $meta) { [string]$meta.name } else { "test#$tid" }
+                $isSkipped = ($ev.skipped -eq $true)
+                if ($isSkipped) {
+                  $skippedCount++
+                } elseif ($ev.result -eq 'success') {
+                  $passedCount++
+                } else {
+                  $failedCount++
+                }
+                $testResults.Add([ordered]@{
+                  name    = $tname
+                  result  = [string]$ev.result
+                  skipped = [bool]$isSkipped
+                })
+              } elseif ($ev.type -eq 'done') {
+                $doneSuccess = ($ev.success -eq $true)
+              }
+            }
+          }
+
+          $totalCount = $passedCount + $failedCount + $skippedCount
+          $strictPass = ($testExit -eq 0 -and $doneSuccess -and $passedCount -gt 0 -and $failedCount -eq 0 -and $skippedCount -eq 0)
+          $verdict = if ($strictPass) { 'PASS' } else { 'FAIL' }
+
+          $fullTestFiles = [string[]]@($testFiles | ForEach-Object { "$pkgDir/$_" })
+          $testResultArray = $testResults.ToArray()
+          $summary = [ordered]@{
+            schema_version     = 1
+            package            = $pkgDir
+            required_test_file = "$pkgDir/$requiredTest"
+            test_files         = $fullTestFiles
+            exit_code          = $testExit
+            done_success       = $doneSuccess
+            status             = $verdict
+            total_count        = $totalCount
+            passed_count       = $passedCount
+            failed_count       = $failedCount
+            skipped_count      = $skippedCount
+            tests              = $testResultArray
+            expanded_log       = 'smb_connect_strict_signature_tests.log'
+            ndjson_report      = 'smb_connect_strict_signature_tests.ndjson'
+          }
+          $summary | ConvertTo-Json -Depth 5 | Set-Content -Path $summaryPath -Encoding UTF8
+          Write-Output "SMB_SIGNATURE_TESTS_STATUS=$verdict total=$totalCount passed=$passedCount failed=$failedCount skipped=$skippedCount exit_code=$testExit"
+
+          if (-not $strictPass) {
+            if ($testExit -ne 0) { exit $testExit }
+            Write-Output "::error::Strict signature test gate failed closed (status=$verdict total=$totalCount passed=$passedCount failed=$failedCount skipped=$skippedCount done_success=$doneSuccess)"
+            exit 1
+          }
       - name: Write Windows verify evidence
         if: always()
         shell: pwsh
@@ -61,6 +183,7 @@ jobs:
           OUTCOME_ARCH_GUARD: ${{ steps.arch_guard.outcome }}
           OUTCOME_ANALYZE: ${{ steps.static_analysis.outcome }}
           OUTCOME_UNIT_TESTS: ${{ steps.unit_tests.outcome }}
+          OUTCOME_SMB_SIGNATURE_TESTS: ${{ steps.smb_signature_tests.outcome }}
         run: |
           $ErrorActionPreference = 'Stop'
           $checkoutSha = $env:FALLBACK_SHA
@@ -77,10 +200,10 @@ jobs:
           } catch {}
           $shortSha = $checkoutSha.Substring(0, 7)
           Add-Content -Path $env:GITHUB_ENV -Value "VERIFY_SHORT_SHA=$shortSha"
-          $outcomes = @($env:OUTCOME_ARCH_GUARD, $env:OUTCOME_ANALYZE, $env:OUTCOME_UNIT_TESTS)
+          $outcomes = @($env:OUTCOME_ARCH_GUARD, $env:OUTCOME_ANALYZE, $env:OUTCOME_UNIT_TESTS, $env:OUTCOME_SMB_SIGNATURE_TESTS)
           if ($outcomes -contains 'failure' -or $env:JOB_STATUS -eq 'failure') {
             $verdict = 'FAIL'
-          } elseif (($outcomes | Where-Object { $_ -eq 'success' }).Count -eq 3 -and $env:JOB_STATUS -eq 'success') {
+          } elseif (($outcomes | Where-Object { $_ -eq 'success' }).Count -eq 4 -and $env:JOB_STATUS -eq 'success') {
             $verdict = 'PASS'
           } else {
             $verdict = 'NOT_RUN'
@@ -101,11 +224,12 @@ jobs:
             job_status     = $env:JOB_STATUS
             status         = $verdict
             steps          = [ordered]@{
-              architecture_guard    = $env:OUTCOME_ARCH_GUARD
-              static_analysis       = $env:OUTCOME_ANALYZE
-              unit_and_widget_tests = $env:OUTCOME_UNIT_TESTS
+              architecture_guard                 = $env:OUTCOME_ARCH_GUARD
+              static_analysis                    = $env:OUTCOME_ANALYZE
+              unit_and_widget_tests              = $env:OUTCOME_UNIT_TESTS
+              smb_connect_strict_signature_tests = $env:OUTCOME_SMB_SIGNATURE_TESTS
             }
-            scope_note     = 'Windows hosted runner (windows-latest): architecture guard + melos analyze + melos test:unit. Windows release build is verified separately by build-windows (artifact echo-speak-dev-windows-x64-<sha7>). Interactive desktop GPU/audio live QA is not run on headless windows-latest.'
+            scope_note     = 'Windows hosted runner (windows-latest): architecture guard + melos analyze + melos test:unit + third_party/smb_connect strict signature tests. Windows release build is verified separately by build-windows (artifact echo-speak-dev-windows-x64-<sha7>). Interactive desktop GPU/audio live QA is not run on headless windows-latest.'
           }
           $outDir = 'dist/windows-verify-evidence'
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
@@ -115,7 +239,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: echo-windows-verify-evidence-${{ env.VERIFY_SHORT_SHA || github.run_id }}
-          path: dist/windows-verify-evidence/windows_verify_evidence.json
+          path: dist/windows-verify-evidence/
           if-no-files-found: ignore
           retention-days: 14
 
