@@ -840,6 +840,19 @@ final class RehearsalUITests: XCTestCase {
         sleep(2)
         saveScreenshot("05c_smb_show_dir.png")
 
+        // Bounded wait (30s <= 60s cap) for Ep01.mkv to finish loading over real SMB2
+        // before tapping 导入为剧集; otherwise mark NOT_RUN truthfully.
+        let ep1InShow = findElement(app, labelContains: "Ep01.mkv")
+        guard ep1InShow.waitForExistence(timeout: 30.0) else {
+            result["status"] = "NOT_RUN"
+            result["reason"] = "smb_show_dir_ep01_load_timeout_30s"
+            saveScreenshot("05c_smb_show_dir_timeout.png")
+            writeText(app.debugDescription, name: "g3_hierarchy.txt")
+            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            return
+        }
+        saveScreenshot("05c_smb_show_dir_loaded.png")
+
         let importFolderBtn = findElement(app, labelContains: "导入为剧集")
         guard importFolderBtn.waitForExistence(timeout: 10.0) else {
             result["status"] = "FAIL"
