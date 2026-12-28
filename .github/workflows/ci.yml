@@ -152,9 +152,11 @@ jobs:
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Build Windows release
+        id: build_windows_release
         working-directory: apps/echo_app
         run: flutter build windows --release
       - name: Write build provenance
+        id: write_build_provenance
         shell: pwsh
         env:
           PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -182,18 +184,141 @@ jobs:
           $provenance | Set-Content -Path "apps/echo_app/build/windows/x64/runner/Release/PROVENANCE.txt" -Encoding UTF8
           $provenance | Set-Content -Path "dist/PROVENANCE.txt" -Encoding UTF8
       - name: Package Windows preview artifact
+        id: package_windows_artifact
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-dev-windows-x64-${{ env.SHORT_SHA }}.zip" -Force
       - name: Upload Windows preview artifact
+        id: upload_windows_artifact
         uses: actions/upload-artifact@v4
         with:
           name: echo-speak-dev-windows-x64-${{ env.SHORT_SHA }}
           path: |
             dist/EchoSpeak-dev-windows-x64-${{ env.SHORT_SHA }}.zip
             dist/PROVENANCE.txt
+          retention-days: 14
+      - name: Write Windows build evidence
+        if: always()
+        shell: pwsh
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_BUILD_WINDOWS_RELEASE: ${{ steps.build_windows_release.outcome }}
+          OUTCOME_WRITE_BUILD_PROVENANCE: ${{ steps.write_build_provenance.outcome }}
+          OUTCOME_PACKAGE_WINDOWS_ARTIFACT: ${{ steps.package_windows_artifact.outcome }}
+          OUTCOME_UPLOAD_WINDOWS_ARTIFACT: ${{ steps.upload_windows_artifact.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = 'dist/windows-build-evidence'
+          $outPath = "$outDir/windows_build_evidence.json"
+          $checkoutSha = $env:FALLBACK_SHA
+          $treeSha = ''
+          try {
+            $gitHead = (git rev-parse HEAD 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitHead)) {
+              $checkoutSha = $gitHead.Trim()
+            }
+            $gitTree = (git rev-parse 'HEAD^{tree}' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($gitTree)) {
+              $treeSha = $gitTree.Trim()
+            }
+          } catch {}
+          $shortSha = if (-not [string]::IsNullOrWhiteSpace($checkoutSha) -and $checkoutSha.Length -ge 7) { $checkoutSha.Substring(0, 7) } else { '' }
+          if (-not [string]::IsNullOrWhiteSpace($shortSha)) {
+            try { Add-Content -Path $env:GITHUB_ENV -Value "BUILD_WIN_SHORT_SHA=$shortSha" } catch {}
+          }
+          try {
+            $outcomes = @(
+              $env:OUTCOME_BUILD_WINDOWS_RELEASE,
+              $env:OUTCOME_WRITE_BUILD_PROVENANCE,
+              $env:OUTCOME_PACKAGE_WINDOWS_ARTIFACT,
+              $env:OUTCOME_UPLOAD_WINDOWS_ARTIFACT
+            )
+            if ($outcomes -contains 'failure' -or $env:JOB_STATUS -eq 'failure') {
+              $verdict = 'FAIL'
+            } elseif (($outcomes | Where-Object { $_ -eq 'success' }).Count -eq 4 -and $env:JOB_STATUS -eq 'success') {
+              $verdict = 'PASS'
+            } else {
+              $verdict = 'NOT_RUN'
+            }
+            $payload = [ordered]@{
+              schema_version        = 1
+              job                   = 'build-windows'
+              runner_os             = 'windows-latest'
+              sha                   = $checkoutSha
+              short_sha             = $shortSha
+              tree_sha              = $treeSha
+              pr_head_sha           = $env:EVIDENCE_PR_HEAD_SHA
+              event                 = $env:EVIDENCE_EVENT
+              ref                   = $env:EVIDENCE_REF
+              run_id                = $env:EVIDENCE_RUN_ID
+              run_url               = $env:EVIDENCE_RUN_URL
+              recorded_at           = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+              job_status            = $env:JOB_STATUS
+              status                = $verdict
+              steps                 = [ordered]@{
+                build_windows_release    = $env:OUTCOME_BUILD_WINDOWS_RELEASE
+                write_build_provenance   = $env:OUTCOME_WRITE_BUILD_PROVENANCE
+                package_windows_artifact = $env:OUTCOME_PACKAGE_WINDOWS_ARTIFACT
+                upload_windows_artifact  = $env:OUTCOME_UPLOAD_WINDOWS_ARTIFACT
+              }
+              preview_artifact_name = "echo-speak-dev-windows-x64-$shortSha"
+              preview_zip_filename  = "EchoSpeak-dev-windows-x64-$shortSha.zip"
+              scope_note            = 'Windows gate covers same-SHA static/unit/build regression only (verify + build-windows jobs and artifacts); excludes native GPU/audio live runs and is NOT physical acceptance.'
+            }
+            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+            $payload | ConvertTo-Json -Depth 4 | Set-Content -Path $outPath -Encoding UTF8
+          } catch {
+            $errMsg = $_.Exception.Message
+            Write-Output "::warning::Write Windows build evidence encountered error ($errMsg); recording NOT_RUN fallback without altering job status."
+            try {
+              $fallback = [ordered]@{
+                schema_version        = 1
+                job                   = 'build-windows'
+                runner_os             = 'windows-latest'
+                sha                   = $checkoutSha
+                short_sha             = $shortSha
+                tree_sha              = $treeSha
+                pr_head_sha           = $env:EVIDENCE_PR_HEAD_SHA
+                event                 = $env:EVIDENCE_EVENT
+                ref                   = $env:EVIDENCE_REF
+                run_id                = $env:EVIDENCE_RUN_ID
+                run_url               = $env:EVIDENCE_RUN_URL
+                recorded_at           = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                job_status            = $env:JOB_STATUS
+                status                = 'NOT_RUN'
+                error_reason          = $errMsg
+                steps                 = [ordered]@{
+                  build_windows_release    = $env:OUTCOME_BUILD_WINDOWS_RELEASE
+                  write_build_provenance   = $env:OUTCOME_WRITE_BUILD_PROVENANCE
+                  package_windows_artifact = $env:OUTCOME_PACKAGE_WINDOWS_ARTIFACT
+                  upload_windows_artifact  = $env:OUTCOME_UPLOAD_WINDOWS_ARTIFACT
+                }
+                preview_artifact_name = "echo-speak-dev-windows-x64-$shortSha"
+                preview_zip_filename  = "EchoSpeak-dev-windows-x64-$shortSha.zip"
+                scope_note            = 'Windows gate covers same-SHA static/unit/build regression only (verify + build-windows jobs and artifacts); excludes native GPU/audio live runs and is NOT physical acceptance.'
+              }
+              New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+              $fallback | ConvertTo-Json -Depth 4 | Set-Content -Path $outPath -Encoding UTF8
+            } catch {
+              Write-Output "::warning::Fallback Windows build evidence write also failed: $($_.Exception.Message)"
+            }
+            exit 0
+          }
+      - name: Upload Windows build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-windows-build-evidence-${{ env.BUILD_WIN_SHORT_SHA || github.run_id }}
+          path: dist/windows-build-evidence/windows_build_evidence.json
+          if-no-files-found: ignore
           retention-days: 14
 
   build-ios:
