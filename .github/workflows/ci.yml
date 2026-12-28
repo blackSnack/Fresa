@@ -111,8 +111,12 @@ jobs:
             rm -rf "$TMP_WORK"
           }
           trap cleanup EXIT
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            python3 -m venv "$TMP_WORK/venv"
+            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
+            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
           fi
           say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s1.wav" "Welcome back to the morning language practice session."
           say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s2.wav" "Today we are checking subtitle synchronization over the network."
@@ -122,13 +126,13 @@ jobs:
           for f in s1 s2 s3 s4 s5; do
             test -s "$TMP_WORK/$f.wav"
           done
-          ffmpeg -y -v error \
+          "$FFMPEG" -y -v error \
             -f lavfi -i "color=c=black:s=320x180:r=24:d=30" \
             -f lavfi -i "anullsrc=r=48000:cl=5.1:d=30" \
             -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" \
             -filter_complex "[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=8500:all=1[a2];[4:a]aresample=48000,adelay=14000:all=1[a3];[5:a]aresample=48000,adelay=19500:all=1[a4];[6:a]aresample=48000,adelay=25000:all=1[a5];[a1][a2][a3][a4][a5]amix=inputs=5:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
             -map 0:v:0 -map "[speech51]" -map 1:a:0 \
-            -c:v libx264 -pix_fmt yuv420p -t 30 \
+            -c:v mpeg4 -q:v 10 -t 30 \
             -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
             -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
             "$TMP_WORK/echo_ios_dd51.mkv"
