@@ -568,7 +568,8 @@ final class GlossCapabilitySnapshot {
     }
     return LanguageResourcePackAvailability.availableWithVersion(
       studyLanguage: studyLanguage,
-      version: fingerprint ?? '${baseLexiconId ?? 'basic'}@${baseLexiconVersion ?? '1'}',
+      version: fingerprint ??
+          '${baseLexiconId ?? 'basic'}@${baseLexiconVersion ?? '1'}',
       manifest: null,
     );
   }
@@ -653,7 +654,8 @@ final class CoarseSense {
     ObjectiveCefrLevel? objectiveLevel,
     String? headwordDisplay,
     List<String> sourceSynsetIds = const <String>[],
-    GlossResolutionSource resolutionSource = GlossResolutionSource.enhancedTier1,
+    GlossResolutionSource resolutionSource =
+        GlossResolutionSource.enhancedTier1,
   }) {
     final normalizedId = senseId.trim();
     final normalizedLemma = lemma.trim().toLowerCase();
@@ -784,7 +786,8 @@ final class CoarseSense {
         ),
       );
     }
-    GlossResolutionSource resolutionSource = GlossResolutionSource.enhancedTier1;
+    GlossResolutionSource resolutionSource =
+        GlossResolutionSource.enhancedTier1;
     if (sourceRaw != null) {
       if (sourceRaw is! String) {
         return const Err<CoarseSense, EchoError>(
@@ -1688,8 +1691,7 @@ final class CueGlossSnapshot {
         return Err<CueGlossSnapshot, EchoError>(
           EchoError(
             code: EchoErrorCode.invalidInput,
-            message:
-                'Duplicate CueGlossEntryKey in cue "$normalizedCueId": '
+            message: 'Duplicate CueGlossEntryKey in cue "$normalizedCueId": '
                 'occ=${entry.key.occurrenceIndex}, span=[${entry.key.utf16Span.start},${entry.key.utf16Span.end})',
           ),
         );
@@ -1996,7 +1998,9 @@ final class LanguageFilterPackData {
     return LanguageFilterPackData._(
       studyLanguage: studyLanguage,
       filterWords: Set<String>.unmodifiable(
-        filterWords.map((w) => w.trim().toLowerCase()).where((w) => w.isNotEmpty),
+        filterWords
+            .map((w) => w.trim().toLowerCase())
+            .where((w) => w.isNotEmpty),
       ),
       abbreviationExclusions: Set<String>.unmodifiable(
         abbreviationExclusions
@@ -2047,8 +2051,8 @@ final class LanguageFilterPackData {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'studyLanguage': studyLanguage.value,
         'filterWords': filterWords.toList(growable: false)..sort(),
-        'abbreviationExclusions':
-            abbreviationExclusions.toList(growable: false)..sort(),
+        'abbreviationExclusions': abbreviationExclusions.toList(growable: false)
+          ..sort(),
         'uppercaseTechnicalAcronyms':
             uppercaseTechnicalAcronyms.toList(growable: false)..sort(),
         'functionPosTags': functionPosTags.toList(growable: false)..sort(),
@@ -2473,4 +2477,95 @@ final class LanguageResourcePackAvailability {
         unavailableReason,
         manifest,
       );
+}
+
+/// Lifecycle status of blind-gloss background pre-analysis exported in
+/// sanitized diagnostic logs without exposing any UI switches (Ref #315).
+enum BlindGlossRunStatus {
+  idle('idle'),
+  running('running'),
+  completed('completed'),
+  cancelled('cancelled'),
+  failed('failed');
+
+  const BlindGlossRunStatus(this.label);
+
+  final String label;
+}
+
+/// Lightweight, read-only runtime counters for blind-gloss pre-analysis
+/// appended to existing diagnostic log exports (zero UI toggles, Ref #315).
+@immutable
+final class BlindGlossDiagnosticSummary {
+  const BlindGlossDiagnosticSummary({
+    this.glossRevision,
+    this.status = BlindGlossRunStatus.idle,
+    this.hydrated = 0,
+    this.recomputed = 0,
+    this.failed = 0,
+    this.lastErrorCode,
+  });
+
+  const BlindGlossDiagnosticSummary.idle() : this();
+
+  /// Active or most recent gloss revision fingerprint (`activeResourcePackVersion`
+  /// when present, otherwise `SubtitleRevision.canonicalKey`), or `null` when idle.
+  final String? glossRevision;
+
+  /// Current or most recent pre-analysis run status.
+  final BlindGlossRunStatus status;
+
+  /// Count of cues hydrated from persisted cache into memory for this revision.
+  final int hydrated;
+
+  /// Count of cues freshly computed (or recomputed after stale/corrupt cache)
+  /// for this revision.
+  final int recomputed;
+
+  /// Count of failed pre-analysis runs or cache reads for this revision.
+  final int failed;
+
+  /// Optional error code from the most recent failure (no paths or secrets).
+  final EchoErrorCode? lastErrorCode;
+
+  /// Formats a concise structured single-line diagnostic record.
+  String toDiagnosticLine() {
+    final rev = (glossRevision == null || glossRevision!.trim().isEmpty)
+        ? 'none'
+        : glossRevision!.trim();
+    final errSuffix =
+        lastErrorCode == null ? '' : ' lastError=${lastErrorCode!.name}';
+    return 'blind_gloss '
+        'glossRevision=$rev '
+        'status=${status.label} '
+        'hydrated=$hydrated '
+        'recomputed=$recomputed '
+        'failed=$failed'
+        '$errSuffix';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BlindGlossDiagnosticSummary &&
+          runtimeType == other.runtimeType &&
+          glossRevision == other.glossRevision &&
+          status == other.status &&
+          hydrated == other.hydrated &&
+          recomputed == other.recomputed &&
+          failed == other.failed &&
+          lastErrorCode == other.lastErrorCode;
+
+  @override
+  int get hashCode => Object.hash(
+        glossRevision,
+        status,
+        hydrated,
+        recomputed,
+        failed,
+        lastErrorCode,
+      );
+
+  @override
+  String toString() => toDiagnosticLine();
 }

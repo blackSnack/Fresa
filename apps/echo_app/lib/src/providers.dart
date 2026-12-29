@@ -147,10 +147,10 @@ Future<bool> _backfillSeriesContainerMetadata({
   if (container == null) return false;
 
   final episodes = (await (db.select(db.mediaItems)
-        ..where((t) => t.containerId.equals(entry.id)))
-      .get())
-    .where((e) => !e.isDeleted)
-    .toList()
+            ..where((t) => t.containerId.equals(entry.id)))
+          .get())
+      .where((e) => !e.isDeleted)
+      .toList()
     ..sort((a, b) {
       final orderCmp = a.episodeOrder.compareTo(b.episodeOrder);
       return orderCmp != 0 ? orderCmp : a.title.compareTo(b.title);
@@ -367,8 +367,7 @@ final activeStudyLibraryIdProvider = StateProvider<StudyLibraryId>(
 
 /// Bumped after semantic resource pack install/uninstall/reload so active
 /// pack availability re-verifies disk state immediately.
-final semanticResourcePackRefreshTickProvider =
-    StateProvider<int>((ref) => 0);
+final semanticResourcePackRefreshTickProvider = StateProvider<int>((ref) => 0);
 
 /// Monotonic counter bumped whenever personal familiarity state is mutated so
 /// composite gloss revision fingerprints immediately invalidate stale caches
@@ -548,6 +547,9 @@ String _languageScopedPreAnalysisLemmatizer(
   return surface.trim().toLowerCase();
 }
 
+/// Diagnostic summary provider key for blind-gloss pre-analysis counters.
+const String kBlindGlossDiagnosticSummaryKey = 'blind_gloss';
+
 /// Composition-root two-tier background blind-gloss pre-analyzer (ADR-0009,
 /// ADR-0010).
 ///
@@ -557,6 +559,7 @@ String _languageScopedPreAnalysisLemmatizer(
 final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
   final cachePort = ref.watch(cueGlossCachePortProvider);
   final familiarityPort = ref.watch(personalFamiliarityStorePortProvider);
+  final logger = ref.read(echoLoggerProvider);
   final analyzer = BlindGlossPreAnalyzer(
     packPort: ref.watch(languageResourcePackPortProvider),
     executor: ref.watch(cueGlossBatchExecutorProvider),
@@ -579,8 +582,8 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
             if (current[studyLanguage] == enhancedVersion) {
               return;
             }
-            ref.read(degradedEnhancedPackVersionsProvider.notifier).state =
-                Map<StudyLibraryId, String>.unmodifiable(<StudyLibraryId, String>{
+            ref.read(degradedEnhancedPackVersionsProvider.notifier).state = Map<
+                StudyLibraryId, String>.unmodifiable(<StudyLibraryId, String>{
               ...current,
               studyLanguage: enhancedVersion,
             });
@@ -617,7 +620,14 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
       unawaited(analyzer.invalidateRevision(purgeCache: false));
     }
   });
+  logger.registerDiagnosticSummaryProvider(
+    kBlindGlossDiagnosticSummaryKey,
+    () => analyzer.diagnosticSummary.toDiagnosticLine(),
+  );
   ref.onDispose(() {
+    logger.unregisterDiagnosticSummaryProvider(
+      kBlindGlossDiagnosticSummaryKey,
+    );
     unawaited(analyzer.dispose());
   });
   return analyzer;
@@ -699,6 +709,7 @@ final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
       coordinator.releaseChannel(AudioFocusChannel.casPlayback);
     }
   }
+
   player.playingListenable.addListener(onPlayingChanged);
   ref.onDispose(() {
     player.playingListenable.removeListener(onPlayingChanged);
@@ -709,7 +720,8 @@ final casAudioBytesPlayerProvider = Provider<CasAudioBytesPlayer>((ref) {
 
 /// Composition-root 5-channel audio focus coordinator governing main playback,
 /// CAS replay, shadowing capture, dictation SFX, and offline dictionary TTS.
-final echoAudioFocusCoordinatorProvider = Provider<AudioFocusCoordinator>((ref) {
+final echoAudioFocusCoordinatorProvider =
+    Provider<AudioFocusCoordinator>((ref) {
   final bridge = ref.watch(audioSessionBridgeProvider);
   final coordinator = AudioFocusCoordinator(sessionBridge: bridge);
   ref.onDispose(() {
@@ -854,7 +866,8 @@ final coverScraperServiceProvider = Provider<CoverScraperService>((ref) {
 
 /// Optional ledger-backed container cover replacer wired only when
 /// [SqliteStorageBundle] is mounted.
-typedef SeriesCoverLedgerReplacer = Future<Result<String?, EchoError>> Function({
+typedef SeriesCoverLedgerReplacer = Future<Result<String?, EchoError>>
+    Function({
   required String containerId,
   required Uint8List bytes,
   required String mimeType,
@@ -1063,8 +1076,8 @@ List<Override> buildRootProviderOverrides({
   final effectiveClipStrategy =
       clipTimelineStrategy ?? const MagneticClipTimelineStrategy();
   final hasExplicitMetadataProbe = mediaMetadataProbe != null;
-  final fallbackMetadataProbe = mediaMetadataProbe ??
-      const UnavailableMediaMetadataProbe();
+  final fallbackMetadataProbe =
+      mediaMetadataProbe ?? const UnavailableMediaMetadataProbe();
 
   final SemanticResourcePackManager? defaultPackManager =
       (storageBundle != null && languageResourcePackPort == null)
@@ -1232,7 +1245,8 @@ List<Override> buildRootProviderOverrides({
           ref.watch(hostOperatingSystemProvider) == HostOperatingSystem.windows,
     ),
     settingsIsDesktopPlatformProvider.overrideWith(
-      (ref) => ref.watch(hostOperatingSystemProvider) != HostOperatingSystem.ios,
+      (ref) =>
+          ref.watch(hostOperatingSystemProvider) != HostOperatingSystem.ios,
     ),
     if (database != null) ...<Override>[
       echoDatabaseProvider.overrideWithValue(database),
@@ -1315,7 +1329,8 @@ List<Override> buildRootProviderOverrides({
               contextSenseResolverPort == null &&
               (diskLexiconPath != null && diskLexiconPath.isNotEmpty);
           if (canUseIsolateWorker) {
-            final executor = IsolateCueGlossExecutor<UniversalGlossWorkerConfig>(
+            final executor =
+                IsolateCueGlossExecutor<UniversalGlossWorkerConfig>(
               factory: buildUniversalGlossWorker,
               config: UniversalGlossWorkerConfig(
                 packsRootPath: activePackManager?.packsRootDir.path,
@@ -1659,14 +1674,14 @@ List<Override> buildRootProviderOverrides({
           required String extension,
         }) =>
             replaceContainerCoverWithLedger(
-          libraryId: ref.read(activeStudyLibraryIdProvider),
-          containerId: containerId,
-          bytes: bytes,
-          mimeType: mimeType,
-          extension: extension,
-          assetLedger: storageBundle.assetLedger,
-          containers: storageBundle.containerAndGroup,
-        ),
+              libraryId: ref.read(activeStudyLibraryIdProvider),
+              containerId: containerId,
+              bytes: bytes,
+              mimeType: mimeType,
+              extension: extension,
+              assetLedger: storageBundle.assetLedger,
+              containers: storageBundle.containerAndGroup,
+            ),
       ),
     playerServiceProviderRegistryProvider.overrideWith(
       (ref) => ref.watch(contentProviderRegistryProvider),
@@ -1853,7 +1868,9 @@ List<Override> buildRootProviderOverrides({
     libraryActiveLanguageNameProvider.overrideWith(
       (ref) {
         final code = ref.watch(settingsActiveLanguageProvider);
-        return ref.watch(languagePackRegistryProvider).displayNameOrNull(code) ??
+        return ref
+                .watch(languagePackRegistryProvider)
+                .displayNameOrNull(code) ??
             code;
       },
     ),
@@ -1929,7 +1946,9 @@ List<Override> buildRootProviderOverrides({
     importActiveLanguageNameProvider.overrideWith(
       (ref) {
         final code = ref.watch(settingsActiveLanguageProvider);
-        return ref.watch(languagePackRegistryProvider).displayNameOrNull(code) ??
+        return ref
+                .watch(languagePackRegistryProvider)
+                .displayNameOrNull(code) ??
             code;
       },
     ),
@@ -2079,6 +2098,11 @@ List<Override> buildRootProviderOverrides({
       (ref) => () {
         final root = ref.read(appStorageRootProvider);
         final logger = ref.read(echoLoggerProvider);
+        final analyzer = ref.read(blindGlossPreAnalyzerProvider);
+        logger.registerDiagnosticSummaryProvider(
+          kBlindGlossDiagnosticSummaryKey,
+          () => analyzer.diagnosticSummary.toDiagnosticLine(),
+        );
         final base = root ?? logger.logDirectory.parent;
         return logger.exportSanitizedArchive(
           Directory('${base.path}${Platform.pathSeparator}exported_logs'),
