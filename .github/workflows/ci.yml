@@ -169,7 +169,7 @@ jobs:
           flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv"
-      - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
+      - name: Run iOS Simulator real-runtime #131 clip save E2E
         timeout-minutes: 25
         working-directory: apps/echo_app
         run: |
@@ -180,7 +180,6 @@ jobs:
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
-            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             rm -rf "$TMP_WORK"
           }
           trap cleanup EXIT
@@ -200,7 +199,6 @@ jobs:
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
           HTTP_PID=$!
-          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           flutter test -r expanded integration_test/issue131_clip_save_e2e_test.dart \
             -d "$SIM_UDID" \
