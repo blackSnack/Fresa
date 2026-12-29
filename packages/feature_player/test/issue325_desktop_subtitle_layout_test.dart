@@ -532,60 +532,90 @@ void main() {
     );
   });
 
+  Future<GlobalKey> pumpFullscreen(
+    WidgetTester tester, {
+    required Size size,
+    required DeviceClass deviceClass,
+    required TargetPlatform platform,
+    required bool desktop,
+    EdgeInsets safePadding = EdgeInsets.zero,
+    PlayerLaunchRequest request = longCounterexampleReq,
+  }) async {
+    final engine =
+        FakeMediaEngine(duration: const Duration(minutes: 18, seconds: 4));
+    addTearDown(engine.dispose);
+    final key = GlobalKey();
+    final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+    final baseTheme = buildEchoTheme(tokens, Brightness.dark);
+    final theme = baseTheme.copyWith(
+      platform: platform,
+      textTheme: baseTheme.textTheme.apply(
+        fontFamily: 'Inter',
+        fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
+      ),
+    );
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          ...requiredFakePlayerPortOverrides(),
+          playerMediaEngineProvider.overrideWithValue(engine),
+          audioSessionBridgeProvider
+              .overrideWithValue(FakeAudioSessionBridge()),
+        ],
+        child: EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: MaterialApp(
+            theme: theme,
+            home: Builder(
+              builder: (context) {
+                final mq = MediaQuery.of(context);
+                return MediaQuery(
+                  data: mq.copyWith(
+                    size: size,
+                    padding: safePadding,
+                    viewPadding: safePadding,
+                  ),
+                  child: RepaintBoundary(
+                    key: key,
+                    child: ColoredBox(
+                      color: tokens.bgCanvas,
+                      child: FullscreenPlayerOverlay(
+                        request: request,
+                        desktop: desktop,
+                        onExitFullscreen: () {},
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    return key;
+  }
+
   group('#325 Fullscreen responsive subtitle width and mic clearance', () {
     testWidgets(
       'Windows desktop fullscreen 1280x800 widens subtitle beyond 760pt, stays centered, avoids mic overlap',
       (tester) async {
-        final engine =
-            FakeMediaEngine(duration: const Duration(minutes: 18, seconds: 4));
-        addTearDown(engine.dispose);
-        final key = GlobalKey();
-        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
-        final baseTheme = buildEchoTheme(tokens, Brightness.dark);
-        final theme = baseTheme.copyWith(
+        final key = await pumpFullscreen(
+          tester,
+          size: const Size(1280, 800),
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
           platform: TargetPlatform.windows,
-          textTheme: baseTheme.textTheme.apply(
-            fontFamily: 'Inter',
-            fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
-          ),
+          desktop: true,
         );
-        const size = Size(1280, 800);
-        await tester.binding.setSurfaceSize(size);
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: <Override>[
-              ...requiredFakePlayerPortOverrides(),
-              playerMediaEngineProvider.overrideWithValue(engine),
-              audioSessionBridgeProvider
-                  .overrideWithValue(FakeAudioSessionBridge()),
-            ],
-            child: EchoDeviceClassScope(
-              deviceClass: const DeviceClass(
-                os: HostOperatingSystem.windows,
-                formFactor: DeviceFormFactor.desktop,
-                orientation: ScreenOrientation.landscape,
-              ),
-              child: MaterialApp(
-                theme: theme,
-                home: RepaintBoundary(
-                  key: key,
-                  child: ColoredBox(
-                    color: tokens.bgCanvas,
-                    child: FullscreenPlayerOverlay(
-                      request: longCounterexampleReq,
-                      desktop: true,
-                      onExitFullscreen: () {},
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 250));
 
         final subVisible = tester.getRect(
           find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
@@ -628,6 +658,252 @@ void main() {
         expect(subHidden.right, lessThanOrEqualTo(micHidden.left));
 
         await _maybeCapture(tester, key, '07_win_1280x800_fs_hidden.png');
+      },
+    );
+
+    testWidgets(
+      'Cross-platform fullscreen matrix checks macOS, iPad landscape/drawer/Split View/Slide Over, and iPhone landscape',
+      (tester) async {
+        final cases = <({
+          String slug,
+          Size size,
+          EdgeInsets safe,
+          DeviceClass deviceClass,
+          TargetPlatform platform,
+          bool desktop,
+          bool openDrawer,
+          double expectVisibleGap,
+          double expectHiddenBottom,
+          bool expectMicDrops,
+          double? minWidth,
+          bool expectTwoLines,
+        })>[
+          (
+            slug: 'macos_1280x800',
+            size: const Size(1280, 800),
+            safe: EdgeInsets.zero,
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.macos,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            platform: TargetPlatform.macOS,
+            desktop: true,
+            openDrawer: false,
+            expectVisibleGap: 12.0,
+            expectHiddenBottom: 20.0,
+            expectMicDrops: false,
+            minWidth: 950.0,
+            expectTwoLines: true,
+          ),
+          (
+            slug: 'macos_1440x900',
+            size: const Size(1440, 900),
+            safe: EdgeInsets.zero,
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.macos,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            platform: TargetPlatform.macOS,
+            desktop: true,
+            openDrawer: false,
+            expectVisibleGap: 12.0,
+            expectHiddenBottom: 20.0,
+            expectMicDrops: false,
+            minWidth: 1100.0,
+            expectTwoLines: true,
+          ),
+          (
+            slug: 'ipad_land_1024x768',
+            size: const Size(1024, 768),
+            safe: const EdgeInsets.only(bottom: 20),
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.tablet,
+              orientation: ScreenOrientation.landscape,
+            ),
+            platform: TargetPlatform.iOS,
+            desktop: false,
+            openDrawer: false,
+            expectVisibleGap: 10.0,
+            expectHiddenBottom: 18.0,
+            expectMicDrops: true,
+            minWidth: 800.0,
+            expectTwoLines: true,
+          ),
+          (
+            slug: 'ipad_land_1024x768_drawer',
+            size: const Size(1024, 768),
+            safe: const EdgeInsets.only(bottom: 20),
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.tablet,
+              orientation: ScreenOrientation.landscape,
+            ),
+            platform: TargetPlatform.iOS,
+            desktop: false,
+            openDrawer: true,
+            expectVisibleGap: 10.0,
+            expectHiddenBottom: 18.0,
+            expectMicDrops: true,
+            minWidth: null,
+            expectTwoLines: false,
+          ),
+          (
+            slug: 'ipad_split_507x834',
+            size: const Size(507, 834),
+            safe: const EdgeInsets.only(top: 24, bottom: 20),
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.tablet,
+              orientation: ScreenOrientation.portrait,
+            ),
+            platform: TargetPlatform.iOS,
+            desktop: false,
+            openDrawer: false,
+            expectVisibleGap: 10.0,
+            expectHiddenBottom: 18.0,
+            expectMicDrops: true,
+            minWidth: null,
+            expectTwoLines: false,
+          ),
+          (
+            slug: 'ipad_slideover_375x1024',
+            size: const Size(375, 1024),
+            safe: const EdgeInsets.only(top: 24, bottom: 20),
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.tablet,
+              orientation: ScreenOrientation.portrait,
+            ),
+            platform: TargetPlatform.iOS,
+            desktop: false,
+            openDrawer: false,
+            expectVisibleGap: 10.0,
+            expectHiddenBottom: 18.0,
+            expectMicDrops: true,
+            minWidth: 280.0,
+            expectTwoLines: false,
+          ),
+          (
+            slug: 'iphone_land_844x390',
+            size: const Size(844, 390),
+            safe: const EdgeInsets.only(left: 59, right: 59, bottom: 21),
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.landscape,
+            ),
+            platform: TargetPlatform.iOS,
+            desktop: false,
+            openDrawer: false,
+            expectVisibleGap: 6.0,
+            expectHiddenBottom: 10.0,
+            expectMicDrops: true,
+            minWidth: null,
+            expectTwoLines: false,
+          ),
+        ];
+
+        for (final c in cases) {
+          final key = await pumpFullscreen(
+            tester,
+            size: c.size,
+            safePadding: c.safe,
+            deviceClass: c.deviceClass,
+            platform: c.platform,
+            desktop: c.desktop,
+          );
+
+          if (c.openDrawer) {
+            await tester.tap(
+              find.byKey(
+                const ValueKey<String>('fullscreen_subtitle_settings_btn'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final drawerRect = tester.getRect(
+              find.byKey(const ValueKey<String>('fullscreen_subtitle_drawer')),
+            );
+            final subDrawerCheck = tester.getRect(
+              find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+            );
+            expect(
+              drawerRect.width,
+              closeTo(348.0, 0.5),
+              reason: '${c.slug} drawer should dock at >= 1024pt',
+            );
+            expect(
+              subDrawerCheck.right,
+              lessThanOrEqualTo(drawerRect.left + 0.5),
+              reason: '${c.slug} subtitle must not clip behind docked drawer',
+            );
+          }
+
+          final subVis = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+          );
+          final barVis = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
+          );
+          final micVis = tester.getRect(
+            find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+          );
+          final firstY = tester.getRect(find.text('Seriously,').first).top;
+          final lastY = tester.getRect(find.text('club?').first).top;
+          // ignore: avoid_print
+          print('[fs_matrix:${c.slug}:vis] size=${c.size.width}x${c.size.height} '
+              'subW=${subVis.width.toStringAsFixed(1)} '
+              'subL=${subVis.left.toStringAsFixed(1)} subR=${subVis.right.toStringAsFixed(1)} '
+              'subH=${subVis.height.toStringAsFixed(1)} lineDeltaY=${(lastY - firstY).toStringAsFixed(1)} '
+              'micL=${micVis.left.toStringAsFixed(1)} gapToMic=${(micVis.left - subVis.right).toStringAsFixed(1)} '
+              'barGap=${(barVis.top - subVis.bottom).toStringAsFixed(1)}');
+
+          expect(subVis.left, greaterThanOrEqualTo(c.safe.left), reason: '${c.slug} left safe');
+          expect(subVis.right, lessThanOrEqualTo(micVis.left + 0.5), reason: '${c.slug} mic overlap (visible)');
+          expect(barVis.top - subVis.bottom, closeTo(c.expectVisibleGap, 1.5), reason: '${c.slug} visible bottom gap');
+          if (c.minWidth != null) {
+            expect(subVis.width, greaterThanOrEqualTo(c.minWidth!), reason: '${c.slug} width');
+          }
+          if (c.expectTwoLines) {
+            expect(lastY - firstY, lessThan(60.0), reason: '${c.slug} should wrap to <=2 lines');
+          }
+          expect(tester.takeException(), isNull, reason: '${c.slug} visible exception');
+          await _maybeCapture(tester, key, 'matrix_${c.slug}_visible.png');
+
+          if (!c.openDrawer) {
+            await tester.tapAt(Offset(c.size.width / 2, 100));
+            await tester.pump(const Duration(milliseconds: 350));
+            await tester.pump(const Duration(milliseconds: 3500));
+            await tester.pumpAndSettle();
+
+            final subHid = tester.getRect(
+              find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+            );
+            final micHid = tester.getRect(
+              find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+            );
+            // ignore: avoid_print
+            print('[fs_matrix:${c.slug}:hid] subBottomGap=${(c.size.height - subHid.bottom).toStringAsFixed(1)} '
+                'micBottomGap=${(c.size.height - micHid.bottom).toStringAsFixed(1)} '
+                'gapToMic=${(micHid.left - subHid.right).toStringAsFixed(1)}');
+
+            expect(
+              c.size.height - subHid.bottom,
+              closeTo(c.expectHiddenBottom, 1.5),
+              reason: '${c.slug} hidden bottom gap',
+            );
+            expect(subHid.right, lessThanOrEqualTo(micHid.left + 0.5), reason: '${c.slug} mic overlap (hidden)');
+            if (c.expectMicDrops) {
+              expect(micHid.bottom, greaterThan(micVis.bottom + 20.0), reason: '${c.slug} mic drops on hide');
+            } else {
+              expect(micHid, equals(micVis), reason: '${c.slug} desktop mic stays fixed');
+            }
+            expect(tester.takeException(), isNull, reason: '${c.slug} hidden exception');
+            await _maybeCapture(tester, key, 'matrix_${c.slug}_hidden.png');
+          }
+        }
       },
     );
   });
