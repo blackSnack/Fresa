@@ -12,6 +12,7 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -294,11 +295,46 @@ List<File> _listTempM4aFiles(Directory storageRoot) {
 }
 
 Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
-  final player = Player();
+  if (Platform.isIOS) {
+    const audioChannel = MethodChannel('app.echospeak/audio_session');
+    try {
+      final route = await audioChannel.invokeMethod<Object?>(
+        'configurePlaybackA2dp',
+      );
+      final devices = await audioChannel.invokeMethod<Object?>(
+        'listAudioDevices',
+      );
+      // ignore: avoid_print
+      print(
+        '[E131_REAL_AUDIO_GATE] ios_audio_session '
+        'route=$route devices=$devices',
+      );
+    } catch (e) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] ios_audio_session_error=$e');
+    }
+  }
+  final player = Player(
+    configuration: const PlayerConfiguration(logLevel: MPVLogLevel.v),
+  );
   String? playbackError;
+  final aoLogs = <String>[];
   final errSub = player.stream.error.listen((err) {
     if (err.trim().isNotEmpty) {
       playbackError = err;
+    }
+  });
+  final logSub = player.stream.log.listen((entry) {
+    final p = entry.prefix;
+    final l = entry.level;
+    final interesting = p.startsWith('ao') ||
+        p == 'cplayer' ||
+        p == 'ad' ||
+        l == 'error' ||
+        l == 'fatal' ||
+        l == 'warn';
+    if (interesting && aoLogs.length < 80) {
+      aoLogs.add('$p/$l:${entry.text.trim()}');
     }
   });
   try {
@@ -320,6 +356,10 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
         'error=$playbackError',
       );
     }
+    if (playbackError != null) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] mpv_logs=${aoLogs.join(" | ")}');
+    }
     expect(
       playbackError,
       isNull,
@@ -330,9 +370,54 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
       greaterThan(500),
       reason: 'CAS M4A duration should reflect extracted clip length',
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Prove real audible output, not just demux: playback position must
+    // advance while mpv has an active (non-null) audio output driver.
+    final posDeadline = DateTime.now().add(const Duration(seconds: 10));
+    while (player.state.position.inMilliseconds < 600 &&
+        playbackError == null &&
+        DateTime.now().isBefore(posDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    var currentAo = '';
+    var audioDevice = '';
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      currentAo = (await platform.getProperty('current-ao')).trim();
+      audioDevice = (await platform.getProperty('audio-device')).trim();
+    }
+    // ignore: avoid_print
+    print(
+      '[E131_REAL_AUDIO_GATE] probe platform=${Platform.operatingSystem} '
+      'currentAo=$currentAo audioDevice=$audioDevice '
+      'positionMs=${player.state.position.inMilliseconds} '
+      'durationMs=${player.state.duration.inMilliseconds} '
+      'error=$playbackError',
+    );
+    if (playbackError != null ||
+        currentAo.isEmpty ||
+        currentAo == 'null' ||
+        player.state.position.inMilliseconds < 600) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] mpv_logs=${aoLogs.join(" | ")}');
+    }
+    expect(
+      playbackError,
+      isNull,
+      reason: 'CAS M4A playback reported error: $playbackError',
+    );
+    expect(
+      currentAo,
+      allOf(isNotEmpty, isNot('null')),
+      reason: 'mpv must have a real audio output driver (no ao=null)',
+    );
+    expect(
+      player.state.position.inMilliseconds,
+      greaterThanOrEqualTo(600),
+      reason: 'CAS M4A playback position must advance through real audio out',
+    );
     await player.stop();
   } finally {
+    await logSub.cancel();
     await errSub.cancel();
     await player.dispose();
   }
