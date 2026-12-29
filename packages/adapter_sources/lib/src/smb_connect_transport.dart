@@ -409,7 +409,8 @@ final class SmbConnectTransport implements SmbTransport {
       return override(endpoint, credentials).timeout(connectTimeout);
     }
     final config = buildConnectConfiguration(credentials);
-    return SmbConnect.connect(config, endpoint.host).timeout(connectTimeout);
+    return SmbConnect.connect(config, endpoint.host, port: endpoint.port)
+        .timeout(connectTimeout);
   }
 
   String _shareRelativePath(SmbEndpoint endpoint, String remotePath) {
