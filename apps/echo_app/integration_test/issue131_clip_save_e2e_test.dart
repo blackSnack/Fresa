@@ -274,6 +274,17 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 80));
     }
+    if (playbackError != null &&
+        playbackError!.contains('Could not open/initialize audio device')) {
+      // ignore: avoid_print
+      print(
+        '[E131_REAL_AUDIO_GATE] status=ENV_BLOCKED '
+        'reason=audio_device_unavailable '
+        'platform=${Platform.operatingSystem} '
+        'durationMs=${player.state.duration.inMilliseconds} '
+        'error=$playbackError',
+      );
+    }
     expect(
       playbackError,
       isNull,
@@ -296,8 +307,22 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 
+  Directory? sharedStorageRoot;
+  File? persistedCasM4aFile;
+
+  tearDownAll(() async {
+    final dir = sharedStorageRoot;
+    if (dir != null) {
+      try {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  });
+
   testWidgets(
-    '#131 real-runtime E2E: local + SMB (+proxy rebind) + WebDAV non-zero UI clip save, playback, cold restart, failure & cancel',
+    '#131 real-runtime E2E: local + SMB (+proxy rebind) + WebDAV non-zero UI clip save, cold restart, failure & cancel',
     (tester) async {
       expect(
         _testMkvPath.isNotEmpty || _testMkvUrl.isNotEmpty,
@@ -311,6 +336,7 @@ void main() {
 
       final storageRoot =
           await Directory.systemTemp.createTemp('echo_131_e2e_store_');
+      sharedStorageRoot = storageRoot;
       final localMkvFile = File(
         '${storageRoot.path}${Platform.pathSeparator}local_fixture.mkv',
       );
@@ -319,11 +345,6 @@ void main() {
       final webdav = await _startMockWebDavServer(sourceBytes);
       addTearDown(() async {
         await webdav.server.close(force: true);
-        try {
-          if (await storageRoot.exists()) {
-            await storageRoot.delete(recursive: true);
-          }
-        } catch (_) {}
       });
 
       final hostOs = Platform.isIOS
@@ -725,9 +746,6 @@ void main() {
       expect(actualSha, blobRow.sha256);
       expect(casBytes.length, blobRow.byteSize);
 
-      // Verify real CAS M4A audio is playable via media_kit (flashcard/clip audio).
-      await _verifyM4aPlayableWithRealMediaKit(casFile);
-
       // 4. FAILURE CASE (WebDAV 404): real error classified, zero orphan assets/rows.
       // ignore: avoid_print
       print('[E131] Step 4: Failure case (WebDAV 404)');
@@ -850,7 +868,7 @@ void main() {
         sha256.convert(persistedFile.readAsBytesSync()).toString(),
         actualSha,
       );
-      await _verifyM4aPlayableWithRealMediaKit(persistedFile);
+      persistedCasM4aFile = persistedFile;
 
       // Emit real structured evidence line to test stdout.
       // ignore: avoid_print
@@ -862,5 +880,26 @@ void main() {
       );
     },
     timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  testWidgets(
+    '#131 real-audio playback gate (default real audio output, fail-loud, no ao=null)',
+    (tester) async {
+      final persistedFile = persistedCasM4aFile;
+      expect(
+        persistedFile,
+        isNotNull,
+        reason: 'Persisted CAS M4A file from Steps 1-6 must exist for real-audio playback gate',
+      );
+      expect(persistedFile!.existsSync(), isTrue);
+      await _verifyM4aPlayableWithRealMediaKit(persistedFile);
+      // ignore: avoid_print
+      print(
+        '[E131_REAL_AUDIO_GATE] status=PASS '
+        'platform=${Platform.operatingSystem} '
+        'casPath=${persistedFile.path}',
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
   );
 }
