@@ -449,13 +449,15 @@ jobs:
           retention-days: 14
 
   # Split iOS gate architecture (fail-closed fan-out / fan-in):
-  # Monolithic build-ios exceeded its 60m outer budget (~23m device release +
-  # ~16.5m #296 + ~8.6m #297 + ~12m #131 + ~7.3m #299 ≈ 70m, cancelling #131
-  # in run 52415006250 before [E131DIAG] was emitted). Each iOS build / E2E
-  # gate now runs in its own isolated macos-15-intel job (11-26m each) with
-  # same-SHA/tree/run_id evidence, and the required check `build-ios` fans in
-  # fail-closed across all 5 gates without inflating total timeout or dropping
-  # any test.
+  # Each iOS build / E2E gate runs in its own isolated macos-15-intel job with:
+  #   1) Cached Python/imageio-ffmpeg & deterministic fixture preparation (independent budget)
+  #   2) Cached CocoaPods + dedicated `flutter build ios --simulator --debug --no-pub` pre-build
+  #      so cold Pods/Xcode compilation never starves real runtime tests
+  #   3) Dedicated real-runtime `flutter test --no-pub` step preserving all assertions & fail-closed
+  # Cross-job same-SHA simulator build artifact reuse: NOT_USED (flutter test lacks
+  # --use-application-binary, each suite compiles a distinct entrypoint + --dart-define, and
+  # cross-VM DerivedData transfer/invalidation adds multi-GB overhead + critical-path delay).
+  # The required check `build-ios` fans in fail-closed across all 5 same-SHA/tree/run_id gates.
   ios-build-release:
     needs: [verify-backend]
     # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
@@ -469,6 +471,15 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -613,7 +624,7 @@ jobs:
   ios-e2e-smb-keyboard:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -621,6 +632,23 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
+      - name: Cache imageio-ffmpeg virtualenv
+        id: cache_ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -672,12 +700,80 @@ jobs:
               plistlib.dump(d, f)
           '
           xcrun simctl boot "$SIM_UDID" || true
-      - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
-        id: e2e_group1
-        timeout-minutes: 30
+      - name: Prepare Group 1 ffmpeg & MKV fixtures
+        id: prep_group1
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_group1_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+            fi
+          fi
+          test -x "$FFMPEG"
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$FIX_DIR/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$FIX_DIR/echo_ios_dd51.mkv"
+          test -s "$FIX_DIR/echo_ios_dd51.mkv"
+          # Multi-track MKV with Track 1 = music-only AAC and Track 2 = English DD5.1 + BGM (#263).
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=10200:all=1[a2];[4:a]aresample=48000,adelay=18500:all=1[a3];[5:a]aresample=48000,adelay=26100:all=1[a4];[6:a]aresample=48000,adelay=34400:all=1[a5];[7:a]aresample=48000,adelay=41800:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+            -c:v mpeg4 -q:v 10 -t 50 \
+            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+            "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          test -s "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          T1=$(date +%s)
+          echo "GROUP1_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared Group 1 fixtures in $((T1 - T0))s"
+      - name: Pre-build iOS Simulator (Pods + Debug)
+        id: prebuild_sim_group1
+        timeout-minutes: 20
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          T0=$(date +%s)
+          flutter build ios --simulator --debug --no-pub
+          T1=$(date +%s)
+          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
+      - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
+        id: e2e_group1
+        timeout-minutes: 20
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          T_E2E_START=$(date +%s)
           stage() { echo "[ios-e2e][$(date -u +%H:%M:%S)] $*"; }
           stage "step-start"
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_proxy"
@@ -710,6 +806,8 @@ jobs:
             done
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             rm -rf "$TMP_WORK"
+            T_E2E_END=$(date +%s)
+            echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
           # Auto-flushing tee: mirrors the child output to the CI log AND to a
@@ -796,45 +894,6 @@ jobs:
             fi
             return "$rc"
           }
-          if command -v ffmpeg >/dev/null 2>&1; then
-            FFMPEG=$(command -v ffmpeg)
-          else
-            python3 -m venv "$TMP_WORK/venv"
-            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
-            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-          fi
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s1.wav" "Welcome back to the morning language practice session."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s2.wav" "Today we are checking subtitle synchronization over the network."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s4.wav" "Even when the video uses Dolby Digital five point one audio."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s6.wav" "Thank you for listening carefully to this alignment test."
-          for f in s1 s2 s3 s4 s5 s6; do
-            test -s "$TMP_WORK/$f.wav"
-          done
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
-            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
-            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
-            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
-            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
-            -c:v mpeg4 -q:v 10 -t 40 \
-            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
-            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
-            "$TMP_WORK/echo_ios_dd51.mkv"
-          test -s "$TMP_WORK/echo_ios_dd51.mkv"
-          # Multi-track MKV with Track 1 = music-only AAC and Track 2 = English DD5.1 + BGM (#263).
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
-            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
-            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
-            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=10200:all=1[a2];[4:a]aresample=48000,adelay=18500:all=1[a3];[5:a]aresample=48000,adelay=26100:all=1[a4];[6:a]aresample=48000,adelay=34400:all=1[a5];[7:a]aresample=48000,adelay=41800:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
-            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
-            -c:v mpeg4 -q:v 10 -t 50 \
-            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
-            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
-            "$TMP_WORK/echo_ios_multitrack_bgm.mkv"
-          test -s "$TMP_WORK/echo_ios_multitrack_bgm.mkv"
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -c '
           import functools, http.server, os, re, subprocess, sys, urllib.parse
@@ -857,13 +916,13 @@ jobs:
                   pass
           handler = functools.partial(Handler, directory=root_dir)
           http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
-          ' "$HTTP_PORT" "$TMP_WORK" "$EVIDENCE_DIR" "$SIM_UDID" &
+          ' "$HTTP_PORT" "$GROUP1_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID" &
           HTTP_PID=$!
           xcrun simctl bootstatus "$SIM_UDID" -b
           stage "smb-align-test-start"
           SMB_RC=0
           run_device_test smb_align "media_kit: NativeReferenceHolder" 0 \
-            flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
+            flutter test -r expanded --no-pub integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
             || SMB_RC=$?
@@ -882,7 +941,7 @@ jobs:
           stage "issue296-test-start"
           E296_RC=0
           run_device_test issue296 "IOS-E2E-296-STAGE] body-start" 1 \
-            flutter test -r expanded integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+            flutter test -r expanded --no-pub integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
             --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
@@ -910,6 +969,8 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_PREP: ${{ steps.prep_group1.outcome }}
+          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_group1.outcome }}
           OUTCOME_E2E: ${{ steps.e2e_group1.outcome }}
         run: |
           set -euo pipefail
@@ -922,6 +983,10 @@ jobs:
             except Exception:
               return ""
 
+          def opt_int(name):
+            v = os.environ.get(name, "").strip()
+            return int(v) if v.isdigit() else None
+
           sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
           tree_sha = git_rev("HEAD^{tree}")
           short_sha = sha[:7] if len(sha) >= 7 else ""
@@ -931,10 +996,15 @@ jobs:
               ef.write(f"SHORT_SHA={short_sha}\n")
 
           job_status = os.environ.get("JOB_STATUS", "")
-          step_outcome = os.environ.get("OUTCOME_E2E", "")
-          if step_outcome == "failure" or job_status == "failure":
+          steps_map = {
+            "prep_group1": os.environ.get("OUTCOME_PREP", ""),
+            "prebuild_sim_group1": os.environ.get("OUTCOME_PREBUILD", ""),
+            "e2e_group1": os.environ.get("OUTCOME_E2E", ""),
+          }
+          vals = list(steps_map.values())
+          if "failure" in vals or job_status == "failure":
             verdict = "FAIL"
-          elif step_outcome == "success" and job_status == "success":
+          elif all(v == "success" for v in vals) and job_status == "success":
             verdict = "PASS"
           else:
             verdict = "NOT_RUN"
@@ -957,7 +1027,12 @@ jobs:
             "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "job_status": job_status,
             "status": verdict,
-            "steps": {"e2e_group1": step_outcome},
+            "steps": steps_map,
+            "phase_timings_sec": {
+              "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
+              "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
+              "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
+            },
           }
           with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
@@ -976,7 +1051,7 @@ jobs:
   ios-e2e-playback:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -984,6 +1059,23 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
+      - name: Cache imageio-ffmpeg virtualenv
+        id: cache_ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1015,45 +1107,74 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
-      - name: Run iOS Simulator real-runtime playback progress persistence E2E (#297)
-        id: e2e_playback
-        timeout-minutes: 15
+      - name: Prepare playback-progress ffmpeg & 40s MKV fixture
+        id: prep_playback
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_playback_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+            fi
+          fi
+          test -x "$FFMPEG"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
+            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
+            "$FIX_DIR/echo_ios_progress_40s.mkv"
+          test -s "$FIX_DIR/echo_ios_progress_40s.mkv"
+          T1=$(date +%s)
+          echo "PLAYBACK_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared playback 40s fixture in $((T1 - T0))s"
+      - name: Pre-build iOS Simulator (Pods + Debug)
+        id: prebuild_sim_playback
+        timeout-minutes: 20
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          T0=$(date +%s)
+          flutter build ios --simulator --debug --no-pub
+          T1=$(date +%s)
+          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
+      - name: Run iOS Simulator real-runtime playback progress persistence E2E (#297)
+        id: e2e_playback
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
           mkdir -p "$OUT_DIR"
-          TMP_WORK=$(mktemp -d /tmp/echo_ios_progress_e2e.XXXXXX)
           HTTP_PID=""
           cleanup() {
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-            rm -rf "$TMP_WORK"
+            T_E2E_END=$(date +%s)
+            echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
-          if command -v ffmpeg >/dev/null 2>&1; then
-            FFMPEG=$(command -v ffmpeg)
-          else
-            python3 -m venv "$TMP_WORK/venv"
-            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
-            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-          fi
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
-            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
-            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
-            "$TMP_WORK/echo_ios_progress_40s.mkv"
-          test -s "$TMP_WORK/echo_ios_progress_40s.mkv"
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAYBACK_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           TEST_EXIT=0
           set +e
-          flutter test -r expanded integration_test/playback_progress_e2e_test.dart \
+          flutter test -r expanded --no-pub integration_test/playback_progress_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_progress_40s.mkv" \
             2>&1 | tee "$OUT_DIR/test.log"
@@ -1071,6 +1192,8 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_PREP: ${{ steps.prep_playback.outcome }}
+          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_playback.outcome }}
           OUTCOME_E2E: ${{ steps.e2e_playback.outcome }}
         run: |
           set -euo pipefail
@@ -1083,6 +1206,10 @@ jobs:
             except Exception:
               return ""
 
+          def opt_int(name):
+            v = os.environ.get(name, "").strip()
+            return int(v) if v.isdigit() else None
+
           sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
           tree_sha = git_rev("HEAD^{tree}")
           short_sha = sha[:7] if len(sha) >= 7 else ""
@@ -1092,10 +1219,15 @@ jobs:
               ef.write(f"SHORT_SHA={short_sha}\n")
 
           job_status = os.environ.get("JOB_STATUS", "")
-          step_outcome = os.environ.get("OUTCOME_E2E", "")
-          if step_outcome == "failure" or job_status == "failure":
+          steps_map = {
+            "prep_playback": os.environ.get("OUTCOME_PREP", ""),
+            "prebuild_sim_playback": os.environ.get("OUTCOME_PREBUILD", ""),
+            "e2e_playback": os.environ.get("OUTCOME_E2E", ""),
+          }
+          vals = list(steps_map.values())
+          if "failure" in vals or job_status == "failure":
             verdict = "FAIL"
-          elif step_outcome == "success" and job_status == "success":
+          elif all(v == "success" for v in vals) and job_status == "success":
             verdict = "PASS"
           else:
             verdict = "NOT_RUN"
@@ -1118,7 +1250,12 @@ jobs:
             "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "job_status": job_status,
             "status": verdict,
-            "steps": {"e2e_playback": step_outcome},
+            "steps": steps_map,
+            "phase_timings_sec": {
+              "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
+              "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
+              "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
+            },
           }
           with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
@@ -1133,11 +1270,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Canonical Slot 3 (Group 3 — #301 / #131 clip save dedicated job so E131DIAG always runs)
+  # Canonical Slot 3 (Group 3 — #301 / #131 clip save dedicated job with 3-phase bounded steps)
   ios-e2e-clip-save:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -1145,6 +1282,29 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
+      - name: Cache imageio-ffmpeg virtualenv
+        id: cache_ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: 'Cache deterministic #131 32-min MKV fixture'
+        id: cache_clip131_fixture
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1176,45 +1336,84 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
-      - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
-        id: e2e_clip_save
-        timeout-minutes: 25
+      - name: 'Prepare #131 ffmpeg & 32-min MKV fixture'
+        id: prep_clip_save
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$HOME/.cache/echo-fixtures"
+          MKV_PATH="$FIX_DIR/echo_ios_131_32min.mkv"
+          mkdir -p "$FIX_DIR"
+          if [ -s "$MKV_PATH" ]; then
+            echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
+            echo "Reusing cached #131 fixture: $MKV_PATH ($(wc -c < "$MKV_PATH") B)"
+          else
+            echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
+            if command -v ffmpeg >/dev/null 2>&1; then
+              FFMPEG=$(command -v ffmpeg)
+            else
+              VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+              if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+                rm -rf "$VENV_DIR"
+                python3 -m venv "$VENV_DIR"
+                "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+                FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+              fi
+            fi
+            test -x "$FFMPEG"
+            TMP_MKV="$FIX_DIR/echo_ios_131_32min.tmp.mkv"
+            "$FFMPEG" -y -v error \
+              -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
+              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
+              -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
+              "$TMP_MKV"
+            test -s "$TMP_MKV"
+            mv "$TMP_MKV" "$MKV_PATH"
+          fi
+          test -s "$MKV_PATH"
+          T1=$(date +%s)
+          echo "CLIP131_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared #131 fixture in $((T1 - T0))s"
+      - name: Pre-build iOS Simulator (Pods + Debug)
+        id: prebuild_sim_clip_save
+        timeout-minutes: 20
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          T0=$(date +%s)
+          flutter build ios --simulator --debug --no-pub
+          T1=$(date +%s)
+          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
+      - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
+        id: e2e_clip_save
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
           mkdir -p "$OUT_DIR"
-          TMP_WORK=$(mktemp -d /tmp/echo_ios_131_e2e.XXXXXX)
           HTTP_PID=""
           cleanup() {
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-            rm -rf "$TMP_WORK"
+            T_E2E_END=$(date +%s)
+            echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
-          if command -v ffmpeg >/dev/null 2>&1; then
-            FFMPEG=$(command -v ffmpeg)
-          else
-            python3 -m venv "$TMP_WORK/venv"
-            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
-            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-          fi
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
-            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
-            -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
-            "$TMP_WORK/echo_ios_131_32min.mkv"
-          test -s "$TMP_WORK/echo_ios_131_32min.mkv"
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$CLIP131_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           TEST_EXIT=0
           set +e
-          flutter test -r expanded integration_test/issue131_clip_save_e2e_test.dart \
+          flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
             --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
@@ -1236,6 +1435,8 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_PREP: ${{ steps.prep_clip_save.outcome }}
+          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_clip_save.outcome }}
           OUTCOME_E2E: ${{ steps.e2e_clip_save.outcome }}
         run: |
           set -euo pipefail
@@ -1248,6 +1449,10 @@ jobs:
             except Exception:
               return ""
 
+          def opt_int(name):
+            v = os.environ.get(name, "").strip()
+            return int(v) if v.isdigit() else None
+
           sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
           tree_sha = git_rev("HEAD^{tree}")
           short_sha = sha[:7] if len(sha) >= 7 else ""
@@ -1257,10 +1462,15 @@ jobs:
               ef.write(f"SHORT_SHA={short_sha}\n")
 
           job_status = os.environ.get("JOB_STATUS", "")
-          step_outcome = os.environ.get("OUTCOME_E2E", "")
-          if step_outcome == "failure" or job_status == "failure":
+          steps_map = {
+            "prep_clip_save": os.environ.get("OUTCOME_PREP", ""),
+            "prebuild_sim_clip_save": os.environ.get("OUTCOME_PREBUILD", ""),
+            "e2e_clip_save": os.environ.get("OUTCOME_E2E", ""),
+          }
+          vals = list(steps_map.values())
+          if "failure" in vals or job_status == "failure":
             verdict = "FAIL"
-          elif step_outcome == "success" and job_status == "success":
+          elif all(v == "success" for v in vals) and job_status == "success":
             verdict = "PASS"
           else:
             verdict = "NOT_RUN"
@@ -1289,7 +1499,13 @@ jobs:
             "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "job_status": job_status,
             "status": verdict,
-            "steps": {"e2e_clip_save": step_outcome},
+            "steps": steps_map,
+            "fixture_cache_hit": os.environ.get("FIXTURE_CACHE_HIT", ""),
+            "phase_timings_sec": {
+              "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
+              "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
+              "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
+            },
             "e131diag_line_count": diag_count,
           }
           with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
@@ -1309,7 +1525,7 @@ jobs:
   ios-e2e-subtitle-layout:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -1317,6 +1533,15 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1348,9 +1573,24 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
+      - name: Pre-build iOS Simulator (Pods + Debug)
+        id: prebuild_sim_subtitle
+        timeout-minutes: 20
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          if [ ! -f "$GROUP2_SUBTITLE_LAYOUT_TEST" ]; then
+            echo "Group 2 test file absent; deferring baseline check to guarded E2E step."
+            exit 0
+          fi
+          T0=$(date +%s)
+          flutter build ios --simulator --debug --no-pub
+          T1=$(date +%s)
+          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
       - name: 'Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
         id: e2e_subtitle_layout
-        timeout-minutes: 15
+        timeout-minutes: 12
         working-directory: apps/echo_app
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1358,6 +1598,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
           mkdir -p "$OUT_DIR"
           GROUP2_TEST="$GROUP2_SUBTITLE_LAYOUT_TEST"
@@ -1416,13 +1657,15 @@ jobs:
             stop_recorder
             rm -f "$REC_PID_FILE"
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            T_E2E_END=$(date +%s)
+            echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
           # Start recording only after Xcode finishes building (on ECHO_SIM_REC_START)
           # and take real native simctl framebuffer screenshots on every ECHO_SIM_SHOT.
           TEST_EXIT=0
           set +e
-          flutter test -r expanded "$GROUP2_TEST" \
+          flutter test -r expanded --no-pub "$GROUP2_TEST" \
             -d "$SIM_UDID" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
               printf '%s\n' "$line"
               case "$line" in
@@ -1463,6 +1706,7 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_subtitle.outcome }}
           OUTCOME_E2E: ${{ steps.e2e_subtitle_layout.outcome }}
         run: |
           set -euo pipefail
@@ -1474,6 +1718,10 @@ jobs:
               return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
             except Exception:
               return ""
+
+          def opt_int(name):
+            v = os.environ.get(name, "").strip()
+            return int(v) if v.isdigit() else None
 
           sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
           tree_sha = git_rev("HEAD^{tree}")
@@ -1487,12 +1735,16 @@ jobs:
           os.makedirs(out_dir, exist_ok=True)
           not_run_marker = os.path.join(out_dir, "GROUP2_NOT_RUN.txt")
           job_status = os.environ.get("JOB_STATUS", "")
-          step_outcome = os.environ.get("OUTCOME_E2E", "")
+          steps_map = {
+            "prebuild_sim_subtitle": os.environ.get("OUTCOME_PREBUILD", ""),
+            "e2e_subtitle_layout": os.environ.get("OUTCOME_E2E", ""),
+          }
+          vals = list(steps_map.values())
 
-          if step_outcome == "failure" or job_status == "failure":
+          if "failure" in vals or job_status == "failure":
             verdict = "FAIL"
             guard_status = "FAIL"
-          elif step_outcome == "success" and job_status == "success":
+          elif all(v == "success" for v in vals) and job_status == "success":
             if os.path.exists(not_run_marker):
               verdict = "NOT_RUN_BASELINE_ABSENT"
               guard_status = "NOT_RUN"
@@ -1520,7 +1772,11 @@ jobs:
             "job_status": job_status,
             "status": verdict,
             "group2_guard_status": guard_status,
-            "steps": {"e2e_subtitle_layout": step_outcome},
+            "steps": steps_map,
+            "phase_timings_sec": {
+              "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
+              "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
+            },
           }
           with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)

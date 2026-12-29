@@ -1,0 +1,287 @@
+name: Diagnostic-Only iOS #131 Clip Save (Temporary, Removable)
+
+# TEMPORARY ONE-OFF DIAGNOSTIC WORKFLOW (diagnostic-only scope):
+# - Triggers ONLY on push to the single non-feat/** temporary branch
+#   `diag/ios-clip-save-e131diag` so it NEVER triggers ci.yml (`master`, `feat/**`),
+#   ci-integration-rehearsal.yml (`feat/**`, `blackSnack/fresa-p0-integration-rehearsal`),
+#   or release.yml (`v*` tags), and requires NO workflow_dispatch on master.
+# - Runs ONLY the single macos-15-intel iOS #131 clip-save E2E with 3-phase
+#   bounded steps, preserving the 45s runtime gate, Dart test timeout, all
+#   assertions, fail-closed exit, and [E131DIAG] evidence capture.
+# - NOT a replacement for required CI gates; remove this file (`git rm`) and
+#   delete the temporary branch once #131 diagnostics are collected.
+
+on:
+  push:
+    branches:
+      - 'diag/ios-clip-save-e131diag'
+
+concurrency:
+  group: diag-ios-clip-save-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  diag-ios-clip-save:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify exact checkout SHA and tree
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "Expected GITHUB_SHA: $GITHUB_SHA"
+          echo "Actual CHECKOUT_SHA: $CHECKOUT_SHA"
+          echo "Actual TREE_SHA:     $TREE_SHA"
+          test "$CHECKOUT_SHA" = "$GITHUB_SHA"
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            macos-15-intel-cocoapods-
+
+      - name: Cache imageio-ffmpeg virtualenv
+        id: cache_ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+
+      - name: 'Cache deterministic #131 32-min MKV fixture'
+        id: cache_clip131_fixture
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
+
+      - name: 'Phase 1: Prepare #131 ffmpeg & 32-min MKV fixture'
+        id: prep_clip_save
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$HOME/.cache/echo-fixtures"
+          MKV_PATH="$FIX_DIR/echo_ios_131_32min.mkv"
+          mkdir -p "$FIX_DIR"
+          if [ -s "$MKV_PATH" ]; then
+            echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
+            echo "Reusing cached #131 fixture: $MKV_PATH ($(wc -c < "$MKV_PATH") B)"
+          else
+            echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
+            if command -v ffmpeg >/dev/null 2>&1; then
+              FFMPEG=$(command -v ffmpeg)
+            else
+              VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+              if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+                rm -rf "$VENV_DIR"
+                python3 -m venv "$VENV_DIR"
+                "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+                FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+              fi
+            fi
+            test -x "$FFMPEG"
+            TMP_MKV="$FIX_DIR/echo_ios_131_32min.tmp.mkv"
+            "$FFMPEG" -y -v error \
+              -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
+              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
+              -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
+              "$TMP_MKV"
+            test -s "$TMP_MKV"
+            mv "$TMP_MKV" "$MKV_PATH"
+          fi
+          test -s "$MKV_PATH"
+          T1=$(date +%s)
+          echo "CLIP131_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared #131 fixture in $((T1 - T0))s"
+
+      - name: 'Phase 2: Pre-build iOS Simulator (Pods + Debug)'
+        id: prebuild_sim_clip_save
+        timeout-minutes: 20
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          flutter build ios --simulator --debug --no-pub
+          T1=$(date +%s)
+          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
+
+      - name: 'Phase 3: Run iOS Simulator real-runtime #131 clip save E2E (diagnostic-only)'
+        id: e2e_clip_save
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          T_E2E_START=$(date +%s)
+          OUT_DIR="$GITHUB_WORKSPACE/dist/diag_ios_clip_save"
+          mkdir -p "$OUT_DIR"
+          HTTP_PID=""
+          cleanup() {
+            if [ -n "$HTTP_PID" ]; then
+              kill "$HTTP_PID" >/dev/null 2>&1 || true
+            fi
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            T_E2E_END=$(date +%s)
+            echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
+          }
+          trap cleanup EXIT
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$CLIP131_FIXTURE_DIR" >/dev/null 2>&1 &
+          HTTP_PID=$!
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          TEST_EXIT=0
+          set +e
+          flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+            --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
+            --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
+            --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000 \
+            2>&1 | tee "$OUT_DIR/test.log"
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          grep '\[E131DIAG\]' "$OUT_DIR/test.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          exit "$TEST_EXIT"
+
+      - name: Write diagnostic-only evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_REF: ${{ github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_PREP: ${{ steps.prep_clip_save.outcome }}
+          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_clip_save.outcome }}
+          OUTCOME_E2E: ${{ steps.e2e_clip_save.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          def opt_int(name):
+            v = os.environ.get(name, "").strip()
+            return int(v) if v.isdigit() else None
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          out_dir = "dist/diag_ios_clip_save"
+          os.makedirs(out_dir, exist_ok=True)
+          diag_path = os.path.join(out_dir, "e131diag.log")
+          diag_count = 0
+          if os.path.exists(diag_path):
+            with open(diag_path, "r", encoding="utf-8", errors="replace") as df:
+              diag_count = sum(1 for ln in df if ln.strip())
+
+          job_status = os.environ.get("JOB_STATUS", "")
+          steps_map = {
+            "prep_clip_save": os.environ.get("OUTCOME_PREP", ""),
+            "prebuild_sim_clip_save": os.environ.get("OUTCOME_PREBUILD", ""),
+            "e2e_clip_save": os.environ.get("OUTCOME_E2E", ""),
+          }
+          vals = list(steps_map.values())
+          if "failure" in vals or job_status == "failure":
+            verdict = "FAIL"
+          elif all(v == "success" for v in vals) and job_status == "success":
+            verdict = "PASS"
+          else:
+            verdict = "NOT_RUN"
+
+          payload = {
+            "schema_version": 1,
+            "scope": "diagnostic-only",
+            "replaces_required_ci": False,
+            "job": "diag-ios-clip-save",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "steps": steps_map,
+            "fixture_cache_hit": os.environ.get("FIXTURE_CACHE_HIT", ""),
+            "phase_timings_sec": {
+              "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
+              "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
+              "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
+            },
+            "e131diag_line_count": diag_count,
+          }
+          with open(os.path.join(out_dir, "diagnostic_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          print(json.dumps(payload, indent=2))
+          PY
+
+      - name: 'Upload diagnostic-only #131 clip-save artifact'
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-diag-ios-clip-save-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/diag_ios_clip_save/
+          if-no-files-found: ignore
+          retention-days: 7
