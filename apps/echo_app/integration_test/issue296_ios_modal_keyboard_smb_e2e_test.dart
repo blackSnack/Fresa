@@ -11,6 +11,7 @@ import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -331,7 +332,11 @@ void main() {
       final tempDir = Directory.systemTemp.createTempSync('echo_ios_296_e2e_');
       final localMkvFile = File('${tempDir.path}/local_episode.mkv')
         ..writeAsBytesSync(mkvBytes, flush: true);
-      final storageBundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
+      final eventBus = DomainEventBus();
+      final storageBundle = SqliteStorageBundle.inMemory(
+        rootDir: tempDir,
+        eventBus: eventBus,
+      );
 
       final smbTransport = InMemorySmbTransport(
         directories: <String, List<VfsEntry>>{
@@ -405,6 +410,7 @@ void main() {
         // bundle and then report "SMB episode did not import" (#296/#263).
         overrides: buildRootProviderOverrides(
           storageBundle: storageBundle,
+          eventBus: eventBus,
           storageRoot: tempDir,
           initialActiveLibraryId: StudyLibraryId.en,
           // Non-const map: `StudyLibraryId` overrides `==`, so it cannot be a
@@ -431,6 +437,7 @@ void main() {
       addTearDown(() async {
         container.dispose();
         await storageBundle.closeAll();
+        await eventBus.dispose();
         try {
           tempDir.deleteSync(recursive: true);
         } catch (_) {}
@@ -727,7 +734,7 @@ void main() {
       );
       await tester.tap(libraryTab);
       final libraryCard = find.descendant(
-        of: find.byKey(const ValueKey<String>('library_route_home')),
+        of: find.byType(LibraryHomeView),
         matching: find.textContaining('Shameless'),
       );
       await _pumpUntil(

@@ -7,12 +7,14 @@ import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -143,6 +145,11 @@ Future<void> _pumpUntil(
   }
 }
 
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+}
+
 Future<_ImportObservation> _exerciseRemoteBrowserImport(
   WidgetTester tester, {
   required Directory rootDir,
@@ -220,7 +227,10 @@ Future<_ImportObservation> _exerciseRemoteBrowserImport(
         .evaluate()
         .isNotEmpty,
   );
-  await tester.tap(find.byKey(const ValueKey<String>('remote_entry_Series')));
+  await _tapVisible(
+    tester,
+    find.byKey(const ValueKey<String>('remote_entry_Series')),
+  );
   await _pumpUntil(
     tester,
     () => find
@@ -268,6 +278,182 @@ Future<_ImportObservation> _exerciseRemoteBrowserImport(
   // ignore: avoid_print
   print('[ISSUE296-IMPORT-CHAIN] $observation');
   return observation;
+}
+
+Future<void> _exerciseFullImportNavigation(WidgetTester tester) async {
+  final rootDir = Directory.systemTemp.createTempSync(
+    'echo_issue296_library_refresh_',
+  );
+  final eventBus = DomainEventBus();
+  final storageBundle = SqliteStorageBundle.inMemory(
+    rootDir: rootDir,
+    eventBus: eventBus,
+  );
+  final engine = FakeMediaEngine();
+  final connectionRes = await tester.runAsync(
+    () => storageBundle.remoteConnections.saveConnection(
+      protocol: VfsProtocol.smb,
+      name: 'Synthetic SMB',
+      endpointUrl: 'smb://127.0.0.1/EchoTest',
+      credentials: const VfsCredentials(
+        username: 'synthetic-user',
+        password: 'synthetic-password',
+      ),
+      lastBrowseDir: '/',
+    ),
+  );
+  final saved = connectionRes!;
+  expect(saved.isOk, isTrue, reason: saved.errorOrNull?.message);
+  final connection = saved.valueOrNull!;
+  final container = ProviderContainer(
+    overrides: <Override>[
+      ...buildRootProviderOverrides(
+        storageBundle: storageBundle,
+        eventBus: eventBus,
+        initialActiveLibraryId: StudyLibraryId.en,
+        storageRoot: rootDir,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: const _MinimalDictionaryPort(),
+        },
+        mediaMetadataProbe: const UnavailableMediaMetadataProbe(),
+        smbTransport: _buildTransport(),
+        mediaEngine: engine,
+        hostOs: HostOperatingSystem.windows,
+        hostFormFactor: DeviceFormFactor.phone,
+        onboardingCompleted: true,
+        seedBundledDemo: false,
+        animateDictationBreathing: false,
+      ),
+    ],
+  );
+  final events = <MediaLibraryChangedEvent>[];
+  final eventSub = eventBus.on<MediaLibraryChangedEvent>().listen(events.add);
+  addTearDown(eventSub.cancel);
+  addTearDown(
+    () => tester.runAsync(() async {
+      container.dispose();
+      await engine.dispose();
+      await storageBundle.closeAll();
+      await eventBus.dispose();
+      if (rootDir.existsSync()) await rootDir.delete(recursive: true);
+    }),
+  );
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: const EchoApp(),
+    ),
+  );
+  // ignore: avoid_print
+  print(
+    '[ISSUE296-LIBRARY-HOME-BOOT] exception=${tester.takeException()} '
+    'bottomNav=${find.byKey(const ValueKey<String>("echo_bottom_nav")).evaluate().length} '
+    'home=${find.byKey(const ValueKey<String>("library_route_home")).evaluate().length} '
+    'libraryView=${find.byType(LibraryHomeView).evaluate().length}',
+  );
+  await _pumpUntil(
+    tester,
+    () => find.byType(LibraryHomeView).evaluate().isNotEmpty,
+  );
+  expect(container.read(activeStudyLibraryIdProvider), StudyLibraryId.en);
+  final refreshTickBefore = container.read(libraryRefreshTickProvider);
+
+  final importTab = find.descendant(
+    of: find.byKey(const ValueKey<String>('echo_bottom_nav')),
+    matching: find.text('导入'),
+  );
+  await _tapVisible(tester, importTab);
+  await _pumpUntil(
+    tester,
+    () => find
+        .byKey(const ValueKey<String>('import_smb_card'))
+        .evaluate()
+        .isNotEmpty,
+  );
+  await _tapVisible(
+    tester,
+    find.byKey(const ValueKey<String>('import_smb_card')),
+  );
+  await _pumpUntil(
+    tester,
+    () => find
+        .byKey(ValueKey<String>('remote_conn_open_${connection.id}'))
+        .evaluate()
+        .isNotEmpty,
+  );
+  await _tapVisible(
+    tester,
+    find.byKey(ValueKey<String>('remote_conn_open_${connection.id}')),
+  );
+  await _pumpUntil(
+    tester,
+    () => find
+        .byKey(const ValueKey<String>('remote_entry_Series'))
+        .evaluate()
+        .isNotEmpty,
+  );
+  await _tapVisible(
+    tester,
+    find.byKey(const ValueKey<String>('remote_entry_Series')),
+  );
+  await _pumpUntil(
+    tester,
+    () => find
+        .byKey(const ValueKey<String>('remote_entry_EpisodeAlpha.mkv'))
+        .evaluate()
+        .isNotEmpty,
+  );
+  await _tapVisible(
+    tester,
+    find.byKey(const ValueKey<String>('remote_entry_EpisodeAlpha.mkv')),
+  );
+
+  List<LibraryEntrySummary> bundleEntries = const <LibraryEntrySummary>[];
+  for (var i = 0; i < 100 && bundleEntries.isEmpty; i++) {
+    await tester.runAsync(() async {
+      bundleEntries = (await storageBundle.mediaLibrary
+                  .listLibraryEntries(StudyLibraryId.en))
+              .valueOrNull ??
+          const <LibraryEntrySummary>[];
+    });
+    if (bundleEntries.isNotEmpty) break;
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+  expect(bundleEntries, hasLength(1));
+  expect(bundleEntries.single.title, 'EpisodeAlpha');
+  expect(container.read(activeStudyLibraryIdProvider), StudyLibraryId.en);
+  await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  await tester.pump();
+  final refreshTickAfter = container.read(libraryRefreshTickProvider);
+  // ignore: avoid_print
+  print(
+    '[ISSUE296-LIBRARY-HOME] callback=persisted:${bundleEntries.single.id} '
+    'active=${container.read(activeStudyLibraryIdProvider).value} '
+    'events=${events.map((e) => e.reason).toList()} '
+    'refresh=$refreshTickBefore->$refreshTickAfter',
+  );
+  expect(events.map((e) => e.reason), contains('import_remote'));
+  expect(refreshTickAfter, greaterThan(refreshTickBefore));
+
+  await _tapVisible(
+    tester,
+    find.descendant(
+      of: find.byKey(const ValueKey<String>('echo_bottom_nav')),
+      matching: find.text('资料库'),
+    ),
+  );
+  final libraryCard = find.descendant(
+    of: find.byType(LibraryHomeView),
+    matching: find.textContaining('EpisodeAlpha'),
+  );
+  await _pumpUntil(
+    tester,
+    () => libraryCard.evaluate().isNotEmpty,
+  );
 }
 
 void main() {
@@ -336,6 +522,13 @@ void main() {
       expect(observation.legacyTitles, isEmpty);
       expect(observation.studyDbExists, isTrue);
       expect(observation.studyDbBytes, greaterThan(0));
+    },
+  );
+
+  testWidgets(
+    'split import refreshes the mounted Library home through the event bus',
+    (tester) async {
+      await _exerciseFullImportNavigation(tester);
     },
   );
 }
