@@ -1,0 +1,659 @@
+import 'dart:io';
+
+import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
+
+import 'check_workflows.dart';
+
+/// Bidirectional fixtures: every test builds inline YAML strings in a temp
+/// repo root (`<tmp>/.github/workflows/`), never reading the repository's own
+/// workflow files.
+///
+/// Positive fixtures: a valid minimal workflow pair passes with 0 violations.
+/// Negative fixtures: each fail-open pattern is rejected with a specific
+/// violation message.
+
+Directory _makeTempRoot() {
+  final root = Directory.systemTemp.createTempSync('check_workflows_test_');
+  Directory(
+    '${root.path}${Platform.pathSeparator}.github${Platform.pathSeparator}workflows',
+  ).createSync(recursive: true);
+  return root;
+}
+
+void _writeWorkflow(Directory root, String name, String yaml) {
+  File(
+    '${root.path}${Platform.pathSeparator}.github'
+    '${Platform.pathSeparator}workflows${Platform.pathSeparator}$name',
+  ).writeAsStringSync(yaml);
+}
+
+/// Valid minimal ci.yml passing every guard rule (timeout, shell discipline,
+/// arch guard parity, build-ios aggregation fail-closed).
+const String _validCiYml = '''
+name: CI
+on:
+  push:
+    branches: [master]
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Architecture dependency guard
+        shell: pwsh
+        run: |
+          \$ErrorActionPreference = 'Stop'
+          dart run tool/check_architecture.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart test tool/arch_guard_test.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart run tool/check_workflows.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart test tool/check_workflows_test.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+  verify-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install backend dependencies
+        working-directory: apps/echo_backend
+        run: npm ci
+  build-windows:
+    needs: [verify-backend]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap workspace
+        run: flutter pub get
+  ios-build-release:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          echo ok
+  ios-e2e:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          ci_e2e_init "\$STATE" "\$OUT" "\$SIM_UDID"
+          ci_e2e_stage "flutter_build_smb"
+          ci_e2e_run_bounded 900 15 "ios_smb_build" -- flutter build ios --simulator --debug --no-pub --target=integration_test/foo.dart
+          ci_e2e_stage "simctl_bootstatus_smb"
+          xcrun simctl bootstatus "\$SIM_UDID" -b
+          ci_e2e_stage "flutter_drive_smb"
+          ECHO_DRIVER_DEVICE_LOG_PATH="\$OUT/device.log" ECHO_DRIVER_LOG_STATS_PATH="\$OUT/driver_log_stats.json" ci_e2e_run_bounded 300 15 "ios_smb_e2e" -- flutter drive --no-pub --use-application-binary=build/ios/iphonesimulator/Runner.app --driver=test_driver/integration_test.dart --target=integration_test/foo.dart
+          python3 tool/ci/e2e_evidence.py verify-suite --suite smb_align --out-dir "\$OUT" --build-outcome success --bootstatus-outcome success --drive-outcome success
+  build-ios:
+    needs: [ios-build-release, ios-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate
+        env:
+          NEEDS_JSON: \${{ toJson(needs) }}
+        run: |
+          set -euo pipefail
+          echo "v.get('sha')" >/dev/null
+          echo "\$NEEDS_JSON" | grep -q '"result": "success"' || exit 1
+''';
+
+const String _aggregatorGuardLine =
+    '          echo "\$NEEDS_JSON" | grep -q \'"result": "success"\' || exit 1\n';
+
+String _validReleaseYml({
+  String concurrencyBlock = '''
+concurrency:
+  group: \${{ github.event_name == 'push' && format('release-{0}-{1}', github.workflow, github.ref_name) || format('release-{0}-dispatch-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: false
+''',
+  String verifyTimeout = '    timeout-minutes: 20\n',
+  String backendTimeout = '    timeout-minutes: 10\n',
+  String windowsTimeout = '    timeout-minutes: 40\n',
+  String iosTimeout = '    timeout-minutes: 60\n',
+  String publishTimeout = '    timeout-minutes: 15\n',
+  String resolveMetadataPwsh = '''
+      - name: Resolve release metadata
+        shell: pwsh
+        run: |
+          \$ErrorActionPreference = 'Stop'
+          \$tag = "x"
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+''',
+  String archiveZipPwsh = '''
+      - name: Archive Windows zip
+        shell: pwsh
+        run: |
+          \$ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          Compress-Archive -Path "a/*" -DestinationPath "d.zip" -Force
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+''',
+  String resolveMetadataBash = '''
+      - name: Resolve release metadata
+        run: |
+          set -euo pipefail
+          tag="x"
+          echo "RELEASE_TAG=\$tag" >> "\$GITHUB_ENV"
+''',
+  String publishBash = '''
+      - name: Compute checksums and publish GitHub Release
+        run: |
+          set -euo pipefail
+          tag="x"
+          (cd dist && sha256sum EchoSpeak-* > SHA256SUMS.txt)
+''',
+}) {
+  return '''
+name: Release
+on:
+  push:
+    tags: ['v*']
+$concurrencyBlock
+permissions:
+  contents: write
+jobs:
+  verify:
+$verifyTimeout    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Architecture dependency guard
+        shell: pwsh
+        run: |
+          \$ErrorActionPreference = 'Stop'
+          dart run tool/check_architecture.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart test tool/arch_guard_test.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+  verify-backend:
+$backendTimeout    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+  package-windows:
+    needs: [verify, verify-backend]
+$windowsTimeout    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+$resolveMetadataPwsh      - name: Bootstrap workspace
+        run: flutter pub get
+$archiveZipPwsh  package-ios:
+    needs: [verify, verify-backend]
+$iosTimeout    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+$resolveMetadataBash      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+  publish-release:
+    needs: [package-windows, package-ios]
+$publishTimeout    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+$publishBash''';
+}
+
+List<String> _check(Directory root) => checkWorkflowsDirectory(root);
+
+void main() {
+  late Directory root;
+
+  setUp(() {
+    root = _makeTempRoot();
+  });
+
+  tearDown(() {
+    root.deleteSync(recursive: true);
+  });
+
+  group('positive fixtures (valid workflows pass)', () {
+    test('valid ci.yml + release.yml pair yields 0 violations', () {
+      _writeWorkflow(root, 'ci.yml', _validCiYml);
+      _writeWorkflow(root, 'release.yml', _validReleaseYml());
+      expect(_check(root), isEmpty);
+    });
+  });
+
+  group('negative fixtures (fail-open patterns are rejected)', () {
+    List<String> violationsWith(String releaseYml) {
+      _writeWorkflow(root, 'ci.yml', _validCiYml);
+      _writeWorkflow(root, 'release.yml', releaseYml);
+      return _check(root);
+    }
+
+    test('bash multi-command step without set -euo pipefail is rejected', () {
+      final yml = _validReleaseYml(
+        resolveMetadataBash: '''
+      - name: Resolve release metadata
+        run: |
+          tag="x"
+          echo "RELEASE_TAG=\$tag" >> "\$GITHUB_ENV"
+''',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains(
+          'multi-command bash step that must start with "set -euo pipefail"',
+        ),
+      );
+    });
+
+    test('pwsh multi-command step without ErrorActionPreference is rejected',
+        () {
+      final yml = _validReleaseYml(
+        resolveMetadataPwsh: '''
+      - name: Resolve release metadata
+        shell: pwsh
+        run: |
+          \$tag = "x"
+''',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains('must set \$ErrorActionPreference = \'Stop\''),
+      );
+    });
+
+    test(
+        'pwsh step running native command without \$LASTEXITCODE check '
+        'is rejected', () {
+      final yml = _validReleaseYml(
+        archiveZipPwsh: '''
+      - name: Archive Windows zip
+        shell: pwsh
+        run: |
+          \$ErrorActionPreference = 'Stop'
+          git rev-parse HEAD
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "a/*" -DestinationPath "d.zip" -Force
+''',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains('native command "git rev-parse HEAD"'),
+      );
+    });
+
+    test('job without timeout-minutes is rejected', () {
+      final yml = _validReleaseYml(iosTimeout: '');
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains(
+          'job "package-ios" must declare a positive integer "timeout-minutes"',
+        ),
+      );
+    });
+
+    test('release.yml without concurrency block is rejected', () {
+      final yml = _validReleaseYml(concurrencyBlock: '');
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains('missing workflow-level "concurrency" mapping'),
+      );
+    });
+
+    test('concurrency group not keyed on the tag ref is rejected', () {
+      final yml = _validReleaseYml(
+        concurrencyBlock: '''
+concurrency:
+  group: release-fixed
+  cancel-in-progress: false
+''',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains('concurrency.group must include the tag ref'),
+      );
+    });
+
+    test('cancel-in-progress: true on a release publish is rejected', () {
+      final yml = _validReleaseYml(
+        concurrencyBlock: '''
+concurrency:
+  group: \${{ github.event_name == 'push' && format('release-{0}-{1}', github.workflow, github.ref_name) }}
+  cancel-in-progress: true
+''',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains('concurrency.cancel-in-progress must be false'),
+      );
+    });
+
+    test('missing arch guard fail-closed exit check is still rejected', () {
+      final yml = _validReleaseYml().replaceFirst(
+        '          dart test tool/arch_guard_test.dart\n',
+        '          dart test tool/arch_guard_test.dart\n'
+            '          dart run tool/check_workflows.dart\n',
+      );
+      final violations = violationsWith(yml);
+      expect(violations, isNotEmpty);
+      expect(
+        violations.join('\n'),
+        contains(
+          'command "dart test tool/arch_guard_test.dart" is fail-open',
+        ),
+      );
+    });
+  });
+
+  group('ci.yml #313 negative fixtures (fail-closed build-ios aggregation)',
+      () {
+    List<String> ciViolations(String ciYml) {
+      _writeWorkflow(root, 'ci.yml', ciYml);
+      _writeWorkflow(root, 'release.yml', _validReleaseYml());
+      return _check(root).toList();
+    }
+
+    String mutate(String from, String to) {
+      expect(_validCiYml, contains(from), reason: 'fixture drifted');
+      return _validCiYml.replaceFirst(from, to);
+    }
+
+    test('feat/** push trigger (twin runs) is rejected', () {
+      final v = ciViolations(
+        mutate('branches: [master]', "branches: [master, 'feat/**']"),
+      );
+      expect(
+          v.join('\n'), contains('on.push.branches must be exactly [master]'));
+    });
+
+    test('isolated candidate branch push trigger is accepted', () {
+      final v = ciViolations(
+        mutate(
+          'branches: [master]',
+          "branches: [master, 'feat/fresa-candidate-2026-12-29']",
+        ),
+      );
+      expect(v, isEmpty);
+    });
+
+    test('unrelated feature branch push trigger is rejected', () {
+      final v = ciViolations(
+        mutate(
+          'branches: [master]',
+          "branches: [master, 'feat/unrelated-branch']",
+        ),
+      );
+      expect(
+          v.join('\n'), contains('on.push.branches must be exactly [master]'));
+    });
+
+    test('build-ios without if: always() is rejected', () {
+      final v = ciViolations(mutate('    if: always()\n', ''));
+      expect(v.join('\n'), contains('must declare "if: always()"'));
+    });
+
+    test('build-ios not needing every ios-* job is rejected', () {
+      final v = ciViolations(
+        mutate('needs: [ios-build-release, ios-e2e]', 'needs: [ios-e2e]'),
+      );
+      expect(
+        v.join('\n'),
+        contains('build-ios aggregation job must need "ios-build-release"'),
+      );
+    });
+
+    test('an unaggregated extra ios-* job is rejected', () {
+      final v = ciViolations(
+        '$_validCiYml'
+        '  ios-e2e-extra:\n'
+        '    needs: [verify-backend]\n'
+        '    runs-on: macos-15-intel\n'
+        '    timeout-minutes: 30\n'
+        '    steps:\n'
+        '      - uses: actions/checkout@v4\n',
+      );
+      expect(
+        v.join('\n'),
+        contains('build-ios aggregation job must need "ios-e2e-extra"'),
+      );
+    });
+
+    test('build-ios not reading toJson(needs) is rejected', () {
+      final v = ciViolations(
+        mutate('toJson(needs)', 'github.run_id'),
+      );
+      expect(v.join('\n'), contains('must read needs via toJson(needs)'));
+    });
+
+    test('aggregator that never fails non-success results is rejected', () {
+      final v = ciViolations(
+        mutate(_aggregatorGuardLine, '          echo done\n'),
+      );
+      expect(
+        v.join('\n'),
+        contains('must require every upstream result == "success"'),
+      );
+    });
+
+    test('continue-on-error on a job is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '  ios-e2e:\n    needs: [verify-backend]\n',
+          '  ios-e2e:\n    continue-on-error: true\n    needs: [verify-backend]\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('job "ios-e2e" must not set continue-on-error'),
+      );
+    });
+
+    test('continue-on-error on a step is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '      - name: E2E\n',
+          '      - name: E2E\n        continue-on-error: true\n',
+        ),
+      );
+      expect(
+          v.join('\n'), contains('step "E2E" must not set continue-on-error'));
+    });
+
+    test('missing one of the 4 required status-check jobs is rejected', () {
+      final v = ciViolations(
+        mutate('  build-windows:\n', '  build-windows-renamed:\n'),
+      );
+      expect(
+        v.join('\n'),
+        contains('missing required status-check job "build-windows"'),
+      );
+    });
+
+    test('verify not running the workflow guard is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          dart test tool/check_workflows_test.dart\n'
+              '          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }\n',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains(
+          'Architecture dependency guard missing command '
+          '"dart test tool/check_workflows_test.dart"',
+        ),
+      );
+    });
+
+    test('ios job without timeout-minutes is rejected', () {
+      final v = ciViolations(
+        mutate('    timeout-minutes: 40\n', ''),
+      );
+      expect(
+        v.join('\n'),
+        contains(
+          'job "ios-build-release" must declare a positive integer '
+          '"timeout-minutes"',
+        ),
+      );
+    });
+
+    test('redundant flutter build ios --simulator in ios-e2e is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          ECHO_DRIVER_DEVICE_LOG_PATH="\$OUT/device.log" ECHO_DRIVER_LOG_STATS_PATH="\$OUT/driver_log_stats.json" ci_e2e_run_bounded 300 15 "ios_smb_e2e" -- flutter drive --no-pub --use-application-binary=build/ios/iphonesimulator/Runner.app --driver=test_driver/integration_test.dart --target=integration_test/foo.dart\n',
+          '          ci_e2e_run_bounded 300 15 "ios_smb_e2e" -- flutter test -r expanded --no-pub integration_test/foo.dart\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('must not run redundant "flutter build ios --simulator"'),
+      );
+    });
+
+    test('flutter drive without --use-application-binary is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '--use-application-binary=build/ios/iphonesimulator/Runner.app ',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('runs "flutter drive" without "--use-application-binary="'),
+      );
+    });
+
+    test('unbounded flutter test without ci_e2e_run_bounded is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          ci_e2e_init "\$STATE" "\$OUT" "\$SIM_UDID"\n'
+              '          ci_e2e_stage "flutter_build_smb"\n'
+              '          ci_e2e_run_bounded 900 15 "ios_smb_build" -- flutter build ios --simulator --debug --no-pub --target=integration_test/foo.dart\n'
+              '          ci_e2e_stage "simctl_bootstatus_smb"\n'
+              '          xcrun simctl bootstatus "\$SIM_UDID" -b\n'
+              '          ci_e2e_stage "flutter_drive_smb"\n'
+              '          ECHO_DRIVER_DEVICE_LOG_PATH="\$OUT/device.log" ECHO_DRIVER_LOG_STATS_PATH="\$OUT/driver_log_stats.json" ci_e2e_run_bounded 300 15 "ios_smb_e2e" -- flutter drive --no-pub --use-application-binary=build/ios/iphonesimulator/Runner.app --driver=test_driver/integration_test.dart --target=integration_test/foo.dart\n'
+              '          python3 tool/ci/e2e_evidence.py verify-suite --suite smb_align --out-dir "\$OUT" --build-outcome success --bootstatus-outcome success --drive-outcome success\n',
+          '          flutter test -r expanded --no-pub integration_test/foo.dart\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('runs iOS E2E build/test without "ci_e2e_run_bounded"'),
+      );
+    });
+
+    test('bootstatus before flutter build ios --simulator is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          ci_e2e_stage "flutter_build_smb"\n'
+              '          ci_e2e_run_bounded 900 15 "ios_smb_build" -- flutter build ios --simulator --debug --no-pub --target=integration_test/foo.dart\n'
+              '          ci_e2e_stage "simctl_bootstatus_smb"\n'
+              '          xcrun simctl bootstatus "\$SIM_UDID" -b\n',
+          '          ci_e2e_stage "simctl_bootstatus_smb"\n'
+              '          xcrun simctl bootstatus "\$SIM_UDID" -b\n'
+              '          ci_e2e_stage "flutter_build_smb"\n'
+              '          ci_e2e_run_bounded 900 15 "ios_smb_build" -- flutter build ios --simulator --debug --no-pub --target=integration_test/foo.dart\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('calls "xcrun simctl bootstatus" before "flutter build ios --simulator"'),
+      );
+    });
+
+    test('hardcoded removed_no_duplicate_build outcome is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          ci_e2e_stage "flutter_drive_smb"\n',
+          '          OUTCOME_PREBUILD=removed_no_duplicate_build\n'
+              '          ci_e2e_stage "flutter_drive_smb"\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('forbidden hardcoded outcome "removed_no_duplicate_build"'),
+      );
+    });
+
+    test('missing ci_e2e_init or ci_e2e_stage is rejected', () {
+      final v = ciViolations(
+        mutate('          ci_e2e_init "\$STATE" "\$OUT" "\$SIM_UDID"\n', ''),
+      );
+      expect(
+        v.join('\n'),
+        contains('must call both "ci_e2e_init" and "ci_e2e_stage"'),
+      );
+    });
+
+    test('flutter drive without VM Service driver log env vars is rejected', () {
+      final v = ciViolations(
+        mutate(
+          'ECHO_DRIVER_DEVICE_LOG_PATH="\$OUT/device.log" ECHO_DRIVER_LOG_STATS_PATH="\$OUT/driver_log_stats.json" ',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('without ECHO_DRIVER_DEVICE_LOG_PATH / ECHO_DRIVER_LOG_STATS_PATH'),
+      );
+    });
+
+    test('flutter drive without e2e_evidence.py verify-suite is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          python3 tool/ci/e2e_evidence.py verify-suite --suite smb_align --out-dir "\$OUT" --build-outcome success --bootstatus-outcome success --drive-outcome success\n',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('without "e2e_evidence.py verify-suite"'),
+      );
+    });
+
+    test('build-ios aggregator without verdict sha check is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          echo "v.get(\'sha\')" >/dev/null\n',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('must verify verdict sha matches github.sha'),
+      );
+    });
+  });
+
+  group('fixture sanity', () {
+    test('all fixtures are parseable YAML mappings with jobs', () {
+      final docs = <String, String>{
+        'ci.yml': _validCiYml,
+        'release.yml': _validReleaseYml(),
+      };
+      for (final entry in docs.entries) {
+        final doc = loadYaml(entry.value);
+        expect(doc, isA<YamlMap>(), reason: entry.key);
+        expect((doc as YamlMap)['jobs'], isA<YamlMap>());
+        expect(doc['on'], isNotNull, reason: entry.key);
+      }
+    });
+  });
+}
