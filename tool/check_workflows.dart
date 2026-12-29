@@ -284,13 +284,14 @@ void _checkStepShellHardening(
   }
 
   // A single command whose own exit code fails the step is fail-closed by
-  // construction; shell hardening only matters for multi-command bodies.
+  // construction; shell hardening only matters for multi-command bodies or
+  // single-line script fragments that can swallow a native failure.
   if (lines.length == 1) {
-    return;
-  }
-  if (_singleCommandTrustedPrefixes.any(lines[0].startsWith) &&
-      lines.length == 1) {
-    return;
+    final isTrustedSingleCommand =
+        _singleCommandTrustedPrefixes.any(lines[0].startsWith);
+    if (isTrustedSingleCommand) {
+      return;
+    }
   }
 
   final declaredShell = step['shell']?.toString().trim();
@@ -327,22 +328,14 @@ void _checkStepShellHardening(
   if (!lines.contains(r"$ErrorActionPreference = 'Stop'")) {
     violations.add(
       '$wfName: job "$jobName" step "$stepName" is a multi-command pwsh step '
-      'that must set ' +
-          r"$ErrorActionPreference = 'Stop'",
+      "that must set \$ErrorActionPreference = 'Stop'",
     );
   }
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
-    final isCmdletInvocation = RegExp(
-      r'^(\$[A-Za-z_]|New-Item|Compress-Archive|Add-Content|Set-Content|Copy-Item|Remove-Item|Move-Item|Out-Null)',
-    ).hasMatch(line);
-    if (!isCmdletInvocation) {
-      continue;
-    }
-    // Native executables (git, dart, npm) are checked via $LASTEXITCODE;
-    // cmdlets throw under Stop, so only native-looking invocations need the
-    // explicit exit-code check. Lines starting with `$var =` may assign the
-    // output of a native command: flag them when followed by no check.
+    // Native executables (git, dart, npm) fail the step silently unless their
+    // exit code is checked explicitly; cmdlets throw under Stop. Lines
+    // starting with `$var =` may assign the output of a native command.
     final nextLine = (i + 1 < lines.length) ? lines[i + 1] : '';
     final hasExitCheck = RegExp(
       r'^if\s*\(\s*\$LASTEXITCODE\s*-ne\s*0\s*\)\s*\{\s*exit\s+\$LASTEXITCODE\s*\}$',
