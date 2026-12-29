@@ -16,6 +16,7 @@ import 'package:smb_connect/src/smb/authentication_type.dart';
 import 'package:smb_connect/src/smb/file_entry.dart';
 import 'package:smb_connect/src/smb/nt_status.dart';
 import 'package:smb_connect/src/smb/ntlm_password_authenticator.dart';
+import 'package:smb_connect/src/smb_constants.dart';
 import 'package:smb_connect/src/utils/base.dart';
 import 'package:smb_connect/src/utils/extensions.dart';
 import 'package:smb_connect/src/utils/strings.dart';
@@ -63,9 +64,10 @@ abstract class SmbConnect {
     Configuration config,
     // Credentials credentials,
     String host, {
+    int port = SmbConstants.DEFAULT_PORT,
     Function(SmbConnect)? onDisconnect,
   }) async {
-    SmbTransport transport = SmbTransport(config, host);
+    SmbTransport transport = SmbTransport(config, host, port);
     if (!await transport.ensureConnected()) {
       throw "Can't connect to $host";
     }
