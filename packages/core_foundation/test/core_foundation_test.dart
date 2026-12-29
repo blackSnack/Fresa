@@ -301,4 +301,30 @@ void main() {
       await logger.dispose();
     });
   });
+
+  group('MediaSourceHandle managed local-reference contract (#261, #308)', () {
+    test('classifies local-bookmark:// and phasset:// exclusively via canonical prefixes', () {
+      const bookmarkRef =
+          '${MediaSourceHandle.localBookmarkSchemePrefix}BASE64_TOKEN';
+      const photoRef =
+          '${MediaSourceHandle.photoAssetSchemePrefix}ASSET-1%2FL0%2F001/Clip.mov';
+
+      expect(MediaSourceHandle.isManagedLocalReference(bookmarkRef), isTrue);
+      expect(MediaSourceHandle.isPhotoAssetReference(bookmarkRef), isFalse);
+
+      expect(MediaSourceHandle.isManagedLocalReference(photoRef), isTrue);
+      expect(MediaSourceHandle.isPhotoAssetReference(photoRef), isTrue);
+
+      for (final nonManaged in const <String>[
+        '/var/mobile/Media/lesson.mp4',
+        r'C:\Videos\lesson.mp4',
+        'smb://nas.local/Share/ep1.mkv',
+        'https://example.com/audio.mp3',
+        '',
+      ]) {
+        expect(MediaSourceHandle.isManagedLocalReference(nonManaged), isFalse);
+        expect(MediaSourceHandle.isPhotoAssetReference(nonManaged), isFalse);
+      }
+    });
+  });
 }

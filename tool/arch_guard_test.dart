@@ -31,6 +31,14 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'feature-player-no-media-kit',
   'feature-test-no-infra-import',
   'feature-test-no-surface-size-device-mock',
+  'test-widgets-no-fake-async-deadlock',
+  'test-echo-app-requires-device-class',
+  'test-no-unisolated-rfc1918-ip',
+  'composition-root-dispose-wiring',
+  'no-nullable-enum-inequality',
+  'feature-ui-no-direct-snackbar',
+  'no-hardcoded-managed-local-ref-literal',
+  'gesture-detector-empty-callback-semantics',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
   'feature-no-sibling-dep',
@@ -45,10 +53,10 @@ void main() {
 
       final catalogIds =
           architectureRuleRegistry.map((r) => r.catalogId).toSet();
-      for (var i = 1; i <= 16; i++) {
+      for (var i = 1; i <= 21; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
-      expect(catalogIds, containsAll(<String>['T1', 'T2', 'F2-01', 'F2-01A', 'F2-01B', 'F2-01C', 'F1-08', 'F1-09', 'F1-10']));
+      expect(catalogIds, containsAll(<String>['T1', 'T2', 'T3', 'T4', 'T5', 'F2-01', 'F2-01A', 'F2-01B', 'F2-01C', 'F1-08', 'F1-09', 'F1-10']));
       expect(
         catalogIds,
         containsAll(<String>[
@@ -60,7 +68,7 @@ void main() {
       );
     });
 
-    test('enables all 29 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
+    test('enables all 37 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
@@ -2062,6 +2070,596 @@ class BadCueView {
           .toList();
       expect(violations.map((v) => v.line), containsAll(<int>[2, 3, 4, 5]));
       expect(violations, hasLength(4));
+    });
+  });
+
+  group('Issue #308 zero-waiver AST guard rule fixtures (T3-T5, #17-#21)', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp('echo_issue308_guard_');
+    });
+
+    tearDown(() async {
+      if (await tempRoot.exists()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test('scans apps/*/integration_test/, apps/*/test/, and packages/*/test/ and fails on syntax errors', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/integration_test/broken_e2e_test.dart',
+        'void main( {\n',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/test/broken_app_test.dart',
+        'final x = ;\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/engine_vfs/test/broken_pkg_test.dart',
+        'class {\n',
+      );
+
+      final parsePaths = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'ast-parse-error')
+          .map((v) => v.path)
+          .toSet();
+      expect(
+        parsePaths,
+        equals(<String>{
+          'apps/echo_app/integration_test/broken_e2e_test.dart',
+          'apps/echo_app/test/broken_app_test.dart',
+          'packages/engine_vfs/test/broken_pkg_test.dart',
+        }),
+      );
+    });
+
+    test('rule T3 test-widgets-no-fake-async-deadlock positive allows addTearDown, sync IO, tester.runAsync, and regular test()', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/test/good_fake_async_test.dart',
+        '''
+import 'dart:io';
+
+void main() {
+  test('regular async test can await cancel and IO', () async {
+    final dir = await Directory.systemTemp.createTemp('ok_');
+    final sub = stream.listen((_) {});
+    await sub.cancel();
+    await dir.delete(recursive: true);
+  });
+
+  testWidgets('safe FakeAsync widget test', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('ok_');
+    final file = File('\${dir.path}/a.txt')..writeAsStringSync('hi');
+    final sub = stream.listen((_) {});
+    addTearDown(() async {
+      await sub.cancel();
+      await dir.delete(recursive: true);
+    });
+    await tester.runAsync(() async {
+      await file.readAsString();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      await server.close();
+    });
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-widgets-no-fake-async-deadlock')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule T3 test-widgets-no-fake-async-deadlock negative catches inline await cancel and unguarded async dart:io in testWidgets', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/test/bad_fake_async_test.dart',
+        '''
+import 'dart:io';
+
+void main() {
+  testWidgets('deadlocking FakeAsync widget test', (tester) async {
+    final dir = await Directory.systemTemp.createTemp('bad_');
+    final file = File('\${dir.path}/a.txt');
+    await file.writeAsString('boom');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final sub = stream.listen((_) {});
+    await sub.cancel();
+    await server.close();
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-widgets-no-fake-async-deadlock')
+          .toList();
+      expect(violations.map((v) => v.line), containsAll(<int>[5, 7, 8, 10]));
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[test-widgets-no-fake-async-deadlock]'));
+    });
+
+    test('rule T4 test-echo-app-requires-device-class positive allows explicit hostOs+hostFormFactor and shared helper', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/integration_test/good_bootstrap_e2e_test.dart',
+        '''
+void main() {
+  testWidgets('explicit device class', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: buildRootProviderOverrides(
+          hostOs: HostOperatingSystem.ios,
+          hostFormFactor: DeviceFormFactor.phone,
+        ),
+        child: const EchoApp(),
+      ),
+    );
+  });
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/test/good_helper_test.dart',
+        '''
+void main() {
+  testWidgets('uses shared helper', (tester) async {
+    await tester.pumpWidget(
+      buildEchoAppTestWidget(),
+    );
+    const app = EchoApp();
+    print(app);
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-echo-app-requires-device-class')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule T4 test-echo-app-requires-device-class negative rejects missing hostOs/hostFormFactor in integration_test and app test', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/integration_test/bad_bootstrap_e2e_test.dart',
+        '''
+void main() {
+  testWidgets('missing hostOs and hostFormFactor', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: buildRootProviderOverrides(
+          onboardingCompleted: true,
+        ),
+        child: const EchoApp(),
+      ),
+    );
+  });
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/test/bare_echo_app_test.dart',
+        '''
+void main() {
+  testWidgets('bare EchoApp mount', (tester) async {
+    await tester.pumpWidget(const ProviderScope(child: EchoApp()));
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-echo-app-requires-device-class')
+          .toList();
+      expect(
+        violations.any((v) =>
+            v.path == 'apps/echo_app/integration_test/bad_bootstrap_e2e_test.dart' &&
+            v.line == 5),
+        isTrue,
+      );
+      expect(
+        violations.any((v) =>
+            v.path == 'apps/echo_app/test/bare_echo_app_test.dart' &&
+            v.line == 3),
+        isTrue,
+      );
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[test-echo-app-requires-device-class]'));
+    });
+
+    test('rule T5 test-no-unisolated-rfc1918-ip positive allows synthetic SmbTransport/VfsAdapter and pure unit tests', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/integration_test/good_smb_e2e_test.dart',
+        '''
+final class _FakeVfs implements VfsAdapter {}
+void main() {
+  testWidgets('synthetic transport', (tester) async {
+    final transport = InMemorySmbTransport();
+    const uri = 'smb://192.168.1.42/Share/ep1.mkv';
+    print([transport, uri, _FakeVfs()]);
+  });
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/test/good_ssrf_unit_test.dart',
+        '''
+void main() {
+  test('classifies private IP string', () {
+    expect(isPrivate('http://10.0.0.5/test'), isTrue);
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-no-unisolated-rfc1918-ip')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule T5 test-no-unisolated-rfc1918-ip negative rejects hardcoded RFC1918 IPs without synthetic transport', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/integration_test/bad_lan_probe_e2e_test.dart',
+        '''
+void main() {
+  testWidgets('real LAN IP without transport injection', (tester) async {
+    const lanA = 'smb://192.168.1.50/TV/ep1.mkv';
+    const lanB = 'http://10.20.30.40:8080/dav';
+    const lanC = 'smb://172.16.5.9/Media';
+    print([lanA, lanB, lanC]);
+  });
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'test-no-unisolated-rfc1918-ip')
+          .toList();
+      expect(violations.map((v) => v.line), equals(<int>[3, 4, 5]));
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[test-no-unisolated-rfc1918-ip]'));
+    });
+
+    test('rule #17 composition-root-dispose-wiring positive allows providers registering ref.onDispose and non-disposable services', () {
+      _writeFile(
+        tempRoot,
+        'packages/adapter_media/lib/src/sample_adapter.dart',
+        '''
+final class SampleDisposableAdapter {
+  Future<void> dispose() async {}
+}
+final class PureStatelessAdapter {}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/providers.dart',
+        '''
+final okDisposableProvider = Provider<SampleDisposableAdapter>((ref) {
+  final adapter = SampleDisposableAdapter();
+  ref.onDispose(() {
+    adapter.dispose();
+  });
+  return adapter;
+});
+
+final okStatelessProvider = Provider<PureStatelessAdapter>((ref) {
+  return PureStatelessAdapter();
+});
+
+final okBorrowedWrapperProvider = Provider<HttpStreamUrlValidator>((ref) {
+  return HttpStreamUrlValidator(httpClient: ref.watch(vfsHttpClientProvider));
+});
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'composition-root-dispose-wiring')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule #17 composition-root-dispose-wiring negative catches missing ref.onDispose on disposable singletons in composition root', () {
+      _writeFile(
+        tempRoot,
+        'packages/adapter_media/lib/src/sample_adapter.dart',
+        '''
+final class SampleDisposableAdapter {
+  Future<void> dispose() async {}
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/providers.dart',
+        '''
+final leakedProvider = Provider<SampleDisposableAdapter>((ref) {
+  return SampleDisposableAdapter();
+});
+List<Object> overrides() => <Object>[
+  playbackTransportPortProvider.overrideWith((ref) {
+    return MediaKitEngineAdapter();
+  }),
+];
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/composition_root.dart',
+        '''
+List<Object> rootOverrides() => <Object>[
+  vfsAdapterFactoryProvider.overrideWith((ref) {
+    final transport = CompositeSmbTransport();
+    return (_, __) => transport;
+  }),
+];
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'composition-root-dispose-wiring')
+          .toList();
+      expect(
+        violations
+            .where((v) => v.path == 'apps/echo_app/lib/src/providers.dart')
+            .map((v) => v.line),
+        equals(<int>[1, 5]),
+      );
+      expect(
+        violations
+            .where((v) => v.path == 'apps/echo_app/lib/src/composition_root.dart')
+            .map((v) => v.line),
+        equals(<int>[2]),
+      );
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[composition-root-dispose-wiring]'));
+    });
+
+    test('rule #18 no-nullable-enum-inequality positive allows explicit null handling, ==, and != null', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/application/safe_enum.dart',
+        '''
+enum ShadowPhase { none, recording, comparing }
+final class Holder { const Holder(this.phase); final ShadowPhase phase; }
+
+bool checkSafe(Holder? h) {
+  final a = h != null && h.phase != ShadowPhase.none;
+  final b = (h?.phase ?? ShadowPhase.none) != ShadowPhase.none;
+  final c = h?.phase == ShadowPhase.comparing;
+  final d = h?.phase != null;
+  return a || b || c || d;
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-nullable-enum-inequality')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule #18 no-nullable-enum-inequality negative catches nullable-chain enum != on both sides', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/application/bad_enum.dart',
+        '''
+enum ShadowPhase { none, recording }
+final class Holder { const Holder(this.phase); final ShadowPhase phase; }
+
+bool checkBad(Holder? h) {
+  if (h?.phase != ShadowPhase.none) return true;
+  if (ShadowPhase.none != h?.phase) return true;
+  return false;
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-nullable-enum-inequality')
+          .toList();
+      expect(violations.map((v) => v.line), equals(<int>[5, 6]));
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[no-nullable-enum-inequality]'));
+    });
+
+    test('rule #19 feature-ui-no-direct-snackbar positive allows showEchoToast in feature_* and SnackBar fallback in core_style', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_style/lib/src/echo_toast.dart',
+        '''
+void fallbackToast(dynamic context, String msg) {
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: msg));
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/good_toast.dart',
+        '''
+// Never call ScaffoldMessenger or SnackBar here.
+void notify(dynamic context) {
+  showEchoToast(context, 'Saved');
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-ui-no-direct-snackbar')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule #19 feature-ui-no-direct-snackbar negative catches ScaffoldMessenger and SnackBar in feature_*', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_import/lib/src/ui/bad_toast.dart',
+        '''
+void notify(dynamic context) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    const SnackBar(content: 'Imported'),
+  );
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'feature-ui-no-direct-snackbar')
+          .toList();
+      expect(violations.map((v) => v.line), containsAll(<int>[2, 3]));
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[feature-ui-no-direct-snackbar]'));
+    });
+
+    test('rule #20 no-hardcoded-managed-local-ref-literal positive allows MediaSourceHandle definitions and doc comments', () {
+      _writeFile(
+        tempRoot,
+        'packages/core_foundation/lib/src/media_source_handle.dart',
+        '''
+final class MediaSourceHandle {
+  static const String localBookmarkSchemePrefix = 'local-bookmark://';
+  static const String photoAssetSchemePrefix = 'phasset://';
+}
+''',
+      );
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/resolver.dart',
+        '''
+/// Handles `local-bookmark://` and `phasset://` via MediaSourceHandle.
+bool isManaged(String uri) => MediaSourceHandle.isManagedLocalReference(uri);
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-hardcoded-managed-local-ref-literal')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule #20 no-hardcoded-managed-local-ref-literal negative catches hardcoded local-bookmark:// and phasset:// outside MediaSourceHandle', () {
+      _writeFile(
+        tempRoot,
+        'apps/echo_app/lib/src/bad_resolver.dart',
+        '''
+bool isManaged(String uri) {
+  return uri.startsWith('local-bookmark://') || uri.startsWith('phasset://');
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'no-hardcoded-managed-local-ref-literal')
+          .toList();
+      expect(violations, hasLength(2));
+      expect(violations.every((v) => v.line == 2), isTrue);
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(
+        err.toString(),
+        contains('[no-hardcoded-managed-local-ref-literal]'),
+      );
+    });
+
+    test('rule #21 gesture-detector-empty-callback-semantics positive allows excludeFromSemantics: true, non-empty callbacks, and non-interactive children', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/good_bar.dart',
+        '''
+Object buildBar() {
+  final a = GestureDetector(
+    excludeFromSemantics: true,
+    onTap: () {},
+    child: Row(children: <Object>[InkWell(onTap: () {}), IconButton(onPressed: () {})]),
+  );
+  final b = GestureDetector(
+    onTap: () { print('real'); },
+    child: Row(children: <Object>[InkWell(onTap: () {})]),
+  );
+  final c = GestureDetector(
+    onTap: () {},
+    child: Semantics(button: false, child: Opacity(child: DecoratedBox())),
+  );
+  return <Object>[a, b, c];
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'gesture-detector-empty-callback-semantics')
+          .toList();
+      expect(violations, isEmpty);
+    });
+
+    test('rule #21 gesture-detector-empty-callback-semantics negative catches empty-callback GestureDetector wrapping interactive children without excludeFromSemantics: true', () {
+      _writeFile(
+        tempRoot,
+        'packages/feature_player/lib/src/ui/bad_bar.dart',
+        '''
+Object buildBar() {
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: () {},
+    child: Row(
+      children: <Object>[
+        InkWell(onTap: () {}),
+        IconButton(onPressed: () {}),
+      ],
+    ),
+  );
+}
+''',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'gesture-detector-empty-callback-semantics')
+          .toList();
+      expect(violations, hasLength(1));
+      expect(violations.single.line, 2);
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(
+        err.toString(),
+        contains('[gesture-detector-empty-callback-semantics]'),
+      );
     });
   });
 }

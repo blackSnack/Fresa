@@ -28,6 +28,8 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../test/support/echo_app_test_bootstrap.dart';
+
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
 const String _kIsolatedOctanoveAssetPath =
     'assets/dict/isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv';
@@ -377,11 +379,12 @@ void main() {
       final lexiconWorkDir = Directory(_joinPath(tempDir.path, 'lexicon'))
         ..createSync(recursive: true);
       baseEnLexicon = await _loadBundledBaseEnLexicon(lexiconWorkDir);
+      final hostIdentity = await resolveLiveHostDeviceIdentity();
       root = await bootstrapEchoCompositionRoot(
         storageRoot: storageRoot,
         baseEnLexicon: baseEnLexicon,
-        hostOs: HostOperatingSystem.windows,
-        hostFormFactor: DeviceFormFactor.desktop,
+        hostOs: hostIdentity.hostOs,
+        hostFormFactor: hostIdentity.hostFormFactor,
         animateDictationBreathing: false,
       );
       final compositionRoot = root!;

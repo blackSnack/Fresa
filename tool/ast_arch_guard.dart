@@ -12,7 +12,15 @@ import 'package:yaml/yaml.dart';
 enum ArchRuleStatus { enabled, pending }
 
 /// Repository scopes parsed by the unified AST architecture guard framework.
-enum ArchScope { packagesLib, appsLib, tool, featureTest }
+enum ArchScope {
+  packagesLib,
+  appsLib,
+  tool,
+  featureTest,
+  packageTest,
+  appTest,
+  appIntegrationTest,
+}
 
 /// `pubspec.yaml` dependency section checked by architecture rules.
 enum PubspecDepSection { dependencies, devDependencies, dependencyOverrides }
@@ -164,6 +172,7 @@ final class ParsedDartFile {
     required this.packageName,
     required this.relPath,
     required this.isL10n,
+    required this.content,
     required this.unit,
     required this.lineInfo,
     required this.directives,
@@ -174,6 +183,7 @@ final class ParsedDartFile {
   final String packageName;
   final String relPath;
   final bool isL10n;
+  final String content;
   final CompilationUnit unit;
   final LineInfo lineInfo;
   final List<DirectiveRef> directives;
@@ -446,6 +456,78 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkFeatureTestNoSurfaceSizeDeviceMock,
   ),
   ArchRuleSpec(
+    catalogId: 'T3',
+    id: 'test-widgets-no-fake-async-deadlock',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'testWidgets bodies (FakeAsync) must not directly await *.cancel() (use addTearDown) or invoke unguarded async dart:io calls outside tester.runAsync(...).',
+    evaluator: _checkTestWidgetsNoFakeAsyncDeadlock,
+  ),
+  ArchRuleSpec(
+    catalogId: 'T4',
+    id: 'test-echo-app-requires-device-class',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Tests and integration_test/ files mounting EchoApp must explicitly initialize DeviceClass (hostOs + hostFormFactor) or use the shared EchoApp test bootstrap helper (ADR-0005).',
+    evaluator: _checkTestEchoAppRequiresDeviceClass,
+  ),
+  ArchRuleSpec(
+    catalogId: 'T5',
+    id: 'test-no-unisolated-rfc1918-ip',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Tests must not embed RFC1918 private IPv4 literals (10.*, 192.168.*, 172.16-31.*) without an explicitly injected synthetic transport or network fake.',
+    evaluator: _checkTestNoUnisolatedRfc1918Ip,
+  ),
+  ArchRuleSpec(
+    catalogId: '#17',
+    id: 'composition-root-dispose-wiring',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Composition-root providers constructing disposable adapter singletons must register ref.onDispose(...) (#279).',
+    evaluator: _checkCompositionRootDisposeWiring,
+  ),
+  ArchRuleSpec(
+    catalogId: '#18',
+    id: 'no-nullable-enum-inequality',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Forbid nullable-chain enum inequality (?.field != EnumType.value) without explicit null handling (#275, #282).',
+    evaluator: _checkNoNullableEnumInequality,
+  ),
+  ArchRuleSpec(
+    catalogId: '#19',
+    id: 'feature-ui-no-direct-snackbar',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'feature_*/lib/ must use unified top Toast (showEchoToast in core_style) instead of direct ScaffoldMessenger / SnackBar calls (#273).',
+    evaluator: _checkFeatureUiNoDirectSnackBar,
+  ),
+  ArchRuleSpec(
+    catalogId: '#20',
+    id: 'no-hardcoded-managed-local-ref-literal',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Forbid hardcoded local-bookmark:// and phasset:// scheme literals outside MediaSourceHandle (#261).',
+    evaluator: _checkNoHardcodedManagedLocalRefLiteral,
+  ),
+  ArchRuleSpec(
+    catalogId: '#21',
+    id: 'gesture-detector-empty-callback-semantics',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#308',
+    description:
+        'Empty-callback GestureDetector wrapping interactive children must set excludeFromSemantics: true so XCUITest / accessibility semantics are not swallowed (#297).',
+    evaluator: _checkGestureDetectorEmptyCallbackSemantics,
+  ),
+  ArchRuleSpec(
     catalogId: 'legacy-engine-dep',
     id: 'engine-dep-direction',
     status: ArchRuleStatus.enabled,
@@ -580,10 +662,29 @@ RepoSnapshot _buildSnapshot(Directory repoRoot) {
       for (final file in _sortedDartFiles(Directory(p.join(subDir.path, 'lib')))) {
         dartFiles.add(_parseDartFile(repoRoot, file, libScope, dirName));
       }
-      if (!isApp && dirName.startsWith('feature_')) {
+      if (!isApp) {
+        final testScope = dirName.startsWith('feature_')
+            ? ArchScope.featureTest
+            : ArchScope.packageTest;
+        for (final file in _sortedDartFiles(Directory(p.join(subDir.path, 'test')))) {
+          dartFiles.add(_parseDartFile(repoRoot, file, testScope, dirName));
+        }
+      } else {
         for (final file in _sortedDartFiles(Directory(p.join(subDir.path, 'test')))) {
           dartFiles.add(
-            _parseDartFile(repoRoot, file, ArchScope.featureTest, dirName),
+            _parseDartFile(repoRoot, file, ArchScope.appTest, dirName),
+          );
+        }
+        for (final file in _sortedDartFiles(
+          Directory(p.join(subDir.path, 'integration_test')),
+        )) {
+          dartFiles.add(
+            _parseDartFile(
+              repoRoot,
+              file,
+              ArchScope.appIntegrationTest,
+              dirName,
+            ),
           );
         }
       }
@@ -650,6 +751,7 @@ ParsedDartFile _parseDartFile(
     packageName: packageName,
     relPath: relPath,
     isL10n: relPath.contains('/l10n/'),
+    content: content,
     unit: parsed.unit,
     lineInfo: parsed.lineInfo,
     directives: collector.directives,
@@ -4182,4 +4284,1528 @@ List<ArchViolation> _checkFeatureTestNoInfraImport(RepoSnapshot snapshot) {
     }
   }
   return violations;
+}
+
+// ---------------------------------------------------------------------------
+// Rule T3: test-widgets-no-fake-async-deadlock (#308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _asyncDartIoInstanceMethods = <String>{
+  'exists',
+  'create',
+  'delete',
+  'readAsBytes',
+  'readAsString',
+  'readAsLines',
+  'writeAsBytes',
+  'writeAsString',
+  'length',
+  'stat',
+  'rename',
+  'copy',
+  'open',
+  'openRead',
+  'openWrite',
+  'createTemp',
+  'list',
+  'flush',
+  'lastModified',
+};
+
+const Map<String, Set<String>> _asyncDartIoStaticMethods = <String, Set<String>>{
+  'HttpServer': <String>{'bind', 'bindSecure'},
+  'Socket': <String>{'connect', 'startConnect'},
+  'RawSocket': <String>{'connect', 'startConnect'},
+  'ServerSocket': <String>{'bind'},
+  'Process': <String>{'run', 'start'},
+  'InternetAddress': <String>{'lookup'},
+};
+
+const Set<String> _dartIoEntityTypes = <String>{
+  'File',
+  'Directory',
+  'Link',
+  'FileSystemEntity',
+  'RandomAccessFile',
+  'IOSink',
+};
+
+List<ArchViolation> _checkTestWidgetsNoFakeAsyncDeadlock(
+  RepoSnapshot snapshot,
+) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.featureTest &&
+        file.scope != ArchScope.packageTest &&
+        file.scope != ArchScope.appTest) {
+      continue;
+    }
+    if (!file.content.contains('testWidgets')) continue;
+    final importsDartIo = file.directives.any(
+      (d) => d.kind == DirectiveKind.importDirective && d.uri == 'dart:io',
+    );
+    if (!importsDartIo && !file.content.contains('.cancel(')) continue;
+    final ioVars = <String>{};
+    if (importsDartIo) {
+      file.unit.accept(_DartIoVarCollector(ioVars));
+    }
+    final visitor = _TestWidgetsFakeAsyncVisitor(
+      file: file,
+      importsDartIo: importsDartIo,
+      ioVars: ioVars,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _DartIoVarCollector extends RecursiveAstVisitor<void> {
+  _DartIoVarCollector(this.ioVars);
+
+  final Set<String> ioVars;
+
+  bool _isDartIoType(TypeAnnotation? type) =>
+      type is NamedType && _dartIoEntityTypes.contains(type.name.lexeme);
+
+  bool _isDartIoExpr(Expression? expr) {
+    if (expr == null) return false;
+    final inner = _unwrapExpression(expr);
+    if (inner is InstanceCreationExpression) {
+      return _dartIoEntityTypes.contains(inner.constructorName.type.name.lexeme);
+    }
+    if (inner is MethodInvocation) {
+      final name = inner.methodName.name;
+      if (_dartIoEntityTypes.contains(name) &&
+          (inner.target == null || inner.target is SimpleIdentifier)) {
+        return true;
+      }
+      if ((name == 'createTemp' || name == 'createTempSync') &&
+          _isDartIoExpr(inner.target)) {
+        return true;
+      }
+    }
+    if (inner is PrefixedIdentifier) {
+      if (inner.prefix.name == 'Directory' &&
+          inner.identifier.name == 'systemTemp') {
+        return true;
+      }
+      if (inner.identifier.name == 'parent' && ioVars.contains(inner.prefix.name)) {
+        return true;
+      }
+    }
+    if (inner is PropertyAccess && inner.propertyName.name == 'parent') {
+      return _isDartIoExpr(inner.target);
+    }
+    if (inner is SimpleIdentifier && ioVars.contains(inner.name)) {
+      return true;
+    }
+    if (inner is AwaitExpression) {
+      return _isDartIoExpr(inner.expression);
+    }
+    return false;
+  }
+
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    final parent = node.parent;
+    final declaredType = parent is VariableDeclarationList ? parent.type : null;
+    if (_isDartIoType(declaredType) || _isDartIoExpr(node.initializer)) {
+      ioVars.add(node.name.lexeme);
+    }
+    super.visitVariableDeclaration(node);
+  }
+
+  @override
+  void visitFieldDeclaration(FieldDeclaration node) {
+    final declaredType = node.fields.type;
+    for (final v in node.fields.variables) {
+      if (_isDartIoType(declaredType) || _isDartIoExpr(v.initializer)) {
+        ioVars.add(v.name.lexeme);
+      }
+    }
+    super.visitFieldDeclaration(node);
+  }
+
+  @override
+  void visitFormalParameterList(FormalParameterList node) {
+    for (final param in node.parameters) {
+      if (_isDartIoType(param.type)) {
+        final name = param.name?.lexeme;
+        if (name != null) ioVars.add(name);
+      }
+    }
+    super.visitFormalParameterList(node);
+  }
+}
+
+final class _TestWidgetsFakeAsyncVisitor extends RecursiveAstVisitor<void> {
+  _TestWidgetsFakeAsyncVisitor({
+    required this.file,
+    required this.importsDartIo,
+    required this.ioVars,
+  });
+
+  final ParsedDartFile file;
+  final bool importsDartIo;
+  final Set<String> ioVars;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  int _testWidgetsDepth = 0;
+  int _safeZoneDepth = 0;
+
+  bool get _inFakeAsyncBody => _testWidgetsDepth > 0 && _safeZoneDepth == 0;
+
+  void _report(int offset, String kind, String detail) {
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$kind')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'test-widgets-no-fake-async-deadlock',
+        path: file.relPath,
+        line: line,
+        detail: detail,
+      ),
+    );
+  }
+
+  bool _isDartIoTarget(Expression? target) {
+    if (target == null) return false;
+    final inner = _unwrapExpression(target);
+    if (inner is InstanceCreationExpression) {
+      return _dartIoEntityTypes.contains(inner.constructorName.type.name.lexeme);
+    }
+    if (inner is MethodInvocation) {
+      final name = inner.methodName.name;
+      if (_dartIoEntityTypes.contains(name) &&
+          (inner.target == null || inner.target is SimpleIdentifier)) {
+        return true;
+      }
+      if ((name == 'createTemp' || name == 'createTempSync') &&
+          _isDartIoTarget(inner.target)) {
+        return true;
+      }
+    }
+    if (inner is SimpleIdentifier) {
+      return ioVars.contains(inner.name);
+    }
+    if (inner is PrefixedIdentifier) {
+      if (inner.prefix.name == 'Directory' &&
+          inner.identifier.name == 'systemTemp') {
+        return true;
+      }
+      if (inner.identifier.name == 'parent' &&
+          ioVars.contains(inner.prefix.name)) {
+        return true;
+      }
+    }
+    if (inner is PropertyAccess) {
+      if (inner.propertyName.name == 'parent') {
+        return _isDartIoTarget(inner.target);
+      }
+      if (inner.propertyName.name == 'systemTemp') {
+        final t = inner.target;
+        if (t is SimpleIdentifier && t.name == 'Directory') return true;
+        if (t is PrefixedIdentifier && t.identifier.name == 'Directory') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _isStaticDartIoCall(MethodInvocation node) {
+    final methodName = node.methodName.name;
+    final target = node.target;
+    String? className;
+    if (target is SimpleIdentifier) {
+      className = target.name;
+    } else if (target is PrefixedIdentifier) {
+      className = target.identifier.name;
+    }
+    if (className == null) return false;
+    final methods = _asyncDartIoStaticMethods[className];
+    return methods != null && methods.contains(methodName);
+  }
+
+  @override
+  void visitNamedArgument(NamedArgument node) {
+    // Closures passed as named factory/callback parameters (e.g. `bindServer:`,
+    // `assetStringLoader:`, `onCleanup:`) are invoked later on their own event
+    // loop or inside `tester.runAsync`, not immediately in the testWidgets body.
+    if (_inFakeAsyncBody && node.argumentExpression is FunctionExpression) {
+      _safeZoneDepth++;
+      try {
+        super.visitNamedArgument(node);
+      } finally {
+        _safeZoneDepth--;
+      }
+      return;
+    }
+    super.visitNamedArgument(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'testWidgets' && node.argumentList.arguments.length >= 2) {
+      final callback = node.argumentList.arguments[1];
+      _testWidgetsDepth++;
+      try {
+        callback.accept(this);
+      } finally {
+        _testWidgetsDepth--;
+      }
+      return;
+    }
+
+    if (_testWidgetsDepth > 0 &&
+        (name == 'runAsync' || name == 'addTearDown')) {
+      _safeZoneDepth++;
+      try {
+        super.visitMethodInvocation(node);
+      } finally {
+        _safeZoneDepth--;
+      }
+      return;
+    }
+
+    if (_inFakeAsyncBody && importsDartIo) {
+      if (_isStaticDartIoCall(node)) {
+        _report(
+          node.offset,
+          'dart-io-static:$name',
+          'Async dart:io call "${node.toSource()}" inside testWidgets must run inside tester.runAsync(...) to avoid FakeAsync deadlocks (T3, #308).',
+        );
+      } else if (_asyncDartIoInstanceMethods.contains(name) &&
+          _isDartIoTarget(node.realTarget)) {
+        _report(
+          node.offset,
+          'dart-io-instance:$name',
+          'Async dart:io method ".$name(...)" inside testWidgets must use *Sync or run inside tester.runAsync(...) to avoid FakeAsync deadlocks (T3, #308).',
+        );
+      }
+    }
+
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitAwaitExpression(AwaitExpression node) {
+    if (_inFakeAsyncBody) {
+      final expr = _unwrapExpression(node.expression);
+      if (expr is MethodInvocation &&
+          expr.methodName.name == 'cancel' &&
+          expr.target != null) {
+        _report(
+          node.offset,
+          'await-cancel',
+          'Direct "await ${expr.toSource()}" inside testWidgets can deadlock FakeAsync; register cleanup via addTearDown(...) or wrap in tester.runAsync(...) (T3, #308).',
+        );
+      }
+    }
+    super.visitAwaitExpression(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule T4: test-echo-app-requires-device-class (ADR-0005, #308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _echoAppBootstrapHelperNames = <String>{
+  'buildEchoAppTestOverrides',
+  'buildEchoAppTestWidget',
+  'pumpEchoAppForTest',
+  'bootstrapEchoAppForTest',
+};
+
+List<ArchViolation> _checkTestEchoAppRequiresDeviceClass(
+  RepoSnapshot snapshot,
+) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.appIntegrationTest &&
+        file.scope != ArchScope.appTest) {
+      continue;
+    }
+    if (file.relPath.endsWith('/support/echo_app_test_bootstrap.dart')) {
+      continue;
+    }
+    if (!file.content.contains('EchoApp')) continue;
+    final scanner = _EchoAppMountScanner();
+    file.unit.accept(scanner);
+    if (!scanner.mountsEchoApp) continue;
+
+    final helperNodes = _collectEchoAppMountScopes(file.unit);
+    for (final scope in helperNodes) {
+      final visitor = _EchoAppBootstrapScopeVisitor(
+        file: file,
+        fileHasValidRootBootstrap: scanner.hasValidRootBootstrap,
+      );
+      scope.accept(visitor);
+      violations.addAll(visitor.violations);
+    }
+  }
+  return violations;
+}
+
+/// Returns AST scopes (`testWidgets` callbacks and helper functions that
+/// construct `EchoApp` directly) so non-UI `test(...)` blocks in the same
+/// file are not falsely flagged.
+List<AstNode> _collectEchoAppMountScopes(CompilationUnit unit) {
+  final collector = _EchoAppScopeCollector();
+  unit.accept(collector);
+  return collector.scopes;
+}
+
+final class _EchoAppScopeCollector extends RecursiveAstVisitor<void> {
+  final List<AstNode> scopes = <AstNode>[];
+  final Set<String> _echoAppHelpers = <String>{};
+
+  bool _containsEchoApp(AstNode node) {
+    final s = _EchoAppMountScanner();
+    node.accept(s);
+    return s.mountsEchoApp;
+  }
+
+  bool _callsAnyHelper(AstNode node) {
+    if (_echoAppHelpers.isEmpty) return false;
+    final finder = _CalledNameCollector();
+    node.accept(finder);
+    return finder.names.any(_echoAppHelpers.contains);
+  }
+
+  @override
+  void visitFunctionDeclaration(FunctionDeclaration node) {
+    final name = node.name.lexeme;
+    if (name != 'main' && _containsEchoApp(node.functionExpression.body)) {
+      _echoAppHelpers.add(name);
+      scopes.add(node.functionExpression.body);
+      return;
+    }
+    super.visitFunctionDeclaration(node);
+  }
+
+  @override
+  void visitFunctionDeclarationStatement(FunctionDeclarationStatement node) {
+    final decl = node.functionDeclaration;
+    final name = decl.name.lexeme;
+    if (_containsEchoApp(decl.functionExpression.body)) {
+      _echoAppHelpers.add(name);
+      scopes.add(decl.functionExpression.body);
+      return;
+    }
+    super.visitFunctionDeclarationStatement(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == 'testWidgets' &&
+        node.argumentList.arguments.length >= 2) {
+      final callback = node.argumentList.arguments[1];
+      if (_containsEchoApp(callback) || _callsAnyHelper(callback)) {
+        scopes.add(callback);
+        return;
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _CalledNameCollector extends RecursiveAstVisitor<void> {
+  final Set<String> names = <String>{};
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    names.add(node.methodName.name);
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _EchoAppMountScanner extends RecursiveAstVisitor<void> {
+  bool mountsEchoApp = false;
+  bool usesSharedBootstrapHelper = false;
+  bool overridesHostOs = false;
+  bool overridesHostFormFactor = false;
+  bool hasValidRootBootstrap = false;
+
+  bool _hasNamedArg(ArgumentList args, String name) {
+    for (final arg in args.arguments) {
+      if (arg is NamedArgument && arg.name.lexeme == name) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    final name = node.constructorName.type.name.lexeme;
+    if (name == 'EchoApp') mountsEchoApp = true;
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'EchoApp' && node.target == null) {
+      mountsEchoApp = true;
+    }
+    if (_echoAppBootstrapHelperNames.contains(name)) {
+      usesSharedBootstrapHelper = true;
+    }
+    if ((name == 'bootstrapEchoCompositionRoot' ||
+            name == 'buildRootProviderOverrides') &&
+        _hasNamedArg(node.argumentList, 'hostOs') &&
+        _hasNamedArg(node.argumentList, 'hostFormFactor')) {
+      hasValidRootBootstrap = true;
+    }
+    if (name == 'overrideWith' || name == 'overrideWithValue') {
+      final targetSrc = node.target?.toSource() ?? '';
+      if (targetSrc == 'hostOperatingSystemProvider') overridesHostOs = true;
+      if (targetSrc == 'hostDeviceFormFactorProvider') {
+        overridesHostFormFactor = true;
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _EchoAppBootstrapScopeVisitor extends RecursiveAstVisitor<void> {
+  _EchoAppBootstrapScopeVisitor({
+    required this.file,
+    required this.fileHasValidRootBootstrap,
+  });
+
+  final ParsedDartFile file;
+  final bool fileHasValidRootBootstrap;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  bool _sawRootBootstrapCall = false;
+  bool _usesSharedBootstrapHelper = false;
+  bool _usesUncontrolledScope = false;
+  bool _overridesHostOs = false;
+  bool _overridesHostFormFactor = false;
+  int? _firstEchoAppOffset;
+
+  bool _hasNamedArg(ArgumentList args, String name) {
+    for (final arg in args.arguments) {
+      if (arg is NamedArgument && arg.name.lexeme == name) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    final name = node.constructorName.type.name.lexeme;
+    if (name == 'EchoApp') {
+      _firstEchoAppOffset ??= node.offset;
+    }
+    if (name == 'UncontrolledProviderScope') {
+      _usesUncontrolledScope = true;
+    }
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'EchoApp' && node.target == null) {
+      _firstEchoAppOffset ??= node.offset;
+    }
+    if (name == 'UncontrolledProviderScope' && node.target == null) {
+      _usesUncontrolledScope = true;
+    }
+    if (_echoAppBootstrapHelperNames.contains(name)) {
+      _usesSharedBootstrapHelper = true;
+    }
+    if (name == 'overrideWith' || name == 'overrideWithValue') {
+      final targetSrc = node.target?.toSource() ?? '';
+      if (targetSrc == 'hostOperatingSystemProvider') _overridesHostOs = true;
+      if (targetSrc == 'hostDeviceFormFactorProvider') {
+        _overridesHostFormFactor = true;
+      }
+    }
+    if (name == 'buildRootProviderOverrides' ||
+        name == 'bootstrapEchoCompositionRoot') {
+      _sawRootBootstrapCall = true;
+      final hasHostOs = _hasNamedArg(node.argumentList, 'hostOs');
+      final hasHostFormFactor =
+          _hasNamedArg(node.argumentList, 'hostFormFactor');
+      if (!hasHostOs || !hasHostFormFactor) {
+        final missing = <String>[
+          if (!hasHostOs) 'hostOs',
+          if (!hasHostFormFactor) 'hostFormFactor',
+        ].join(' and ');
+        violations.add(
+          ArchViolation(
+            ruleId: 'test-echo-app-requires-device-class',
+            path: file.relPath,
+            line: file.lineOf(node.offset),
+            detail:
+                '$name(...) in a test mounting EchoApp must explicitly pass $missing (or use buildEchoAppTestOverrides / buildEchoAppTestWidget) (ADR-0005, #308).',
+          ),
+        );
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+
+  @override
+  void visitFunctionExpression(FunctionExpression node) {
+    super.visitFunctionExpression(node);
+    _finalizeIfBareEchoApp();
+  }
+
+  @override
+  void visitBlockFunctionBody(BlockFunctionBody node) {
+    super.visitBlockFunctionBody(node);
+    _finalizeIfBareEchoApp();
+  }
+
+  @override
+  void visitExpressionFunctionBody(ExpressionFunctionBody node) {
+    super.visitExpressionFunctionBody(node);
+    _finalizeIfBareEchoApp();
+  }
+
+  bool _finalized = false;
+
+  void _finalizeIfBareEchoApp() {
+    if (_finalized) return;
+    final inheritedFromContainer =
+        _usesUncontrolledScope && fileHasValidRootBootstrap;
+    if (!_sawRootBootstrapCall &&
+        !_usesSharedBootstrapHelper &&
+        !inheritedFromContainer &&
+        !(_overridesHostOs && _overridesHostFormFactor) &&
+        _firstEchoAppOffset != null) {
+      _finalized = true;
+      violations.add(
+        ArchViolation(
+          ruleId: 'test-echo-app-requires-device-class',
+          path: file.relPath,
+          line: file.lineOf(_firstEchoAppOffset!),
+          detail:
+              'Test mounts EchoApp without explicit DeviceClass (hostOs + hostFormFactor) initialization; use buildEchoAppTestOverrides / buildEchoAppTestWidget (ADR-0005, #308).',
+        ),
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule T5: test-no-unisolated-rfc1918-ip (#308)
+// ---------------------------------------------------------------------------
+
+final RegExp _rfc1918Ipv4Pattern = RegExp(
+  r'(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![\d.])',
+);
+
+bool _containsRfc1918Ipv4(String text) {
+  for (final match in _rfc1918Ipv4Pattern.allMatches(text)) {
+    final octets = match.group(0)!.split('.');
+    if (octets.length == 4 &&
+        octets.every((o) {
+          final v = int.tryParse(o);
+          return v != null && v >= 0 && v <= 255;
+        })) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const Set<String> _realNetworkWiringTokens = <String>{
+  'EchoApp',
+  'buildRootProviderOverrides',
+  'bootstrapEchoCompositionRoot',
+  'buildEchoAppTestOverrides',
+  'buildEchoAppTestWidget',
+  'SmbVfsAdapter',
+  'SmbConnectTransport',
+  'CompositeSmbTransport',
+  'TcpAndUncSmbTransport',
+  'HttpClient',
+  'HttpStreamUrlValidator',
+  'HttpRssFeedClient',
+};
+
+const Set<String> _syntheticSmbTransportTokens = <String>{
+  'SmbTransport',
+  'InMemorySmbTransport',
+  'VfsAdapter',
+};
+
+const Set<String> _syntheticSmbTransportNamedArgs = <String>{
+  'smbTransport',
+  'transport',
+  'clientFactory',
+  'connectOverride',
+  'vfsAdapterFactory',
+};
+
+const Set<String> _syntheticHttpTransportTokens = <String>{
+  'MockClient',
+};
+
+const Set<String> _syntheticHttpTransportNamedArgs = <String>{
+  'dnsLookup',
+  'outboundDnsLookup',
+  'httpClient',
+  'vfsHttpClient',
+};
+
+List<ArchViolation> _checkTestNoUnisolatedRfc1918Ip(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.appIntegrationTest &&
+        file.scope != ArchScope.appTest &&
+        file.scope != ArchScope.featureTest &&
+        file.scope != ArchScope.packageTest) {
+      continue;
+    }
+    if (!_rfc1918Ipv4Pattern.hasMatch(file.content)) continue;
+
+    final ctx = _TestNetworkContextScanner();
+    file.unit.accept(ctx);
+    if (ctx.rfc1918Literals.isEmpty) continue;
+
+    final isAppOrIntegration = file.scope == ArchScope.appIntegrationTest ||
+        file.scope == ArchScope.appTest;
+    final requiresSyntheticTransport =
+        isAppOrIntegration || ctx.touchesRealNetworkWiring;
+    if (!requiresSyntheticTransport) continue;
+
+    for (final hit in ctx.rfc1918Literals) {
+      final isSmbLiteral = hit.literal.toLowerCase().startsWith('smb://') ||
+          hit.literal.startsWith(r'\\');
+      final isolated = isSmbLiteral
+          ? ctx.injectsSyntheticSmbTransport
+          : (ctx.injectsSyntheticSmbTransport ||
+              ctx.injectsSyntheticHttpTransport);
+      if (isolated) continue;
+      violations.add(
+        ArchViolation(
+          ruleId: 'test-no-unisolated-rfc1918-ip',
+          path: file.relPath,
+          line: file.lineOf(hit.offset),
+          detail:
+              'RFC1918 private IP literal "${hit.literal}" in test without injected synthetic SmbTransport/VfsAdapter/network fake risks flaky external probes (T5, #308).',
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+final class _TestNetworkContextScanner extends RecursiveAstVisitor<void> {
+  final List<({int offset, String literal})> rfc1918Literals =
+      <({int offset, String literal})>[];
+  bool touchesRealNetworkWiring = false;
+  bool injectsSyntheticSmbTransport = false;
+  bool injectsSyntheticHttpTransport = false;
+
+  void _checkStringValue(int offset, String value) {
+    if (_containsRfc1918Ipv4(value)) {
+      rfc1918Literals.add((offset: offset, literal: value));
+    }
+  }
+
+  @override
+  void visitSimpleStringLiteral(SimpleStringLiteral node) {
+    _checkStringValue(node.offset, node.value);
+    super.visitSimpleStringLiteral(node);
+  }
+
+  @override
+  void visitInterpolationString(InterpolationString node) {
+    _checkStringValue(node.offset, node.value);
+    super.visitInterpolationString(node);
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    final name = node.name.lexeme;
+    if (_realNetworkWiringTokens.contains(name)) {
+      touchesRealNetworkWiring = true;
+    }
+    if (_syntheticSmbTransportTokens.contains(name)) {
+      injectsSyntheticSmbTransport = true;
+    }
+    if (_syntheticHttpTransportTokens.contains(name)) {
+      injectsSyntheticHttpTransport = true;
+    }
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    final name = node.name;
+    if (_realNetworkWiringTokens.contains(name)) {
+      touchesRealNetworkWiring = true;
+    }
+    if (_syntheticSmbTransportTokens.contains(name)) {
+      injectsSyntheticSmbTransport = true;
+    }
+    if (_syntheticHttpTransportTokens.contains(name)) {
+      injectsSyntheticHttpTransport = true;
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  @override
+  void visitNamedArgument(NamedArgument node) {
+    final argName = node.name.lexeme;
+    final argExpr = _unwrapExpression(node.argumentExpression);
+    if (argExpr is! NullLiteral) {
+      if (_syntheticSmbTransportNamedArgs.contains(argName)) {
+        injectsSyntheticSmbTransport = true;
+      }
+      if (_syntheticHttpTransportNamedArgs.contains(argName)) {
+        injectsSyntheticHttpTransport = true;
+      }
+    }
+    super.visitNamedArgument(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #17: composition-root-dispose-wiring (#279, #308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _compositionRootFiles = <String>{
+  'apps/echo_app/lib/src/providers.dart',
+  'apps/echo_app/lib/src/composition_root.dart',
+};
+
+const Set<String> _knownDisposableSingletonTypes = <String>{
+  'MediaKitEngineAdapter',
+  'MediaKitFrameThumbnailAdapter',
+  'CompositeSmbTransport',
+  'SmbConnectTransport',
+  'LocalVfsStreamProxy',
+  'MethodChannelAudioSessionBridge',
+  'PlatformShadowAudioRecorder',
+  'CasAudioBytesPlayer',
+  'DictationSfxPlayer',
+  'BlindGlossPreAnalyzer',
+  'BackgroundTaskManager',
+  'IsolateCueGlossExecutor',
+  'InProcessCueGlossExecutor',
+  'AudioFocusCoordinator',
+  'DomainEventBus',
+  'EchoLogger',
+  'CoreEnDictionary',
+  'Client',
+};
+
+const Set<String> _borrowedHttpClientWrappers = <String>{
+  'HttpStreamUrlValidator',
+  'HttpRssFeedClient',
+};
+
+Set<String> _collectDisposableAdapterClassNames(RepoSnapshot snapshot) {
+  final names = <String>{..._knownDisposableSingletonTypes};
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    for (final decl in file.unit.declarations) {
+      if (decl is! ClassDeclaration) continue;
+      if (decl.abstractKeyword != null) continue;
+      final superName = decl.extendsClause?.superclass.name.lexeme;
+      if (superName == 'State' ||
+          superName == 'ConsumerState' ||
+          superName == 'StatelessWidget' ||
+          superName == 'StatefulWidget' ||
+          superName == 'ConsumerWidget' ||
+          superName == 'ConsumerStatefulWidget' ||
+          superName == 'StateNotifier' ||
+          superName == 'ChangeNotifier') {
+        continue;
+      }
+      final body = decl.body;
+      if (body is! BlockClassBody) continue;
+      final hasDispose = body.members.any(
+        (m) =>
+            m is MethodDeclaration &&
+            (m.name.lexeme == 'dispose' || m.name.lexeme == 'close') &&
+            !m.isStatic,
+      );
+      if (hasDispose) {
+        names.add(decl.namePart.typeName.lexeme);
+      }
+    }
+  }
+  return names;
+}
+
+List<ArchViolation> _checkCompositionRootDisposeWiring(RepoSnapshot snapshot) {
+  final disposableTypes = _collectDisposableAdapterClassNames(snapshot);
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.appsLib) continue;
+    if (!_compositionRootFiles.contains(file.relPath)) continue;
+    final visitor = _CompositionRootDisposeVisitor(
+      file: file,
+      disposableTypes: disposableTypes,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _CompositionRootDisposeVisitor extends RecursiveAstVisitor<void> {
+  _CompositionRootDisposeVisitor({
+    required this.file,
+    required this.disposableTypes,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> disposableTypes;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  void _inspectProviderCallback(FunctionExpression callback, int reportOffset) {
+    final scanner = _ProviderCallbackDisposeScanner(disposableTypes);
+    callback.body.accept(scanner);
+    if (scanner.constructedDisposableTypes.isEmpty) return;
+    if (scanner.hasOnDispose) return;
+    final types = scanner.constructedDisposableTypes.toList()..sort();
+    violations.add(
+      ArchViolation(
+        ruleId: 'composition-root-dispose-wiring',
+        path: file.relPath,
+        line: file.lineOf(reportOffset),
+        detail:
+            'Composition-root provider constructs disposable singleton(s) ${types.join(", ")} without registering ref.onDispose(...) (#279, #308).',
+      ),
+    );
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    final isProviderFactory = _portProviderFactories.contains(name) ||
+        (name == 'family' &&
+            node.target is SimpleIdentifier &&
+            _portProviderFactories.contains((node.target! as SimpleIdentifier).name)) ||
+        name == 'overrideWith';
+    if (isProviderFactory && node.argumentList.arguments.isNotEmpty) {
+      final first = node.argumentList.arguments.first;
+      final argExpr = first is NamedArgument ? first.argumentExpression : first;
+      if (argExpr is FunctionExpression) {
+        _inspectProviderCallback(argExpr, node.offset);
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _ProviderCallbackDisposeScanner extends RecursiveAstVisitor<void> {
+  _ProviderCallbackDisposeScanner(this.disposableTypes);
+
+  final Set<String> disposableTypes;
+  final Set<String> constructedDisposableTypes = <String>{};
+  bool hasOnDispose = false;
+  int _nestedClosureDepth = 0;
+
+  bool _passesBorrowedHttpClient(ArgumentList args) {
+    for (final arg in args.arguments) {
+      if (arg is NamedArgument && arg.name.lexeme == 'httpClient') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _recordIfDisposable(String typeName, ArgumentList args) {
+    if (_nestedClosureDepth > 0) return;
+    if (!disposableTypes.contains(typeName)) return;
+    if (_borrowedHttpClientWrappers.contains(typeName) &&
+        _passesBorrowedHttpClient(args)) {
+      return;
+    }
+    constructedDisposableTypes.add(typeName);
+  }
+
+  @override
+  void visitFunctionExpression(FunctionExpression node) {
+    _nestedClosureDepth++;
+    try {
+      super.visitFunctionExpression(node);
+    } finally {
+      _nestedClosureDepth--;
+    }
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    _recordIfDisposable(
+      node.constructorName.type.name.lexeme,
+      node.argumentList,
+    );
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    final name = node.methodName.name;
+    if (name == 'onDispose' && _nestedClosureDepth == 0) {
+      hasOnDispose = true;
+    }
+    if (_nestedClosureDepth == 0) {
+      final target = node.target;
+      if (target == null) {
+        _recordIfDisposable(name, node.argumentList);
+      } else if (target is SimpleIdentifier) {
+        if (disposableTypes.contains(target.name)) {
+          // Named constructor / factory call like CoreEnDictionary.inMemory()
+          _recordIfDisposable(target.name, node.argumentList);
+        } else if (disposableTypes.contains(name)) {
+          // Prefixed constructor call like http.Client()
+          _recordIfDisposable(name, node.argumentList);
+        }
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #18: no-nullable-enum-inequality (#275, #282, #308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _knownSdkEnumTypes = <String>{
+  'ThemeMode',
+  'Brightness',
+  'TargetPlatform',
+  'Orientation',
+  'TextDirection',
+  'Axis',
+  'MainAxisAlignment',
+  'CrossAxisAlignment',
+  'HitTestBehavior',
+  'ConnectionState',
+  'AppLifecycleState',
+  'TextAlign',
+  'BoxFit',
+};
+
+const Set<String> _nonEnumStaticClasses = <String>{
+  'Colors',
+  'Icons',
+  'Platform',
+  'DateTime',
+  'Duration',
+  'Directory',
+  'File',
+  'Offset',
+  'Size',
+  'EdgeInsets',
+  'BorderRadius',
+  'Alignment',
+  'SystemMouseCursors',
+  'LogicalKeyboardKey',
+  'EchoStyleRegistry',
+  'SettingsRepository',
+  'MediaSourceHandle',
+  'SecurityBookmarkService',
+  'StudyLibraryId',
+  'ServiceDomains',
+  'ProviderTypeIds',
+  'DemoSeeder',
+  'UuidV4',
+  'UuidV7',
+  'Double',
+  'double',
+  'int',
+  'num',
+  'String',
+};
+
+final RegExp _upperCamelIdent = RegExp(r'^[A-Z][A-Za-z0-9_]*$');
+final RegExp _lowerCamelIdent = RegExp(r'^[a-z][A-Za-z0-9_]*$');
+
+List<ArchViolation> _checkNoNullableEnumInequality(RepoSnapshot snapshot) {
+  final enumNames = <String>{..._knownSdkEnumTypes};
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    for (final decl in file.unit.declarations) {
+      if (decl is EnumDeclaration) {
+        enumNames.add(decl.namePart.typeName.lexeme);
+      }
+    }
+  }
+
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.isL10n) continue;
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    if (!file.content.contains('?.') || !file.content.contains('!=')) continue;
+    final visitor = _NullableEnumInequalityVisitor(
+      file: file,
+      enumNames: enumNames,
+    );
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _NullableEnumInequalityVisitor extends RecursiveAstVisitor<void> {
+  _NullableEnumInequalityVisitor({
+    required this.file,
+    required this.enumNames,
+  });
+
+  final ParsedDartFile file;
+  final Set<String> enumNames;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  bool _isEnumConstantExpr(Expression raw) {
+    final expr = _unwrapExpression(raw);
+    if (expr is PrefixedIdentifier) {
+      final typeName = expr.prefix.name;
+      final memberName = expr.identifier.name;
+      if (enumNames.contains(typeName) &&
+          _lowerCamelIdent.hasMatch(memberName) &&
+          memberName != 'values') {
+        return true;
+      }
+      if (_upperCamelIdent.hasMatch(typeName) &&
+          _lowerCamelIdent.hasMatch(memberName) &&
+          !_nonEnumStaticClasses.contains(typeName) &&
+          memberName != 'values' &&
+          (typeName.endsWith('Mode') ||
+              typeName.endsWith('State') ||
+              typeName.endsWith('Status') ||
+              typeName.endsWith('Kind') ||
+              typeName.endsWith('Type') ||
+              typeName.endsWith('Phase') ||
+              typeName.endsWith('Stage') ||
+              typeName.endsWith('Panel') ||
+              typeName.endsWith('Level') ||
+              typeName.endsWith('Scheme') ||
+              typeName.endsWith('Protocol') ||
+              typeName.endsWith('Enum'))) {
+        return true;
+      }
+    } else if (expr is PropertyAccess) {
+      final memberName = expr.propertyName.name;
+      final target = expr.target;
+      if (target is PrefixedIdentifier) {
+        final typeName = target.identifier.name;
+        if (enumNames.contains(typeName) &&
+            _lowerCamelIdent.hasMatch(memberName) &&
+            memberName != 'values') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _isUncoalescedNullAwareChain(Expression raw) {
+    final expr = _unwrapExpression(raw);
+    if (expr is BinaryExpression && expr.operator.lexeme == '??') {
+      return false;
+    }
+    if (expr is PropertyAccess) {
+      return expr.isNullAware ||
+          (expr.target != null && _isUncoalescedNullAwareChain(expr.target!));
+    }
+    if (expr is MethodInvocation) {
+      return expr.isNullAware ||
+          (expr.target != null && _isUncoalescedNullAwareChain(expr.target!));
+    }
+    if (expr is IndexExpression) {
+      return expr.isNullAware ||
+          (expr.target != null && _isUncoalescedNullAwareChain(expr.target!));
+    }
+    return false;
+  }
+
+  @override
+  void visitBinaryExpression(BinaryExpression node) {
+    if (node.operator.lexeme == '!=') {
+      final leftNullChain = _isUncoalescedNullAwareChain(node.leftOperand);
+      final rightNullChain = _isUncoalescedNullAwareChain(node.rightOperand);
+      final leftEnum = _isEnumConstantExpr(node.leftOperand);
+      final rightEnum = _isEnumConstantExpr(node.rightOperand);
+      if ((leftNullChain && rightEnum) || (rightNullChain && leftEnum)) {
+        violations.add(
+          ArchViolation(
+            ruleId: 'no-nullable-enum-inequality',
+            path: file.relPath,
+            line: file.lineOf(node.offset),
+            detail:
+                'Nullable-chain enum inequality "${node.toSource()}" evaluates to true when receiver is null; handle null explicitly via `!= null &&` or `??` (#275, #282, #308).',
+          ),
+        );
+      }
+    }
+    super.visitBinaryExpression(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #19: feature-ui-no-direct-snackbar (#273, #308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _forbiddenDirectSnackBarSymbols = <String>{
+  'ScaffoldMessenger',
+  'ScaffoldMessengerState',
+  'SnackBar',
+  'SnackBarAction',
+  'SnackBarBehavior',
+};
+
+List<ArchViolation> _checkFeatureUiNoDirectSnackBar(RepoSnapshot snapshot) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.featureLibFiles) {
+    if (file.isL10n) continue;
+    if (!file.content.contains('SnackBar') &&
+        !file.content.contains('ScaffoldMessenger')) {
+      continue;
+    }
+    final visitor = _FeatureNoDirectSnackBarVisitor(file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _FeatureNoDirectSnackBarVisitor extends RecursiveAstVisitor<void> {
+  _FeatureNoDirectSnackBarVisitor(this.file);
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _report(int offset, String symbol) {
+    final line = file.lineOf(offset);
+    if (!_reported.add('$line:$symbol')) return;
+    violations.add(
+      ArchViolation(
+        ruleId: 'feature-ui-no-direct-snackbar',
+        path: file.relPath,
+        line: line,
+        detail:
+            'Direct "$symbol" usage in feature_* UI is forbidden; use unified top Toast (showEchoToast in core_style) (#273, #308).',
+      ),
+    );
+  }
+
+  @override
+  void visitNamedType(NamedType node) {
+    final name = node.name.lexeme;
+    if (_forbiddenDirectSnackBarSymbols.contains(name)) {
+      _report(node.offset, name);
+    }
+    super.visitNamedType(node);
+  }
+
+  @override
+  void visitSimpleIdentifier(SimpleIdentifier node) {
+    final name = node.name;
+    if (_forbiddenDirectSnackBarSymbols.contains(name)) {
+      _report(node.offset, name);
+    }
+    super.visitSimpleIdentifier(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == 'showSnackBar') {
+      _report(node.offset, 'showSnackBar');
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #20: no-hardcoded-managed-local-ref-literal (#261, #308)
+// ---------------------------------------------------------------------------
+
+const String _mediaSourceHandleRelPath =
+    'packages/core_foundation/lib/src/media_source_handle.dart';
+
+List<ArchViolation> _checkNoHardcodedManagedLocalRefLiteral(
+  RepoSnapshot snapshot,
+) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.scope != ArchScope.packagesLib && file.scope != ArchScope.appsLib) {
+      continue;
+    }
+    if (file.relPath == _mediaSourceHandleRelPath) continue;
+    if (!file.content.contains('local-bookmark://') &&
+        !file.content.contains('phasset://')) {
+      continue;
+    }
+    final visitor = _ManagedLocalRefLiteralVisitor(file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _ManagedLocalRefLiteralVisitor extends RecursiveAstVisitor<void> {
+  _ManagedLocalRefLiteralVisitor(this.file);
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+  final Set<String> _reported = <String>{};
+
+  void _checkLiteral(int offset, String value) {
+    for (final scheme in const <String>['local-bookmark://', 'phasset://']) {
+      if (value.contains(scheme)) {
+        final line = file.lineOf(offset);
+        if (_reported.add('$line:$scheme')) {
+          violations.add(
+            ArchViolation(
+              ruleId: 'no-hardcoded-managed-local-ref-literal',
+              path: file.relPath,
+              line: line,
+              detail:
+                  'Hardcoded "$scheme" literal outside MediaSourceHandle is forbidden; use MediaSourceHandle.isManagedLocalReference / isPhotoAssetReference / prefix constants (#261, #308).',
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  void visitSimpleStringLiteral(SimpleStringLiteral node) {
+    _checkLiteral(node.offset, node.value);
+    super.visitSimpleStringLiteral(node);
+  }
+
+  @override
+  void visitInterpolationString(InterpolationString node) {
+    _checkLiteral(node.offset, node.value);
+    super.visitInterpolationString(node);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #21: gesture-detector-empty-callback-semantics (#297, #308)
+// ---------------------------------------------------------------------------
+
+const Set<String> _gestureDetectorCallbackArgs = <String>{
+  'onTap',
+  'onTapDown',
+  'onTapUp',
+  'onTapCancel',
+  'onSecondaryTap',
+  'onSecondaryTapDown',
+  'onSecondaryTapUp',
+  'onSecondaryTapCancel',
+  'onDoubleTap',
+  'onDoubleTapDown',
+  'onDoubleTapCancel',
+  'onLongPress',
+  'onLongPressStart',
+  'onLongPressMoveUpdate',
+  'onLongPressUp',
+  'onLongPressEnd',
+  'onLongPressCancel',
+  'onVerticalDragDown',
+  'onVerticalDragStart',
+  'onVerticalDragUpdate',
+  'onVerticalDragEnd',
+  'onHorizontalDragDown',
+  'onHorizontalDragStart',
+  'onHorizontalDragUpdate',
+  'onHorizontalDragEnd',
+  'onPanDown',
+  'onPanStart',
+  'onPanUpdate',
+  'onPanEnd',
+  'onScaleStart',
+  'onScaleUpdate',
+  'onScaleEnd',
+};
+
+const Set<String> _interactiveChildWidgets = <String>{
+  'InkWell',
+  'InkResponse',
+  'IconButton',
+  'TextButton',
+  'ElevatedButton',
+  'OutlinedButton',
+  'FilledButton',
+  'PopupMenuButton',
+  'CupertinoButton',
+  'Slider',
+  'Switch',
+  'Checkbox',
+  'Radio',
+  'TextField',
+  'TextFormField',
+  'GestureDetector',
+  'DropdownButton',
+};
+
+List<ArchViolation> _checkGestureDetectorEmptyCallbackSemantics(
+  RepoSnapshot snapshot,
+) {
+  final violations = <ArchViolation>[];
+  for (final file in snapshot.dartFiles) {
+    if (file.isL10n) continue;
+    final isUiScope = file.scope == ArchScope.appsLib ||
+        (file.scope == ArchScope.packagesLib &&
+            (file.packageName.startsWith('feature_') ||
+                file.packageName == 'core_style'));
+    if (!isUiScope) continue;
+    if (!file.content.contains('GestureDetector')) continue;
+    final visitor = _EmptyGestureDetectorSemanticsVisitor(file);
+    file.unit.accept(visitor);
+    violations.addAll(visitor.violations);
+  }
+  return violations;
+}
+
+final class _EmptyGestureDetectorSemanticsVisitor
+    extends RecursiveAstVisitor<void> {
+  _EmptyGestureDetectorSemanticsVisitor(this.file);
+
+  final ParsedDartFile file;
+  final List<ArchViolation> violations = <ArchViolation>[];
+
+  bool _isEmptyCallback(Expression raw) {
+    final expr = _unwrapExpression(raw);
+    if (expr is! FunctionExpression) return false;
+    final body = expr.body;
+    if (body is BlockFunctionBody) {
+      return body.block.statements.isEmpty;
+    }
+    return false;
+  }
+
+  void _checkGestureDetector(int offset, ArgumentList args) {
+    var hasEmptyCallback = false;
+    var hasNonEmptyCallback = false;
+    var excludesFromSemantics = false;
+    Expression? childExpr;
+
+    for (final arg in args.arguments) {
+      if (arg is! NamedArgument) continue;
+      final name = arg.name.lexeme;
+      final expr = _unwrapExpression(arg.argumentExpression);
+      if (name == 'excludeFromSemantics') {
+        if (expr is BooleanLiteral && expr.value) {
+          excludesFromSemantics = true;
+        }
+      } else if (name == 'child') {
+        childExpr = expr;
+      } else if (_gestureDetectorCallbackArgs.contains(name)) {
+        if (expr is NullLiteral) continue;
+        if (_isEmptyCallback(expr)) {
+          hasEmptyCallback = true;
+        } else {
+          hasNonEmptyCallback = true;
+        }
+      }
+    }
+
+    if (!hasEmptyCallback || hasNonEmptyCallback || excludesFromSemantics) {
+      return;
+    }
+    if (childExpr == null) return;
+
+    final childScanner = _InteractiveChildScanner();
+    childExpr.accept(childScanner);
+    if (!childScanner.hasInteractiveChild) return;
+
+    violations.add(
+      ArchViolation(
+        ruleId: 'gesture-detector-empty-callback-semantics',
+        path: file.relPath,
+        line: file.lineOf(offset),
+        detail:
+            'Empty-callback GestureDetector wrapping interactive children must set excludeFromSemantics: true so accessibility / iOS XCUITest semantics are not swallowed (#297, #308).',
+      ),
+    );
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    if (node.constructorName.type.name.lexeme == 'GestureDetector') {
+      _checkGestureDetector(node.offset, node.argumentList);
+    }
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (node.methodName.name == 'GestureDetector' &&
+        (node.target == null || node.target is SimpleIdentifier)) {
+      _checkGestureDetector(node.offset, node.argumentList);
+    }
+    super.visitMethodInvocation(node);
+  }
+}
+
+final class _InteractiveChildScanner extends RecursiveAstVisitor<void> {
+  bool hasInteractiveChild = false;
+
+  bool _isInteractiveWidgetName(String name) {
+    if (_interactiveChildWidgets.contains(name)) return true;
+    return name.endsWith('Button') ||
+        name.endsWith('Slider') ||
+        name.endsWith('Scrubber') ||
+        name.endsWith('Progress') ||
+        name.endsWith('ControlBar');
+  }
+
+  void _inspectSemanticsArgs(ArgumentList args) {
+    for (final arg in args.arguments) {
+      if (arg is NamedArgument && arg.name.lexeme == 'button') {
+        final v = _unwrapExpression(arg.argumentExpression);
+        if (v is BooleanLiteral && v.value) {
+          hasInteractiveChild = true;
+        }
+      }
+    }
+  }
+
+  @override
+  void visitInstanceCreationExpression(InstanceCreationExpression node) {
+    if (hasInteractiveChild) return;
+    final name = node.constructorName.type.name.lexeme;
+    if (_isInteractiveWidgetName(name)) {
+      hasInteractiveChild = true;
+      return;
+    }
+    if (name == 'Semantics') {
+      _inspectSemanticsArgs(node.argumentList);
+    }
+    super.visitInstanceCreationExpression(node);
+  }
+
+  @override
+  void visitMethodInvocation(MethodInvocation node) {
+    if (hasInteractiveChild) return;
+    final name = node.methodName.name;
+    if (node.target == null || node.target is SimpleIdentifier) {
+      if (_isInteractiveWidgetName(name)) {
+        hasInteractiveChild = true;
+        return;
+      }
+      if (name == 'Semantics') {
+        _inspectSemanticsArgs(node.argumentList);
+      }
+    }
+    super.visitMethodInvocation(node);
+  }
 }

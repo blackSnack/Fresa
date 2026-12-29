@@ -19,6 +19,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/echo_app_test_bootstrap.dart';
 import 'support/test_dictionary_port.dart';
 
 final class _FakeCasBackend implements CasAudioPlaybackBackend {
@@ -572,7 +573,7 @@ void main() {
       final recorder = SimulatedShadowAudioRecorder();
       final bundle = SqliteStorageBundle.inMemory(rootDir: tempDir);
       final container = ProviderContainer(
-        overrides: buildRootProviderOverrides(
+        overrides: buildEchoAppTestOverrides(
             dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,
