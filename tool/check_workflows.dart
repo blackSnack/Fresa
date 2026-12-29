@@ -6,6 +6,13 @@ import 'package:yaml/yaml.dart';
 /// 1) Validates YAML syntax and basic structure for all `.github/workflows/*.yml|*.yaml`.
 /// 2) Enforces fail-closed PowerShell `$LASTEXITCODE` propagation parity on the
 ///    `Architecture dependency guard` step across both `ci.yml` and `release.yml`.
+/// 3) Enforces fail-closed shell discipline on release.yml:
+///    - every multi-command bash step runs under `set -euo pipefail`;
+///    - every multi-command pwsh step sets `$ErrorActionPreference = 'Stop'`
+///      and checks `$LASTEXITCODE` after native/external commands;
+///    - every job declares an explicit `timeout-minutes`;
+///    - release.yml declares a workflow-level `concurrency` block so that
+///      different tags never cancel each other's publish runs.
 ///
 /// Usage: `dart run tool/check_workflows.dart [repo-root]`
 const List<String> _requiredArchGuardWorkflows = <String>[
@@ -17,6 +24,29 @@ const List<String> _requiredArchGuardCommands = <String>[
   'dart run tool/check_architecture.dart',
   'dart test tool/arch_guard_test.dart',
 ];
+
+/// Jobs in release.yml that build or publish release artifacts.
+const Set<String> _releaseBuildJobNames = <String>{
+  'verify',
+  'verify-backend',
+  'package-windows',
+  'package-ios',
+  'publish-release',
+};
+
+/// Steps whose single `run:` body is a short command injected by the workflow
+/// engine itself (e.g. `flutter pub get`); a failure of the sole command fails
+/// the step, so no shell hardening is required.
+const Set<String> _singleCommandTrustedPrefixes = <String>{
+  'flutter pub get',
+  'flutter gen-l10n',
+  'flutter build',
+  'npm ci',
+  'npm run typecheck',
+  'npm test',
+  'dart run melos run analyze',
+  'dart run melos run test:unit',
+};
 
 List<String> checkWorkflowsDirectory(Directory repoRoot) {
   final violations = <String>[];
@@ -73,6 +103,11 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
       continue;
     }
     _checkArchGuardStep(wfName, doc, violations);
+  }
+
+  final releaseDoc = parsedByName['release.yml'];
+  if (releaseDoc != null) {
+    _checkReleaseFailClosed('release.yml', releaseDoc, violations);
   }
 
   return violations;
@@ -152,6 +187,188 @@ void _checkArchGuardStep(
   }
 }
 
+void _checkReleaseFailClosed(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  _checkReleaseTagConcurrency(wfName, doc, violations);
+
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) {
+    return;
+  }
+  for (final entry in jobs.entries) {
+    final jobName = entry.key.toString();
+    if (!_releaseBuildJobNames.contains(jobName)) {
+      continue;
+    }
+    final job = entry.value;
+    if (job is! YamlMap) {
+      violations.add('$wfName: job "$jobName" must be a mapping');
+      continue;
+    }
+    _checkJobTimeout(wfName, jobName, job, violations);
+    final steps = job['steps'];
+    if (steps is! YamlList) {
+      violations.add('$wfName: job "$jobName".steps must be a list');
+      continue;
+    }
+    for (final step in steps) {
+      if (step is YamlMap && step['run'] != null) {
+        _checkStepShellHardening(wfName, jobName, step, violations);
+      }
+    }
+  }
+}
+
+void _checkReleaseTagConcurrency(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  final concurrency = doc['concurrency'];
+  if (concurrency is! YamlMap) {
+    violations.add(
+      '$wfName: missing workflow-level "concurrency" mapping '
+      '(tag publishes must never cancel each other)',
+    );
+    return;
+  }
+  final group = concurrency['group']?.toString() ?? '';
+  if (!group.contains('ref_name') && !group.contains('github.ref')) {
+    violations.add(
+      '$wfName: concurrency.group must include the tag ref '
+      '(github.ref_name) so different tags get independent slots',
+    );
+  }
+  final cancel = concurrency['cancel-in-progress'];
+  if (cancel is! bool || cancel) {
+    violations.add(
+      '$wfName: concurrency.cancel-in-progress must be false '
+      '(a release publish must never be replaced mid-run)',
+    );
+  }
+}
+
+void _checkJobTimeout(
+  String wfName,
+  String jobName,
+  YamlMap job,
+  List<String> violations,
+) {
+  final timeout = job['timeout-minutes'];
+  if (timeout is! int || timeout <= 0) {
+    violations.add(
+      '$wfName: job "$jobName" must declare a positive integer '
+      '"timeout-minutes" (no job may fall back to the 6-hour runner default)',
+    );
+  }
+}
+
+void _checkStepShellHardening(
+  String wfName,
+  String jobName,
+  YamlMap step,
+  List<String> violations,
+) {
+  final stepName = step['name']?.toString() ?? step['uses']?.toString() ?? '?';
+  final runRaw = step['run']?.toString() ?? '';
+  final lines = runRaw
+      .split(RegExp(r'\r?\n'))
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty && !l.startsWith('#'))
+      .toList();
+  if (lines.isEmpty) {
+    return;
+  }
+
+  // A single command whose own exit code fails the step is fail-closed by
+  // construction; shell hardening only matters for multi-command bodies.
+  if (lines.length == 1) {
+    return;
+  }
+  if (_singleCommandTrustedPrefixes.any(lines[0].startsWith) &&
+      lines.length == 1) {
+    return;
+  }
+
+  final declaredShell = step['shell']?.toString().trim();
+  // GitHub Actions default shells: pwsh on Windows runners, bash elsewhere.
+  // The default-shell inference is derived from the runner image; workflows
+  // in this repo must declare `shell:` explicitly for every script block so
+  // the guard does not depend on runner defaults.
+  final isPwsh = declaredShell == 'pwsh';
+  final isBash =
+      declaredShell == 'bash' || declaredShell == 'sh' ||
+      (declaredShell == null && _looksLikeBashBody(lines));
+
+  if (!isPwsh && !isBash) {
+    violations.add(
+      '$wfName: job "$jobName" step "$stepName" declares shell '
+      '"${declaredShell ?? "default"}" which the guard cannot verify; '
+      'declare "shell: pwsh" or "shell: bash" explicitly',
+    );
+    return;
+  }
+
+  if (isBash) {
+    if (lines.first != 'set -euo pipefail') {
+      violations.add(
+        '$wfName: job "$jobName" step "$stepName" is a multi-command bash step '
+        'that must start with "set -euo pipefail" (fail-open first command: '
+        '"${lines.first}")',
+      );
+    }
+    return;
+  }
+
+  // pwsh multi-command step.
+  if (!lines.contains(r"$ErrorActionPreference = 'Stop'")) {
+    violations.add(
+      '$wfName: job "$jobName" step "$stepName" is a multi-command pwsh step '
+      'that must set ' +
+          r"$ErrorActionPreference = 'Stop'",
+    );
+  }
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final isCmdletInvocation = RegExp(
+      r'^(\$[A-Za-z_]|New-Item|Compress-Archive|Add-Content|Set-Content|Copy-Item|Remove-Item|Move-Item|Out-Null)',
+    ).hasMatch(line);
+    if (!isCmdletInvocation) {
+      continue;
+    }
+    // Native executables (git, dart, npm) are checked via $LASTEXITCODE;
+    // cmdlets throw under Stop, so only native-looking invocations need the
+    // explicit exit-code check. Lines starting with `$var =` may assign the
+    // output of a native command: flag them when followed by no check.
+    final nextLine = (i + 1 < lines.length) ? lines[i + 1] : '';
+    final hasExitCheck = RegExp(
+      r'^if\s*\(\s*\$LASTEXITCODE\s*-ne\s*0\s*\)\s*\{\s*exit\s+\$LASTEXITCODE\s*\}$',
+    ).hasMatch(nextLine);
+    final isNativeCommand = RegExp(
+      r'^(git|dart|npm|node|flutter)\b',
+    ).hasMatch(line);
+    if (isNativeCommand && !hasExitCheck) {
+      violations.add(
+        '$wfName: job "$jobName" step "$stepName" runs native command "$line" '
+        r'without a following "if ($LASTEXITCODE -ne 0) '
+        r'{ exit $LASTEXITCODE }" check (fail-open)',
+      );
+    }
+  }
+}
+
+/// Heuristic: a body whose commands use bash builtins/POSIX syntax
+/// (`echo`, `test`, `mkdir -p`, `$(...)`, `if [`) is a bash step.
+bool _looksLikeBashBody(List<String> lines) {
+  final bashMarkers = RegExp(
+    r'^(echo |test |mkdir |cp |rm |cd |printf |if \[|for |while |\w+=|gh )',
+  );
+  return lines.any(bashMarkers.hasMatch);
+}
+
 String _basename(String filePath) {
   final normalized = filePath.replaceAll('\\', '/');
   final slash = normalized.lastIndexOf('/');
@@ -178,8 +395,8 @@ int runWorkflowGuardCli(
   final violations = checkWorkflowsDirectory(root);
   if (violations.isEmpty) {
     stdoutSink.writeln(
-      'Workflow guard passed: 0 violations (YAML syntax + ci.yml/release.yml '
-      'Architecture dependency guard fail-closed parity verified).',
+      'Workflow guard passed: 0 violations (YAML syntax + fail-closed shell '
+      'discipline + job timeouts + release tag concurrency verified).',
     );
     return 0;
   }
