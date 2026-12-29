@@ -18,6 +18,91 @@ import XCTest
 final class RehearsalUITests: XCTestCase {
     private let echoBundleId = "app.echospeak.echoApp"
 
+    // Transient XCTest hittability-issue interception during bounded key retries
+    // and tearDown fallback persistence so step JSON/screenshot are never empty `{}`.
+    private var suppressingHittabilityIssue = false
+    private var lastSuppressedKeyIssue: String?
+    private var activeStepApp: XCUIApplication?
+    private var activeStepJsonName: String?
+    private var activeStepShotName: String?
+    private var activeStepHierarchyName: String?
+    private var activeStepResult: [String: Any]?
+    private var activeStepJsonWritten = false
+    private var activeStepFailureReason: String?
+
+    override func tearDown() {
+        suppressingHittabilityIssue = false
+        lastSuppressedKeyIssue = nil
+        if let jsonName = activeStepJsonName, !activeStepJsonWritten {
+            var fallback = activeStepResult ?? [:]
+            if fallback["status"] == nil {
+                fallback["status"] = "FAIL"
+            }
+            if fallback["reason"] == nil {
+                fallback["reason"] = activeStepFailureReason ?? "unexpected_xctest_abort_before_json_write"
+            }
+            if let shotName = activeStepShotName {
+                saveScreenshot(shotName)
+            }
+            if let hierName = activeStepHierarchyName, let app = activeStepApp {
+                writeText(app.debugDescription, name: hierName)
+            }
+            writeJSON(fallback, name: jsonName)
+            activeStepJsonWritten = true
+        }
+        activeStepApp = nil
+        activeStepJsonName = nil
+        activeStepShotName = nil
+        activeStepHierarchyName = nil
+        activeStepResult = nil
+        activeStepJsonWritten = false
+        activeStepFailureReason = nil
+        super.tearDown()
+    }
+
+    override func record(_ issue: XCTIssue) {
+        if suppressingHittabilityIssue {
+            let desc = issue.compactDescription
+            if desc.contains("Activation point invalid") ||
+                desc.contains("Failed to determine hittability") ||
+                desc.contains("no suggested hit points") {
+                lastSuppressedKeyIssue = desc
+                return
+            }
+        }
+        activeStepFailureReason = issue.compactDescription
+        super.record(issue)
+    }
+
+    private func beginStepEvidence(
+        app: XCUIApplication,
+        jsonName: String,
+        shotName: String,
+        hierarchyName: String,
+        initialResult: [String: Any]
+    ) {
+        activeStepApp = app
+        activeStepJsonName = jsonName
+        activeStepShotName = shotName
+        activeStepHierarchyName = hierarchyName
+        activeStepResult = initialResult
+        activeStepJsonWritten = false
+        activeStepFailureReason = nil
+    }
+
+    private func updateStepEvidence(_ result: [String: Any], app: XCUIApplication? = nil) {
+        if let app = app {
+            activeStepApp = app
+        }
+        activeStepResult = result
+    }
+
+    private func finalizeStepEvidence(_ result: [String: Any], name: String) {
+        activeStepResult = result
+        writeJSON(result, name: name)
+        activeStepJsonWritten = true
+    }
+
     // MARK: - Output helpers
 
     private var outDir: URL {
@@ -157,42 +242,314 @@ final class RehearsalUITests: XCTestCase {
 
     // MARK: - Real software keyboard (real key taps only; NEVER setValue/typeText)
 
-    private func tapKeyboardKey(_ app: XCUIApplication, labels: [String]) -> Bool {
-        let kb = app.keyboards.firstMatch
-        if !kb.exists { return false }
-        for l in labels {
-            let k = kb.keys[l]
-            if k.exists && k.isHittable { k.tap(); usleep(120_000); return true }
-            let b = kb.buttons[l]
-            if b.exists && b.isHittable { b.tap(); usleep(120_000); return true }
+    private enum KeyboardElementKind {
+        case key
+        case button
+    }
+
+    private struct KeyTapAttemptResult {
+        let ok: Bool
+        let keyLabel: String
+        let frameDescription: String
+        let reason: String
+        let attempts: Int
+    }
+
+    private struct KeyboardTypingResult {
+        let ok: Bool
+        let typedCount: Int
+        let missingChars: [String]
+        let failedKey: String
+        let failedKeyFrame: String
+        let failedReason: String
+        let failedAttempts: Int
+    }
+
+    private func isValidRect(_ r: CGRect) -> Bool {
+        if r.isNull || r.isEmpty || r.isInfinite { return false }
+        guard r.origin.x.isFinite && r.origin.y.isFinite &&
+            r.size.width.isFinite && r.size.height.isFinite else {
+            return false
         }
-        return false
+        return r.width > 1 && r.height > 1
+    }
+
+    private func isValidKeyFrame(_ f: CGRect, inside kbFrame: CGRect, appFrame: CGRect) -> Bool {
+        guard isValidRect(f), f.width >= 8, f.height >= 8 else {
+            return false
+        }
+        let center = CGPoint(x: f.midX, y: f.midY)
+        if !kbFrame.insetBy(dx: -2, dy: -2).contains(center) {
+            return false
+        }
+        if isValidRect(appFrame) && !appFrame.contains(center) {
+            return false
+        }
+        return true
+    }
+
+    /// Re-queries a fresh keyboard element and its real frame on every attempt,
+    /// verifies frame validity, short settle stability, enabled state, hittability,
+    /// and activation point availability, then taps strictly at that key's own
+    /// freshly verified frame center (never a cached frame or blind coordinate).
+    private func tapVerifiedKeyboardKey(
+        app: XCUIApplication,
+        kind: KeyboardElementKind,
+        label: String,
+        maxAttempts: Int = 6,
+        verifyStable: Bool = true
+    ) -> KeyTapAttemptResult {
+        var lastFrame = "missing"
+        var lastReason = "key_not_found"
+        for attempt in 1...max(1, maxAttempts) {
+            guard app.keyboards.count > 0 else {
+                lastFrame = "none"
+                lastReason = "keyboard_not_visible"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+            let appFrame = app.frame
+            let kb = app.keyboards.firstMatch
+            guard kb.exists else {
+                lastFrame = "none"
+                lastReason = "keyboard_not_visible"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+            let kbFrame: CGRect
+            do {
+                kbFrame = try kb.snapshot().frame
+            } catch {
+                lastFrame = "kb_snapshot_error"
+                lastReason = "kb_snapshot_error:\(error.localizedDescription)"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+            guard isValidRect(kbFrame) else {
+                lastFrame = "\(kbFrame)"
+                lastReason = "invalid_keyboard_frame"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+
+            let candidate = (kind == .key) ? kb.keys[label] : kb.buttons[label]
+            guard candidate.exists else {
+                lastFrame = "missing"
+                lastReason = "key_not_found"
+                if attempt < maxAttempts { usleep(100_000) }
+                continue
+            }
+
+            let snap1: XCUIElementSnapshot
+            do {
+                snap1 = try candidate.snapshot()
+            } catch {
+                lastFrame = "snapshot_error"
+                lastReason = "key_snapshot_error:\(error.localizedDescription)"
+                if attempt < maxAttempts { usleep(100_000) }
+                continue
+            }
+            lastFrame = "\(snap1.frame)"
+            guard snap1.isEnabled else {
+                lastReason = "key_disabled"
+                if attempt < maxAttempts { usleep(100_000) }
+                continue
+            }
+            guard isValidKeyFrame(snap1.frame, inside: kbFrame, appFrame: appFrame) else {
+                lastReason = "invalid_key_frame"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+
+            let targetElement: XCUIElement
+            let verifiedFrame: CGRect
+            if verifyStable {
+                usleep(60_000)
+                let kb2 = app.keyboards.firstMatch
+                let candidate2 = (kind == .key) ? kb2.keys[label] : kb2.buttons[label]
+                guard kb2.exists && candidate2.exists else {
+                    lastFrame = "missing_after_settle"
+                    lastReason = "key_disappeared_during_settle"
+                    if attempt < maxAttempts { usleep(100_000) }
+                    continue
+                }
+                let kbFrame2: CGRect
+                let snap2: XCUIElementSnapshot
+                do {
+                    kbFrame2 = try kb2.snapshot().frame
+                    snap2 = try candidate2.snapshot()
+                } catch {
+                    lastFrame = "snapshot_error_after_settle"
+                    lastReason = "key_snapshot_error_after_settle:\(error.localizedDescription)"
+                    if attempt < maxAttempts { usleep(100_000) }
+                    continue
+                }
+                lastFrame = "\(snap2.frame)"
+                guard isValidRect(kbFrame2) &&
+                    snap2.isEnabled &&
+                    isValidKeyFrame(snap2.frame, inside: kbFrame2, appFrame: appFrame) else {
+                    lastReason = "invalid_key_frame_after_settle"
+                    if attempt < maxAttempts { usleep(120_000) }
+                    continue
+                }
+                let moved = abs(snap2.frame.midX - snap1.frame.midX) > 1.0 ||
+                    abs(snap2.frame.midY - snap1.frame.midY) > 1.0 ||
+                    abs(snap2.frame.width - snap1.frame.width) > 1.0 ||
+                    abs(snap2.frame.height - snap1.frame.height) > 1.0
+                if moved {
+                    lastReason = "key_frame_unstable"
+                    if attempt < maxAttempts { usleep(100_000) }
+                    continue
+                }
+                targetElement = candidate2
+                verifiedFrame = snap2.frame
+            } else {
+                targetElement = candidate
+                verifiedFrame = snap1.frame
+            }
+
+            lastSuppressedKeyIssue = nil
+            suppressingHittabilityIssue = true
+            let hittable = targetElement.isHittable
+            let issueDesc = lastSuppressedKeyIssue
+            suppressingHittabilityIssue = false
+            lastSuppressedKeyIssue = nil
+
+            if let issueDesc = issueDesc {
+                lastReason = "hittability_issue:\(issueDesc)"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+            guard hittable else {
+                lastReason = "key_not_hittable"
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+
+            let originX = isValidRect(appFrame) ? appFrame.minX : 0
+            let originY = isValidRect(appFrame) ? appFrame.minY : 0
+            let dx = verifiedFrame.midX - originX
+            let dy = verifiedFrame.midY - originY
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: dx, dy: dy))
+                .tap()
+            return KeyTapAttemptResult(
+                ok: true,
+                keyLabel: label,
+                frameDescription: "\(verifiedFrame)",
+                reason: "ok",
+                attempts: attempt
+            )
+        }
+        return KeyTapAttemptResult(
+            ok: false,
+            keyLabel: label,
+            frameDescription: lastFrame,
+            reason: lastReason,
+            attempts: max(1, maxAttempts)
+        )
+    }
+
+    private func tapVerifiedKeyboardKeyAny(
+        app: XCUIApplication,
+        labels: [String],
+        kinds: [KeyboardElementKind] = [.key, .button],
+        maxAttempts: Int = 4,
+        verifyStable: Bool = true
+    ) -> KeyTapAttemptResult {
+        var last = KeyTapAttemptResult(
+            ok: false,
+            keyLabel: labels.first ?? "",
+            frameDescription: "missing",
+            reason: "key_not_found",
+            attempts: 0
+        )
+        for attempt in 1...max(1, maxAttempts) {
+            let kb = app.keyboards.firstMatch
+            if !kb.exists {
+                last = KeyTapAttemptResult(
+                    ok: false,
+                    keyLabel: labels.first ?? "",
+                    frameDescription: "none",
+                    reason: "keyboard_not_visible",
+                    attempts: attempt
+                )
+                if attempt < maxAttempts { usleep(120_000) }
+                continue
+            }
+            for l in labels {
+                for kind in kinds {
+                    let el = (kind == .key) ? kb.keys[l] : kb.buttons[l]
+                    if el.exists {
+                        let r = tapVerifiedKeyboardKey(
+                            app: app,
+                            kind: kind,
+                            label: l,
+                            maxAttempts: 1,
+                            verifyStable: verifyStable
+                        )
+                        if r.ok {
+                            return KeyTapAttemptResult(
+                                ok: true,
+                                keyLabel: r.keyLabel,
+                                frameDescription: r.frameDescription,
+                                reason: "ok",
+                                attempts: attempt
+                            )
+                        }
+                        last = KeyTapAttemptResult(
+                            ok: false,
+                            keyLabel: r.keyLabel,
+                            frameDescription: r.frameDescription,
+                            reason: r.reason,
+                            attempts: attempt
+                        )
+                    }
+                }
+            }
+            if attempt < maxAttempts { usleep(120_000) }
+        }
+        return last
+    }
+
+    private func tapKeyboardKey(_ app: XCUIApplication, labels: [String]) -> Bool {
+        guard app.keyboards.count > 0 else { return false }
+        let res = tapVerifiedKeyboardKeyAny(
+            app: app,
+            labels: labels,
+            kinds: [.key, .button],
+            maxAttempts: 2,
+            verifyStable: false
+        )
+        if res.ok { usleep(120_000) }
+        return res.ok
     }
 
     private func switchKeyboardToLetters(_ app: XCUIApplication) -> Bool {
-        let kb = app.keyboards.firstMatch
-        if !kb.exists { return false }
-        let a = kb.keys["a"]
-        if a.exists && a.isHittable { return true }
-        for l in ["letters", "ABC", "abc"] {
-            let k = kb.keys[l]
-            if k.exists && k.isHittable { k.tap(); usleep(180_000); return true }
-            let b = kb.buttons[l]
-            if b.exists && b.isHittable { b.tap(); usleep(180_000); return true }
-        }
-        return false
+        guard app.keyboards.count > 0 else { return false }
+        if app.keyboards.firstMatch.keys["a"].exists { return true }
+        let res = tapVerifiedKeyboardKeyAny(
+            app: app,
+            labels: ["letters", "ABC", "abc"],
+            kinds: [.key, .button],
+            maxAttempts: 3,
+            verifyStable: true
+        )
+        if res.ok { usleep(180_000) }
+        return res.ok
     }
 
     private func switchKeyboardToNumbers(_ app: XCUIApplication) -> Bool {
-        let kb = app.keyboards.firstMatch
-        if !kb.exists { return false }
-        for l in ["numbers", "more", "123"] {
-            let k = kb.keys[l]
-            if k.exists && k.isHittable { k.tap(); usleep(180_000); return true }
-            let b = kb.buttons[l]
-            if b.exists && b.isHittable { b.tap(); usleep(180_000); return true }
-        }
-        return false
+        guard app.keyboards.count > 0 else { return false }
+        let res = tapVerifiedKeyboardKeyAny(
+            app: app,
+            labels: ["numbers", "more", "123"],
+            kinds: [.key, .button],
+            maxAttempts: 3,
+            verifyStable: true
+        )
+        if res.ok { usleep(180_000) }
+        return res.ok
     }
 
     /// Dismisses the iOS 26.2 QuickPath welcome overlay (`UIContinuousPathIntroductionView`)
@@ -226,132 +583,257 @@ final class RehearsalUITests: XCTestCase {
         return gone
     }
 
-    /// Types `text` by tapping REAL iOS software keyboard keys (`app.keyboards.keys[...]`).
+    /// Types `text` by tapping REAL iOS software keyboard keys using fresh
+    /// per-key element/frame resolution and bounded retries. Fails immediately
+    /// on the first unresolvable/unhittable key and reports its frame and reason.
     private func tapKeysViaSoftwareKeyboard(
         app: XCUIApplication,
         text: String,
         clearCount: Int = 0
-    ) -> (ok: Bool, typedCount: Int, missingChars: [String]) {
+    ) -> KeyboardTypingResult {
         guard app.keyboards.count > 0 else {
-            return (false, 0, ["KEYBOARD_NOT_VISIBLE"])
+            return KeyboardTypingResult(
+                ok: false,
+                typedCount: 0,
+                missingChars: ["KEYBOARD_NOT_VISIBLE"],
+                failedKey: "<keyboard>",
+                failedKeyFrame: "none",
+                failedReason: "keyboard_not_visible",
+                failedAttempts: 1
+            )
         }
         _ = dismissQuickPathIntroIfPresent(app)
-        let kb = app.keyboards.firstMatch
         var typed = 0
         var missing: [String] = []
 
         if clearCount > 0 {
-            let deleteKey = kb.keys["delete"].exists ? kb.keys["delete"] : kb.keys["Delete"]
-            if deleteKey.exists && deleteKey.isHittable {
-                for _ in 0..<clearCount {
-                    deleteKey.tap()
-                    usleep(40_000)
+            for idx in 0..<clearCount {
+                let delRes = tapVerifiedKeyboardKeyAny(
+                    app: app,
+                    labels: ["delete", "Delete"],
+                    kinds: [.key, .button],
+                    maxAttempts: idx == 0 ? 4 : 2,
+                    verifyStable: idx == 0
+                )
+                if !delRes.ok {
+                    break
                 }
+                usleep(40_000)
             }
         }
 
         for ch in text {
             let s = String(ch)
             if s == " " {
-                let sp = kb.keys["space"].exists ? kb.keys["space"] : kb.keys["Space"]
-                if sp.exists && sp.isHittable {
-                    sp.tap()
+                let spRes = tapVerifiedKeyboardKeyAny(
+                    app: app,
+                    labels: ["space", "Space"],
+                    kinds: [.key],
+                    maxAttempts: 6,
+                    verifyStable: true
+                )
+                if spRes.ok {
                     typed += 1
                     usleep(70_000)
-                } else {
-                    missing.append("<space>")
+                    continue
                 }
-                continue
+                missing.append("<space>")
+                return KeyboardTypingResult(
+                    ok: false,
+                    typedCount: typed,
+                    missingChars: missing,
+                    failedKey: spRes.keyLabel,
+                    failedKeyFrame: spRes.frameDescription,
+                    failedReason: spRes.reason,
+                    failedAttempts: spRes.attempts
+                )
             }
 
-            // 1) Direct match on the current page.
-            let direct = kb.keys[s]
-            if direct.exists && direct.isHittable {
-                direct.tap()
-                typed += 1
-                usleep(70_000)
-                continue
-            }
-            // iOS 26.2 initial letter keyboards often render Shift-on uppercase
-            // labels ("A", "B", "C") even when the logical input is lowercase.
+            // 1) Lowercase letters: retry fresh keyboard queries across iOS 26.2
+            // Shift-off transitions (`E` -> `e`) without falling through to numbers.
             if ch.isLowercase {
-                let upperAlt = kb.keys[s.uppercased()]
-                if upperAlt.exists && upperAlt.isHittable {
-                    upperAlt.tap()
+                let lowerRes = tapVerifiedKeyboardKeyAny(
+                    app: app,
+                    labels: [s, s.uppercased()],
+                    kinds: [.key, .button],
+                    maxAttempts: 6,
+                    verifyStable: true
+                )
+                if lowerRes.ok {
                     typed += 1
                     usleep(70_000)
                     continue
                 }
-                let directBtn = kb.buttons[s]
-                if directBtn.exists && directBtn.isHittable {
-                    directBtn.tap()
-                    typed += 1
-                    usleep(70_000)
-                    continue
-                }
+                missing.append(s)
+                return KeyboardTypingResult(
+                    ok: false,
+                    typedCount: typed,
+                    missingChars: missing,
+                    failedKey: s,
+                    failedKeyFrame: lowerRes.frameDescription,
+                    failedReason: lowerRes.reason,
+                    failedAttempts: lowerRes.attempts
+                )
             }
 
-            // 2) Uppercase: shift then the lowercased key.
+            // 2) Uppercase letters: tap shift if needed, always re-query fresh key.
             if ch.isUppercase {
-                let lower = kb.keys[s.lowercased()]
-                if lower.exists && lower.isHittable {
-                    let shift = kb.buttons["shift"].exists ? kb.buttons["shift"] : kb.keys["shift"]
-                    if shift.exists && shift.isHittable { shift.tap(); usleep(130_000) }
-                    let upper = kb.keys[s]
-                    if upper.exists && upper.isHittable {
-                        upper.tap()
-                        typed += 1
-                        usleep(70_000)
-                        continue
+                var upperRes = KeyTapAttemptResult(
+                    ok: false,
+                    keyLabel: s,
+                    frameDescription: "missing",
+                    reason: "key_not_found",
+                    attempts: 0
+                )
+                let kbNow = app.keyboards.firstMatch
+                if kbNow.exists && kbNow.keys[s].exists {
+                    upperRes = tapVerifiedKeyboardKey(
+                        app: app,
+                        kind: .key,
+                        label: s,
+                        maxAttempts: 6,
+                        verifyStable: true
+                    )
+                } else {
+                    let shiftRes = tapVerifiedKeyboardKeyAny(
+                        app: app,
+                        labels: ["shift"],
+                        kinds: [.button, .key],
+                        maxAttempts: 4,
+                        verifyStable: true
+                    )
+                    if shiftRes.ok {
+                        usleep(160_000)
+                    } else {
+                        upperRes = shiftRes
                     }
-                    let lowerAfter = kb.keys[s.lowercased()]
-                    if lowerAfter.exists && lowerAfter.isHittable {
-                        lowerAfter.tap()
-                        typed += 1
-                        usleep(70_000)
-                        continue
+                    if shiftRes.ok {
+                        let shiftedUpper = tapVerifiedKeyboardKey(
+                            app: app,
+                            kind: .key,
+                            label: s,
+                            maxAttempts: 6,
+                            verifyStable: true
+                        )
+                        if shiftedUpper.ok {
+                            upperRes = shiftedUpper
+                        } else {
+                            let lowerAfter = tapVerifiedKeyboardKey(
+                                app: app,
+                                kind: .key,
+                                label: s.lowercased(),
+                                maxAttempts: 3,
+                                verifyStable: true
+                            )
+                            upperRes = lowerAfter.ok ? lowerAfter : shiftedUpper
+                        }
                     }
                 }
+                if upperRes.ok {
+                    typed += 1
+                    // Give iOS 26.2 auto-unshift animation room before next lowercase key.
+                    usleep(120_000)
+                    continue
+                }
+                missing.append(s)
+                return KeyboardTypingResult(
+                    ok: false,
+                    typedCount: typed,
+                    missingChars: missing,
+                    failedKey: upperRes.keyLabel,
+                    failedKeyFrame: upperRes.frameDescription,
+                    failedReason: upperRes.reason,
+                    failedAttempts: upperRes.attempts
+                )
             }
 
-            // 3) Digits and primary symbols on the numbers page.
+            // 3) Direct match on the current page for digits/symbols.
+            let directRes = tapVerifiedKeyboardKeyAny(
+                app: app,
+                labels: [s],
+                kinds: [.key, .button],
+                maxAttempts: 2,
+                verifyStable: true
+            )
+            if directRes.ok {
+                typed += 1
+                usleep(70_000)
+                continue
+            }
+
+            // 4) Digits and primary symbols on the numbers page.
             _ = switchKeyboardToNumbers(app)
-            let numKey = kb.keys[s]
-            if numKey.exists && numKey.isHittable {
-                numKey.tap()
-                typed += 1
-                usleep(70_000)
-                _ = switchKeyboardToLetters(app)
-                continue
-            }
-            let numBtn = kb.buttons[s]
-            if numBtn.exists && numBtn.isHittable {
-                numBtn.tap()
+            let numRes = tapVerifiedKeyboardKeyAny(
+                app: app,
+                labels: [s],
+                kinds: [.key, .button],
+                maxAttempts: 4,
+                verifyStable: true
+            )
+            if numRes.ok {
                 typed += 1
                 usleep(70_000)
                 _ = switchKeyboardToLetters(app)
                 continue
             }
 
-            // 4) Secondary symbols page (#+=).
-            let moreSym = kb.keys["more"].exists ? kb.keys["more"] : kb.buttons["#+="]
-            if moreSym.exists && moreSym.isHittable {
-                moreSym.tap()
+            // 5) Secondary symbols page (#+=).
+            let moreRes = tapVerifiedKeyboardKeyAny(
+                app: app,
+                labels: ["more", "#+="],
+                kinds: [.key, .button],
+                maxAttempts: 3,
+                verifyStable: true
+            )
+            if moreRes.ok {
                 usleep(180_000)
-                let symKey = kb.keys[s]
-                if symKey.exists && symKey.isHittable {
-                    symKey.tap()
+                let symRes = tapVerifiedKeyboardKeyAny(
+                    app: app,
+                    labels: [s],
+                    kinds: [.key, .button],
+                    maxAttempts: 4,
+                    verifyStable: true
+                )
+                if symRes.ok {
                     typed += 1
                     usleep(70_000)
                     _ = switchKeyboardToLetters(app)
                     continue
                 }
+                _ = switchKeyboardToLetters(app)
+                missing.append(s)
+                return KeyboardTypingResult(
+                    ok: false,
+                    typedCount: typed,
+                    missingChars: missing,
+                    failedKey: symRes.keyLabel,
+                    failedKeyFrame: symRes.frameDescription,
+                    failedReason: symRes.reason,
+                    failedAttempts: symRes.attempts
+                )
             }
 
             _ = switchKeyboardToLetters(app)
             missing.append(s)
+            return KeyboardTypingResult(
+                ok: false,
+                typedCount: typed,
+                missingChars: missing,
+                failedKey: s,
+                failedKeyFrame: numRes.frameDescription,
+                failedReason: numRes.reason,
+                failedAttempts: numRes.attempts
+            )
         }
-        return (missing.isEmpty && typed == text.count, typed, missing)
+        return KeyboardTypingResult(
+            ok: missing.isEmpty && typed == text.count,
+            typedCount: typed,
+            missingChars: missing,
+            failedKey: "",
+            failedKeyFrame: "",
+            failedReason: "",
+            failedAttempts: 0
+        )
     }
 
     /// Hides the software keyboard via its return/done key when present.
@@ -518,54 +1000,79 @@ final class RehearsalUITests: XCTestCase {
     // MARK: - Step 1: software keyboard positive control
 
     func test01PositiveControlKeyboard() {
+        let settingsExpected = "abc"
+        let libraryExpected = "ab"
         var result: [String: Any] = [
             "step": "01_positive_control_keyboard",
             "timestamp": ISO8601DateFormatter().string(from: Date()),
             "settings_search_found": false,
             "settings_keyboard_visible": false,
+            "settings_keyboards_count": 0,
             "settings_real_key_tap_ok": false,
+            "settings_expected_value": settingsExpected,
             "settings_typed_value": "",
+            "settings_field_value_ok": false,
+            "settings_ok": false,
             "echo_library_search_found": false,
             "echo_library_keyboard_visible": false,
+            "echo_library_keyboards_count": 0,
             "echo_library_real_key_tap_ok": false,
+            "echo_library_expected_value": libraryExpected,
             "echo_library_typed_value": "",
+            "echo_library_field_value_ok": false,
+            "echo_library_ok": false,
         ]
 
         // 1a. Native iOS Settings search bar positive control.
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        beginStepEvidence(
+            app: settings,
+            jsonName: "step_01_positive_control.json",
+            shotName: "01_positive_control_failure.png",
+            hierarchyName: "g1_positive_control_failure_hierarchy.txt",
+            initialResult: result
+        )
         settings.launch()
         sleep(2)
         // iOS 26 places the floating Search pill at the bottom; pick the bottom-most
         // hittable SearchField rather than swiping down or hitting the "Search" row.
-        let allSearchFields = settings.searchFields.allElementsBoundByIndex
-        let searchField: XCUIElement
-        if let bottomField = allSearchFields.filter({ $0.exists && $0.isHittable }).max(by: { $0.frame.minY < $1.frame.minY }) {
-            searchField = bottomField
-        } else {
-            searchField = settings.searchFields.firstMatch
+        func pickActiveSearchField(_ app: XCUIApplication) -> XCUIElement {
+            let all = app.searchFields.allElementsBoundByIndex
+            if let bottomField = all.filter({ $0.exists && $0.isHittable }).max(by: { $0.frame.minY < $1.frame.minY }) {
+                return bottomField
+            }
+            return app.searchFields.firstMatch
         }
+        let searchField = pickActiveSearchField(settings)
         if searchField.waitForExistence(timeout: 4.0) {
             result["settings_search_found"] = true
             result["settings_search_frame"] = "\(searchField.frame)"
             searchField.tap()
             sleep(2)
-            var kbVisible = settings.keyboards.count > 0
-            if !kbVisible {
+            var kbCount = settings.keyboards.count
+            if kbCount == 0 {
                 // Retry once via center coordinate tap for iOS 26 floating pill.
                 searchField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 sleep(2)
-                kbVisible = settings.keyboards.count > 0
+                kbCount = settings.keyboards.count
             }
+            let kbVisible = kbCount > 0
             result["settings_keyboard_visible"] = kbVisible
-            result["settings_keyboards_count"] = settings.keyboards.count
+            result["settings_keyboards_count"] = kbCount
             saveScreenshot("01_positive_control_settings_kb.png")
             if kbVisible {
-                let res = tapKeysViaSoftwareKeyboard(app: settings, text: "abc")
+                let res = tapKeysViaSoftwareKeyboard(app: settings, text: settingsExpected)
                 result["settings_real_key_tap_ok"] = res.ok
                 result["settings_typed_count"] = res.typedCount
                 result["settings_missing_chars"] = res.missingChars
+                if !res.ok {
+                    result["settings_failed_key"] = res.failedKey
+                    result["settings_failed_key_frame"] = res.failedKeyFrame
+                    result["settings_failed_reason"] = res.failedReason
+                    result["settings_failed_attempts"] = res.failedAttempts
+                }
                 usleep(500_000)
-                let liveSearch = settings.searchFields.firstMatch
+                let liveSearch = pickActiveSearchField(settings)
                 if liveSearch.exists, let v = liveSearch.value as? String {
                     result["settings_typed_value"] = v
                 }
@@ -579,10 +1086,12 @@ final class RehearsalUITests: XCTestCase {
         settings.terminate()
 
         // Always persist partial positive-control results before touching Flutter.
+        updateStepEvidence(result)
         writeJSON(result, name: "step_01_positive_control.json")
 
         // 1b. Non-modal TextField inside EchoApp itself (Library search box).
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
+        updateStepEvidence(result, app: app)
         app.launch()
         sleep(3)
         dismissOnboardingIfNeeded(app)
@@ -596,15 +1105,22 @@ final class RehearsalUITests: XCTestCase {
             result["echo_library_search_frame"] = "\(libSearch.frame)"
             libSearch.tap()
             sleep(2)
-            let kbVisible = app.keyboards.count > 0
+            let libKbCount = app.keyboards.count
+            let kbVisible = libKbCount > 0
             result["echo_library_keyboard_visible"] = kbVisible
-            result["echo_library_keyboards_count"] = app.keyboards.count
+            result["echo_library_keyboards_count"] = libKbCount
             saveScreenshot("01b_positive_control_library_search_kb.png")
             if kbVisible {
-                let res = tapKeysViaSoftwareKeyboard(app: app, text: "ab")
+                let res = tapKeysViaSoftwareKeyboard(app: app, text: libraryExpected)
                 result["echo_library_real_key_tap_ok"] = res.ok
                 result["echo_library_typed_count"] = res.typedCount
                 result["echo_library_missing_chars"] = res.missingChars
+                if !res.ok {
+                    result["echo_library_failed_key"] = res.failedKey
+                    result["echo_library_failed_key_frame"] = res.failedKeyFrame
+                    result["echo_library_failed_reason"] = res.failedReason
+                    result["echo_library_failed_attempts"] = res.failedAttempts
+                }
                 usleep(500_000)
                 // Capture typed screenshot BEFORE inspecting element value to avoid
                 // XCTest Automation type mismatch crashes on Flutter TextInputSemanticsObject.
@@ -613,6 +1129,8 @@ final class RehearsalUITests: XCTestCase {
                     NSPredicate(format: "label CONTAINS[c] %@ OR placeholderValue CONTAINS[c] %@", "搜索", "搜索")
                 )
                 if matchingTf.count > 0, let v = matchingTf.firstMatch.value as? String {
+                    result["echo_library_typed_value"] = v
+                } else if app.textFields.firstMatch.exists, let v = app.textFields.firstMatch.value as? String {
                     result["echo_library_typed_value"] = v
                 } else {
                     result["echo_library_typed_value"] = "<skipped_text_input_semantics_mismatch>"
@@ -624,12 +1142,48 @@ final class RehearsalUITests: XCTestCase {
         }
         writeText(app.debugDescription, name: "g1_positive_control_hierarchy.txt")
 
+        // Honest fail-closed positive control: every field expected to receive typed text
+        // must have a visible keyboard (count > 0), real key taps ok, and a non-empty,
+        // non-placeholder value equal to the typed string.
+        let settingsTyped = (result["settings_typed_value"] as? String) ?? ""
+        let settingsIsPlaceholder = settingsTyped.isEmpty ||
+            settingsTyped.caseInsensitiveCompare("Search") == .orderedSame ||
+            settingsTyped == "搜索"
+        let settingsFieldValueOk = !settingsIsPlaceholder && settingsTyped == settingsExpected
         let settingsOk = (result["settings_keyboard_visible"] as? Bool == true) &&
-            (result["settings_real_key_tap_ok"] as? Bool == true)
+            ((result["settings_keyboards_count"] as? Int ?? 0) > 0) &&
+            (result["settings_real_key_tap_ok"] as? Bool == true) &&
+            settingsFieldValueOk
+
+        let libTyped = (result["echo_library_typed_value"] as? String) ?? ""
+        let libIsPlaceholder = libTyped.isEmpty ||
+            libTyped == "搜索" ||
+            libTyped.caseInsensitiveCompare("Search") == .orderedSame ||
+            libTyped.hasPrefix("<skipped_")
+        let libFieldValueOk = !libIsPlaceholder && libTyped == libraryExpected
         let libraryOk = (result["echo_library_keyboard_visible"] as? Bool == true) &&
-            (result["echo_library_real_key_tap_ok"] as? Bool == true)
-        result["status"] = (settingsOk || libraryOk) ? "PASS" : "FAIL"
-        writeJSON(result, name: "step_01_positive_control.json")
+            ((result["echo_library_keyboards_count"] as? Int ?? 0) > 0) &&
+            (result["echo_library_real_key_tap_ok"] as? Bool == true) &&
+            libFieldValueOk
+
+        result["settings_field_value_ok"] = settingsFieldValueOk
+        result["settings_ok"] = settingsOk
+        result["echo_library_field_value_ok"] = libFieldValueOk
+        result["echo_library_ok"] = libraryOk
+
+        let passed = settingsOk && libraryOk
+        result["status"] = passed ? "PASS" : "FAIL"
+        if !passed {
+            var reasons: [String] = []
+            if !settingsOk {
+                reasons.append("settings_failed(value=\(settingsTyped))")
+            }
+            if !libraryOk {
+                reasons.append("echo_library_failed(value=\(libTyped))")
+            }
+            result["reason"] = reasons.joined(separator: ";")
+        }
+        finalizeStepEvidence(result, name: "step_01_positive_control.json")
     }
 
     // MARK: - Step 2: real SMB connection modal keyboard & real key typing
@@ -660,6 +1214,26 @@ final class RehearsalUITests: XCTestCase {
             "test_connection_ok": false,
             "saved_connection_ok": false,
         ]
+        beginStepEvidence(
+            app: app,
+            jsonName: "step_02_g2_smb_modal.json",
+            shotName: "03e_smb_modal_key_tap_failed.png",
+            hierarchyName: "g2_key_tap_failed_hierarchy.txt",
+            initialResult: result
+        )
+
+        func failStep02Typing(field: String, res: KeyboardTypingResult) {
+            result["status"] = "FAIL"
+            result["reason"] = "key_tap_failed:\(field):\(res.failedKey):\(res.failedReason)"
+            result["failed_field"] = field
+            result["failed_key"] = res.failedKey
+            result["failed_key_frame"] = res.failedKeyFrame
+            result["failed_key_reason"] = res.failedReason
+            result["failed_key_attempts"] = res.failedAttempts
+            saveScreenshot("03e_smb_modal_key_tap_failed.png")
+            writeText(app.debugDescription, name: "g2_key_tap_failed_hierarchy.txt")
+            finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
+        }
 
         // Navigate to 导入 -> SMB -> 添加连接
         let importTab = findElement(app, labelContains: "导入")
@@ -673,8 +1247,9 @@ final class RehearsalUITests: XCTestCase {
         guard smbCard.waitForExistence(timeout: 8.0) else {
             result["status"] = "FAIL"
             result["reason"] = "smb_card_not_found"
+            saveScreenshot("02b_smb_card_missing.png")
             writeText(app.debugDescription, name: "g2_hierarchy.txt")
-            writeJSON(result, name: "step_02_g2_smb_modal.json")
+            finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
             return
         }
         if smbCard.isHittable { smbCard.tap() }
@@ -684,8 +1259,9 @@ final class RehearsalUITests: XCTestCase {
         guard addBtn.waitForExistence(timeout: 8.0) else {
             result["status"] = "FAIL"
             result["reason"] = "add_connection_button_not_found"
+            saveScreenshot("02c_add_connection_missing.png")
             writeText(app.debugDescription, name: "g2_hierarchy.txt")
-            writeJSON(result, name: "step_02_g2_smb_modal.json")
+            finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
             return
         }
         if addBtn.isHittable { addBtn.tap() }
@@ -696,8 +1272,9 @@ final class RehearsalUITests: XCTestCase {
         guard nameField.waitForExistence(timeout: 8.0) else {
             result["status"] = "FAIL"
             result["reason"] = "name_textfield_not_found"
+            saveScreenshot("02d_name_textfield_missing.png")
             writeText(app.debugDescription, name: "g2_hierarchy.txt")
-            writeJSON(result, name: "step_02_g2_smb_modal.json")
+            finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
             return
         }
         nameField.tap()
@@ -707,22 +1284,30 @@ final class RehearsalUITests: XCTestCase {
         saveScreenshot("03_smb_modal_after_tap_name.png")
         writeText(app.debugDescription, name: "g2_hierarchy.txt")
 
-        let kbVisible = app.keyboards.count > 0
+        let kbCount = app.keyboards.count
+        let kbVisible = kbCount > 0
         result["keyboard_visible_on_name"] = kbVisible
-        result["keyboards_count"] = app.keyboards.count
+        result["keyboards_count"] = kbCount
+        updateStepEvidence(result)
         if !kbVisible {
             result["status"] = "FAIL"
             result["reason"] = "software_keyboard_not_visible_on_smb_modal_name_field"
             saveScreenshot("03_smb_modal_no_keyboard.png")
-            writeJSON(result, name: "step_02_g2_smb_modal.json")
+            finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
             return
         }
 
-        // Real software-keyboard typing into all 4 fields.
+        // Real software-keyboard typing into all 4 fields. Stop and persist
+        // evidence immediately if any real key tap fails after bounded retries.
         let rName = tapKeysViaSoftwareKeyboard(app: app, text: connName)
         result["typed_name_ok"] = rName.ok
         result["typed_name_count"] = rName.typedCount
         result["typed_name_missing"] = rName.missingChars
+        updateStepEvidence(result)
+        if !rName.ok {
+            failStep02Typing(field: "name", res: rName)
+            return
+        }
         usleep(400_000)
         saveScreenshot("03b_smb_modal_after_name.png")
 
@@ -744,16 +1329,31 @@ final class RehearsalUITests: XCTestCase {
                 urlOk = rUrl.ok
                 urlMissing = rUrl.missingChars
                 result["url_typed_sufffix_count"] = rUrl.typedCount
+                result["typed_url_ok"] = urlOk
+                result["typed_url_missing"] = urlMissing
+                updateStepEvidence(result)
+                if !rUrl.ok {
+                    failStep02Typing(field: "url", res: rUrl)
+                    return
+                }
             } else {
                 let rUrl = tapKeysViaSoftwareKeyboard(app: app, text: smbUrl, clearCount: 40)
                 urlOk = rUrl.ok
                 urlMissing = rUrl.missingChars
                 result["url_typed_full_count"] = rUrl.typedCount
+                result["typed_url_ok"] = urlOk
+                result["typed_url_missing"] = urlMissing
+                updateStepEvidence(result)
+                if !rUrl.ok {
+                    failStep02Typing(field: "url", res: rUrl)
+                    return
+                }
             }
             result["url_field_value"] = (urlField.value as? String) ?? ""
         }
         result["typed_url_ok"] = urlOk
         result["typed_url_missing"] = urlMissing
+        updateStepEvidence(result)
 
         let userField = findTextField(app, labelContains: "用户名")
         var userOk = false
@@ -764,9 +1364,17 @@ final class RehearsalUITests: XCTestCase {
             let rUser = tapKeysViaSoftwareKeyboard(app: app, text: smbUser)
             userOk = rUser.ok
             userMissing = rUser.missingChars
+            result["typed_user_ok"] = userOk
+            result["typed_user_missing"] = userMissing
+            updateStepEvidence(result)
+            if !rUser.ok {
+                failStep02Typing(field: "user", res: rUser)
+                return
+            }
         }
         result["typed_user_ok"] = userOk
         result["typed_user_missing"] = userMissing
+        updateStepEvidence(result)
 
         let passField = findTextField(app, labelContains: "密码")
         var passOk = false
@@ -777,6 +1385,13 @@ final class RehearsalUITests: XCTestCase {
             let rPass = tapKeysViaSoftwareKeyboard(app: app, text: smbPass)
             passOk = rPass.ok
             passMissing = rPass.missingChars
+            result["typed_pass_ok"] = passOk
+            result["typed_pass_missing"] = passMissing
+            updateStepEvidence(result)
+            if !rPass.ok {
+                failStep02Typing(field: "pass", res: rPass)
+                return
+            }
         }
         result["typed_pass_ok"] = passOk
         result["typed_pass_missing"] = passMissing
@@ -826,7 +1441,7 @@ final class RehearsalUITests: XCTestCase {
         if !passed {
             result["reason"] = "real-keyboard SMB connection flow incomplete"
         }
-        writeJSON(result, name: "step_02_g2_smb_modal.json")
+        finalizeStepEvidence(result, name: "step_02_g2_smb_modal.json")
     }
 
     // MARK: - Step 3: browse real SMB -> import series -> play -> align -> subtitles -> clip save
@@ -1208,6 +1823,12 @@ final class RehearsalUITests: XCTestCase {
                         let typed = tapKeysViaSoftwareKeyboard(app: app, text: clipName)
                         result["clip_name_typed_ok"] = typed.ok
                         result["clip_name_missing"] = typed.missingChars
+                        if !typed.ok {
+                            result["clip_name_failed_key"] = typed.failedKey
+                            result["clip_name_failed_key_frame"] = typed.failedKeyFrame
+                            result["clip_name_failed_reason"] = typed.failedReason
+                            result["clip_name_failed_attempts"] = typed.failedAttempts
+                        }
                         usleep(500_000)
                         result["clip_name_field_value"] = (clipNameField.value as? String) ?? ""
                         saveScreenshot("15b_clip_modal_typed.png")
