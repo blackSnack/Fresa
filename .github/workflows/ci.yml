@@ -615,7 +615,7 @@ jobs:
   ios-e2e-smb-keyboard:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -742,7 +742,7 @@ jobs:
           echo "Prepared Group 1 fixtures in $((T1 - T0))s"
       - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
         id: e2e_group1
-        timeout-minutes: 25
+        timeout-minutes: 42
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
@@ -905,20 +905,44 @@ jobs:
           http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
           ' "$HTTP_PORT" "$GROUP1_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID" &
           HTTP_PID=$!
+          # Phase 1: Single compile for smb_align (separate from runtime budget;
+          # overlaps Simulator Data Migration before blocking on bootstatus).
+          stage "smb-align-build-start"
+          SMB_BUILD_RC=0
+          ci_e2e_run_bounded 900 15 "ios_smb_align_build" \
+            --summary-json "$OUT_DIR/smb_align_build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/smb_align_and_proxy_e2e_test.dart \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            2>&1 | tee "$OUT_DIR/smb_align_build.log" || SMB_BUILD_RC=$?
+          stage "smb-align-build-done rc=$SMB_BUILD_RC"
+          if [ "$SMB_BUILD_RC" != "0" ]; then
+            ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            exit "$SMB_BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          # Phase 2: Wait for pre-booted Simulator AFTER compile.
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_group1" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
+          # Phase 3: Run prebuilt Runner.app via flutter drive (zero duplicate xcodebuild).
           stage "smb-align-test-start"
           SMB_RC=0
           run_device_test smb_align "media_kit: NativeReferenceHolder" 0 \
-            ci_e2e_run_bounded 600 15 "ios_smb_align_e2e" -- \
-            flutter test -r expanded --no-pub integration_test/smb_align_and_proxy_e2e_test.dart \
-            -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            ci_e2e_run_bounded 300 15 "ios_smb_align_e2e" \
+            --summary-json "$OUT_DIR/smb_align_timeout_summary.json" -- \
+            flutter drive --no-pub \
+              --use-application-binary=build/ios/iphonesimulator/Runner.app \
+              --driver=test_driver/integration_test.dart \
+              --target=integration_test/smb_align_and_proxy_e2e_test.dart \
+              --keep-app-running \
+              -d "$SIM_UDID" \
             || SMB_RC=$?
           stage "smb-align-test-done rc=$SMB_RC"
           if [ "$SMB_RC" != "0" ]; then
             ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
               xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             exit "$SMB_RC"
           fi
           # The alignment run leaves a ~4.4 GB native media_kit allocation
@@ -928,19 +952,41 @@ jobs:
           # device-side output).
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           sleep 5
+          # Phase 1 (warm incremental): Single compile for issue296 with its own dart-defines.
+          stage "issue296-build-start"
+          E296_BUILD_RC=0
+          ci_e2e_run_bounded 480 15 "ios_issue296_build" \
+            --summary-json "$OUT_DIR/issue296_build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
+              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
+            2>&1 | tee "$OUT_DIR/issue296_build.log" || E296_BUILD_RC=$?
+          stage "issue296-build-done rc=$E296_BUILD_RC"
+          if [ "$E296_BUILD_RC" != "0" ]; then
+            ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            exit "$E296_BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          # Phase 3: Run prebuilt Runner.app via flutter drive (zero duplicate xcodebuild).
           stage "issue296-test-start"
           E296_RC=0
           run_device_test issue296 "IOS-E2E-296-STAGE] body-start" 1 \
-            ci_e2e_run_bounded 600 15 "ios_issue296_e2e" -- \
-            flutter test -r expanded --no-pub integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
-            -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
-            --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
+            ci_e2e_run_bounded 300 15 "ios_issue296_e2e" \
+            --summary-json "$OUT_DIR/issue296_timeout_summary.json" -- \
+            flutter drive --no-pub \
+              --use-application-binary=build/ios/iphonesimulator/Runner.app \
+              --driver=test_driver/integration_test.dart \
+              --target=integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+              --keep-app-running \
+              -d "$SIM_UDID" \
             || E296_RC=$?
           stop_recorder
           stage "issue296-test-done rc=$E296_RC"
           ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
             xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           ls -lh "$EVIDENCE_DIR" || true
           exit "$E296_RC"
       - name: Upload iOS Simulator visual evidence (#296/#263)
@@ -1122,7 +1168,7 @@ jobs:
           echo "Prepared playback 40s fixture in $((T1 - T0))s"
       - name: Run iOS Simulator real-runtime playback progress persistence E2E (#297)
         id: e2e_playback
-        timeout-minutes: 15
+        timeout-minutes: 28
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
@@ -1157,19 +1203,43 @@ jobs:
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAYBACK_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          # Phase 1: Single compile for playback (#297), overlapping Simulator boot.
+          BUILD_EXIT=0
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_playback_build" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" -- \
+            flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/playback_progress_e2e_test.dart \
+              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_progress_40s.mkv" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            ci_e2e_run_bounded 15 3 "playback_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            exit "$BUILD_EXIT"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          # Phase 2: Wait for pre-booted Simulator AFTER compile.
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_playback" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
+          # Phase 3: Run prebuilt Runner.app via flutter drive (zero duplicate xcodebuild).
           TEST_EXIT=0
           set +e
-          ci_e2e_run_bounded 600 15 "ios_playback_e2e" -- \
-            flutter test -r expanded --no-pub integration_test/playback_progress_e2e_test.dart \
-            -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_progress_40s.mkv" \
+          ci_e2e_run_bounded 300 15 "ios_playback_e2e" \
+            --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            flutter drive --no-pub \
+              --use-application-binary=build/ios/iphonesimulator/Runner.app \
+              --driver=test_driver/integration_test.dart \
+              --target=integration_test/playback_progress_e2e_test.dart \
+              --keep-app-running \
+              -d "$SIM_UDID" \
             2>&1 | tee "$OUT_DIR/test.log"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           ci_e2e_run_bounded 15 3 "playback_final_screenshot" -- \
             xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
       - name: Write iOS playback-progress gate evidence
         if: always()
@@ -1373,7 +1443,7 @@ jobs:
           echo "Prepared #131 fixture in $((T1 - T0))s"
       - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
         id: e2e_clip_save
-        timeout-minutes: 15
+        timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
@@ -1408,23 +1478,48 @@ jobs:
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$CLIP131_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          # Phase 1: Single compile for #131 clip-save (preserves all dart-defines & real-audio gate).
+          BUILD_EXIT=0
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_clip_save_build" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" -- \
+            flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue131_clip_save_e2e_test.dart \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+              --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
+              --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
+              --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000 \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            : > "$OUT_DIR/e131diag.log"
+            ci_e2e_run_bounded 15 3 "clip_save_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            exit "$BUILD_EXIT"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          # Phase 2: Wait for pre-booted Simulator AFTER compile.
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_clip_save" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
+          # Phase 3: Run prebuilt Runner.app via flutter drive (zero duplicate xcodebuild).
           TEST_EXIT=0
           set +e
-          ci_e2e_run_bounded 600 15 "ios_clip_save_e2e" -- \
-            flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
-            -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
-            --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
-            --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
-            --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000 \
+          ci_e2e_run_bounded 360 15 "ios_clip_save_e2e" \
+            --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            flutter drive --no-pub \
+              --use-application-binary=build/ios/iphonesimulator/Runner.app \
+              --driver=test_driver/integration_test.dart \
+              --target=integration_test/issue131_clip_save_e2e_test.dart \
+              --keep-app-running \
+              -d "$SIM_UDID" \
             2>&1 | tee "$OUT_DIR/test.log"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           grep '\[E131DIAG\]' "$OUT_DIR/test.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
           ci_e2e_run_bounded 15 3 "clip_save_final_screenshot" -- \
             xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
       - name: Write iOS Group 3 clip-save gate evidence
         if: always()
@@ -1526,7 +1621,7 @@ jobs:
   ios-e2e-subtitle-layout:
     needs: [verify-backend]
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -1567,7 +1662,7 @@ jobs:
           xcrun simctl boot "$SIM_UDID" || true
       - name: 'Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
         id: e2e_subtitle_layout
-        timeout-minutes: 15
+        timeout-minutes: 28
         working-directory: apps/echo_app
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1613,8 +1708,6 @@ jobs:
           fi
           REC_PID_FILE=$(mktemp /tmp/echo_sim_rec_pid.XXXXXX)
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-          ci_e2e_run_bounded 120 10 "simctl_bootstatus_subtitle" -- \
-            xcrun simctl bootstatus "$SIM_UDID" -b
           stop_recorder() {
             local rec_pid=""
             if [ -s "$REC_PID_FILE" ]; then
@@ -1653,13 +1746,37 @@ jobs:
           }
           trap cleanup EXIT
           bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
-          # Start recording only after Xcode finishes building (on ECHO_SIM_REC_START)
-          # and take real native simctl framebuffer screenshots on every ECHO_SIM_SHOT.
+          # Phase 1: Single cold compile for subtitle layout (900s in isolated VM; overlaps boot).
+          BUILD_EXIT=0
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_subtitle_layout_build" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" -- \
+            flutter build ios --simulator --debug --no-pub \
+              --target="$GROUP2_TEST" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            exit "$BUILD_EXIT"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          # Phase 2: Wait for pre-booted Simulator AFTER compile.
+          ci_e2e_run_bounded 120 10 "simctl_bootstatus_subtitle" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          # Phase 3: Run prebuilt Runner.app via flutter drive with --keep-app-running
+          # so APP_DATA/Documents/echo_layout_shots stays intact for copying.
           TEST_EXIT=0
           set +e
-          ci_e2e_run_bounded 600 15 "ios_subtitle_layout_e2e" -- \
-            flutter test -r expanded --no-pub "$GROUP2_TEST" \
-            -d "$SIM_UDID" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
+          ci_e2e_run_bounded 360 15 "ios_subtitle_layout_e2e" \
+            --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            flutter drive --no-pub \
+              --use-application-binary=build/ios/iphonesimulator/Runner.app \
+              --driver=test_driver/integration_test.dart \
+              --target="$GROUP2_TEST" \
+              --keep-app-running \
+              -d "$SIM_UDID" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
               printf '%s\n' "$line"
               case "$line" in
                 *ECHO_SIM_REC_START*)
@@ -1688,6 +1805,7 @@ jobs:
           fi
           ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
             xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           ls -lh "$OUT_DIR" || true
           exit "$TEST_EXIT"
       - name: Write iOS Group 2 subtitle-layout gate evidence

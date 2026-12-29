@@ -162,12 +162,16 @@ String _basename(String filePath) {
   return slash >= 0 ? normalized.substring(slash + 1) : normalized;
 }
 
-/// Prevent regression back to the Run 52567574021 / 52567573831 failure modes:
+/// Prevent regression back to the Run 52567574021 / Run 52596505722 failure modes:
 /// 1) `flutter build ios --simulator` inside an `ios-e2e*` job that runs
-///    `flutter test` duplicates Xcode compilation (flutter test lacks
-///    `--use-application-binary`) and starves step budgets.
-/// 2) Raw unbounded `flutter test` inside an `ios-e2e*` job bypasses #307/#320
-///    process-group reaping and `[E2E_DIAG]` failure dumps.
+///    `flutter test` duplicates Xcode compilation (`flutter test` lacks
+///    `--use-application-binary` and always re-invokes `xcodebuild`).
+/// 2) `flutter drive` inside an `ios-e2e*` job must pass
+///    `--use-application-binary=` so it executes the prebuilt binary without
+///    triggering a second `xcodebuild`.
+/// 3) Every `flutter test`, `flutter drive`, and `flutter build ios --simulator`
+///    inside an `ios-e2e*` job must be wrapped by `ci_e2e_run_bounded` (#307/#320)
+///    for process-group reaping and `[E2E_DIAG]` failure dumps.
 void _checkIosE2eNoDuplicateSimBuildAndBounded(
   String wfName,
   YamlMap doc,
@@ -192,6 +196,7 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         .where((l) => l.isNotEmpty && !l.startsWith('#'))
         .join('\n');
     final hasFlutterTest = combined.contains('flutter test');
+    final hasFlutterDrive = combined.contains('flutter drive');
     final hasSimPrebuild =
         RegExp(r'flutter\s+build\s+ios\s+--simulator\b').hasMatch(combined);
     if (hasFlutterTest && hasSimPrebuild) {
@@ -201,15 +206,24 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         '(flutter test lacks --use-application-binary and re-invokes xcodebuild)',
       );
     }
+    if (hasFlutterDrive && !combined.contains('--use-application-binary=')) {
+      violations.add(
+        '$wfName: job "$jobName" runs "flutter drive" without '
+        '"--use-application-binary=" (would trigger a redundant xcodebuild)',
+      );
+    }
     final lines = combined.split('\n');
     for (var i = 0; i < lines.length; i++) {
-      if (!lines[i].contains('flutter test')) continue;
-      final prevLine = i > 0 ? lines[i - 1] : '';
-      final isBounded = lines[i].contains('ci_e2e_run_bounded') ||
-          prevLine.contains('ci_e2e_run_bounded');
-      if (!isBounded) {
+      final line = lines[i];
+      final isE2eCmd = line.contains('flutter test') ||
+          line.contains('flutter drive') ||
+          RegExp(r'flutter\s+build\s+ios\s+--simulator\b').hasMatch(line);
+      if (!isE2eCmd) continue;
+      final windowStart = i >= 3 ? i - 3 : 0;
+      final window = lines.sublist(windowStart, i + 1).join('\n');
+      if (!window.contains('ci_e2e_run_bounded')) {
         violations.add(
-          '$wfName: job "$jobName" runs "flutter test" without '
+          '$wfName: job "$jobName" runs iOS E2E build/test without '
           '"ci_e2e_run_bounded" (must use tool/ci/ios_e2e_harness.sh '
           'for bounded process-group reaping and [E2E_DIAG] diagnostics)',
         );
