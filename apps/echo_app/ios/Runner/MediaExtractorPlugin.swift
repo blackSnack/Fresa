@@ -144,6 +144,29 @@ private final class LibmpvBridge {
     }
   }
 
+  func sendCommand(_ handle: OpaquePointer, _ arguments: [String]) -> Int32 {
+    var cArguments: [UnsafeMutablePointer<CChar>] = []
+    cArguments.reserveCapacity(arguments.count)
+    defer {
+      cArguments.forEach { free($0) }
+    }
+
+    for argument in arguments {
+      guard let cArgument = argument.withCString({ strdup($0) }) else {
+        return -1
+      }
+      cArguments.append(cArgument)
+    }
+
+    var argv: [UnsafePointer<CChar>?] = cArguments.map {
+      UnsafePointer<CChar>($0)
+    }
+    argv.append(nil)
+    return argv.withUnsafeBufferPointer { buffer in
+      command(handle, buffer.baseAddress)
+    }
+  }
+
   func getPropertyStringValue(_ handle: OpaquePointer, _ name: String) -> String? {
     guard let getter = getPropertyString, let freeFn = mpvFree else { return nil }
     guard let raw = name.withCString({ getter(handle, $0) }) else { return nil }
@@ -573,11 +596,13 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     _ = bridge.setOption(handle, "load-scripts", "no")
     _ = bridge.setOption(handle, "ytdl", "no")
     _ = bridge.setOption(handle, "terminal", "no")
-    _ = bridge.setOption(handle, "pause", "no")
+    _ = bridge.setOption(handle, "pause", "yes")
     _ = bridge.setOption(handle, "idle", "once")
     _ = bridge.setOption(handle, "keep-open", "no")
     _ = bridge.setOption(handle, "network-timeout", "15")
-    _ = bridge.setOption(handle, "vid", "no")
+    _ = bridge.setOption(handle, "vid", "auto")
+    _ = bridge.setOption(handle, "vd", "no")
+    _ = bridge.setOption(handle, "vo", "null")
     _ = bridge.setOption(handle, "sub", "no")
     _ = bridge.setOption(handle, "ao", "pcm")
     _ = bridge.setOption(handle, "audio-fallback-to-null", "no")
@@ -597,9 +622,6 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       _ = bridge.setOption(handle, "aid", aid)
     }
 
-    if startMs > 0 {
-      _ = bridge.setOption(handle, "start", Self.formatSecondsPosix(startMs))
-    }
     if let endMs = endMs, endMs > 0 {
       _ = bridge.setOption(handle, "end", Self.formatSecondsPosix(endMs))
     }
@@ -673,6 +695,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     var lastProgressCheckTime = decodeStartTime
     var lastTimePos: Double = -1.0
     var lastObservedBytes: Int64 = 0
+    let seekTargetSec = Double(startMs) / 1000.0
+    let seekLowerBoundSec = max(0.001, seekTargetSec - 0.005)
+    var seekPending = startMs > 0
+    var seekCommandIssued = false
+    var seekCommandFailed = false
 
     while !isExtractionCancelled(extractionId) {
       let evPtr = bridge.waitEvent(handle, 0.25)
@@ -684,7 +711,19 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
           if prop.format == ECHO_MPV_FORMAT_DOUBLE, let rawDouble = prop.data {
             let curPos = rawDouble.assumingMemoryBound(to: Double.self).pointee
-            if curPos > lastTimePos + 0.001 {
+            if seekPending {
+              if seekCommandIssued && curPos >= seekLowerBoundSec {
+                let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
+                let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
+                if videoStatus < 0 || pauseStatus < 0 {
+                  seekCommandFailed = true
+                  break
+                }
+                seekPending = false
+                lastTimePos = curPos
+                lastProgressTime = CFAbsoluteTimeGetCurrent()
+              }
+            } else if curPos > lastTimePos + 0.001 {
               lastTimePos = curPos
               lastProgressTime = CFAbsoluteTimeGetCurrent()
             }
@@ -742,6 +781,19 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
           fileLoaded = true
           lastProgressTime = CFAbsoluteTimeGetCurrent()
+          if seekPending {
+            let seekStatus = bridge.sendCommand(handle, [
+              "seek",
+              Self.formatSecondsPosix(startMs),
+              "absolute+exact",
+            ])
+            seekCommandIssued = seekStatus >= 0
+            seekCommandFailed = seekStatus < 0
+          } else {
+            let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
+            let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
+            seekCommandFailed = videoStatus < 0 || pauseStatus < 0
+          }
         } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
           if let rawData = evPtr.pointee.data {
             let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
@@ -754,6 +806,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         } else if eventId == Int32(ECHO_MPV_EVENT_SHUTDOWN.rawValue) {
           break
         }
+      }
+
+      if seekCommandFailed {
+        break
       }
 
       let now = CFAbsoluteTimeGetCurrent()
@@ -795,6 +851,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         byteLength: 0,
         errorCode: "OPEN_TIMEOUT",
         errorMessage: "连接媒体源超时，无法提取音轨",
+        libmpvUnavailable: false
+      )
+    }
+
+    if seekCommandFailed || (seekPending && !seekCommandIssued) {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_SEEK_FAILED",
+        errorMessage: "无法定位到指定的音频切片位置",
         libmpvUnavailable: false
       )
     }
