@@ -19,44 +19,14 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Restore CocoaPods cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            apps/echo_app/ios/Pods
-          key: ${{ runner.os }}-pods-${{ hashFiles('pubspec.lock', 'apps/echo_app/ios/Podfile') }}
-          restore-keys: |
-            ${{ runner.os }}-pods-
       - name: Bootstrap workspace
         run: flutter pub get
-      - name: Setup macOS virtual audio (BlackHole 2ch) & boot iOS Simulator
-        timeout-minutes: 10
+      - name: Pre-boot iOS Simulator (stock runner audio, no BlackHole)
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          echo "[E131_AUDIO_ENV] before:"
+          echo "[E131_AUDIO_ENV] host audio (stock, no BlackHole):"
           system_profiler SPAudioDataType || true
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --cask blackhole-2ch
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install switchaudio-osx
-          sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
-          for i in $(seq 1 15); do
-            if SwitchAudioSource -a | grep -q "BlackHole 2ch"; then
-              break
-            fi
-            sleep 1
-          done
-          SwitchAudioSource -s "BlackHole 2ch" -t output
-          SwitchAudioSource -s "BlackHole 2ch" -t system || true
-          SwitchAudioSource -s "BlackHole 2ch" -t input || true
-          echo "[E131_AUDIO_ENV] devices:"
-          SwitchAudioSource -a || true
-          echo "[E131_AUDIO_ENV] after:"
-          system_profiler SPAudioDataType || true
-          echo "[E131_AUDIO_ENV] default output: $(SwitchAudioSource -c -t output)"
-          # Restart CoreSimulatorService after coreaudiod switch so Simulator
-          # binds to BlackHole 2ch on boot rather than stale Null Audio Device.
-          killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
-          sleep 2
           SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           d = json.load(sys.stdin)["devices"]
@@ -102,7 +72,7 @@ jobs:
           rm -f "$FIXTURE_DIR/seg10.mkv"
           ls -lh "$FIXTURE_DIR/echo_ios_131_32min.mkv"
           test -s "$FIXTURE_DIR/echo_ios_131_32min.mkv"
-      - name: Build iOS Simulator app for #131 E2E
+      - name: 'Build iOS Simulator app for #131 E2E'
         timeout-minutes: 25
         working-directory: apps/echo_app
         run: |
@@ -113,7 +83,7 @@ jobs:
             --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
             --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
             --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000
-      - name: 'Run iOS Simulator real-runtime #131 clip save & real-audio gate'
+      - name: 'Run iOS Simulator #131 E2E + media_kit real-audio gate + AVAudioPlayer DIAG-ONLY'
         timeout-minutes: 15
         working-directory: apps/echo_app
         run: |

@@ -1042,4 +1042,78 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 1)),
   );
+
+  testWidgets(
+    '#131 [DIAG-ONLY, NOT media_kit PASS] iOS native AVAudioPlayer real-time playback & PCM sample readback on persisted CAS M4A',
+    (tester) async {
+      if (!Platform.isIOS) return;
+      final persistedFile = persistedCasM4aFile;
+      expect(
+        persistedFile,
+        isNotNull,
+        reason: 'Persisted CAS M4A file from Steps 1-6 must exist for DIAG-ONLY AVAudioPlayer probe',
+      );
+      expect(persistedFile!.existsSync(), isTrue);
+
+      const diagChannel = MethodChannel('app.echospeak/e131_diag_avplayer');
+      final raw = await diagChannel.invokeMapMethod<String, Object?>(
+        'probeCasM4a',
+        <String, Object?>{'path': persistedFile.path},
+      );
+      expect(raw, isNotNull, reason: 'AVAudioPlayer diag channel returned null');
+      final res = raw!;
+
+      final started = res['started'] as bool? ?? false;
+      final wasPlaying = res['wasPlaying'] as bool? ?? false;
+      final durationMs = (res['durationMs'] as num?)?.toInt() ?? 0;
+      final startTimeMs = (res['startTimeMs'] as num?)?.toInt() ?? 0;
+      final endTimeMs = (res['endTimeMs'] as num?)?.toInt() ?? 0;
+      final maxAvgDb = (res['maxAvgDb'] as num?)?.toDouble() ?? -160.0;
+      final maxPeakDb = (res['maxPeakDb'] as num?)?.toDouble() ?? -160.0;
+      final timelineMs = res['timelineMs'];
+      final routeOutputs = res['routeOutputs'];
+      final sampleRate = (res['sampleRate'] as num?)?.toDouble() ?? 0.0;
+      final channels = (res['channels'] as num?)?.toInt() ?? 0;
+      final frameCount = (res['frameCount'] as num?)?.toInt() ?? 0;
+      final decodedDurationMs = (res['decodedDurationMs'] as num?)?.toInt() ?? 0;
+      final rms = (res['rms'] as num?)?.toDouble() ?? 0.0;
+      final peakAbs = (res['peakAbs'] as num?)?.toDouble() ?? 0.0;
+      final nonZeroSamples = (res['nonZeroSamples'] as num?)?.toInt() ?? 0;
+      final estFreqHz = (res['estFreqHz'] as num?)?.toDouble() ?? 0.0;
+      final sampleReadback = res['sampleReadback'];
+
+      // ignore: avoid_print
+      print(
+        '[E131_AVPLAYER_DIAG_ONLY] NOT_MEDIA_KIT_PASS=true '
+        'casPath=${persistedFile.path} '
+        'started=$started wasPlaying=$wasPlaying '
+        'durationMs=$durationMs startTimeMs=$startTimeMs endTimeMs=$endTimeMs '
+        'maxAvgDb=$maxAvgDb maxPeakDb=$maxPeakDb '
+        'timelineMs=$timelineMs routeOutputs=$routeOutputs '
+        'sampleRate=$sampleRate channels=$channels frameCount=$frameCount '
+        'decodedDurationMs=$decodedDurationMs rms=$rms peakAbs=$peakAbs '
+        'nonZeroSamples=$nonZeroSamples estFreqHz=$estFreqHz '
+        'sampleReadback=$sampleReadback',
+      );
+
+      expect(started, isTrue, reason: 'AVAudioPlayer.play() must return true');
+      expect(wasPlaying, isTrue, reason: 'AVAudioPlayer must report isPlaying');
+      expect(durationMs, greaterThan(500));
+      expect(
+        endTimeMs - startTimeMs,
+        greaterThanOrEqualTo(600),
+        reason: 'AVAudioPlayer currentTime must advance >= 600ms in real time',
+      );
+      expect(
+        maxPeakDb,
+        greaterThan(-60.0),
+        reason: 'AVAudioPlayer live metering must confirm non-silent playback',
+      );
+      expect(frameCount, greaterThan(20000));
+      expect(rms, greaterThan(0.005), reason: 'Decoded PCM RMS must be non-silent');
+      expect(peakAbs, greaterThan(0.01), reason: 'Decoded PCM peak must be non-silent');
+      expect(nonZeroSamples, greaterThan(10000));
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
 }
