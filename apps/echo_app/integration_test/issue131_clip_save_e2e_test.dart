@@ -12,6 +12,7 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -294,11 +295,46 @@ List<File> _listTempM4aFiles(Directory storageRoot) {
 }
 
 Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
-  final player = Player();
+  if (Platform.isIOS) {
+    const audioChannel = MethodChannel('app.echospeak/audio_session');
+    try {
+      final route = await audioChannel.invokeMethod<Object?>(
+        'configurePlaybackA2dp',
+      );
+      final devices = await audioChannel.invokeMethod<Object?>(
+        'listAudioDevices',
+      );
+      // ignore: avoid_print
+      print(
+        '[E131_REAL_AUDIO_GATE] ios_audio_session '
+        'route=$route devices=$devices',
+      );
+    } catch (e) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] ios_audio_session_error=$e');
+    }
+  }
+  final player = Player(
+    configuration: const PlayerConfiguration(logLevel: MPVLogLevel.v),
+  );
   String? playbackError;
+  final aoLogs = <String>[];
   final errSub = player.stream.error.listen((err) {
     if (err.trim().isNotEmpty) {
       playbackError = err;
+    }
+  });
+  final logSub = player.stream.log.listen((entry) {
+    final p = entry.prefix;
+    final l = entry.level;
+    final interesting = p.startsWith('ao') ||
+        p == 'cplayer' ||
+        p == 'ad' ||
+        l == 'error' ||
+        l == 'fatal' ||
+        l == 'warn';
+    if (interesting && aoLogs.length < 80) {
+      aoLogs.add('$p/$l:${entry.text.trim()}');
     }
   });
   try {
@@ -319,6 +355,10 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
         'durationMs=${player.state.duration.inMilliseconds} '
         'error=$playbackError',
       );
+    }
+    if (playbackError != null) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] mpv_logs=${aoLogs.join(" | ")}');
     }
     expect(
       playbackError,
@@ -353,6 +393,13 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
       'durationMs=${player.state.duration.inMilliseconds} '
       'error=$playbackError',
     );
+    if (playbackError != null ||
+        currentAo.isEmpty ||
+        currentAo == 'null' ||
+        player.state.position.inMilliseconds < 600) {
+      // ignore: avoid_print
+      print('[E131_REAL_AUDIO_GATE] mpv_logs=${aoLogs.join(" | ")}');
+    }
     expect(
       playbackError,
       isNull,
@@ -370,6 +417,7 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
     );
     await player.stop();
   } finally {
+    await logSub.cancel();
     await errSub.cancel();
     await player.dispose();
   }

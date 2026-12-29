@@ -1,7 +1,13 @@
 name: E131 iOS audio probe
+
 on:
   push:
     branches: [blackSnack/fresa-131-audio-probe]
+
+concurrency:
+  group: e131-audio-probe-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ios-131-audio:
     runs-on: macos-15-intel
@@ -13,11 +19,44 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Restore CocoaPods cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            apps/echo_app/ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('pubspec.lock', 'apps/echo_app/ios/Podfile') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
       - name: Bootstrap workspace
         run: flutter pub get
-      - name: Pre-boot iOS Simulator in background
+      - name: Setup macOS virtual audio (BlackHole 2ch) & boot iOS Simulator
+        timeout-minutes: 10
         run: |
           set -euo pipefail
+          echo "[E131_AUDIO_ENV] before:"
+          system_profiler SPAudioDataType || true
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --cask blackhole-2ch
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install switchaudio-osx
+          sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
+          for i in $(seq 1 15); do
+            if SwitchAudioSource -a | grep -q "BlackHole 2ch"; then
+              break
+            fi
+            sleep 1
+          done
+          SwitchAudioSource -s "BlackHole 2ch" -t output
+          SwitchAudioSource -s "BlackHole 2ch" -t system || true
+          SwitchAudioSource -s "BlackHole 2ch" -t input || true
+          echo "[E131_AUDIO_ENV] devices:"
+          SwitchAudioSource -a || true
+          echo "[E131_AUDIO_ENV] after:"
+          system_profiler SPAudioDataType || true
+          echo "[E131_AUDIO_ENV] default output: $(SwitchAudioSource -c -t output)"
+          # Restart CoreSimulatorService after coreaudiod switch so Simulator
+          # binds to BlackHole 2ch on boot rather than stale Null Audio Device.
+          killall -9 com.apple.CoreSimulator.CoreSimulatorService >/dev/null 2>&1 || true
+          sleep 2
           SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, re, sys
           d = json.load(sys.stdin)["devices"]
@@ -36,56 +75,64 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
-      - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
+      - name: Prepare fast 32-min MKV fixture
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          FIXTURE_DIR="/tmp/echo_ios_131_fixture"
+          rm -rf "$FIXTURE_DIR"
+          mkdir -p "$FIXTURE_DIR"
+          echo "E2E_FIXTURE_DIR=$FIXTURE_DIR" >> "$GITHUB_ENV"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            python3 -m venv "$FIXTURE_DIR/venv"
+            "$FIXTURE_DIR/venv/bin/pip" install --quiet imageio-ffmpeg
+            FFMPEG=$("$FIXTURE_DIR/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          fi
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=160x90:r=1:d=10" \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" \
+            -c:v mpeg4 -g 1 -q:v 31 -c:a aac -b:a 32k \
+            "$FIXTURE_DIR/seg10.mkv"
+          "$FFMPEG" -y -v error \
+            -stream_loop 189 -i "$FIXTURE_DIR/seg10.mkv" \
+            -c copy \
+            "$FIXTURE_DIR/echo_ios_131_32min.mkv"
+          rm -f "$FIXTURE_DIR/seg10.mkv"
+          ls -lh "$FIXTURE_DIR/echo_ios_131_32min.mkv"
+          test -s "$FIXTURE_DIR/echo_ios_131_32min.mkv"
+      - name: Build iOS Simulator app for #131 E2E
         timeout-minutes: 25
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
-          TMP_WORK=$(mktemp -d /tmp/echo_ios_131_e2e.XXXXXX)
+          flutter build ios --simulator --debug --no-pub \
+            -t integration_test/issue131_clip_save_e2e_test.dart \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:18131/echo_ios_131_32min.mkv" \
+            --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
+            --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
+            --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000
+      - name: 'Run iOS Simulator real-runtime #131 clip save & real-audio gate'
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
           HTTP_PID=""
           cleanup() {
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-            rm -rf "$TMP_WORK"
           }
           trap cleanup EXIT
-          if command -v ffmpeg >/dev/null 2>&1; then
-            FFMPEG=$(command -v ffmpeg)
-          else
-            python3 -m venv "$TMP_WORK/venv"
-            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
-            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-          fi
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
-            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
-            -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
-            "$TMP_WORK/echo_ios_131_32min.mkv"
-          test -s "$TMP_WORK/echo_ios_131_32min.mkv"
-          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          python3 -m http.server 18131 --bind 127.0.0.1 --directory "$E2E_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
-          # Hosted macOS runners expose no CoreAudio output device, so the
-          # Simulator's audio unit fails ("Could not open/initialize audio
-          # device"). Provide a real virtual output device (BlackHole 2ch) so
-          # the real-audio gate plays through an actual device (never ao=null).
-          echo "[E131_AUDIO_ENV] before:"; system_profiler SPAudioDataType || true
-          xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
-          brew install --cask blackhole-2ch
-          brew install switchaudio-osx
-          sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
-          sleep 5
-          SwitchAudioSource -s "BlackHole 2ch" -t output
-          echo "[E131_AUDIO_ENV] after:"; system_profiler SPAudioDataType
-          echo "[E131_AUDIO_ENV] default output: $(SwitchAudioSource -c -t output)"
-          xcrun simctl boot "$SIM_UDID" || true
-          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
-          flutter test -r expanded integration_test/issue131_clip_save_e2e_test.dart \
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
             -d "$SIM_UDID" \
-            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:18131/echo_ios_131_32min.mkv" \
             --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
             --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
             --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000
