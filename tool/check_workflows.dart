@@ -73,6 +73,10 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
       continue;
     }
     _checkArchGuardStep(wfName, doc, violations);
+    if (wfName == 'ci.yml') {
+      _checkIosE2eNoDuplicateSimBuildAndBounded(wfName, doc, violations);
+      _checkBuildIosAggregatorVerdictSha(wfName, doc, violations);
+    }
   }
 
   return violations;
@@ -156,6 +160,90 @@ String _basename(String filePath) {
   final normalized = filePath.replaceAll('\\', '/');
   final slash = normalized.lastIndexOf('/');
   return slash >= 0 ? normalized.substring(slash + 1) : normalized;
+}
+
+/// Prevent regression back to the Run 52567574021 / 52567573831 failure modes:
+/// 1) `flutter build ios --simulator` inside an `ios-e2e*` job that runs
+///    `flutter test` duplicates Xcode compilation (flutter test lacks
+///    `--use-application-binary`) and starves step budgets.
+/// 2) Raw unbounded `flutter test` inside an `ios-e2e*` job bypasses #307/#320
+///    process-group reaping and `[E2E_DIAG]` failure dumps.
+void _checkIosE2eNoDuplicateSimBuildAndBounded(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return;
+  for (final entry in jobs.entries) {
+    final jobName = entry.key.toString();
+    if (!jobName.startsWith('ios-e2e')) continue;
+    final job = entry.value;
+    if (job is! YamlMap) continue;
+    final steps = job['steps'];
+    if (steps is! YamlList) continue;
+    final runs = steps
+        .whereType<YamlMap>()
+        .map((s) => s['run']?.toString() ?? '')
+        .toList();
+    final combined = runs
+        .expand((r) => r.split(RegExp(r'\r?\n')))
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty && !l.startsWith('#'))
+        .join('\n');
+    final hasFlutterTest = combined.contains('flutter test');
+    final hasSimPrebuild =
+        RegExp(r'flutter\s+build\s+ios\s+--simulator\b').hasMatch(combined);
+    if (hasFlutterTest && hasSimPrebuild) {
+      violations.add(
+        '$wfName: job "$jobName" must not run redundant '
+        '"flutter build ios --simulator" alongside "flutter test" '
+        '(flutter test lacks --use-application-binary and re-invokes xcodebuild)',
+      );
+    }
+    final lines = combined.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (!lines[i].contains('flutter test')) continue;
+      final prevLine = i > 0 ? lines[i - 1] : '';
+      final isBounded = lines[i].contains('ci_e2e_run_bounded') ||
+          prevLine.contains('ci_e2e_run_bounded');
+      if (!isBounded) {
+        violations.add(
+          '$wfName: job "$jobName" runs "flutter test" without '
+          '"ci_e2e_run_bounded" (must use tool/ci/ios_e2e_harness.sh '
+          'for bounded process-group reaping and [E2E_DIAG] diagnostics)',
+        );
+      }
+    }
+  }
+}
+
+/// Fail closed if `build-ios` aggregator drops verdict SHA verification.
+void _checkBuildIosAggregatorVerdictSha(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return;
+  final buildIos = jobs['build-ios'];
+  if (buildIos is! YamlMap) return;
+  final steps = buildIos['steps'];
+  if (steps is! YamlList) return;
+  final aggRun = steps
+      .whereType<YamlMap>()
+      .map((s) => s['run']?.toString() ?? '')
+      .join('\n');
+  final checksVerdictSha = aggRun.contains('ev.get("sha") != expected_sha') ||
+      aggRun.contains("ev.get('sha') != expected_sha") ||
+      aggRun.contains('v_sha != sha') ||
+      aggRun.contains('verdict_sha');
+  if (!checksVerdictSha) {
+    violations.add(
+      '$wfName: build-ios aggregation script must verify verdict sha matches '
+      'expected commit SHA (fail-closed)',
+    );
+  }
 }
 
 int runWorkflowGuardCli(

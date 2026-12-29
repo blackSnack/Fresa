@@ -471,15 +471,6 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            macos-15-intel-cocoapods-
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -632,15 +623,6 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            macos-15-intel-cocoapods-
       - name: Cache imageio-ffmpeg virtualenv
         id: cache_ffmpeg
         uses: actions/cache@v4
@@ -758,23 +740,14 @@ jobs:
           echo "GROUP1_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
           echo "Prepared Group 1 fixtures in $((T1 - T0))s"
-      - name: Pre-build iOS Simulator (Pods + Debug)
-        id: prebuild_sim_group1
-        timeout-minutes: 20
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          flutter build ios --simulator --debug --no-pub
-          T1=$(date +%s)
-          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
       - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
         id: e2e_group1
-        timeout-minutes: 20
+        timeout-minutes: 25
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
           T_E2E_START=$(date +%s)
           stage() { echo "[ios-e2e][$(date -u +%H:%M:%S)] $*"; }
           stage "step-start"
@@ -932,17 +905,20 @@ jobs:
           http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
           ' "$HTTP_PORT" "$GROUP1_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID" &
           HTTP_PID=$!
-          xcrun simctl bootstatus "$SIM_UDID" -b
+          ci_e2e_run_bounded 240 10 "simctl_bootstatus_group1" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
           stage "smb-align-test-start"
           SMB_RC=0
           run_device_test smb_align "media_kit: NativeReferenceHolder" 0 \
+            ci_e2e_run_bounded 600 15 "ios_smb_align_e2e" -- \
             flutter test -r expanded --no-pub integration_test/smb_align_and_proxy_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
             || SMB_RC=$?
           stage "smb-align-test-done rc=$SMB_RC"
           if [ "$SMB_RC" != "0" ]; then
-            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
+              xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
             exit "$SMB_RC"
           fi
           # The alignment run leaves a ~4.4 GB native media_kit allocation
@@ -955,6 +931,7 @@ jobs:
           stage "issue296-test-start"
           E296_RC=0
           run_device_test issue296 "IOS-E2E-296-STAGE] body-start" 1 \
+            ci_e2e_run_bounded 600 15 "ios_issue296_e2e" -- \
             flutter test -r expanded --no-pub integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
@@ -962,7 +939,8 @@ jobs:
             || E296_RC=$?
           stop_recorder
           stage "issue296-test-done rc=$E296_RC"
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          ci_e2e_run_bounded 15 3 "group1_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           ls -lh "$EVIDENCE_DIR" || true
           exit "$E296_RC"
       - name: Upload iOS Simulator visual evidence (#296/#263)
@@ -984,7 +962,7 @@ jobs:
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
           OUTCOME_PREP: ${{ steps.prep_group1.outcome }}
-          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_group1.outcome }}
+          OUTCOME_PREBUILD: removed_no_duplicate_build
           OUTCOME_E2E: ${{ steps.e2e_group1.outcome }}
         run: |
           set -euo pipefail
@@ -1073,15 +1051,6 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            macos-15-intel-cocoapods-
       - name: Cache imageio-ffmpeg virtualenv
         id: cache_ffmpeg
         uses: actions/cache@v4
@@ -1151,50 +1120,56 @@ jobs:
           echo "PLAYBACK_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
           echo "Prepared playback 40s fixture in $((T1 - T0))s"
-      - name: Pre-build iOS Simulator (Pods + Debug)
-        id: prebuild_sim_playback
-        timeout-minutes: 20
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          flutter build ios --simulator --debug --no-pub
-          T1=$(date +%s)
-          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
       - name: Run iOS Simulator real-runtime playback progress persistence E2E (#297)
         id: e2e_playback
-        timeout-minutes: 12
+        timeout-minutes: 15
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
           T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
           mkdir -p "$OUT_DIR"
           HTTP_PID=""
           cleanup() {
+            local rc=$?
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
+            if [ "$rc" != "0" ]; then
+              bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" dump-diag "$OUT_DIR" "$SIM_UDID" "$OUT_DIR" || true
+              ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | head -n 15 > "$OUT_DIR/diagnostic_reports_index.txt" || true
+              for cr in "$HOME/Library/Logs/DiagnosticReports"/SpringBoard* "$HOME/Library/Logs/DiagnosticReports"/Runner*; do
+                if [ -f "$cr" ]; then
+                  head -n 40 "$cr" > "$OUT_DIR/$(basename "$cr").head.txt" 2>/dev/null || true
+                fi
+              done
+            fi
+            bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             T_E2E_END=$(date +%s)
             echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAYBACK_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
+          ci_e2e_run_bounded 240 10 "simctl_bootstatus_playback" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
           TEST_EXIT=0
           set +e
-          flutter test -r expanded --no-pub integration_test/playback_progress_e2e_test.dart \
+          ci_e2e_run_bounded 600 15 "ios_playback_e2e" -- \
+            flutter test -r expanded --no-pub integration_test/playback_progress_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_progress_40s.mkv" \
             2>&1 | tee "$OUT_DIR/test.log"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          ci_e2e_run_bounded 15 3 "playback_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
       - name: Write iOS playback-progress gate evidence
         if: always()
@@ -1207,7 +1182,7 @@ jobs:
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
           OUTCOME_PREP: ${{ steps.prep_playback.outcome }}
-          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_playback.outcome }}
+          OUTCOME_PREBUILD: removed_no_duplicate_build
           OUTCOME_E2E: ${{ steps.e2e_playback.outcome }}
         run: |
           set -euo pipefail
@@ -1296,15 +1271,6 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            macos-15-intel-cocoapods-
       - name: Cache imageio-ffmpeg virtualenv
         id: cache_ffmpeg
         uses: actions/cache@v4
@@ -1405,44 +1371,49 @@ jobs:
           echo "CLIP131_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
           echo "Prepared #131 fixture in $((T1 - T0))s"
-      - name: Pre-build iOS Simulator (Pods + Debug)
-        id: prebuild_sim_clip_save
-        timeout-minutes: 20
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          flutter build ios --simulator --debug --no-pub
-          T1=$(date +%s)
-          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
       - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
         id: e2e_clip_save
         timeout-minutes: 15
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
           T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
           mkdir -p "$OUT_DIR"
           HTTP_PID=""
           cleanup() {
+            local rc=$?
             if [ -n "$HTTP_PID" ]; then
               kill "$HTTP_PID" >/dev/null 2>&1 || true
             fi
+            if [ "$rc" != "0" ]; then
+              bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" dump-diag "$OUT_DIR" "$SIM_UDID" "$OUT_DIR" || true
+              ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | head -n 15 > "$OUT_DIR/diagnostic_reports_index.txt" || true
+              for cr in "$HOME/Library/Logs/DiagnosticReports"/SpringBoard* "$HOME/Library/Logs/DiagnosticReports"/Runner*; do
+                if [ -f "$cr" ]; then
+                  head -n 40 "$cr" > "$OUT_DIR/$(basename "$cr").head.txt" 2>/dev/null || true
+                fi
+              done
+            fi
+            bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             T_E2E_END=$(date +%s)
             echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$CLIP131_FIXTURE_DIR" >/dev/null 2>&1 &
           HTTP_PID=$!
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
+          ci_e2e_run_bounded 240 10 "simctl_bootstatus_clip_save" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
           TEST_EXIT=0
           set +e
-          flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
+          ci_e2e_run_bounded 600 15 "ios_clip_save_e2e" -- \
+            flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
             --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
@@ -1452,7 +1423,8 @@ jobs:
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           grep '\[E131DIAG\]' "$OUT_DIR/test.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          ci_e2e_run_bounded 15 3 "clip_save_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
       - name: Write iOS Group 3 clip-save gate evidence
         if: always()
@@ -1465,7 +1437,7 @@ jobs:
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
           OUTCOME_PREP: ${{ steps.prep_clip_save.outcome }}
-          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_clip_save.outcome }}
+          OUTCOME_PREBUILD: removed_no_duplicate_build
           OUTCOME_E2E: ${{ steps.e2e_clip_save.outcome }}
         run: |
           set -euo pipefail
@@ -1562,15 +1534,6 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Cache CocoaPods
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods/repos
-          key: macos-15-intel-cocoapods-${{ hashFiles('pubspec.lock') }}
-          restore-keys: |
-            macos-15-intel-cocoapods-
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1602,24 +1565,9 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
-      - name: Pre-build iOS Simulator (Pods + Debug)
-        id: prebuild_sim_subtitle
-        timeout-minutes: 20
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          if [ ! -f "$GROUP2_SUBTITLE_LAYOUT_TEST" ]; then
-            echo "Group 2 test file absent; deferring baseline check to guarded E2E step."
-            exit 0
-          fi
-          T0=$(date +%s)
-          flutter build ios --simulator --debug --no-pub
-          T1=$(date +%s)
-          echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
       - name: 'Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
         id: e2e_subtitle_layout
-        timeout-minutes: 12
+        timeout-minutes: 15
         working-directory: apps/echo_app
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -1627,6 +1575,8 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
           T_E2E_START=$(date +%s)
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
           mkdir -p "$OUT_DIR"
@@ -1663,7 +1613,8 @@ jobs:
           fi
           REC_PID_FILE=$(mktemp /tmp/echo_sim_rec_pid.XXXXXX)
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
+          ci_e2e_run_bounded 120 10 "simctl_bootstatus_subtitle" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
           stop_recorder() {
             local rec_pid=""
             if [ -s "$REC_PID_FILE" ]; then
@@ -1706,7 +1657,8 @@ jobs:
           # and take real native simctl framebuffer screenshots on every ECHO_SIM_SHOT.
           TEST_EXIT=0
           set +e
-          flutter test -r expanded --no-pub "$GROUP2_TEST" \
+          ci_e2e_run_bounded 600 15 "ios_subtitle_layout_e2e" -- \
+            flutter test -r expanded --no-pub "$GROUP2_TEST" \
             -d "$SIM_UDID" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
               printf '%s\n' "$line"
               case "$line" in
@@ -1734,7 +1686,8 @@ jobs:
           if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
             cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
           fi
-          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           ls -lh "$OUT_DIR" || true
           exit "$TEST_EXIT"
       - name: Write iOS Group 2 subtitle-layout gate evidence
@@ -1747,7 +1700,7 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
-          OUTCOME_PREBUILD: ${{ steps.prebuild_sim_subtitle.outcome }}
+          OUTCOME_PREBUILD: removed_no_duplicate_build
           OUTCOME_E2E: ${{ steps.e2e_subtitle_layout.outcome }}
         run: |
           set -euo pipefail
