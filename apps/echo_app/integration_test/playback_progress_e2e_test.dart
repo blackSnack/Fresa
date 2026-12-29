@@ -260,17 +260,44 @@ Future<void> _waitForFinder(
   );
 }
 
+void _stage(String name) {
+  // ignore: avoid_print
+  print('[E2E_297_STAGE] $name');
+}
+
 Future<void> _tapFinder(
   WidgetTester tester,
   Finder finder, {
   Duration timeout = const Duration(seconds: 25),
   String? label,
 }) async {
+  final deadline = DateTime.now().add(timeout);
   await _waitForFinder(tester, finder, timeout: timeout, label: label);
   await tester.ensureVisible(finder);
   await tester.pump();
-  await tester.tap(finder);
-  await tester.pump();
+  // Wait for any iOS CupertinoPage slide transition to finish moving the target
+  // into a settled hit-testable rect so taps never land mid-transition behind
+  // RenderIgnorePointer.
+  final hitTestable = finder.hitTestable();
+  Offset? prevCenter;
+  while (DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await tester.pump();
+    if (hitTestable.evaluate().isNotEmpty) {
+      final center = tester.getCenter(finder);
+      if (prevCenter != null && (center - prevCenter).distance < 0.5) {
+        await tester.tap(finder);
+        await tester.pump();
+        return;
+      }
+      prevCenter = center;
+    } else {
+      prevCenter = null;
+    }
+  }
+  throw TestFailure(
+    'Timed out waiting for hit-testable ${label ?? finder.toString()}',
+  );
 }
 
 Future<void> _waitForCondition(
@@ -314,13 +341,14 @@ Future<void> _maybeCaptureScreenshot(
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 
   testWidgets(
     'Issue #297 real libmpv + on-disk SQLite series, SMB loopback, library isolation, and cold-restart continue-learning resume',
     timeout: const Timeout(Duration(minutes: 4)),
     (tester) async {
+      _stage('body_start');
       expect(
         _testVideoUrl.isNotEmpty ||
             (_testVideoPath.isNotEmpty && File(_testVideoPath).existsSync()),
@@ -332,6 +360,7 @@ void main() {
 
       final videoBytes = await _loadSyntheticVideoBytes();
       expect(videoBytes.length, greaterThan(1024));
+      _stage('video_loaded bytes=${videoBytes.length}');
 
       final ext = (_testVideoUrl.isNotEmpty ? _testVideoUrl : _testVideoPath)
               .toLowerCase()
@@ -476,6 +505,12 @@ void main() {
       expect(saveCard.isOk, isTrue, reason: '${saveCard.errorOrNull}');
 
       final boundaryKey1 = GlobalKey();
+      _stage(
+        'pump_widget_1_start hostOs=${hostOs1.name} '
+        'formFactor=${hostFormFactor1.name} '
+        'lifecycle=${binding.lifecycleState} '
+        'framesEnabled=${binding.framesEnabled}',
+      );
       await tester.pumpWidget(
         RepaintBoundary(
           key: boundaryKey1,
@@ -491,10 +526,12 @@ void main() {
           ),
         ),
       );
+      _stage('pump_widget_1_done');
       await _waitForFinder(
         tester,
         find.byKey(ValueKey<String>('library_card_$seriesId')),
       );
+      _stage('library_ready_1');
 
       // 1A. Open Series -> Ep1 -> play to ~4s -> Back.
       await _tapFinder(
@@ -730,6 +767,10 @@ void main() {
       expect(postRestartSeries.resumeEpisodeIndex, 1);
 
       final boundaryKey2 = GlobalKey();
+      _stage(
+        'pump_widget_2_start lifecycle=${binding.lifecycleState} '
+        'framesEnabled=${binding.framesEnabled}',
+      );
       await tester.pumpWidget(
         RepaintBoundary(
           key: boundaryKey2,
@@ -745,6 +786,7 @@ void main() {
           ),
         ),
       );
+      _stage('pump_widget_2_done');
 
       // 2A. Open Series -> tap 继续学习 -> must open Ep2 and resume at saved ~13.5s!
       await _tapFinder(
