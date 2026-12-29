@@ -1299,12 +1299,14 @@ jobs:
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
+          save-always: true
       - name: 'Cache deterministic #131 32-min MKV fixture'
         id: cache_clip131_fixture
         uses: actions/cache@v4
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+          save-always: true
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1356,18 +1358,31 @@ jobs:
               VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
               if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
                 rm -rf "$VENV_DIR"
-                python3 -m venv "$VENV_DIR"
-                "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+                if ! (
+                  python3 -m venv "$VENV_DIR"
+                  "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+                ); then
+                  rm -rf "$VENV_DIR"
+                  exit 1
+                fi
                 FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
               fi
             fi
             test -x "$FFMPEG"
+            SEG_MKV="$FIX_DIR/echo_ios_131_10s.tmp.mkv"
             TMP_MKV="$FIX_DIR/echo_ios_131_32min.tmp.mkv"
+            rm -f "$SEG_MKV" "$TMP_MKV"
             "$FFMPEG" -y -v error \
-              -f lavfi -i "color=c=black:s=160x90:r=1:d=1900" \
-              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1900" \
+              -f lavfi -i "color=c=black:s=160x90:r=1:d=10" \
+              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" \
               -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
+              "$SEG_MKV"
+            test -s "$SEG_MKV"
+            "$FFMPEG" -y -v error \
+              -stream_loop 189 -i "$SEG_MKV" \
+              -c copy -t 1900 \
               "$TMP_MKV"
+            rm -f "$SEG_MKV"
             test -s "$TMP_MKV"
             mv "$TMP_MKV" "$MKV_PATH"
           fi
