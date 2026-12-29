@@ -218,9 +218,42 @@ final class RehearsalUITests: XCTestCase {
         return app.descendants(matching: .any).matching(pred).firstMatch
     }
 
+    /// Walks one atomic `XCUIElementSnapshot` tree in depth-first order so
+    /// lookups never rely on fragile `allElementsBoundByIndex` proxies that
+    /// fail with "No matches found for Element at index N" when UI nodes churn.
+    private func collectSnapshotNodes(
+        from node: XCUIElementSnapshot,
+        matching type: XCUIElement.ElementType,
+        into out: inout [XCUIElementSnapshot]
+    ) {
+        if node.elementType == type {
+            out.append(node)
+        }
+        for child in node.children {
+            collectSnapshotNodes(from: child, matching: type, into: &out)
+        }
+    }
+
+    private func snapshotDescendants(
+        _ app: XCUIApplication,
+        matching type: XCUIElement.ElementType
+    ) -> [XCUIElementSnapshot]? {
+        do {
+            let root = try app.snapshot()
+            var out: [XCUIElementSnapshot] = []
+            collectSnapshotNodes(from: root, matching: type, into: &out)
+            return out
+        } catch {
+            return nil
+        }
+    }
+
     private func findVisibleText(_ app: XCUIApplication, containingAny terms: [String]) -> String? {
-        for el in app.staticTexts.allElementsBoundByIndex {
-            let l = el.label
+        guard let nodes = snapshotDescendants(app, matching: .staticText) else {
+            return nil
+        }
+        for node in nodes {
+            let l = node.label
             if l.isEmpty { continue }
             for t in terms where l.contains(t) {
                 return l
@@ -850,10 +883,13 @@ final class RehearsalUITests: XCTestCase {
     // MARK: - Playback time helpers
 
     private func orderedTimeLabels(_ app: XCUIApplication) -> [String] {
+        guard let nodes = snapshotDescendants(app, matching: .staticText) else {
+            return []
+        }
         let regex = try! NSRegularExpression(pattern: #"\d{1,2}:\d{2}"#)
         var out: [String] = []
-        for el in app.staticTexts.allElementsBoundByIndex {
-            let label = el.label
+        for node in nodes {
+            let label = node.label
             let range = NSRange(label.startIndex..., in: label)
             for match in regex.matches(in: label, range: range) {
                 if let r = Range(match.range, in: label) {
@@ -1037,9 +1073,20 @@ final class RehearsalUITests: XCTestCase {
         // iOS 26 places the floating Search pill at the bottom; pick the bottom-most
         // hittable SearchField rather than swiping down or hitting the "Search" row.
         func pickActiveSearchField(_ app: XCUIApplication) -> XCUIElement {
-            let all = app.searchFields.allElementsBoundByIndex
-            if let bottomField = all.filter({ $0.exists && $0.isHittable }).max(by: { $0.frame.minY < $1.frame.minY }) {
-                return bottomField
+            if let nodes = snapshotDescendants(app, matching: .searchField) {
+                let valid = nodes.filter { isValidRect($0.frame) && $0.isEnabled }
+                if let bottom = valid.max(by: { $0.frame.minY < $1.frame.minY }) {
+                    if !bottom.label.isEmpty {
+                        let pred = NSPredicate(format: "label == %@", bottom.label)
+                        let matched = app.searchFields.matching(pred).firstMatch
+                        if matched.exists { return matched }
+                    }
+                    if !bottom.identifier.isEmpty {
+                        let pred = NSPredicate(format: "identifier == %@", bottom.identifier)
+                        let matched = app.searchFields.matching(pred).firstMatch
+                        if matched.exists { return matched }
+                    }
+                }
             }
             return app.searchFields.firstMatch
         }
@@ -1481,6 +1528,13 @@ final class RehearsalUITests: XCTestCase {
             "clip_cancel_modal_ok": false,
             "returned_to_list": false,
         ]
+        beginStepEvidence(
+            app: app,
+            jsonName: "step_03_g3_g5_pre_kill.json",
+            shotName: "10d_g3_failure.png",
+            hierarchyName: "g3_failure_hierarchy.txt",
+            initialResult: result
+        )
 
         // Import -> SMB -> 浏览目录 -> Series -> RehearsalShow -> 导入为剧集
         let importTab = findElement(app, labelContains: "导入")
@@ -1499,8 +1553,9 @@ final class RehearsalUITests: XCTestCase {
         guard browseBtn.waitForExistence(timeout: 8.0) else {
             result["status"] = "FAIL"
             result["reason"] = "browse_directory_button_not_found"
+            saveScreenshot("05a_browse_button_missing.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         if browseBtn.isHittable { browseBtn.tap() }
@@ -1516,10 +1571,11 @@ final class RehearsalUITests: XCTestCase {
             }
             saveScreenshot("05b_smb_root_dir_failed.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         result["smb_browsed"] = true
+        updateStepEvidence(result)
         if seriesFolder.isHittable { seriesFolder.tap() }
         sleep(2)
 
@@ -1527,8 +1583,9 @@ final class RehearsalUITests: XCTestCase {
         guard showFolder.waitForExistence(timeout: 12.0) else {
             result["status"] = "FAIL"
             result["reason"] = "rehearsal_show_folder_not_found"
+            saveScreenshot("05b_rehearsal_show_missing.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         if showFolder.isHittable { showFolder.tap() }
@@ -1543,7 +1600,7 @@ final class RehearsalUITests: XCTestCase {
             result["reason"] = "smb_show_dir_ep01_load_timeout_30s"
             saveScreenshot("05c_smb_show_dir_timeout.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         saveScreenshot("05c_smb_show_dir_loaded.png")
@@ -1552,7 +1609,9 @@ final class RehearsalUITests: XCTestCase {
         guard importFolderBtn.waitForExistence(timeout: 10.0) else {
             result["status"] = "FAIL"
             result["reason"] = "import_folder_as_series_btn_not_found"
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            saveScreenshot("05c_import_folder_btn_missing.png")
+            writeText(app.debugDescription, name: "g3_hierarchy.txt")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         if importFolderBtn.isHittable { importFolderBtn.tap() }
@@ -1607,12 +1666,13 @@ final class RehearsalUITests: XCTestCase {
             }
             saveScreenshot("05d_series_confirm_timeout.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         confirmBtn.tap()
         sleep(5)
         result["series_imported"] = true
+        updateStepEvidence(result)
         saveScreenshot("05e_after_confirm_import.png")
 
         // Switch to 资料库 -> open RehearsalShow -> Ep01 -> 继续学习
@@ -1627,8 +1687,9 @@ final class RehearsalUITests: XCTestCase {
         guard showCard.waitForExistence(timeout: 12.0) else {
             result["status"] = "FAIL"
             result["reason"] = "series_card_not_in_library"
+            saveScreenshot("05f_series_card_missing.png")
             writeText(app.debugDescription, name: "g3_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         if showCard.isHittable { showCard.tap() }
@@ -1645,11 +1706,13 @@ final class RehearsalUITests: XCTestCase {
         guard findElement(app, labelContains: "字幕设置").waitForExistence(timeout: 12.0) else {
             result["status"] = "FAIL"
             result["reason"] = "player_not_opened"
+            saveScreenshot("06_player_missing.png")
             writeText(app.debugDescription, name: "g3_player_missing_hierarchy.txt")
-            writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+            finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
             return
         }
         result["player_opened"] = true
+        updateStepEvidence(result)
         sleep(2)
         saveScreenshot("06_player_opened_before_align.png")
 
@@ -1982,7 +2045,7 @@ final class RehearsalUITests: XCTestCase {
             (result["player_opened"] as? Bool == true)
             ? "PASS"
             : "FAIL"
-        writeJSON(result, name: "step_03_g3_g5_pre_kill.json")
+        finalizeStepEvidence(result, name: "step_03_g3_g5_pre_kill.json")
     }
 
     // MARK: - Step 4: after real kill -> restart -> 继续学习 + clip persistence + flashcard
@@ -2104,15 +2167,32 @@ final class RehearsalUITests: XCTestCase {
             if cardTitle.waitForExistence(timeout: 8.0) {
                 result["flashcard_clip_visible"] = true
                 saveScreenshot("19a_flashcard_clip_card.png")
-                // Locate the 60pt circular icon-only play button by frame.
+                // Locate the 60pt circular icon-only play button via an atomic
+                // snapshot (never fragile `allElementsBoundByIndex` proxies).
                 var tappedPlay = false
-                for b in app.buttons.allElementsBoundByIndex {
-                    let f = b.frame
-                    if f.width >= 48 && f.width <= 74 && f.height >= 48 && f.height <= 74 && b.isHittable {
-                        writeText("play_button_frame=\(f)", name: "debug_flashcard_play_frame.txt")
-                        b.tap()
-                        tappedPlay = true
-                        break
+                if let buttons = snapshotDescendants(app, matching: .button) {
+                    let appFrame = app.frame
+                    for node in buttons {
+                        let f = node.frame
+                        if isValidRect(f) && node.isEnabled &&
+                            f.width >= 48 && f.width <= 74 && f.height >= 48 && f.height <= 74 {
+                            writeText("play_button_frame=\(f)", name: "debug_flashcard_play_frame.txt")
+                            if !node.label.isEmpty {
+                                let matched = app.buttons.matching(NSPredicate(format: "label == %@", node.label)).firstMatch
+                                if matched.exists && matched.isHittable {
+                                    matched.tap()
+                                    tappedPlay = true
+                                    break
+                                }
+                            }
+                            let originX = isValidRect(appFrame) ? appFrame.minX : 0
+                            let originY = isValidRect(appFrame) ? appFrame.minY : 0
+                            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                                .withOffset(CGVector(dx: f.midX - originX, dy: f.midY - originY))
+                                .tap()
+                            tappedPlay = true
+                            break
+                        }
                     }
                 }
                 if !tappedPlay {
