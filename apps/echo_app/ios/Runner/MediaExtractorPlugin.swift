@@ -207,6 +207,36 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   private static let limiterCeiling: Double = 0.95
   private static let limiterHeadroom: Double = 0.15
 
+  // MARK: - #131 diagnostic-only stage tracing (temporary; removed before final head)
+  // Stage markers are pushed to Dart over a dedicated outbound channel that the
+  // #131 E2E test listens to, so they surface in the `flutter test` log CI
+  // collects. The production extractor channel stays untouched.
+  // Emitted fields are stage names, numeric timings/counts, non-sensitive error
+  // codes and source *kind* only: never a media URL, token, host name, track id
+  // or credential.
+  private static var diagChannel: FlutterMethodChannel?
+
+  static func diag(_ stage: String, _ fields: [String: Any] = [:]) {
+    guard let channel = diagChannel else { return }
+    var payload: [String: Any] = ["tag": "E131NA", "stage": stage]
+    payload.merge(fields) { _, new in new }
+    DispatchQueue.main.async {
+      // Fire-and-forget like media_kit's own outbound use: without a Dart
+      // listener the reply is dropped, so this can never surface an error.
+      channel.invokeMethod("debugLog", arguments: payload)
+    }
+  }
+
+  private static func elapsedMs(since start: CFAbsoluteTime) -> Int {
+    return Int((CFAbsoluteTimeGetCurrent() - start) * 1000.0)
+  }
+
+  private static func sourceKindLabel(_ path: String) -> String {
+    if isHttpSource(path) { return "http" }
+    if path.hasPrefix("/") { return "absolute-path" }
+    return "other"
+  }
+
   private struct ActiveHandles {
     var reader: AVAssetReader?
     var writer: AVAssetWriter?
@@ -311,6 +341,12 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
       name: "app.echospeak/media_extractor",
+      binaryMessenger: registrar.messenger()
+    )
+    // #131 diagnostic-only outbound channel: native stage markers -> Dart, so
+    // they land in the `flutter test` log CI already collects.
+    diagChannel = FlutterMethodChannel(
+      name: "app.echospeak/media_extractor_diag",
       binaryMessenger: registrar.messenger()
     )
     registrar.addMethodCallDelegate(MediaExtractorPlugin(), channel: channel)
@@ -557,6 +593,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     }
 
+    let diagT0 = CFAbsoluteTimeGetCurrent()
     guard let handle = bridge.create() else {
       return LibmpvDecodeOutcome(
         ok: false,
@@ -617,6 +654,17 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     }
 
+    Self.diag("mpv_init_ok", [
+      "ms": Self.elapsedMs(since: diagT0),
+      "srcKind": Self.sourceKindLabel(sourcePath),
+      "sampleRate": Int(sampleRate.rounded()),
+      "channels": channels,
+      "startMs": startMs,
+      "endMs": endMs ?? -1,
+      "aidRequested": safeAid != nil,
+      "headerCount": headers.count,
+    ])
+
     if !attachMpvHandle(extractionId, handle: handle, wakeup: bridge.wakeup) {
       bridge.terminateDestroy(handle)
       return LibmpvDecodeOutcome(
@@ -657,8 +705,12 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     }
 
+    Self.diag("mpv_load_ok", ["ms": Self.elapsedMs(since: diagT0)])
+
     var fileLoaded = false
     var sawNonEmptyTrackList = false
+    var diagTrackListLogged = false
+    var diagFirstPcmLogged = false
     var audioTrackCount: Int64 = 0
     var requestedTrackFound = (safeAid == nil)
     var endFileError = false
@@ -737,11 +789,26 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
               if countInSnapshot > audioTrackCount {
                 audioTrackCount = countInSnapshot
               }
+              if !diagTrackListLogged && audioTrackCount > 0 {
+                diagTrackListLogged = true
+                Self.diag("mpv_track_list", [
+                  "ms": Self.elapsedMs(since: diagT0),
+                  "audioTracks": audioTrackCount,
+                  "aidRequested": safeAid != nil,
+                  "aidFound": requestedTrackFound,
+                ])
+              }
             }
           }
         } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
           fileLoaded = true
           lastProgressTime = CFAbsoluteTimeGetCurrent()
+          Self.diag("mpv_file_loaded", [
+            "ms": Self.elapsedMs(since: diagT0),
+            "audioTracks": audioTrackCount,
+            "aidRequested": safeAid != nil,
+            "aidFound": requestedTrackFound,
+          ])
         } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
           if let rawData = evPtr.pointee.data {
             let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
@@ -749,6 +816,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
               endFileError = true
               mpvErr = ef.error
             }
+            Self.diag("mpv_end_file", [
+              "ms": Self.elapsedMs(since: diagT0),
+              "reason": Int(ef.reason),
+              "mpvError": Int(ef.error),
+            ])
           }
           break
         } else if eventId == Int32(ECHO_MPV_EVENT_SHUTDOWN.rawValue) {
@@ -769,6 +841,13 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         if curBytes > lastObservedBytes {
           lastObservedBytes = curBytes
           lastProgressTime = now
+          if !diagFirstPcmLogged {
+            diagFirstPcmLogged = true
+            Self.diag("mpv_first_pcm_bytes", [
+              "ms": Self.elapsedMs(since: diagT0),
+              "pcmBytes": curBytes,
+            ])
+          }
         } else if (now - lastProgressTime) >= stallTimeoutSec {
           timedOutStall = true
           break
@@ -778,6 +857,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
 
     detachMpvHandle(extractionId)
     bridge.terminateDestroy(handle)
+
+    Self.diag("mpv_decode_end", [
+      "ms": Self.elapsedMs(since: diagT0),
+      "fileLoaded": fileLoaded,
+      "audioTracks": audioTrackCount,
+      "endFileError": endFileError,
+      "mpvError": Int(mpvErr),
+      "timedOutOpen": timedOutOpen,
+      "timedOutStall": timedOutStall,
+    ])
 
     if isExtractionCancelled(extractionId) {
       return LibmpvDecodeOutcome(
@@ -1137,6 +1226,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         }
         return
       }
+      // #131 diagnostic clock for the writer stages below (temporary).
+      let diagT0 = CFAbsoluteTimeGetCurrent()
+      Self.diag("extract_begin", [
+        "srcKind": Self.sourceKindLabel(sourcePath),
+        "startMs": startMs,
+        "endMs": endMs,
+        "delayMs": delayMs,
+        "sampleRate": Int(sampleRate.rounded()),
+        "channels": channels,
+      ])
       let clipDurationMs = endMs - startMs
       let shiftedStartMs = startMs - delayMs
       let shiftedEndMs = endMs - delayMs
@@ -1238,6 +1337,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         return
       }
       writer.startSession(atSourceTime: .zero)
+      let diagWriterStart = CFAbsoluteTimeGetCurrent()
+      Self.diag("av_writer_started", [
+        "ms": Self.elapsedMs(since: diagT0),
+        "clipDurationMs": clipDurationMs,
+        "sampleRate": Int(sampleRate.rounded()),
+        "channels": channels,
+        "bitrateBps": bitrateBps,
+        "usedDecodedPcmFile": useDecodedPcmFile,
+        "leadingSilenceMs": leadingSilenceMs,
+      ])
 
       let maxTotalFrames = Int64(Double(clipDurationMs) * sampleRate / 1000.0)
       var cursorFrames: Int64 = 0
@@ -1432,7 +1541,21 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
 
       writerInput.markAsFinished()
       let actualDurationMs = max(1, Int64(Double(cursorFrames) * 1000.0 / sampleRate))
+      Self.diag("av_writer_finish_begin", [
+        "ms": Self.elapsedMs(since: diagT0),
+        "encodeMs": Self.elapsedMs(since: diagWriterStart),
+        "cursorFrames": cursorFrames,
+        "maxTotalFrames": maxTotalFrames,
+        "actualDurationMs": actualDurationMs,
+        "peakLimited": peakLimited,
+      ])
       writer.finishWriting {
+        Self.diag("av_writer_finish_done", [
+          "ms": Self.elapsedMs(since: diagT0),
+          "finishMs": Self.elapsedMs(since: diagWriterStart),
+          "status": writer.status.rawValue,
+          "cursorFrames": cursorFrames,
+        ])
         DispatchQueue.main.async {
           if writer.status == .completed {
             result([
