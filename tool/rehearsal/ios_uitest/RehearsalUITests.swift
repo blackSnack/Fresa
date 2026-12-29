@@ -560,29 +560,53 @@ final class RehearsalUITests: XCTestCase {
 
     private func switchKeyboardToLetters(_ app: XCUIApplication) -> Bool {
         guard app.keyboards.count > 0 else { return false }
-        if app.keyboards.firstMatch.keys["a"].exists { return true }
-        let res = tapVerifiedKeyboardKeyAny(
-            app: app,
-            labels: ["letters", "ABC", "abc"],
-            kinds: [.key, .button],
-            maxAttempts: 3,
-            verifyStable: true
-        )
-        if res.ok { usleep(180_000) }
-        return res.ok
+        let isLettersPage: () -> Bool = {
+            let kb = app.keyboards.firstMatch
+            return kb.exists && kb.keys["a"].exists && kb.keys["e"].exists
+        }
+        if isLettersPage() { return true }
+        for _ in 1...3 {
+            let res = tapVerifiedKeyboardKeyAny(
+                app: app,
+                labels: ["letters", "ABC", "abc"],
+                kinds: [.key, .button],
+                maxAttempts: 2,
+                verifyStable: true
+            )
+            if res.ok {
+                usleep(220_000)
+                if isLettersPage() { return true }
+            }
+            if isLettersPage() { return true }
+            usleep(180_000)
+        }
+        return isLettersPage()
     }
 
     private func switchKeyboardToNumbers(_ app: XCUIApplication) -> Bool {
         guard app.keyboards.count > 0 else { return false }
-        let res = tapVerifiedKeyboardKeyAny(
-            app: app,
-            labels: ["numbers", "more", "123"],
-            kinds: [.key, .button],
-            maxAttempts: 3,
-            verifyStable: true
-        )
-        if res.ok { usleep(180_000) }
-        return res.ok
+        let isNumbersPage: () -> Bool = {
+            let kb = app.keyboards.firstMatch
+            return kb.exists && kb.keys["1"].exists && kb.keys["0"].exists
+        }
+        if isNumbersPage() { return true }
+        for _ in 1...3 {
+            // Avoid ambiguous identifier "more" (shared by letters/numbers keys on iOS 26).
+            let res = tapVerifiedKeyboardKeyAny(
+                app: app,
+                labels: ["numbers", "123"],
+                kinds: [.key, .button],
+                maxAttempts: 2,
+                verifyStable: true
+            )
+            if res.ok {
+                usleep(220_000)
+                if isNumbersPage() { return true }
+            }
+            if isNumbersPage() { return true }
+            usleep(180_000)
+        }
+        return isNumbersPage()
     }
 
     /// Dismisses the iOS 26.2 QuickPath welcome overlay (`UIContinuousPathIntroductionView`)
@@ -682,9 +706,22 @@ final class RehearsalUITests: XCTestCase {
                 )
             }
 
-            // 1) Lowercase letters: retry fresh keyboard queries across iOS 26.2
-            // Shift-off transitions (`E` -> `e`) without falling through to numbers.
+            // 1) Lowercase letters: ensure letters layout first (previous digit/symbol
+            // may have left the keyboard on the numbers page), then retry fresh
+            // keyboard queries across iOS 26.2 Shift-off transitions (`E` -> `e`).
             if ch.isLowercase {
+                if !switchKeyboardToLetters(app) {
+                    missing.append(s)
+                    return KeyboardTypingResult(
+                        ok: false,
+                        typedCount: typed,
+                        missingChars: missing,
+                        failedKey: s,
+                        failedKeyFrame: "none",
+                        failedReason: "layout_switch_to_letters_failed",
+                        failedAttempts: 3
+                    )
+                }
                 let lowerRes = tapVerifiedKeyboardKeyAny(
                     app: app,
                     labels: [s, s.uppercased()],
@@ -709,8 +746,20 @@ final class RehearsalUITests: XCTestCase {
                 )
             }
 
-            // 2) Uppercase letters: tap shift if needed, always re-query fresh key.
+            // 2) Uppercase letters: ensure letters layout, tap shift if needed, always re-query fresh key.
             if ch.isUppercase {
+                if !switchKeyboardToLetters(app) {
+                    missing.append(s)
+                    return KeyboardTypingResult(
+                        ok: false,
+                        typedCount: typed,
+                        missingChars: missing,
+                        failedKey: s,
+                        failedKeyFrame: "none",
+                        failedReason: "layout_switch_to_letters_failed",
+                        failedAttempts: 3
+                    )
+                }
                 var upperRes = KeyTapAttemptResult(
                     ok: false,
                     keyLabel: s,
@@ -795,7 +844,20 @@ final class RehearsalUITests: XCTestCase {
             }
 
             // 4) Digits and primary symbols on the numbers page.
-            _ = switchKeyboardToNumbers(app)
+            // Stay on the numbers page for consecutive digits/punctuation (e.g. `127.0.0.1/`);
+            // branches 1/2 switch back to letters once when the next letter is needed.
+            if !switchKeyboardToNumbers(app) {
+                missing.append(s)
+                return KeyboardTypingResult(
+                    ok: false,
+                    typedCount: typed,
+                    missingChars: missing,
+                    failedKey: s,
+                    failedKeyFrame: "none",
+                    failedReason: "layout_switch_to_numbers_failed",
+                    failedAttempts: 3
+                )
+            }
             let numRes = tapVerifiedKeyboardKeyAny(
                 app: app,
                 labels: [s],
@@ -806,14 +868,13 @@ final class RehearsalUITests: XCTestCase {
             if numRes.ok {
                 typed += 1
                 usleep(70_000)
-                _ = switchKeyboardToLetters(app)
                 continue
             }
 
             // 5) Secondary symbols page (#+=).
             let moreRes = tapVerifiedKeyboardKeyAny(
                 app: app,
-                labels: ["more", "#+="],
+                labels: ["#+=", "symbols"],
                 kinds: [.key, .button],
                 maxAttempts: 3,
                 verifyStable: true
@@ -830,10 +891,8 @@ final class RehearsalUITests: XCTestCase {
                 if symRes.ok {
                     typed += 1
                     usleep(70_000)
-                    _ = switchKeyboardToLetters(app)
                     continue
                 }
-                _ = switchKeyboardToLetters(app)
                 missing.append(s)
                 return KeyboardTypingResult(
                     ok: false,
@@ -846,7 +905,6 @@ final class RehearsalUITests: XCTestCase {
                 )
             }
 
-            _ = switchKeyboardToLetters(app)
             missing.append(s)
             return KeyboardTypingResult(
                 ok: false,
@@ -1196,7 +1254,10 @@ final class RehearsalUITests: XCTestCase {
         let settingsIsPlaceholder = settingsTyped.isEmpty ||
             settingsTyped.caseInsensitiveCompare("Search") == .orderedSame ||
             settingsTyped == "搜索"
-        let settingsFieldValueOk = !settingsIsPlaceholder && settingsTyped == settingsExpected
+        // Apple Settings SearchField auto-capitalizes the first character ("abc" -> "Abc").
+        // Match exact characters case-insensitively while still rejecting placeholder/empty/truncated values.
+        let settingsFieldValueOk = !settingsIsPlaceholder &&
+            settingsTyped.caseInsensitiveCompare(settingsExpected) == .orderedSame
         let settingsOk = (result["settings_keyboard_visible"] as? Bool == true) &&
             ((result["settings_keyboards_count"] as? Int ?? 0) > 0) &&
             (result["settings_real_key_tap_ok"] as? Bool == true) &&
