@@ -442,29 +442,77 @@ final class RehearsalUITests: XCTestCase {
         last: Int,
         attempts: Int
     ) -> Bool {
-        for _ in 0..<attempts {
-            if let p = readPosition(app, expectedDurationSec: expectedDurationSec),
-               p >= first && p <= last {
-                return true
+        revealPlayerControls(app)
+        for i in 0..<attempts {
+            if let p = readPosition(app, expectedDurationSec: expectedDurationSec) {
+                if p >= first && p <= last {
+                    return true
+                }
+            } else if i % 5 == 0 {
+                revealPlayerControls(app)
             }
             usleep(200_000)
         }
         return false
     }
 
+    /// Single-taps the phone portrait video stage to reveal auto-hidden controls
+    /// without toggling playback (double tap toggles playback on non-desktop).
+    private func revealPlayerControls(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.19)).tap()
+        usleep(300_000)
+    }
+
+    private func waitForExactButton(
+        _ app: XCUIApplication,
+        label: String,
+        timeout: Double = 2.0
+    ) -> XCUIElement? {
+        let pred = NSPredicate(format: "label == %@", label)
+        let btn = app.buttons.matching(pred).firstMatch
+        if btn.waitForExistence(timeout: timeout) && btn.isHittable {
+            return btn
+        }
+        return nil
+    }
+
+    private func pauseIfAdvancing(
+        _ app: XCUIApplication,
+        expectedDurationSec: Int,
+        ticks: Int = 3
+    ) -> (paused: Bool, method: String) {
+        revealPlayerControls(app)
+        guard isAdvancing(app, expectedDurationSec: expectedDurationSec, ticks: ticks).advancing else {
+            return (true, "already_paused")
+        }
+        revealPlayerControls(app)
+        guard let pauseBtn = waitForExactButton(app, label: "暂停", timeout: 2.0) else {
+            return (false, "pause_button_missing")
+        }
+        pauseBtn.tap()
+        usleep(1_200_000)
+        return (true, "pause_button_label")
+    }
+
     private func ensurePlaying(
         _ app: XCUIApplication,
         expectedDurationSec: Int
     ) -> (playing: Bool, method: String, before: Int?, after: Int?) {
+        revealPlayerControls(app)
         let initial = isAdvancing(app, expectedDurationSec: expectedDurationSec)
         if initial.advancing {
             return (true, "already_playing", initial.before, initial.after)
         }
-        // Phone portrait: double-tap the video stage toggles play.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.19)).doubleTap()
+        // Phone portrait: reveal controls and tap the verified `播放` button label.
+        revealPlayerControls(app)
+        guard let playBtn = waitForExactButton(app, label: "播放", timeout: 2.0) else {
+            return (false, "play_button_missing", initial.before, initial.after)
+        }
+        playBtn.tap()
         usleep(2_000_000)
+        revealPlayerControls(app)
         let after = isAdvancing(app, expectedDurationSec: expectedDurationSec)
-        return (after.advancing, "double_tap_video_stage", after.before, after.after)
+        return (after.advancing, "play_button_label", after.before, after.after)
     }
 
     // MARK: - Step 1: software keyboard positive control
@@ -1009,11 +1057,9 @@ final class RehearsalUITests: XCTestCase {
                 saveScreenshot("09a_pre_align_3line.png")
             }
             // Pause before opening the subtitle sheet so position stays stable.
-            let advBeforePause = isAdvancing(app, expectedDurationSec: expectedDurationSec)
-            if advBeforePause.advancing {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.19)).doubleTap()
-                usleep(1_200_000)
-            }
+            let pauseRes = pauseIfAdvancing(app, expectedDurationSec: expectedDurationSec)
+            result["paused_before_align_method"] = pauseRes.method
+            revealPlayerControls(app)
             result["paused_before_align"] = !isAdvancing(
                 app, expectedDurationSec: expectedDurationSec, ticks: 2
             ).advancing
@@ -1082,13 +1128,15 @@ final class RehearsalUITests: XCTestCase {
                 result["auto_align_button_found"] = false
             }
             writeText(app.debugDescription, name: "g3_subtitle_sheet_hierarchy.txt")
-            // Dismiss the bottom sheet via its barrier (top safe area).
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
-            sleep(1)
-            if findElement(app, labelContains: "自动对齐").exists {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+            // Dismiss the subtitle sheet via its verified close button (`关闭`).
+            if let closeBtn = waitForExactButton(app, label: "关闭", timeout: 3.0) {
+                closeBtn.tap()
                 sleep(1)
+                result["subtitle_sheet_close_tapped"] = true
+            } else {
+                result["subtitle_sheet_close_tapped"] = false
             }
+            result["subtitle_sheet_dismissed"] = !findElement(app, labelContains: "自动对齐").exists
         }
 
         let modeText = findElement(app, labelContains: "双语")
@@ -1119,10 +1167,9 @@ final class RehearsalUITests: XCTestCase {
         jumpToCueAndShoot("Every sentence locks cleanly", "09_subtitle_3line.png")
 
         // Pause playback after cue jumps so position is stable for the clip.
-        if isAdvancing(app, expectedDurationSec: expectedDurationSec, ticks: 2).advancing {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.19)).doubleTap()
-            usleep(1_200_000)
-        }
+        let postCuePause = pauseIfAdvancing(app, expectedDurationSec: expectedDurationSec, ticks: 2)
+        result["paused_after_cue_jumps_method"] = postCuePause.method
+        revealPlayerControls(app)
         let preClipTimes = readTimes(app, expectedDurationSec: expectedDurationSec)
         result["visible_time_before_clip"] = preClipTimes.pos ?? -1
         result["visible_duration_before_clip"] = preClipTimes.dur ?? -1
@@ -1289,6 +1336,7 @@ final class RehearsalUITests: XCTestCase {
         saveScreenshot("10b_after_clip_panel_closed.png")
 
         // Position before leaving the player.
+        revealPlayerControls(app)
         let beforeBack = readTimes(app, expectedDurationSec: expectedDurationSec)
         result["visible_time_before_back"] = beforeBack.pos ?? -1
         result["visible_duration_before_back"] = beforeBack.dur ?? -1
@@ -1380,6 +1428,7 @@ final class RehearsalUITests: XCTestCase {
         result["player_reopened"] = reopened
         if reopened {
             sleep(4)
+            revealPlayerControls(app)
             let t1 = readTimes(app, expectedDurationSec: expectedDurationSec)
             result["visible_times_after_restart"] = t1.raw
             result["resumed_position_sec"] = t1.pos ?? -1
