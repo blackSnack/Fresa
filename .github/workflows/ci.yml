@@ -200,6 +200,20 @@ jobs:
           HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
           python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
           HTTP_PID=$!
+          # Hosted macOS runners expose no CoreAudio output device, so the
+          # Simulator's audio unit fails ("Could not open/initialize audio
+          # device"). Provide a real virtual output device (BlackHole 2ch) so
+          # the real-audio gate plays through an actual device (never ao=null).
+          echo "[E131_AUDIO_ENV] before:"; system_profiler SPAudioDataType || true
+          xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+          brew install --cask blackhole-2ch
+          brew install switchaudio-osx
+          sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
+          sleep 5
+          SwitchAudioSource -s "BlackHole 2ch" -t output
+          echo "[E131_AUDIO_ENV] after:"; system_profiler SPAudioDataType
+          echo "[E131_AUDIO_ENV] default output: $(SwitchAudioSource -c -t output)"
+          xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           flutter test -r expanded integration_test/issue131_clip_save_e2e_test.dart \

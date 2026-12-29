@@ -330,7 +330,44 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
       greaterThan(500),
       reason: 'CAS M4A duration should reflect extracted clip length',
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Prove real audible output, not just demux: playback position must
+    // advance while mpv has an active (non-null) audio output driver.
+    final posDeadline = DateTime.now().add(const Duration(seconds: 10));
+    while (player.state.position.inMilliseconds < 600 &&
+        playbackError == null &&
+        DateTime.now().isBefore(posDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    var currentAo = '';
+    var audioDevice = '';
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      currentAo = (await platform.getProperty('current-ao')).trim();
+      audioDevice = (await platform.getProperty('audio-device')).trim();
+    }
+    // ignore: avoid_print
+    print(
+      '[E131_REAL_AUDIO_GATE] probe platform=${Platform.operatingSystem} '
+      'currentAo=$currentAo audioDevice=$audioDevice '
+      'positionMs=${player.state.position.inMilliseconds} '
+      'durationMs=${player.state.duration.inMilliseconds} '
+      'error=$playbackError',
+    );
+    expect(
+      playbackError,
+      isNull,
+      reason: 'CAS M4A playback reported error: $playbackError',
+    );
+    expect(
+      currentAo,
+      allOf(isNotEmpty, isNot('null')),
+      reason: 'mpv must have a real audio output driver (no ao=null)',
+    );
+    expect(
+      player.state.position.inMilliseconds,
+      greaterThanOrEqualTo(600),
+      reason: 'CAS M4A playback position must advance through real audio out',
+    );
     await player.stop();
   } finally {
     await errSub.cancel();
