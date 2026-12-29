@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - master
-      - 'feat/**'
+      - 'feat/fresa-candidate-2026-12-29'
   pull_request:
     branches:
       - master
@@ -794,6 +794,7 @@ jobs:
             fi
           }
           cleanup() {
+            local rc=$?
             stop_recorder
             if [ -n "$TEST_PID" ]; then
               kill "$TEST_PID" >/dev/null 2>&1 || true
@@ -806,12 +807,23 @@ jobs:
                 cp "$lf" "$OUT_DIR/" 2>/dev/null || true
               fi
             done
+            if [ "$rc" != "0" ]; then
+              bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" dump-diag "$OUT_DIR" "$SIM_UDID" "$OUT_DIR" || true
+              ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | head -n 15 > "$OUT_DIR/diagnostic_reports_index.txt" || true
+              for cr in "$HOME/Library/Logs/DiagnosticReports"/SpringBoard* "$HOME/Library/Logs/DiagnosticReports"/Runner*; do
+                if [ -f "$cr" ]; then
+                  head -n 40 "$cr" > "$OUT_DIR/$(basename "$cr").head.txt" 2>/dev/null || true
+                fi
+              done
+            fi
+            bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             rm -rf "$TMP_WORK"
             T_E2E_END=$(date +%s)
             echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
           # Auto-flushing tee: mirrors the child output to the CI log AND to a
           # log file, flushing every line, so the marker grep below never lags
           # behind a stdio buffer. (A plain `| tee file` buffers the file, and
@@ -1671,13 +1683,25 @@ jobs:
             : > "$REC_PID_FILE"
           }
           cleanup() {
+            local rc=$?
             stop_recorder
             rm -f "$REC_PID_FILE"
+            if [ "$rc" != "0" ]; then
+              bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" dump-diag "$OUT_DIR" "$SIM_UDID" "$OUT_DIR" || true
+              ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | head -n 15 > "$OUT_DIR/diagnostic_reports_index.txt" || true
+              for cr in "$HOME/Library/Logs/DiagnosticReports"/SpringBoard* "$HOME/Library/Logs/DiagnosticReports"/Runner*; do
+                if [ -f "$cr" ]; then
+                  head -n 40 "$cr" > "$OUT_DIR/$(basename "$cr").head.txt" 2>/dev/null || true
+                fi
+              done
+            fi
+            bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             T_E2E_END=$(date +%s)
             echo "E2E_RUNTIME_STEP_SEC=$((T_E2E_END - T_E2E_START))" >> "$GITHUB_ENV"
           }
           trap cleanup EXIT
+          bash "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh" reap-simctl-io "$SIM_UDID" 5 || true
           # Start recording only after Xcode finishes building (on ECHO_SIM_REC_START)
           # and take real native simctl framebuffer screenshots on every ECHO_SIM_SHOT.
           TEST_EXIT=0
