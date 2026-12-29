@@ -863,29 +863,50 @@ class _FullscreenPlayerOverlayState
               // STRICT V4 INVARIANT: when cues are empty, render NOTHING here
               // (pure video frame — zero hint, zero 3-action guide, zero mic).
               if (hasCues && !uiState.isSubtitleHidden)
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                  left: math.max(16.0, safePadding.left + 12.0),
-                  right: (deviceClass.formFactor == DeviceFormFactor.phone
-                          ? (math.max(
-                                20.0,
-                                safePadding.right + layoutSpec.micRightExtra,
-                              ) +
-                              layoutSpec.micSize +
-                              8.0)
-                          : math.max(16.0, safePadding.right + 12.0)) +
-                      rightDrawerWidth,
-                  bottom: contentBottomOffset,
-                  child: _buildSubtitleStage(
-                    tokens: tokens,
-                    uiState: uiState,
-                    controller: controller,
-                    prefs: prefs,
-                    isPhonePortrait: isPhonePortrait,
-                    layoutSpec: layoutSpec,
-                  ),
-                ),
+                () {
+                  final isPhone =
+                      deviceClass.formFactor == DeviceFormFactor.phone;
+                  final phoneMicClearance = math.max(
+                        20.0,
+                        safePadding.right + layoutSpec.micRightExtra,
+                      ) +
+                      layoutSpec.micSize +
+                      8.0;
+                  // Reserve right-edge mic clearance (and matching left margin
+                  // when no right drawer is docked) so widened subtitles stay
+                  // centered on the video frame without colliding with the mic
+                  // button even when desktop micDropsOnHide == false (#325).
+                  final nonPhoneMicClearance = math.max(
+                        16.0,
+                        safePadding.right + layoutSpec.micRightExtra,
+                      ) +
+                      layoutSpec.micSize +
+                      12.0;
+                  final leftInset = isPhone
+                      ? math.max(16.0, safePadding.left + 12.0)
+                      : math.max(
+                          math.max(16.0, safePadding.left + 12.0),
+                          dockRightDrawer ? 24.0 : nonPhoneMicClearance,
+                        );
+                  final rightInset =
+                      (isPhone ? phoneMicClearance : nonPhoneMicClearance) +
+                          rightDrawerWidth;
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                    left: leftInset,
+                    right: rightInset,
+                    bottom: contentBottomOffset,
+                    child: _buildSubtitleStage(
+                      tokens: tokens,
+                      uiState: uiState,
+                      controller: controller,
+                      prefs: prefs,
+                      isPhonePortrait: isPhonePortrait,
+                      layoutSpec: layoutSpec,
+                    ),
+                  );
+                }(),
 
               // Compact hidden-subtitle indicator (only when cues exist AND hidden)
               if (hasCues && uiState.isSubtitleHidden && _controlsVisible)
@@ -1551,9 +1572,6 @@ class _FullscreenPlayerOverlayState
         width: prefs.backdropStyle == SubtitleBackdropStyle.band
             ? double.infinity
             : null,
-        constraints: prefs.backdropStyle == SubtitleBackdropStyle.band
-            ? null
-            : const BoxConstraints(maxWidth: 760),
         padding: EdgeInsets.symmetric(
           horizontal: layoutSpec.subtitlePadH,
           vertical: layoutSpec.subtitlePadV,
