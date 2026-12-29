@@ -3,11 +3,11 @@ import 'dart:ui' as ui;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:core_style/testing.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,41 +18,7 @@ Future<void> _loadRealFontsIfCapturing() async {
   final dir = Platform.environment['FRESA_133_SCREENSHOT_DIR'];
   if (dir == null || dir.isEmpty) return;
 
-  Future<void> loadFont(String family, List<String> paths) async {
-    final loader = FontLoader(family);
-    var loaded = false;
-    for (final p in paths) {
-      final f = File(p);
-      if (!f.existsSync()) continue;
-      loader.addFont(f.readAsBytes().then((b) => ByteData.sublistView(b)));
-      loaded = true;
-    }
-    if (loaded) await loader.load();
-  }
-
-  // Load real Latin UI, mono, standalone CJK TTF (not TTC), and MaterialIcons
-  // strictly inside the test harness so screenshots are readable without
-  // touching production font configuration.
-  await loadFont('Inter', const <String>[
-    r'C:\Windows\Fonts\segoeui.ttf',
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('SF Mono', const <String>[
-    r'C:\Windows\Fonts\consola.ttf',
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('Deng', const <String>[
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('Microsoft YaHei', const <String>[
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('PingFang SC', const <String>[
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('MaterialIcons', const <String>[
-    r'E:\flutter\bin\cache\artifacts\material_fonts\materialicons-regular.otf',
-  ]);
+  await loadEchoScreenshotFonts();
 }
 
 Future<void> _maybeCapture(
@@ -114,14 +80,10 @@ void main() {
     PlayerLaunchRequest request = req,
     SubtitleVerticalPosition initialPos = SubtitleVerticalPosition.bottom,
   }) {
-    final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
-    final baseTheme = buildEchoTheme(tokens, Brightness.dark);
-    final theme = baseTheme.copyWith(
+    final theme = buildEchoTestTheme(
+      brightness: Brightness.dark,
       platform: platform,
-      textTheme: baseTheme.textTheme.apply(
-        fontFamily: 'Inter',
-        fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
-      ),
+      fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
     );
     return ProviderScope(
       overrides: <Override>[
