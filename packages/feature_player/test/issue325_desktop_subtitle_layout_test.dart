@@ -1,0 +1,579 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:core_foundation/core_foundation.dart';
+import 'package:core_style/core_style.dart';
+import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_media/engine_media.dart';
+import 'package:feature_player/feature_player.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'support/fake_player_ports.dart';
+
+Future<void> _loadRealFontsIfCapturing() async {
+  final dir = Platform.environment['FRESA_325_SCREENSHOT_DIR'];
+  if (dir == null || dir.isEmpty) return;
+
+  Future<void> loadFont(String family, List<String> paths) async {
+    final loader = FontLoader(family);
+    var loaded = false;
+    for (final p in paths) {
+      final f = File(p);
+      if (!f.existsSync()) continue;
+      loader.addFont(f.readAsBytes().then((b) => ByteData.sublistView(b)));
+      loaded = true;
+    }
+    if (loaded) await loader.load();
+  }
+
+  await loadFont('Inter', const <String>[
+    r'C:\Windows\Fonts\segoeui.ttf',
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('SF Mono', const <String>[
+    r'C:\Windows\Fonts\consola.ttf',
+    r'C:\Windows\Fonts\Deng.ttf',
+  ]);
+  await loadFont('Deng', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
+  await loadFont('Microsoft YaHei', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
+  await loadFont('PingFang SC', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
+  await loadFont('MaterialIcons', const <String>[
+    r'E:\flutter\bin\cache\artifacts\material_fonts\materialicons-regular.otf',
+  ]);
+}
+
+Future<void> _maybeCapture(WidgetTester tester, GlobalKey key, String name) async {
+  final dir = Platform.environment['FRESA_325_SCREENSHOT_DIR'];
+  if (dir == null || dir.isEmpty) return;
+  await tester.runAsync(() async {
+    final boundary =
+        key.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) return;
+    final image = await boundary.toImage(pixelRatio: 1.5);
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (bytes == null) return;
+    final out = File('$dir${Platform.pathSeparator}$name');
+    out.parent.createSync(recursive: true);
+    out.writeAsBytesSync(bytes.buffer.asUint8List());
+  });
+}
+
+void main() {
+  setUpAll(_loadRealFontsIfCapturing);
+
+  const shortReq = PlayerLaunchRequest(
+    mediaId: 'issue-325-short',
+    title: 'Shameless S01E01',
+    sourceScheme: 'asset',
+    sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+    cues: <PlayerCueItem>[
+      PlayerCueItem(
+        index: 0,
+        startMs: 0,
+        endMs: 5000,
+        text: 'Hi!',
+        translation: '嗨！',
+      ),
+    ],
+  );
+
+  // Exact real-world counterexample cue from narrow 760x720 & fullscreen 1280x800.
+  const longCounterexampleReq = PlayerLaunchRequest(
+    mediaId: 'issue-325-long',
+    title: 'Shameless S01E01',
+    sourceScheme: 'asset',
+    sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+    cues: <PlayerCueItem>[
+      PlayerCueItem(
+        index: 0,
+        startMs: 0,
+        endMs: 9000,
+        text:
+            "Seriously, you're gonna let that bouncer treat you like that tonight in front of everybody while we're standing right here waiting in the cold rain outside the club?",
+        translation: '说真的，我们大家就站在俱乐部外面冷雨里等着，你今晚真打算让那个保安当着所有人的面那样对你吗？',
+      ),
+      PlayerCueItem(
+        index: 1,
+        startMs: 9000,
+        endMs: 14000,
+        text: 'Check the front door before closing.',
+        translation: '打烊前检查一下前门。',
+      ),
+    ],
+  );
+
+  const ultraLongOverflowReq = PlayerLaunchRequest(
+    mediaId: 'issue-325-overflow',
+    title: 'Shameless S01E01',
+    sourceScheme: 'asset',
+    sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+    cues: <PlayerCueItem>[
+      PlayerCueItem(
+        index: 0,
+        startMs: 0,
+        endMs: 12000,
+        text:
+            'When the storm rolled across the harbor right before midnight, every lantern along the stone pier flickered out one by one while the ferry crew shouted warnings over the wind, trying to secure the heavy ropes before the next swell hit the wooden dock where everyone was gathering quietly.',
+        translation:
+            '当暴风雨在午夜前席卷港口时，石堤上的每一盏灯笼接连熄灭，渡船船员迎着狂风大声提醒，赶在下一股巨浪拍上众人静静聚集的木质码头之前，拼命系紧沉重的缆绳。',
+      ),
+      PlayerCueItem(
+        index: 1,
+        startMs: 12000,
+        endMs: 16000,
+        text: 'Everything looks calm again.',
+        translation: '一切又恢复了平静。',
+      ),
+    ],
+  );
+
+  Future<GlobalKey> pumpInline(
+    WidgetTester tester, {
+    required Size size,
+    required DeviceClass deviceClass,
+    required PlayerLaunchRequest request,
+    TargetPlatform platform = TargetPlatform.windows,
+  }) async {
+    final engine =
+        FakeMediaEngine(duration: const Duration(minutes: 18, seconds: 4));
+    addTearDown(engine.dispose);
+    final key = GlobalKey();
+    final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+    final baseTheme = buildEchoTheme(tokens, Brightness.dark);
+    final theme = baseTheme.copyWith(
+      platform: platform,
+      textTheme: baseTheme.textTheme.apply(
+        fontFamily: 'Inter',
+        fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
+      ),
+    );
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          ...requiredFakePlayerPortOverrides(),
+          playerMediaEngineProvider.overrideWithValue(engine),
+          audioSessionBridgeProvider
+              .overrideWithValue(FakeAudioSessionBridge()),
+        ],
+        child: EchoDeviceClassScope(
+          deviceClass: deviceClass,
+          child: RepaintBoundary(
+            key: key,
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: IntensivePlayerView(
+                  request: request,
+                  onBack: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    return key;
+  }
+
+  ScrollableState cardScrollable(WidgetTester tester) {
+    final card = find.byKey(const ValueKey<String>('player_subtitle_stage'));
+    final scrollable =
+        find.descendant(of: card, matching: find.byType(Scrollable));
+    return tester.state<ScrollableState>(scrollable.first);
+  }
+
+  group('#325 Desktop inline top-align, horizontal center, and overflow cues', () {
+    for (final os in const <({
+      String label,
+      HostOperatingSystem host,
+      TargetPlatform platform,
+    })>[
+      (
+        label: 'Windows',
+        host: HostOperatingSystem.windows,
+        platform: TargetPlatform.windows,
+      ),
+      (
+        label: 'macOS',
+        host: HostOperatingSystem.macos,
+        platform: TargetPlatform.macOS,
+      ),
+    ]) {
+      testWidgets(
+        '${os.label} wide 1280x800 top-aligns short cues, keeps horizontal center, and preserves right rail',
+        (tester) async {
+          final key = await pumpInline(
+            tester,
+            size: const Size(1280, 800),
+            deviceClass: DeviceClass(
+              os: os.host,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            request: shortReq,
+            platform: os.platform,
+          );
+
+          final cardRect = tester.getRect(
+            find.byKey(const ValueKey<String>('player_subtitle_stage')),
+          );
+          final enRect = tester.getRect(find.text('Hi!').first);
+          final zhRect = tester.getRect(find.text('嗨！').first);
+
+          expect(cardRect.height, closeTo(128.0, 0.5));
+          // Top-aligned close to video bottom edge (previously 45.5pt).
+          expect(enRect.top - cardRect.top, lessThanOrEqualTo(30.0));
+          expect(cardRect.bottom - zhRect.bottom, greaterThan(40.0));
+          // Horizontally centered inside card.
+          expect((enRect.center.dx - cardRect.center.dx).abs(), lessThan(2.0));
+          expect(
+            find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+            findsNothing,
+          );
+
+          // Word tap updates right rail without popping an inline bubble.
+          await tester.tap(find.text('Hi!').first);
+          await tester.pumpAndSettle();
+          expect(find.text('词典精析'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey<String>('player_word_popover')),
+            findsNothing,
+          );
+
+          if (os.host == HostOperatingSystem.windows) {
+            await _maybeCapture(tester, key, '01_win_1280x800_short.png');
+          }
+        },
+      );
+
+      testWidgets(
+        '${os.label} wide 1280x800 overflowing bilingual cue shows fade/pill, hides at bottom, resets on cue change',
+        (tester) async {
+          final key = await pumpInline(
+            tester,
+            size: const Size(1280, 800),
+            deviceClass: DeviceClass(
+              os: os.host,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            request: ultraLongOverflowReq,
+            platform: os.platform,
+          );
+
+          final videoBefore = tester.getRect(
+            find.byKey(const ValueKey<String>('player_video_stage')),
+          );
+          final cardBefore = tester.getRect(
+            find.byKey(const ValueKey<String>('player_subtitle_stage')),
+          );
+          final scroll = cardScrollable(tester);
+          expect(scroll.position.maxScrollExtent, greaterThan(10.0));
+          expect(
+            find.byKey(const ValueKey<String>('subtitle_scroll_fade')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+            findsOneWidget,
+          );
+
+          if (os.host == HostOperatingSystem.windows) {
+            await _maybeCapture(tester, key, '02_win_1280x800_overflow_top.png');
+          }
+
+          // Scrolling to bottom hides fade/pill cleanly without moving video/card.
+          scroll.position.jumpTo(scroll.position.maxScrollExtent);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+            findsNothing,
+          );
+          expect(
+            tester.getRect(
+              find.byKey(const ValueKey<String>('player_video_stage')),
+            ),
+            equals(videoBefore),
+          );
+          expect(
+            tester.getRect(
+              find.byKey(const ValueKey<String>('player_subtitle_stage')),
+            ),
+            equals(cardBefore),
+          );
+
+          // Stepping to next cue resets scroll offset to 0.
+          await tester.tap(find.textContaining('Everything looks calm').first);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+          expect(cardScrollable(tester).position.pixels, closeTo(0.0, 0.5));
+        },
+      );
+
+      testWidgets(
+        '${os.label} narrow 760x720 pins bottom dock, expands subtitle card, shows full 3-line EN + ZH',
+        (tester) async {
+          final key = await pumpInline(
+            tester,
+            size: const Size(760, 720),
+            deviceClass: DeviceClass(
+              os: os.host,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            request: longCounterexampleReq,
+            platform: os.platform,
+          );
+
+          final videoRect = tester.getRect(
+            find.byKey(const ValueKey<String>('player_video_stage')),
+          );
+          final cardRect = tester.getRect(
+            find.byKey(const ValueKey<String>('player_subtitle_stage')),
+          );
+          final speedRect = tester.getRect(find.text('1.0x').last);
+          final zhRect = tester.getRect(find.textContaining('说真的').first);
+          final scroll = cardScrollable(tester);
+
+          // Video stays fixed at 210pt; subtitle card expands past old 128pt!
+          expect(videoRect.height, closeTo(210.0, 0.5));
+          expect(cardRect.height, greaterThan(220.0));
+          // Bottom dock anchored to bottom safe area (no ~200pt dead void!).
+          expect(720.0 - speedRect.bottom, lessThan(45.0));
+          // All 3 English lines + full Chinese translation visible without scroll.
+          expect(scroll.position.maxScrollExtent, closeTo(0.0, 0.5));
+          expect(zhRect.bottom, lessThanOrEqualTo(cardRect.bottom));
+          expect(
+            find.byKey(const ValueKey<String>('subtitle_scroll_hint_pill')),
+            findsNothing,
+          );
+          // First cue word top-aligned close to card top.
+          final firstWordRect = tester.getRect(find.text('Seriously,').first);
+          expect(firstWordRect.top - cardRect.top, lessThanOrEqualTo(30.0));
+
+          if (os.host == HostOperatingSystem.windows) {
+            await _maybeCapture(
+              tester,
+              key,
+              '03_win_760x720_narrow_long_pinned.png',
+            );
+          }
+
+          // Word tap opens anchored popover without blocking hits.
+          await tester.tap(find.text('bouncer').first);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+          expect(
+            find.byKey(const ValueKey<String>('player_word_popover')),
+            findsOneWidget,
+          );
+          if (os.host == HostOperatingSystem.windows) {
+            await _maybeCapture(
+              tester,
+              key,
+              '08_win_760x720_narrow_popover.png',
+            );
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'Windows narrow 760x720 short cue stays top-aligned, horizontally centered, bottom dock pinned',
+      (tester) async {
+        final key = await pumpInline(
+          tester,
+          size: const Size(760, 720),
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+          request: shortReq,
+        );
+
+        final cardRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_subtitle_stage')),
+        );
+        final enRect = tester.getRect(find.text('Hi!').first);
+        final speedRect = tester.getRect(find.text('1.0x').last);
+
+        expect(cardRect.height, greaterThan(220.0));
+        expect(enRect.top - cardRect.top, lessThanOrEqualTo(30.0));
+        expect((enRect.center.dx - cardRect.center.dx).abs(), lessThan(2.0));
+        expect(720.0 - speedRect.bottom, lessThan(45.0));
+
+        await _maybeCapture(
+          tester,
+          key,
+          '04_win_760x720_narrow_short_pinned.png',
+        );
+      },
+    );
+
+    testWidgets(
+      'Windows wide 1280x800 long bilingual cue keeps bottom bar Y identical to short cue',
+      (tester) async {
+        final key = await pumpInline(
+          tester,
+          size: const Size(1280, 800),
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.windows,
+            formFactor: DeviceFormFactor.desktop,
+            orientation: ScreenOrientation.landscape,
+          ),
+          request: longCounterexampleReq,
+        );
+
+        final cardRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_subtitle_stage')),
+        );
+        final speedRect = tester.getRect(find.text('1.0x').last);
+        expect(cardRect.height, closeTo(128.0, 0.5));
+        expect(720.0, lessThan(speedRect.bottom));
+        expect(cardScrollable(tester).position.maxScrollExtent, closeTo(0.0, 0.5));
+
+        await _maybeCapture(tester, key, '05_win_1280x800_long.png');
+      },
+    );
+
+    testWidgets(
+      'iPad portrait 768x1024 pins bottom dock and expands card while keeping vertical center',
+      (tester) async {
+        await pumpInline(
+          tester,
+          size: const Size(768, 1024),
+          deviceClass: const DeviceClass(
+            os: HostOperatingSystem.ios,
+            formFactor: DeviceFormFactor.tablet,
+            orientation: ScreenOrientation.portrait,
+          ),
+          request: shortReq,
+          platform: TargetPlatform.iOS,
+        );
+
+        final cardRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_subtitle_stage')),
+        );
+        final enRect = tester.getRect(find.text('Hi!').first);
+        final zhRect = tester.getRect(find.text('嗨！').first);
+        final speedRect = tester.getRect(find.text('1.0x').last);
+
+        expect(cardRect.height, greaterThan(400.0));
+        expect(1024.0 - speedRect.bottom, lessThan(45.0));
+        // Non-desktop keeps vertical center rather than desktop top-align.
+        final contentCenterY = (enRect.top + zhRect.bottom) / 2;
+        expect((contentCenterY - cardRect.center.dy).abs(), lessThan(8.0));
+      },
+    );
+  });
+
+  group('#325 Fullscreen responsive subtitle width and mic clearance', () {
+    testWidgets(
+      'Windows desktop fullscreen 1280x800 widens subtitle beyond 760pt, stays centered, avoids mic overlap',
+      (tester) async {
+        final engine =
+            FakeMediaEngine(duration: const Duration(minutes: 18, seconds: 4));
+        addTearDown(engine.dispose);
+        final key = GlobalKey();
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+        final baseTheme = buildEchoTheme(tokens, Brightness.dark);
+        final theme = baseTheme.copyWith(
+          platform: TargetPlatform.windows,
+          textTheme: baseTheme.textTheme.apply(
+            fontFamily: 'Inter',
+            fontFamilyFallback: const <String>['Deng', 'Microsoft YaHei'],
+          ),
+        );
+        const size = Size(1280, 800);
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...requiredFakePlayerPortOverrides(),
+              playerMediaEngineProvider.overrideWithValue(engine),
+              audioSessionBridgeProvider
+                  .overrideWithValue(FakeAudioSessionBridge()),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.windows,
+                formFactor: DeviceFormFactor.desktop,
+                orientation: ScreenOrientation.landscape,
+              ),
+              child: MaterialApp(
+                theme: theme,
+                home: RepaintBoundary(
+                  key: key,
+                  child: ColoredBox(
+                    color: tokens.bgCanvas,
+                    child: FullscreenPlayerOverlay(
+                      request: longCounterexampleReq,
+                      desktop: true,
+                      onExitFullscreen: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final subVisible = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+        );
+        final barVisible = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_bottom_controls')),
+        );
+        final micVisible = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+        );
+
+        // Must be wider than old hardcoded 760pt cap and centered.
+        expect(subVisible.width, greaterThan(950.0));
+        expect((subVisible.center.dx - 640.0).abs(), lessThanOrEqualTo(1.5));
+        // Zero overlap with mic button.
+        expect(subVisible.right, lessThanOrEqualTo(micVisible.left));
+        // Bottom-anchored visible offsets preserved.
+        expect(barVisible.height, closeTo(80.0, 0.5));
+        expect(barVisible.top - subVisible.bottom, closeTo(12.0, 0.5));
+        // Same long sentence should now wrap onto 2 lines (not 3).
+        final firstWordY = tester.getRect(find.text('Seriously,').first).top;
+        final lastWordY = tester.getRect(find.text('club?').first).top;
+        expect(lastWordY - firstWordY, lessThan(60.0));
+
+        await _maybeCapture(tester, key, '06_win_1280x800_fs_visible.png');
+
+        // Wait for auto-hide and re-verify hidden state.
+        await tester.pump(const Duration(milliseconds: 3500));
+        await tester.pump(const Duration(milliseconds: 300));
+        final subHidden = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
+        );
+        final micHidden = tester.getRect(
+          find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn')),
+        );
+        expect(subHidden.width, greaterThan(950.0));
+        expect(800.0 - subHidden.bottom, closeTo(20.0, 0.5));
+        // Mic stays unchanged (micDropsOnHide: false) with zero overlap!
+        expect(micHidden, equals(micVisible));
+        expect(subHidden.right, lessThanOrEqualTo(micHidden.left));
+
+        await _maybeCapture(tester, key, '07_win_1280x800_fs_hidden.png');
+      },
+    );
+  });
+}

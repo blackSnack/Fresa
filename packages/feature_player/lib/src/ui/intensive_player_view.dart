@@ -720,6 +720,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
           player: player,
           isPhone: false,
           useAnchoredPopover: false,
+          desktopInline: desktop,
           onOpenTrackManager: onOpenTrackManager,
         ),
         const SizedBox(height: 10),
@@ -789,58 +790,110 @@ class _TabletPortraitLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _LockedVideoStage(
+    final videoStage = _LockedVideoStage(
+      uiState: uiState,
+      controllerRequest: player.request,
+      onTrackUpdated: player.onTrackUpdated,
+      onRetryPlayback: player.onRetryPlayback,
+      desktop: desktop,
+      onTogglePlay: controller.togglePlayPause,
+      onSeek: (position) => unawaited(
+        controller.seekToPosition(position),
+      ),
+      onRateSelected: (rate) => unawaited(
+        controller.setSpeed(rate),
+      ),
+    );
+    final bottomArea = uiState.isClipperExpanded
+        ? clipperPanel
+        : _PlayerBottomArea(
             uiState: uiState,
-            controllerRequest: player.request,
-            onTrackUpdated: player.onTrackUpdated,
-            onRetryPlayback: player.onRetryPlayback,
-            desktop: desktop,
-            onTogglePlay: controller.togglePlayPause,
-            onSeek: (position) => unawaited(
-              controller.seekToPosition(position),
-            ),
-            onRateSelected: (rate) => unawaited(
-              controller.setSpeed(rate),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(
-                child: _SubtitleStageCard(
-                  uiState: uiState,
-                  controller: controller,
-                  player: player,
-                  isPhone: false,
-                  useAnchoredPopover: true,
-                  onOpenTrackManager: onOpenTrackManager,
+            controller: controller,
+            onOpenTrackManager: onOpenTrackManager,
+            onOpenSentenceStudy: onOpenSentenceStudy,
+          );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minPinnedHeight = uiState.isClipperExpanded ? 600.0 : 460.0;
+        final canPinBottom = constraints.maxHeight.isFinite &&
+            constraints.maxHeight >= minPinnedHeight;
+        if (canPinBottom) {
+          // Anchor bottom controls to the bottom safe area and let the subtitle
+          // card consume remaining vertical space instead of leaving dead void
+          // below a fixed 128pt box (#325).
+          return Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                videoStage,
+                const SizedBox(height: 10),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Expanded(
+                        child: _SubtitleStageCard(
+                          uiState: uiState,
+                          controller: controller,
+                          player: player,
+                          isPhone: false,
+                          useAnchoredPopover: true,
+                          expandToSlot: true,
+                          desktopInline: desktop,
+                          onOpenTrackManager: onOpenTrackManager,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Center(
+                        child: _TabletTranscriptFloatingButton(
+                          uiState: uiState,
+                          controller: controller,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(height: 10),
+                bottomArea,
+              ],
+            ),
+          );
+        }
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              videoStage,
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: _SubtitleStageCard(
+                      uiState: uiState,
+                      controller: controller,
+                      player: player,
+                      isPhone: false,
+                      useAnchoredPopover: true,
+                      desktopInline: desktop,
+                      onOpenTrackManager: onOpenTrackManager,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TabletTranscriptFloatingButton(
+                    uiState: uiState,
+                    controller: controller,
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              _TabletTranscriptFloatingButton(
-                uiState: uiState,
-                controller: controller,
-              ),
+              const SizedBox(height: 10),
+              bottomArea,
             ],
           ),
-          const SizedBox(height: 10),
-          if (uiState.isClipperExpanded)
-            clipperPanel
-          else
-            _PlayerBottomArea(
-              uiState: uiState,
-              controller: controller,
-              onOpenTrackManager: onOpenTrackManager,
-              onOpenSentenceStudy: onOpenSentenceStudy,
-            ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -1918,6 +1971,8 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
     required this.isPhone,
     this.useAnchoredPopover,
     this.fixedFrame = false,
+    this.expandToSlot = false,
+    this.desktopInline = false,
     this.onOpenTrackManager,
   });
 
@@ -1933,6 +1988,15 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
   /// When `true` (pinned phone portrait layout, #262/#269), fills the exact
   /// parent-allocated height and width so cue changes never shift the dock.
   final bool fixedFrame;
+
+  /// When `true` (pinned non-phone narrow layout, #325), fills the exact
+  /// parent-allocated height and reuses the shared overflow scroll cues.
+  final bool expandToSlot;
+
+  /// When `true` (desktop inline wide & narrow, #325), vertically top-aligns
+  /// active cues closer to the video edge while keeping text horizontally
+  /// centered and reusing the shared overflow scroll cues.
+  final bool desktopInline;
 
   /// Track manager has no dedicated header button anymore; tapping the empty
   /// subtitle stage or secondary-tapping it opens the track manager.
@@ -2047,16 +2111,21 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         _syncActiveWordAnchor();
       });
     }
-    if (widget.fixedFrame) {
+    final tracksScrollCues =
+        widget.fixedFrame || widget.expandToSlot || widget.desktopInline;
+    if (tracksScrollCues) {
       final cueChanged = cue?.index != _lastFixedCueIndex;
       _lastFixedCueIndex = cue?.index;
       _scheduleScrollSync(resetToTop: cueChanged);
     }
     final card = LayoutBuilder(
       builder: (context, cardConstraints) {
-        final stageHeight = widget.fixedFrame
+        final fillsSlot = widget.fixedFrame || widget.expandToSlot;
+        final stageHeight = fillsSlot
             ? null
             : (widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0);
+        final usesSharedScrollCueFrame =
+            fillsSlot || (widget.desktopInline && stageHeight != null);
         final content = cuesEmpty
             ? const _EmptySubtitleGuide()
             : widget.uiState.isSubtitleHidden
@@ -2141,22 +2210,30 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                       ],
                     ],
                   );
-        final cardPadding = widget.fixedFrame
+        final isPlaceholder = cuesEmpty || widget.uiState.isSubtitleHidden;
+        final scrollPad = widget.fixedFrame
+            ? const EdgeInsets.fromLTRB(10, 10, 10, 12)
+            : const EdgeInsets.fromLTRB(18, 12, 18, 12);
+        final contentAlignment =
+            (widget.desktopInline && !isPlaceholder) || _canScroll
+                ? Alignment.topCenter
+                : Alignment.center;
+        final cardPadding = usesSharedScrollCueFrame
             ? EdgeInsets.zero
             : EdgeInsets.symmetric(
                 horizontal: 18,
                 vertical: stageHeight == null ? 16 : 12,
               );
-        final bodyChild = widget.fixedFrame
+        final bodyChild = usesSharedScrollCueFrame
             ? ClipRRect(
                 borderRadius: BorderRadius.circular(tokens.cardRadius),
                 child: LayoutBuilder(
                   builder: (context, inner) {
                     final minH = inner.maxHeight.isFinite
-                        ? math.max(0.0, inner.maxHeight - 22.0)
+                        ? math.max(0.0, inner.maxHeight - scrollPad.vertical)
                         : 0.0;
                     final minW = inner.maxWidth.isFinite
-                        ? math.max(0.0, inner.maxWidth - 20.0)
+                        ? math.max(0.0, inner.maxWidth - scrollPad.horizontal)
                         : 0.0;
                     return Stack(
                       children: <Widget>[
@@ -2174,21 +2251,14 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                               controller: _fixedScrollController,
                               child: SingleChildScrollView(
                                 controller: _fixedScrollController,
-                                padding: const EdgeInsets.fromLTRB(
-                                  10,
-                                  10,
-                                  10,
-                                  12,
-                                ),
+                                padding: scrollPad,
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     minHeight: minH,
                                     minWidth: minW,
                                   ),
                                   child: Align(
-                                    alignment: _canScroll
-                                        ? Alignment.topCenter
-                                        : Alignment.center,
+                                    alignment: contentAlignment,
                                     child: content,
                                   ),
                                 ),
@@ -2306,12 +2376,12 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         // On pinned phone portrait layouts (#262/#269), `fixedFrame` fills the
         // exact parent-allocated slot so bottom controls never shift.
         height: stageHeight,
-        constraints: widget.fixedFrame
+        constraints: fillsSlot
             ? null
             : (stageHeight == null
                 ? const BoxConstraints(minHeight: 116)
                 : null),
-        alignment: widget.fixedFrame ? null : Alignment.center,
+        alignment: usesSharedScrollCueFrame ? null : Alignment.center,
         padding: cardPadding,
         decoration: BoxDecoration(
           color: tokens.bgSurface,
