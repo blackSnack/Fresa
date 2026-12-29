@@ -11,7 +11,6 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_player/feature_player.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -296,23 +295,6 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-
-  // #131 diagnostic-only native stage capture. The iOS extractor pushes
-  // `E131NA` markers from platform to Dart over this channel; printing them
-  // lands in the `flutter test -r expanded` log the macOS CI job collects.
-  // Payloads carry stage names, numeric timings/counts and non-sensitive codes
-  // only; never a media URL, token, host name, track id or credential.
-  const diagChannel = MethodChannel('app.echospeak/media_extractor_diag');
-  diagChannel.setMethodCallHandler((MethodCall call) async {
-    if (call.method == 'debugLog') {
-      final raw = call.arguments;
-      final args =
-          raw is Map ? Map<String, Object?>.from(raw) : <String, Object?>{};
-      // ignore: avoid_print
-      print('[E131DIAG] ${jsonEncode(args)}');
-    }
-    return null;
-  });
 
   testWidgets(
     '#131 real-runtime E2E: local + SMB (+proxy rebind) + WebDAV non-zero UI clip save, playback, cold restart, failure & cancel',
