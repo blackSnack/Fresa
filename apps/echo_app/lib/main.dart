@@ -11,6 +11,7 @@ import 'src/adapters/media_kit_bootstrap.dart';
 import 'src/composition_root.dart';
 import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
+import 'src/startup_storage_root.dart';
 
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
 const String _kIsolatedOctanoveAssetPath =
@@ -18,7 +19,7 @@ const String _kIsolatedOctanoveAssetPath =
 const String _kIsolatedOctanoveRelPath =
     'isolated_cc_by_sa/octanove/octanove-vocabulary-profile-c1c2-1.0.csv';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   ensureMediaKitInitialized();
 
@@ -26,11 +27,13 @@ Future<void> main() async {
   final hostFormFactor = await resolveHostDeviceFormFactor(osOverride: hostOs);
   final debugDeviceOverride = initialDebugDeviceOverrideFromEnvironment();
 
-  final supportDir = await getApplicationSupportDirectory();
-  if (!await supportDir.exists()) {
-    await supportDir.create(recursive: true);
-  }
-  final baseEnLexicon = await _loadBundledBaseEnLexicon(supportDir);
+  final resolvedStorageRoot = await resolveStartupStorageRoot(
+    args: args,
+    environment: Platform.environment,
+    defaultSupportDirProvider: getApplicationSupportDirectory,
+  );
+  final supportDir = resolvedStorageRoot.directory;
+  final baseEnLexicon = await loadBundledBaseEnLexicon(supportDir);
 
   // Open ONLY global.sqlite + active study_<lang>.sqlite, hydrate first-frame
   // preferences, mount all port overrides, and fail fast on any unbound port.
@@ -54,13 +57,17 @@ Future<void> main() async {
   root.schedulePostFrameMaintenance();
 }
 
-Future<SqliteBaseEnLexiconBackend> _loadBundledBaseEnLexicon(
-  Directory supportDir,
-) async {
+/// Extracts bundled English base lexicon assets into [supportDir] when missing
+/// or outdated and opens the SQLite backend strictly from that directory.
+Future<SqliteBaseEnLexiconBackend> loadBundledBaseEnLexicon(
+  Directory supportDir, {
+  AssetBundle? bundle,
+}) async {
+  final effectiveBundle = bundle ?? rootBundle;
   final dictFile = File(
     '${supportDir.path}${Platform.pathSeparator}en_base_lexicon.sqlite',
   );
-  final data = await rootBundle.load(_kBaseEnLexiconAssetPath);
+  final data = await effectiveBundle.load(_kBaseEnLexiconAssetPath);
   final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   final needsExtract =
       !await dictFile.exists() || await dictFile.length() != bytes.length;
@@ -76,7 +83,10 @@ Future<SqliteBaseEnLexiconBackend> _loadBundledBaseEnLexicon(
       rethrow;
     }
   }
-  final octanovePath = await _extractBundledIsolatedOctanoveOverlay(supportDir);
+  final octanovePath = await _extractBundledIsolatedOctanoveOverlay(
+    supportDir,
+    bundle: effectiveBundle,
+  );
   return openBaseEnLexiconFile(
     dictFile.path,
     isolatedOctanoveCsvPath: octanovePath,
@@ -84,14 +94,15 @@ Future<SqliteBaseEnLexiconBackend> _loadBundledBaseEnLexicon(
 }
 
 Future<String?> _extractBundledIsolatedOctanoveOverlay(
-  Directory supportDir,
-) async {
+  Directory supportDir, {
+  required AssetBundle bundle,
+}) async {
   try {
     final sep = Platform.pathSeparator;
     final targetFile = File(
       '${supportDir.path}$sep${_kIsolatedOctanoveRelPath.replaceAll('/', sep)}',
     );
-    final data = await rootBundle.load(_kIsolatedOctanoveAssetPath);
+    final data = await bundle.load(_kIsolatedOctanoveAssetPath);
     final bytes =
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     final needsExtract =
