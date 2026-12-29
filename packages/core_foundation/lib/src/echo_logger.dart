@@ -3,6 +3,10 @@ import 'dart:io';
 
 import 'result.dart';
 
+/// Callback returning an optional concise diagnostic summary line/block to
+/// append during sanitized diagnostic log export.
+typedef DiagnosticSummaryProvider = String? Function();
+
 /// Rolling, credential-redacting file logger with gzip export for diagnostics.
 final class EchoLogger {
   EchoLogger({
@@ -16,6 +20,24 @@ final class EchoLogger {
   final int maxBackupFiles;
 
   static const String _primaryFileName = 'echo.log';
+  static const String diagnosticSummaryHeader = '--- DIAGNOSTIC SUMMARY ---';
+
+  final Map<String, DiagnosticSummaryProvider> _diagnosticSummaryProviders =
+      <String, DiagnosticSummaryProvider>{};
+
+  /// Registers (or replaces) a concise diagnostic summary provider exported
+  /// alongside sanitized logs under [name]. Providers must return plain text.
+  void registerDiagnosticSummaryProvider(
+    String name,
+    DiagnosticSummaryProvider provider,
+  ) {
+    _diagnosticSummaryProviders[name] = provider;
+  }
+
+  /// Removes a previously registered diagnostic summary provider.
+  void unregisterDiagnosticSummaryProvider(String name) {
+    _diagnosticSummaryProviders.remove(name);
+  }
 
   static final RegExp _bearerPattern = RegExp(
     r'\bBearer\s+[A-Za-z0-9._\-+/=]+',
@@ -130,19 +152,26 @@ final class EchoLogger {
     return buffer.toString();
   }
 
-  /// Writes a gzipped sanitized log archive into [destinationDir].
+  /// Writes a gzipped sanitized log archive into [destinationDir], appending
+  /// any registered diagnostic summary block.
   Future<Result<String, EchoError>> exportSanitizedArchive(
     Directory destinationDir,
   ) async {
     try {
-      final contents = await readRecentLogs();
+      final logContents = await readRecentLogs();
+      final summary = _renderDiagnosticSummary();
+      final contents = summary.isEmpty
+          ? logContents
+          : (logContents.isEmpty
+              ? summary
+              : (logContents.endsWith('\n')
+                  ? '$logContents$summary'
+                  : '$logContents\n$summary'));
       if (!destinationDir.existsSync()) {
         destinationDir.createSync(recursive: true);
       }
-      final stamp = DateTime.now()
-          .toUtc()
-          .toIso8601String()
-          .replaceAll(':', '-');
+      final stamp =
+          DateTime.now().toUtc().toIso8601String().replaceAll(':', '-');
       final outPath = _join(
         destinationDir.path,
         'echo_logs_$stamp.log.gz',
@@ -159,6 +188,30 @@ final class EchoLogger {
         ),
       );
     }
+  }
+
+  String _renderDiagnosticSummary() {
+    if (_diagnosticSummaryProviders.isEmpty) return '';
+    final names = _diagnosticSummaryProviders.keys.toList()..sort();
+    final lines = <String>[];
+    for (final name in names) {
+      final provider = _diagnosticSummaryProviders[name];
+      if (provider == null) continue;
+      try {
+        final raw = provider();
+        if (raw == null) continue;
+        for (final line in const LineSplitter().convert(raw)) {
+          final trimmed = line.trim();
+          if (trimmed.isNotEmpty) {
+            lines.add(sanitize(trimmed));
+          }
+        }
+      } catch (e) {
+        lines.add(sanitize('$name: unavailable (${e.runtimeType})'));
+      }
+    }
+    if (lines.isEmpty) return '';
+    return '$diagnosticSummaryHeader\n${lines.join('\n')}\n';
   }
 
   Future<void> dispose() async {

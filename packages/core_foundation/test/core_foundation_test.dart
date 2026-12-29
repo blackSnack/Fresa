@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
@@ -202,7 +203,8 @@ void main() {
         maxBackupFiles: 2,
       );
       for (var i = 0; i < 20; i++) {
-        await logger.warn('Rotation padding entry #$i abcdefghijklmnopqrstuvwxyz');
+        await logger
+            .warn('Rotation padding entry #$i abcdefghijklmnopqrstuvwxyz');
       }
 
       final recent = await logger.readRecentLogs();
@@ -212,6 +214,90 @@ void main() {
         File('${tempDir.path}${Platform.pathSeparator}echo.log.1').existsSync(),
         isTrue,
       );
+      await logger.dispose();
+    });
+
+    test('appends sanitized diagnostic summary block to exported archive only',
+        () async {
+      final logger = EchoLogger(logDirectory: tempDir);
+      await logger.info('normal hydration entry');
+
+      logger.registerDiagnosticSummaryProvider(
+        'blind_gloss',
+        () => const BlindGlossDiagnosticSummary(
+          glossRevision: 'v2|mode=basic|adapter=en-blind-v2|lvl=A1',
+          status: BlindGlossRunStatus.completed,
+          hydrated: 3,
+          recomputed: 1,
+          failed: 0,
+        ).toDiagnosticLine(),
+      );
+      logger.registerDiagnosticSummaryProvider(
+        'leaky',
+        () => 'token=secret_in_summary path=C:\\Users\\Alice\\logs',
+      );
+
+      final exported = await logger.exportSanitizedArchive(tempDir);
+      expect(exported.isOk, isTrue);
+      final text = utf8.decode(
+        gzip.decode(await File(exported.valueOrNull!).readAsBytes()),
+      );
+      expect(text, contains('normal hydration entry'));
+      expect(text, contains(EchoLogger.diagnosticSummaryHeader));
+      expect(
+        text,
+        contains(
+            'blind_gloss glossRevision=v2|mode=basic|adapter=en-blind-v2|lvl=A1'),
+      );
+      expect(text, contains('status=completed'));
+      expect(text, contains('hydrated=3'));
+      expect(text, contains('recomputed=1'));
+      expect(text, contains('failed=0'));
+      expect(text, isNot(contains('secret_in_summary')));
+      expect(text, isNot(contains('Alice')));
+      expect(text, contains('token=[REDACTED]'));
+
+      logger.unregisterDiagnosticSummaryProvider('leaky');
+      final secondExport = await logger.exportSanitizedArchive(tempDir);
+      final secondText = utf8.decode(
+        gzip.decode(await File(secondExport.valueOrNull!).readAsBytes()),
+      );
+      expect(secondText, contains('blind_gloss glossRevision='));
+      expect(secondText, isNot(contains('token=[REDACTED]')));
+      await logger.dispose();
+    });
+
+    test(
+        'exports failed diagnostic summary counters and tolerates throwing providers',
+        () async {
+      final logger = EchoLogger(logDirectory: tempDir);
+      logger.registerDiagnosticSummaryProvider(
+        'blind_gloss',
+        () => const BlindGlossDiagnosticSummary(
+          glossRevision: 'v2|mode=basic|adapter=en-blind-v2|lvl=A1',
+          status: BlindGlossRunStatus.failed,
+          hydrated: 0,
+          recomputed: 1,
+          failed: 2,
+          lastErrorCode: EchoErrorCode.storageError,
+        ).toDiagnosticLine(),
+      );
+      logger.registerDiagnosticSummaryProvider(
+        'broken',
+        () => throw StateError('summary boom'),
+      );
+
+      final exported = await logger.exportSanitizedArchive(tempDir);
+      expect(exported.isOk, isTrue);
+      final text = utf8.decode(
+        gzip.decode(await File(exported.valueOrNull!).readAsBytes()),
+      );
+      expect(text, contains('status=failed'));
+      expect(text, contains('hydrated=0'));
+      expect(text, contains('recomputed=1'));
+      expect(text, contains('failed=2'));
+      expect(text, contains('lastError=storageError'));
+      expect(text, contains('broken: unavailable (StateError)'));
       await logger.dispose();
     });
   });

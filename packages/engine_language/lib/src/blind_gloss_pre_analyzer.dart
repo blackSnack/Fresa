@@ -27,8 +27,8 @@ typedef PreAnalysisLemmatizer = String Function(
 });
 
 /// Reads per-library `personal_familiarity` entries for canonical lemmas.
-typedef FamiliarityMapLookup = Future<
-    Result<Map<String, PersonalFamiliarityState>, EchoError>> Function(
+typedef FamiliarityMapLookup
+    = Future<Result<Map<String, PersonalFamiliarityState>, EchoError>> Function(
   StudyLibraryId libraryId,
   Iterable<String> lemmas,
 );
@@ -144,8 +144,7 @@ List<int> buildPreAnalysisOrder({
       ? 0
       : (focusCueIndex >= totalCues ? totalCues - 1 : focusCueIndex);
   final rawWindowEnd = start + safeForward;
-  final windowEnd =
-      rawWindowEnd >= totalCues ? totalCues - 1 : rawWindowEnd;
+  final windowEnd = rawWindowEnd >= totalCues ? totalCues - 1 : rawWindowEnd;
 
   final order = <int>[];
   for (var i = start; i <= windowEnd; i++) {
@@ -216,8 +215,7 @@ abstract interface class CueGlossBatchExecutor {
 
 /// Fail-closed executor used when no certified semantic resource pack or
 /// worker factory is installed (strict blanking, zero fallback, ADR-0009).
-final class UnavailableCueGlossBatchExecutor
-    implements CueGlossBatchExecutor {
+final class UnavailableCueGlossBatchExecutor implements CueGlossBatchExecutor {
   const UnavailableCueGlossBatchExecutor();
 
   @override
@@ -868,7 +866,8 @@ final class BlindGlossPreAnalyzer {
   final CachedRevisionInvalidator? deleteByRevision;
   final CurrentRevisionResolver? currentRevisionResolver;
   final void Function(String message, Object? cause)? onWarning;
-  final void Function(StudyLibraryId studyLanguage, String? enhancedPackVersion)?
+  final void Function(
+          StudyLibraryId studyLanguage, String? enhancedPackVersion)?
       onEnhancedHealthDegraded;
 
   SubtitleRevision? _activeRevision;
@@ -877,12 +876,51 @@ final class BlindGlossPreAnalyzer {
   final Map<String, CueGlossSnapshot> _readyByCueId =
       <String, CueGlossSnapshot>{};
   bool _disposed = false;
+  String? _glossRevision;
+  BlindGlossRunStatus _runStatus = BlindGlossRunStatus.idle;
+  int _hydratedCount = 0;
+  int _recomputedCount = 0;
+  int _failedCount = 0;
+  EchoErrorCode? _lastErrorCode;
 
   /// Current active 6-tuple revision, or `null` when cleared/unavailable.
   SubtitleRevision? get activeRevision => _activeRevision;
 
   /// Current run's [CancelToken], if any.
   CancelToken? get activeCancelToken => _activeRun?.token;
+
+  /// Lightweight read-only runtime summary exported in diagnostic logs
+  /// (zero UI toggles, Ref #315).
+  BlindGlossDiagnosticSummary get diagnosticSummary =>
+      BlindGlossDiagnosticSummary(
+        glossRevision: _glossRevision,
+        status: _runStatus,
+        hydrated: _hydratedCount,
+        recomputed: _recomputedCount,
+        failed: _failedCount,
+        lastErrorCode: _lastErrorCode,
+      );
+
+  String _diagnosticRevisionOf(SubtitleRevision revision) {
+    final packVersion = revision.activeResourcePackVersion?.trim();
+    if (packVersion != null && packVersion.isNotEmpty) {
+      return packVersion;
+    }
+    return revision.canonicalKey;
+  }
+
+  void _resetDiagnosticsForRevision(SubtitleRevision revision) {
+    _glossRevision = _diagnosticRevisionOf(revision);
+    _hydratedCount = 0;
+    _recomputedCount = 0;
+    _failedCount = 0;
+    _lastErrorCode = null;
+  }
+
+  void _recordDiagnosticFailure(EchoError error) {
+    _failedCount++;
+    _lastErrorCode = error.code;
+  }
 
   /// Synchronously returns an exact-revision ready snapshot, or `null` (blank).
   CueGlossSnapshot? getReadySnapshot(
@@ -920,7 +958,14 @@ final class BlindGlossPreAnalyzer {
       requestedRevision,
       cueId,
     );
-    if (res.isErr) return res;
+    if (res.isErr) {
+      if (!_disposed &&
+          generationAtStart == _generation &&
+          _activeRevision == requestedRevision) {
+        _recordDiagnosticFailure(res.errorOrNull!);
+      }
+      return res;
+    }
     final loaded = res.valueOrNull;
     if (loaded == null ||
         _disposed ||
@@ -931,6 +976,7 @@ final class BlindGlossPreAnalyzer {
       return const Ok<CueGlossSnapshot?, EchoError>(null);
     }
     _readyByCueId[cueId] = loaded;
+    _hydratedCount++;
     return Ok<CueGlossSnapshot?, EchoError>(loaded);
   }
 
@@ -975,6 +1021,9 @@ final class BlindGlossPreAnalyzer {
     _generation++;
     final prevRun = _activeRun;
     _activeRun = null;
+    if (_runStatus == BlindGlossRunStatus.running) {
+      _runStatus = BlindGlossRunStatus.cancelled;
+    }
     if (prevRun != null) {
       if (purgeCache && (revision == null || prevRun.revision == revision)) {
         prevRun.purgeIfLateWrite = true;
@@ -1001,6 +1050,9 @@ final class BlindGlossPreAnalyzer {
     _generation++;
     final prevRun = _activeRun;
     _activeRun = null;
+    if (_runStatus == BlindGlossRunStatus.running) {
+      _runStatus = BlindGlossRunStatus.cancelled;
+    }
     prevRun?.token.cancel(reason ?? 'cancelled');
     final abortFuture = executor.abortInFlight(reason ?? 'cancelled');
     await abortFuture;
@@ -1013,6 +1065,9 @@ final class BlindGlossPreAnalyzer {
     _generation++;
     final prevRun = _activeRun;
     _activeRun = null;
+    if (_runStatus == BlindGlossRunStatus.running) {
+      _runStatus = BlindGlossRunStatus.cancelled;
+    }
     prevRun?.token.cancel('disposed');
     _readyByCueId.clear();
     _activeRevision = null;
@@ -1046,7 +1101,11 @@ final class BlindGlossPreAnalyzer {
         }
       }
       _activeRevision = nextRevision;
+      _resetDiagnosticsForRevision(nextRevision);
+    } else {
+      _glossRevision ??= _diagnosticRevisionOf(nextRevision);
     }
+    _runStatus = BlindGlossRunStatus.running;
     prevRun?.token.cancel(cancelReason);
 
     final token = CancelToken();
@@ -1069,9 +1128,8 @@ final class BlindGlossPreAnalyzer {
       }
     }
 
-    final abortFuture = _disposed
-        ? Future<void>.value()
-        : executor.abortInFlight(cancelReason);
+    final abortFuture =
+        _disposed ? Future<void>.value() : executor.abortInFlight(cancelReason);
 
     final progressController = StreamController<TaskProgress>.broadcast();
     final resultCompleter =
@@ -1162,6 +1220,16 @@ final class BlindGlossPreAnalyzer {
     }
 
     Future<void> finish(Result<PreAnalysisRunSummary, EchoError> out) async {
+      if (identical(_activeRun, run) && !resultCompleter.isCompleted) {
+        if (out.isErr) {
+          _runStatus = BlindGlossRunStatus.failed;
+          _recordDiagnosticFailure(out.errorOrNull!);
+        } else {
+          _runStatus = out.valueOrNull!.cancelled
+              ? BlindGlossRunStatus.cancelled
+              : BlindGlossRunStatus.completed;
+        }
+      }
       if (!progressController.isClosed) {
         await progressController.close();
       }
@@ -1421,6 +1489,9 @@ final class BlindGlossPreAnalyzer {
                 hydrated.subtitleRevision == rev &&
                 hydrated.cueId == cue.cueId) {
               _readyByCueId[cue.cueId] = hydrated;
+              if (identical(_activeRun, run)) {
+                _hydratedCount++;
+              }
               skippedCachedCues++;
               processed++;
               emitProgress('复用已缓存字幕句 ${cue.cueId}');
@@ -1432,6 +1503,9 @@ final class BlindGlossPreAnalyzer {
             );
           } else {
             final err = readRes.errorOrNull!;
+            if (identical(_activeRun, run)) {
+              _recordDiagnosticFailure(err);
+            }
             onWarning?.call(
               'Failed to hydrate cached cue gloss ${cue.cueId}; recomputing: ${err.message}',
               err,
@@ -1632,6 +1706,9 @@ final class BlindGlossPreAnalyzer {
 
         _readyByCueId[cue.cueId] = snapshot;
         cachedIds.add(cue.cueId);
+        if (identical(_activeRun, run)) {
+          _recomputedCount++;
+        }
         computedCues++;
         processed++;
         emitProgress(
