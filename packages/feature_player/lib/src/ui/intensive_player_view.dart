@@ -1190,32 +1190,40 @@ class _PlayerBottomBar extends StatelessWidget {
         onPointerMove: (_) => onInteraction?.call(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
           // Consume blank control-bar taps so they cannot bubble into the
           // stage-level play/pause gesture.
           onTap: () {},
           child: Row(
             children: <Widget>[
-              InkWell(
-                key: const ValueKey<String>('player_scrubber_play_btn'),
-                onTap: () {
-                  onInteraction?.call();
-                  onTogglePlay();
-                },
-                child: EchoV6Icon(
-                  uiState.playback.isPlaying
-                      ? EchoV6IconKind.pause
-                      : EchoV6IconKind.play,
-                  size: 14,
-                  color: tokens.mediaOverlayForeground,
+              Semantics(
+                button: true,
+                label: uiState.playback.isPlaying ? '暂停' : '播放',
+                child: InkWell(
+                  key: const ValueKey<String>('player_scrubber_play_btn'),
+                  onTap: () {
+                    onInteraction?.call();
+                    onTogglePlay();
+                  },
+                  child: EchoV6Icon(
+                    uiState.playback.isPlaying
+                        ? EchoV6IconKind.pause
+                        : EchoV6IconKind.play,
+                    size: 14,
+                    color: tokens.mediaOverlayForeground,
+                  ),
                 ),
               ),
               const SizedBox(width: 7),
-              Text(
-                _fmtDur(uiState.playback.position),
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
+              Semantics(
+                container: true,
+                child: Text(
+                  _fmtDur(uiState.playback.position),
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -1227,12 +1235,15 @@ class _PlayerBottomBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                _fmtDur(uiState.playback.duration),
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
+              Semantics(
+                container: true,
+                child: Text(
+                  _fmtDur(uiState.playback.duration),
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                  ),
                 ),
               ),
               const SizedBox(width: 4),

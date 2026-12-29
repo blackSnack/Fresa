@@ -22,6 +22,8 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../test/support/echo_app_test_bootstrap.dart';
+
 String _joinPath(String base, String part1, [String? part2]) {
   final sep = Platform.pathSeparator;
   final first = base.endsWith(sep) || base.endsWith('/')
@@ -392,6 +394,7 @@ void main() {
       // -----------------------------------------------------------------------
       // 3. Boot Full EchoApp on Real Windows UI & Capture 3-Skin x Light/Dark Screenshots
       // -----------------------------------------------------------------------
+      final hostIdentity = await resolveLiveHostDeviceIdentity();
       final boundaryKey = GlobalKey();
       final viewportNotifier = ValueNotifier<Size>(const Size(1240, 780));
       addTearDown(viewportNotifier.dispose);
@@ -407,7 +410,9 @@ void main() {
                   width: size.width,
                   height: size.height,
                   child: ProviderScope(
-                    overrides: buildRootProviderOverrides(
+                    overrides: buildEchoAppTestOverrides(
+                      hostOs: hostIdentity.hostOs,
+                      hostFormFactor: hostIdentity.hostFormFactor,
                       database: db,
                       eventBus: eventBus,
                       storageRoot: tempDir,
