@@ -62,6 +62,48 @@ Future<void> _deleteTempDirBestEffort(Directory dir) async {
   }
 }
 
+/// Compiles a small C++17 test harness with MSVC on Windows without letting
+/// child helper processes (e.g. `vctip.exe`, `mspdbsrv.exe`, or `VsDevCmd.bat`
+/// telemetry PowerShell) inherit `Process.run`'s anonymous stdout/stderr pipes
+/// and stall EOF past Dart's 30-second test timeout.
+Future<({int exitCode, String diagnostics})> _compileWithMsvc({
+  required String vcvars64,
+  required Directory tempDir,
+  required String name,
+  required String clArgs,
+}) async {
+  final compileStdout = File('${tempDir.path}\\${name}_compile.stdout');
+  final compileStderr = File('${tempDir.path}\\${name}_compile.stderr');
+  final cmdScript = File('${tempDir.path}\\build_$name.cmd');
+  await cmdScript.writeAsString(
+    '@echo off\r\n'
+    'set VSCMD_SKIP_SENDTELEMETRY=1\r\n'
+    'call "$vcvars64" >nul 2>&1 <nul\r\n'
+    'cl /nologo /std:c++17 /EHsc /Fo:"${tempDir.path}\\\\" $clArgs '
+    '>"${compileStdout.path}" 2>"${compileStderr.path}" <nul\r\n'
+    'exit /b %ERRORLEVEL%\r\n',
+  );
+  final compileRes = await Process.run(
+    'cmd.exe',
+    <String>['/c', cmdScript.path],
+    workingDirectory: tempDir.path,
+    environment: const <String, String>{'VSCMD_SKIP_SENDTELEMETRY': '1'},
+  );
+  final stdoutText = compileStdout.existsSync()
+      ? await compileStdout.readAsString(encoding: systemEncoding)
+      : '';
+  final stderrText = compileStderr.existsSync()
+      ? await compileStderr.readAsString(encoding: systemEncoding)
+      : '';
+  final diagnostics = <String>[
+    '${compileRes.stdout}',
+    '${compileRes.stderr}',
+    stdoutText,
+    stderrText,
+  ].where((s) => s.trim().isNotEmpty).join('\n');
+  return (exitCode: compileRes.exitCode, diagnostics: diagnostics);
+}
+
 void main() {
   final vcvars64 = _locateVcvars64();
   final posixCxx = _locatePosixCxx();
@@ -162,22 +204,21 @@ int main() {
       final exePath =
           '${tempDir.path}${Platform.pathSeparator}registry_test${Platform.isWindows ? '.exe' : ''}';
 
-      ProcessResult compileRes;
       if (Platform.isWindows && vcvars64 != null) {
-        final cmdScript = File('${tempDir.path}\\build_registry_test.cmd');
-        await cmdScript.writeAsString(
-          '@echo off\r\n'
-          'call "$vcvars64" >nul 2>&1\r\n'
-          'cl /nologo /std:c++17 /EHsc /I"${runnerDir.path}" '
-          '"${harnessCpp.path}" /Fe:"$exePath"\r\n',
+        final compile = await _compileWithMsvc(
+          vcvars64: vcvars64,
+          tempDir: tempDir,
+          name: 'registry_test',
+          clArgs:
+              '/I"${runnerDir.path}" "${harnessCpp.path}" /Fe:"$exePath"',
         );
-        compileRes = await Process.run(
-          'cmd.exe',
-          <String>['/c', cmdScript.path],
-          workingDirectory: tempDir.path,
+        expect(
+          compile.exitCode,
+          0,
+          reason: 'MSVC compile failed:\n${compile.diagnostics}',
         );
       } else {
-        compileRes = await Process.run(
+        final compileRes = await Process.run(
           posixCxx!,
           <String>[
             '-std=c++17',
@@ -189,12 +230,13 @@ int main() {
           ],
           workingDirectory: tempDir.path,
         );
+        expect(
+          compileRes.exitCode,
+          0,
+          reason:
+              'C++ compile failed:\n${compileRes.stdout}\n${compileRes.stderr}',
+        );
       }
-      expect(
-        compileRes.exitCode,
-        0,
-        reason: 'C++ compile failed:\n${compileRes.stdout}\n${compileRes.stderr}',
-      );
 
       final runRes = await Process.run(exePath, const <String>[]);
       expect(
@@ -203,6 +245,7 @@ int main() {
         reason: 'C++ registry test failed:\n${runRes.stdout}\n${runRes.stderr}',
       );
     },
+    timeout: const Timeout(Duration(seconds: 90)),
     skip: (Platform.isWindows && vcvars64 != null) || posixCxx != null
         ? false
         : 'Requires a C++17 compiler (g++/clang++/MSVC)',
@@ -287,24 +330,20 @@ int main(int argc, char** argv) {
 ''');
 
       final exePath = '${tempDir.path}\\stalled_test.exe';
-      final cmdScript = File('${tempDir.path}\\build_stalled_test.cmd');
-      await cmdScript.writeAsString(
-        '@echo off\r\n'
-        'call "$vcvars64" >nul 2>&1\r\n'
-        'cl /nologo /std:c++17 /EHsc /DNOMINMAX /I"${runnerDir.path}" '
-        '"${harnessCpp.path}" "${runnerDir.path}\\media_extractor_core.cpp" '
-        'mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib '
-        '/Fe:"$exePath"\r\n',
-      );
-      final compileRes = await Process.run(
-        'cmd.exe',
-        <String>['/c', cmdScript.path],
-        workingDirectory: tempDir.path,
+      final compile = await _compileWithMsvc(
+        vcvars64: vcvars64!,
+        tempDir: tempDir,
+        name: 'stalled_test',
+        clArgs:
+            '/DNOMINMAX /I"${runnerDir.path}" "${harnessCpp.path}" '
+            '"${runnerDir.path}\\media_extractor_core.cpp" '
+            'mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib '
+            '/Fe:"$exePath"',
       );
       expect(
-        compileRes.exitCode,
+        compile.exitCode,
         0,
-        reason: 'MSVC compile failed:\n${compileRes.stdout}\n${compileRes.stderr}',
+        reason: 'MSVC compile failed:\n${compile.diagnostics}',
       );
 
       final proc = await Process.start(
@@ -329,6 +368,7 @@ int main(int argc, char** argv) {
       );
       expect(stdoutText, contains('code=CANCELLED'));
     },
+    timeout: const Timeout(Duration(seconds: 90)),
     skip: (Platform.isWindows && vcvars64 != null && libmpvPath != null)
         ? false
         : 'Requires Windows MSVC toolchain and built libmpv-2.dll',
