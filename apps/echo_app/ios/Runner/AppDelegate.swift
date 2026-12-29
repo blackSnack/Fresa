@@ -1,4 +1,5 @@
 import AVFoundation
+import Foundation
 import Flutter
 import UIKit
 
@@ -49,7 +50,7 @@ import UIKit
         }
       }
     }
-    #if DEBUG
+    #if targetEnvironment(simulator)
     if let diagRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "E131DiagAvPlayerProbe") {
       let diagChannel = FlutterMethodChannel(
         name: "app.echospeak/e131_diag_avplayer",
@@ -68,7 +69,7 @@ import UIKit
     #endif
   }
 
-  #if DEBUG
+  #if targetEnvironment(simulator)
   /// DIAG-ONLY test harness probe (Plan C): plays a real persisted CAS `.m4a`
   /// via native iOS `AVAudioPlayer` and reads back decoded PCM samples via
   /// `AVAudioFile` + `AVAudioPCMBuffer`. NEVER a substitute for `media_kit`
