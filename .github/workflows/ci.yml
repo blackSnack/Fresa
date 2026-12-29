@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  GROUP2_SUBTITLE_LAYOUT_TEST: integration_test/mobile_subtitle_layout_e2e_test.dart
+
 jobs:
   verify:
     runs-on: windows-latest
@@ -445,12 +448,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  build-ios:
+  # Split iOS gate architecture (fail-closed fan-out / fan-in):
+  # Monolithic build-ios exceeded its 60m outer budget (~23m device release +
+  # ~16.5m #296 + ~8.6m #297 + ~12m #131 + ~7.3m #299 ≈ 70m, cancelling #131
+  # in run 52415006250 before [E131DIAG] was emitted). Each iOS build / E2E
+  # gate now runs in its own isolated macos-15-intel job (11-26m each) with
+  # same-SHA/tree/run_id evidence, and the required check `build-ios` fans in
+  # fail-closed across all 5 gates without inflating total timeout or dropping
+  # any test.
+  ios-build-release:
     needs: [verify-backend]
     # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
     # acquire a hosted runner, cancelling the job before it can start.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -464,7 +475,161 @@ jobs:
         run: |
           set -euo pipefail
           CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
           echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Build iOS release (no codesign)
+        id: build_ios_release
+        working-directory: apps/echo_app
+        # Preserves pubspec.yaml version semantics (do not override --build-name/--build-number).
+        # Note: this compiles the iphoneos device release target only; each
+        # independent ios-e2e-* job compiles its own iphonesimulator target.
+        run: flutter build ios --release --no-codesign
+      - name: Write build provenance
+        id: write_build_provenance
+        env:
+          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROVENANCE_FLUTTER: '3.50.3'
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          mkdir -p dist
+          printf '%s\n' \
+            "sha=${CHECKOUT_SHA}" \
+            "short_sha=${SHORT_SHA}" \
+            "tree=${TREE_SHA}" \
+            "pr_head_sha=${PROVENANCE_PR_HEAD_SHA}" \
+            "ref=${PROVENANCE_REF}" \
+            "run=${PROVENANCE_RUN_URL}" \
+            "built_at=${BUILT_AT}" \
+            "flutter=${PROVENANCE_FLUTTER}" \
+            > dist/PROVENANCE.txt
+      - name: Package iOS unsigned IPA preview artifact
+        id: package_ios_ipa
+        run: |
+          set -euo pipefail
+          mkdir -p dist apps/echo_app/build/ipa/Payload
+          rm -rf apps/echo_app/build/ipa/Payload/Runner.app
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          cp dist/PROVENANCE.txt apps/echo_app/build/ipa/Payload/Runner.app/PROVENANCE.txt
+          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-dev-ios-unsigned-${SHORT_SHA}.ipa" Payload)
+      - name: Upload iOS preview artifact
+        id: upload_ios_ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}
+          path: |
+            dist/EchoSpeak-dev-ios-unsigned-${{ env.SHORT_SHA }}.ipa
+            dist/PROVENANCE.txt
+          retention-days: 14
+      - name: Write iOS build-release gate evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_BUILD: ${{ steps.build_ios_release.outcome }}
+          OUTCOME_PROVENANCE: ${{ steps.write_build_provenance.outcome }}
+          OUTCOME_PACKAGE: ${{ steps.package_ios_ipa.outcome }}
+          OUTCOME_UPLOAD: ${{ steps.upload_ios_ipa.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          job_status = os.environ.get("JOB_STATUS", "")
+          steps_map = {
+            "build_ios_release": os.environ.get("OUTCOME_BUILD", ""),
+            "write_build_provenance": os.environ.get("OUTCOME_PROVENANCE", ""),
+            "package_ios_ipa": os.environ.get("OUTCOME_PACKAGE", ""),
+            "upload_ios_ipa": os.environ.get("OUTCOME_UPLOAD", ""),
+          }
+          vals = list(steps_map.values())
+          if "failure" in vals or job_status == "failure":
+            verdict = "FAIL"
+          elif all(v == "success" for v in vals) and job_status == "success":
+            verdict = "PASS"
+          else:
+            verdict = "NOT_RUN"
+
+          payload = {
+            "schema_version": 1,
+            "job": "ios-build-release",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "event": os.environ.get("EVIDENCE_EVENT", ""),
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "steps": steps_map,
+            "preview_artifact_name": f"echo-speak-dev-ios-unsigned-{short_sha}",
+            "preview_ipa_filename": f"EchoSpeak-dev-ios-unsigned-{short_sha}.ipa",
+          }
+          out_dir = "dist/ios-gate-evidence/build_release"
+          os.makedirs(out_dir, exist_ok=True)
+          with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          PY
+      - name: Upload iOS build-release gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/ios-gate-evidence/build_release/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Canonical Slot 1 (Group 1 — #300 hardened SMB auto-align & modal keyboard suite)
+  ios-e2e-smb-keyboard:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Pre-boot iOS Simulator in background
         run: |
@@ -507,15 +672,8 @@ jobs:
               plistlib.dump(d, f)
           '
           xcrun simctl boot "$SIM_UDID" || true
-      - name: Build iOS release (no codesign)
-        id: build_ios_release
-        working-directory: apps/echo_app
-        # Preserves pubspec.yaml version semantics (do not override --build-name/--build-number).
-        # Note: this compiles the iphoneos device release target only; each
-        # flutter test integration_test step below compiles its own iphonesimulator target.
-        run: flutter build ios --release --no-codesign
-      # Canonical Slot 1 (Group 1 — #300 hardened SMB auto-align & modal keyboard suite)
       - name: Run iOS Simulator real-runtime SMB auto-align & modal keyboard E2E (#128/#263/#296)
+        id: e2e_group1
         timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
@@ -742,9 +900,123 @@ jobs:
           path: dist/ios-sim-evidence
           if-no-files-found: ignore
           retention-days: 14
-      # Canonical Slot 2 (playback-progress standalone slot — #302 refactored out of Group 1)
+      - name: Write iOS Group 1 gate evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_E2E: ${{ steps.e2e_group1.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          job_status = os.environ.get("JOB_STATUS", "")
+          step_outcome = os.environ.get("OUTCOME_E2E", "")
+          if step_outcome == "failure" or job_status == "failure":
+            verdict = "FAIL"
+          elif step_outcome == "success" and job_status == "success":
+            verdict = "PASS"
+          else:
+            verdict = "NOT_RUN"
+
+          out_dir = "dist/e2e/group1_smb_proxy"
+          os.makedirs(out_dir, exist_ok=True)
+          payload = {
+            "schema_version": 1,
+            "job": "ios-e2e-smb-keyboard",
+            "slot": "group1_smb_proxy",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "event": os.environ.get("EVIDENCE_EVENT", ""),
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "steps": {"e2e_group1": step_outcome},
+          }
+          with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          PY
+      - name: Upload iOS Group 1 E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-group1-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group1_smb_proxy/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Canonical Slot 2 (playback-progress standalone job — #302 / #297)
+  ios-e2e-playback:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
       - name: Run iOS Simulator real-runtime playback progress persistence E2E (#297)
-        if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
+        id: e2e_playback
         timeout-minutes: 15
         working-directory: apps/echo_app
         run: |
@@ -789,9 +1061,123 @@ jobs:
           set -e
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
-      # Canonical Slot 3 (Group 3 — #301 #131 clip save standalone step)
+      - name: Write iOS playback-progress gate evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_E2E: ${{ steps.e2e_playback.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          job_status = os.environ.get("JOB_STATUS", "")
+          step_outcome = os.environ.get("OUTCOME_E2E", "")
+          if step_outcome == "failure" or job_status == "failure":
+            verdict = "FAIL"
+          elif step_outcome == "success" and job_status == "success":
+            verdict = "PASS"
+          else:
+            verdict = "NOT_RUN"
+
+          out_dir = "dist/e2e/playback_progress"
+          os.makedirs(out_dir, exist_ok=True)
+          payload = {
+            "schema_version": 1,
+            "job": "ios-e2e-playback",
+            "slot": "playback_progress",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "event": os.environ.get("EVIDENCE_EVENT", ""),
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "steps": {"e2e_playback": step_outcome},
+          }
+          with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          PY
+      - name: Upload iOS playback-progress E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-playback-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/playback_progress/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Canonical Slot 3 (Group 3 — #301 / #131 clip save dedicated job so E131DIAG always runs)
+  ios-e2e-clip-save:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
       - name: 'Run iOS Simulator real-runtime #131 clip save E2E'
-        if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
+        id: e2e_clip_save
         timeout-minutes: 25
         working-directory: apps/echo_app
         run: |
@@ -837,11 +1223,133 @@ jobs:
             2>&1 | tee "$OUT_DIR/test.log"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
+          grep '\[E131DIAG\]' "$OUT_DIR/test.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
-      # Canonical Slot 4 (Group 2 — #305 baseline-aware fail-closed guarded slot; #299 contributes test file only)
+      - name: Write iOS Group 3 clip-save gate evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_E2E: ${{ steps.e2e_clip_save.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          job_status = os.environ.get("JOB_STATUS", "")
+          step_outcome = os.environ.get("OUTCOME_E2E", "")
+          if step_outcome == "failure" or job_status == "failure":
+            verdict = "FAIL"
+          elif step_outcome == "success" and job_status == "success":
+            verdict = "PASS"
+          else:
+            verdict = "NOT_RUN"
+
+          out_dir = "dist/e2e/group3_clip_save"
+          os.makedirs(out_dir, exist_ok=True)
+          diag_path = os.path.join(out_dir, "e131diag.log")
+          diag_count = 0
+          if os.path.exists(diag_path):
+            with open(diag_path, "r", encoding="utf-8", errors="replace") as df:
+              diag_count = sum(1 for ln in df if ln.strip())
+
+          payload = {
+            "schema_version": 1,
+            "job": "ios-e2e-clip-save",
+            "slot": "group3_clip_save",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "event": os.environ.get("EVIDENCE_EVENT", ""),
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "steps": {"e2e_clip_save": step_outcome},
+            "e131diag_line_count": diag_count,
+          }
+          with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          PY
+      - name: Upload iOS Group 3 clip-save E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-clip-save-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group3_clip_save/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Canonical Slot 4 (Group 2 — #305 baseline-aware fail-closed guarded slot; #299 contributes test file only)
+  ios-e2e-subtitle-layout:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Pre-boot iOS Simulator in background
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
       - name: 'Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
-        if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
+        id: e2e_subtitle_layout
         timeout-minutes: 15
         working-directory: apps/echo_app
         env:
@@ -852,7 +1360,7 @@ jobs:
           set -euo pipefail
           OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
           mkdir -p "$OUT_DIR"
-          GROUP2_TEST="integration_test/mobile_subtitle_layout_e2e_test.dart"
+          GROUP2_TEST="$GROUP2_SUBTITLE_LAYOUT_TEST"
           GROUP2_REL="apps/echo_app/${GROUP2_TEST}"
           if [ ! -f "$GROUP2_TEST" ]; then
             BASELINE_REF=""
@@ -945,6 +1453,268 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           ls -lh "$OUT_DIR" || true
           exit "$TEST_EXIT"
+      - name: Write iOS Group 2 subtitle-layout gate evidence
+        if: always()
+        env:
+          FALLBACK_SHA: ${{ github.sha }}
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_EVENT: ${{ github.event_name }}
+          EVIDENCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_E2E: ${{ steps.e2e_subtitle_layout.outcome }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+
+          def git_rev(arg):
+            try:
+              return subprocess.check_output(["git", "rev-parse", arg], text=True, stderr=subprocess.DEVNULL).strip()
+            except Exception:
+              return ""
+
+          sha = git_rev("HEAD") or os.environ.get("FALLBACK_SHA", "")
+          tree_sha = git_rev("HEAD^{tree}")
+          short_sha = sha[:7] if len(sha) >= 7 else ""
+          gh_env = os.environ.get("GITHUB_ENV")
+          if gh_env and short_sha:
+            with open(gh_env, "a", encoding="utf-8") as ef:
+              ef.write(f"SHORT_SHA={short_sha}\n")
+
+          out_dir = "dist/e2e/group2_subtitle_layout"
+          os.makedirs(out_dir, exist_ok=True)
+          not_run_marker = os.path.join(out_dir, "GROUP2_NOT_RUN.txt")
+          job_status = os.environ.get("JOB_STATUS", "")
+          step_outcome = os.environ.get("OUTCOME_E2E", "")
+
+          if step_outcome == "failure" or job_status == "failure":
+            verdict = "FAIL"
+            guard_status = "FAIL"
+          elif step_outcome == "success" and job_status == "success":
+            if os.path.exists(not_run_marker):
+              verdict = "NOT_RUN_BASELINE_ABSENT"
+              guard_status = "NOT_RUN"
+            else:
+              verdict = "PASS"
+              guard_status = "EXECUTED"
+          else:
+            verdict = "NOT_RUN"
+            guard_status = "NOT_RUN"
+
+          payload = {
+            "schema_version": 1,
+            "job": "ios-e2e-subtitle-layout",
+            "slot": "group2_subtitle_layout",
+            "runner_os": "macos-15-intel",
+            "sha": sha,
+            "short_sha": short_sha,
+            "tree_sha": tree_sha,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "event": os.environ.get("EVIDENCE_EVENT", ""),
+            "ref": os.environ.get("EVIDENCE_REF", ""),
+            "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "job_status": job_status,
+            "status": verdict,
+            "group2_guard_status": guard_status,
+            "steps": {"e2e_subtitle_layout": step_outcome},
+          }
+          with open(os.path.join(out_dir, "gate_evidence.json"), "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+          PY
+      - name: Upload iOS Group 2 subtitle-layout E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-subtitle-layout-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group2_subtitle_layout/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Required check `build-ios` (Ruleset 30492511) — fail-closed fan-in gate
+  # aggregating all 5 same-SHA/same-tree/same-run_id iOS gate jobs.
+  build-ios:
+    needs:
+      - verify-backend
+      - ios-build-release
+      - ios-e2e-smb-keyboard
+      - ios-e2e-playback
+      - ios-e2e-clip-save
+      - ios-e2e-subtitle-layout
+    if: ${{ !cancelled() && needs.verify-backend.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Download iOS build-release gate evidence
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/build_release
+      - name: Download iOS Group 1 E2E evidence
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-e2e-group1-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group1_smb_proxy
+      - name: Download iOS playback-progress E2E evidence
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-e2e-playback-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/playback_progress
+      - name: Download iOS Group 3 clip-save E2E evidence
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-e2e-clip-save-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group3_clip_save
+      - name: Download iOS Group 2 subtitle-layout E2E evidence
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-e2e-subtitle-layout-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/e2e/group2_subtitle_layout
+      - name: Verify all split iOS gates (fail-closed)
+        env:
+          EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RES_BUILD_RELEASE: ${{ needs.ios-build-release.result }}
+          RES_GROUP1: ${{ needs.ios-e2e-smb-keyboard.result }}
+          RES_PLAYBACK: ${{ needs.ios-e2e-playback.result }}
+          RES_CLIP_SAVE: ${{ needs.ios-e2e-clip-save.result }}
+          RES_SUBTITLE: ${{ needs.ios-e2e-subtitle-layout.result }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, os, sys
+
+          expected_sha = os.environ["CHECKOUT_SHA"]
+          expected_tree = os.environ["TREE_SHA"]
+          expected_short = os.environ["SHORT_SHA"]
+          expected_run_id = str(os.environ["EVIDENCE_RUN_ID"])
+          group2_file_present = os.path.exists(
+            os.path.join("apps", "echo_app", os.environ["GROUP2_SUBTITLE_LAYOUT_TEST"])
+          )
+
+          gate_specs = [
+            ("ios-build-release", os.environ["RES_BUILD_RELEASE"], "dist/e2e/build_release/gate_evidence.json"),
+            ("ios-e2e-smb-keyboard", os.environ["RES_GROUP1"], "dist/e2e/group1_smb_proxy/gate_evidence.json"),
+            ("ios-e2e-playback", os.environ["RES_PLAYBACK"], "dist/e2e/playback_progress/gate_evidence.json"),
+            ("ios-e2e-clip-save", os.environ["RES_CLIP_SAVE"], "dist/e2e/group3_clip_save/gate_evidence.json"),
+            ("ios-e2e-subtitle-layout", os.environ["RES_SUBTITLE"], "dist/e2e/group2_subtitle_layout/gate_evidence.json"),
+          ]
+
+          failures = []
+          gates_out = {}
+
+          for job_name, job_result, ev_path in gate_specs:
+            entry = {
+              "needs_result": job_result,
+              "evidence_path": ev_path,
+              "evidence_present": os.path.exists(ev_path),
+              "verified": False,
+              "errors": [],
+            }
+            if job_result != "success":
+              entry["errors"].append(f"needs.{job_name}.result={job_result!r} (expected 'success')")
+            if not os.path.exists(ev_path):
+              entry["errors"].append("missing gate_evidence.json")
+            else:
+              try:
+                ev = json.load(open(ev_path, "r", encoding="utf-8"))
+              except Exception as exc:
+                entry["errors"].append(f"unreadable json: {exc}")
+                ev = None
+              if isinstance(ev, dict):
+                entry["evidence_status"] = ev.get("status")
+                entry["sha"] = ev.get("sha")
+                entry["tree_sha"] = ev.get("tree_sha")
+                entry["run_id"] = ev.get("run_id")
+                if ev.get("job") != job_name:
+                  entry["errors"].append(f"job mismatch: {ev.get('job')!r}")
+                if ev.get("sha") != expected_sha:
+                  entry["errors"].append(f"sha mismatch: {ev.get('sha')!r} != {expected_sha!r}")
+                if not expected_tree or ev.get("tree_sha") != expected_tree:
+                  entry["errors"].append(f"tree_sha mismatch: {ev.get('tree_sha')!r} != {expected_tree!r}")
+                if str(ev.get("run_id")) != expected_run_id:
+                  entry["errors"].append(f"run_id mismatch: {ev.get('run_id')!r} != {expected_run_id!r}")
+                ev_status = ev.get("status")
+                if job_name == "ios-e2e-subtitle-layout":
+                  if group2_file_present:
+                    if ev_status != "PASS" or ev.get("group2_guard_status") != "EXECUTED":
+                      entry["errors"].append(
+                        f"group2 test file exists in checkout but evidence reported status={ev_status!r} guard={ev.get('group2_guard_status')!r}"
+                      )
+                  else:
+                    not_run_ok = (
+                      ev_status == "NOT_RUN_BASELINE_ABSENT"
+                      and os.path.exists("dist/e2e/group2_subtitle_layout/GROUP2_NOT_RUN.txt")
+                      and job_result == "success"
+                    )
+                    if ev_status != "PASS" and not not_run_ok:
+                      entry["errors"].append(f"unexpected group2 status={ev_status!r}")
+                else:
+                  if ev_status != "PASS":
+                    entry["errors"].append(f"evidence status={ev_status!r} (expected 'PASS')")
+                if job_name == "ios-e2e-clip-save":
+                  entry["e131diag_line_count"] = ev.get("e131diag_line_count", 0)
+
+            entry["verified"] = len(entry["errors"]) == 0
+            if not entry["verified"]:
+              failures.append(f"{job_name}: {'; '.join(entry['errors'])}")
+            gates_out[job_name] = entry
+
+          overall_status = "PASS" if not failures else "FAIL"
+          summary = {
+            "schema_version": 1,
+            "job": "build-ios",
+            "sha": expected_sha,
+            "short_sha": expected_short,
+            "tree_sha": expected_tree,
+            "pr_head_sha": os.environ.get("EVIDENCE_PR_HEAD_SHA", ""),
+            "run_id": expected_run_id,
+            "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+            "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "status": overall_status,
+            "required_gates": [g[0] for g in gate_specs],
+            "gates": gates_out,
+            "failures": failures,
+          }
+          os.makedirs("dist/e2e", exist_ok=True)
+          with open("dist/e2e/ios_gate_summary.json", "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2)
+            f.write("\n")
+          print(json.dumps(summary, indent=2))
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+            with open(step_summary, "a", encoding="utf-8") as sf:
+              sf.write(f"## Split iOS Gate Summary (`{expected_short}`, run `{expected_run_id}`): **{overall_status}**\n\n")
+              sf.write("| Gate Job | `needs` Result | Evidence Status | Verified |\n|---|---|---|---|\n")
+              for jn, g in gates_out.items():
+                sf.write(f"| `{jn}` | `{g['needs_result']}` | `{g.get('evidence_status', 'MISSING')}` | `{g['verified']}` |\n")
+              sf.write("\n")
+
+          if failures:
+            for msg in failures:
+              print(f"::error::iOS gate failed: {msg}")
+            sys.exit(1)
+          PY
       - name: Upload iOS Simulator E2E evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -952,42 +1722,4 @@ jobs:
           name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}
           path: dist/e2e/
           if-no-files-found: ignore
-          retention-days: 14
-      - name: Write build provenance
-        env:
-          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
-          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PROVENANCE_FLUTTER: '3.50.3'
-        run: |
-          set -euo pipefail
-          CHECKOUT_SHA=$(git rev-parse HEAD)
-          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
-          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          mkdir -p dist
-          printf '%s\n' \
-            "sha=${CHECKOUT_SHA}" \
-            "short_sha=${SHORT_SHA}" \
-            "tree=${TREE_SHA}" \
-            "pr_head_sha=${PROVENANCE_PR_HEAD_SHA}" \
-            "ref=${PROVENANCE_REF}" \
-            "run=${PROVENANCE_RUN_URL}" \
-            "built_at=${BUILT_AT}" \
-            "flutter=${PROVENANCE_FLUTTER}" \
-            > dist/PROVENANCE.txt
-      - name: Package iOS unsigned IPA preview artifact
-        run: |
-          set -euo pipefail
-          mkdir -p dist apps/echo_app/build/ipa/Payload
-          rm -rf apps/echo_app/build/ipa/Payload/Runner.app
-          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
-          cp dist/PROVENANCE.txt apps/echo_app/build/ipa/Payload/Runner.app/PROVENANCE.txt
-          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-dev-ios-unsigned-${SHORT_SHA}.ipa" Payload)
-      - name: Upload iOS preview artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}
-          path: |
-            dist/EchoSpeak-dev-ios-unsigned-${{ env.SHORT_SHA }}.ipa
-            dist/PROVENANCE.txt
           retention-days: 14
