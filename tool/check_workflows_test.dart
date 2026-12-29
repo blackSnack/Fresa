@@ -28,8 +28,8 @@ void _writeWorkflow(Directory root, String name, String yaml) {
   ).writeAsStringSync(yaml);
 }
 
-/// Valid minimal release.yml passing every guard rule (timeout, concurrency,
-/// bash pipefail, pwsh Stop/$LASTEXITCODE, arch guard parity).
+/// Valid minimal ci.yml passing every guard rule (timeout, shell discipline,
+/// arch guard parity, build-ios aggregation fail-closed).
 const String _validCiYml = '''
 name: CI
 on:
@@ -49,7 +49,62 @@ jobs:
           if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
           dart test tool/arch_guard_test.dart
           if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart run tool/check_workflows.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart test tool/check_workflows_test.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+  verify-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install backend dependencies
+        working-directory: apps/echo_backend
+        run: npm ci
+  build-windows:
+    needs: [verify-backend]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap workspace
+        run: flutter pub get
+  ios-build-release:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          echo ok
+  ios-e2e:
+    needs: [verify-backend]
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: E2E
+        run: |
+          set -euo pipefail
+          echo ok
+  build-ios:
+    needs: [ios-build-release, ios-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate
+        env:
+          NEEDS_JSON: \${{ toJson(needs) }}
+        run: |
+          set -euo pipefail
+          echo "\$NEEDS_JSON" | grep -q '"result": "success"' || exit 1
 ''';
+
+const String _aggregatorGuardLine =
+    '          echo "\$NEEDS_JSON" | grep -q \'"result": "success"\' || exit 1\n';
 
 String _validReleaseYml({
   String concurrencyBlock = '''
@@ -207,7 +262,8 @@ void main() {
       );
     });
 
-    test('pwsh step running native command without \$LASTEXITCODE check '
+    test(
+        'pwsh step running native command without \$LASTEXITCODE check '
         'is rejected', () {
       final yml = _validReleaseYml(
         archiveZipPwsh: '''
@@ -281,7 +337,7 @@ concurrency:
       final yml = _validReleaseYml().replaceFirst(
         '          dart test tool/arch_guard_test.dart\n',
         '          dart test tool/arch_guard_test.dart\n'
-        '          dart run tool/check_workflows.dart\n',
+            '          dart run tool/check_workflows.dart\n',
       );
       final violations = violationsWith(yml);
       expect(violations, isNotEmpty);
@@ -289,6 +345,140 @@ concurrency:
         violations.join('\n'),
         contains(
           'command "dart test tool/arch_guard_test.dart" is fail-open',
+        ),
+      );
+    });
+  });
+
+  group('ci.yml #313 negative fixtures (fail-closed build-ios aggregation)',
+      () {
+    List<String> ciViolations(String ciYml) {
+      _writeWorkflow(root, 'ci.yml', ciYml);
+      _writeWorkflow(root, 'release.yml', _validReleaseYml());
+      return _check(root).toList();
+    }
+
+    String mutate(String from, String to) {
+      expect(_validCiYml, contains(from), reason: 'fixture drifted');
+      return _validCiYml.replaceFirst(from, to);
+    }
+
+    test('feat/** push trigger (twin runs) is rejected', () {
+      final v = ciViolations(
+        mutate('branches: [master]', "branches: [master, 'feat/**']"),
+      );
+      expect(
+          v.join('\n'), contains('on.push.branches must be exactly [master]'));
+    });
+
+    test('build-ios without if: always() is rejected', () {
+      final v = ciViolations(mutate('    if: always()\n', ''));
+      expect(v.join('\n'), contains('must declare "if: always()"'));
+    });
+
+    test('build-ios not needing every ios-* job is rejected', () {
+      final v = ciViolations(
+        mutate('needs: [ios-build-release, ios-e2e]', 'needs: [ios-e2e]'),
+      );
+      expect(
+        v.join('\n'),
+        contains('build-ios aggregation job must need "ios-build-release"'),
+      );
+    });
+
+    test('an unaggregated extra ios-* job is rejected', () {
+      final v = ciViolations(
+        '$_validCiYml'
+        '  ios-e2e-extra:\n'
+        '    needs: [verify-backend]\n'
+        '    runs-on: macos-15-intel\n'
+        '    timeout-minutes: 30\n'
+        '    steps:\n'
+        '      - uses: actions/checkout@v4\n',
+      );
+      expect(
+        v.join('\n'),
+        contains('build-ios aggregation job must need "ios-e2e-extra"'),
+      );
+    });
+
+    test('build-ios not reading toJson(needs) is rejected', () {
+      final v = ciViolations(
+        mutate('toJson(needs)', 'github.run_id'),
+      );
+      expect(v.join('\n'), contains('must read needs via toJson(needs)'));
+    });
+
+    test('aggregator that never fails non-success results is rejected', () {
+      final v = ciViolations(
+        mutate(_aggregatorGuardLine, '          echo done\n'),
+      );
+      expect(
+        v.join('\n'),
+        contains('must require every upstream result == "success"'),
+      );
+    });
+
+    test('continue-on-error on a job is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '  ios-e2e:\n    needs: [verify-backend]\n',
+          '  ios-e2e:\n    continue-on-error: true\n    needs: [verify-backend]\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('job "ios-e2e" must not set continue-on-error'),
+      );
+    });
+
+    test('continue-on-error on a step is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '      - name: E2E\n',
+          '      - name: E2E\n        continue-on-error: true\n',
+        ),
+      );
+      expect(
+          v.join('\n'), contains('step "E2E" must not set continue-on-error'));
+    });
+
+    test('missing one of the 4 required status-check jobs is rejected', () {
+      final v = ciViolations(
+        mutate('  build-windows:\n', '  build-windows-renamed:\n'),
+      );
+      expect(
+        v.join('\n'),
+        contains('missing required status-check job "build-windows"'),
+      );
+    });
+
+    test('verify not running the workflow guard is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          dart test tool/check_workflows_test.dart\n'
+              '          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }\n',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains(
+          'Architecture dependency guard missing command '
+          '"dart test tool/check_workflows_test.dart"',
+        ),
+      );
+    });
+
+    test('ios job without timeout-minutes is rejected', () {
+      final v = ciViolations(
+        mutate('    timeout-minutes: 40\n', ''),
+      );
+      expect(
+        v.join('\n'),
+        contains(
+          'job "ios-build-release" must declare a positive integer '
+          '"timeout-minutes"',
         ),
       );
     });

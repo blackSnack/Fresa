@@ -20,19 +20,32 @@ const List<String> _requiredArchGuardWorkflows = <String>[
   'release.yml',
 ];
 
+/// Workflows that must satisfy fail-closed shell/timeout discipline for every
+/// job (not just the verify job).
+const List<String> _requiredFailClosedWorkflows = <String>[
+  'ci.yml',
+  'release.yml',
+];
+
 const List<String> _requiredArchGuardCommands = <String>[
   'dart run tool/check_architecture.dart',
   'dart test tool/arch_guard_test.dart',
 ];
 
-/// Jobs in release.yml that build or publish release artifacts.
-const Set<String> _releaseBuildJobNames = <String>{
+/// ci.yml `verify` must also run the workflow guard itself, fail-closed (#313).
+const List<String> _requiredCiWorkflowGuardCommands = <String>[
+  'dart run tool/check_workflows.dart',
+  'dart test tool/check_workflows_test.dart',
+];
+
+/// The four required status checks of Ruleset 30492511 (#313). Each must stay
+/// a job in ci.yml under exactly this id.
+const List<String> _requiredCiStatusCheckJobs = <String>[
   'verify',
   'verify-backend',
-  'package-windows',
-  'package-ios',
-  'publish-release',
-};
+  'build-windows',
+  'build-ios',
+];
 
 /// Steps whose single `run:` body is a short command injected by the workflow
 /// engine itself (e.g. `flutter pub get`); a failure of the sole command fails
@@ -105,9 +118,15 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
     _checkArchGuardStep(wfName, doc, violations);
   }
 
-  final releaseDoc = parsedByName['release.yml'];
-  if (releaseDoc != null) {
-    _checkReleaseFailClosed('release.yml', releaseDoc, violations);
+  final ciDoc = parsedByName['ci.yml'];
+  if (ciDoc != null) {
+    _checkCiTriggers(ciDoc, violations);
+  }
+
+  for (final wfName in _requiredFailClosedWorkflows) {
+    final doc = parsedByName[wfName];
+    if (doc == null) continue;
+    _checkFailClosedWorkflow(wfName, doc, violations);
   }
 
   return violations;
@@ -166,7 +185,11 @@ void _checkArchGuardStep(
     );
   }
 
-  for (final cmd in _requiredArchGuardCommands) {
+  final requiredCommands = <String>[
+    ..._requiredArchGuardCommands,
+    if (wfName == 'ci.yml') ..._requiredCiWorkflowGuardCommands,
+  ];
+  for (final cmd in requiredCommands) {
     final idx = lines.indexOf(cmd);
     if (idx < 0) {
       violations.add(
@@ -187,12 +210,15 @@ void _checkArchGuardStep(
   }
 }
 
-void _checkReleaseFailClosed(
+void _checkFailClosedWorkflow(
   String wfName,
   YamlMap doc,
   List<String> violations,
 ) {
-  _checkReleaseTagConcurrency(wfName, doc, violations);
+  if (wfName == 'release.yml') {
+    _checkReleaseTagConcurrency(wfName, doc, violations);
+  }
+  _checkBuildIosAggregation(wfName, doc, violations);
 
   final jobs = doc['jobs'];
   if (jobs is! YamlMap) {
@@ -200,14 +226,12 @@ void _checkReleaseFailClosed(
   }
   for (final entry in jobs.entries) {
     final jobName = entry.key.toString();
-    if (!_releaseBuildJobNames.contains(jobName)) {
-      continue;
-    }
     final job = entry.value;
     if (job is! YamlMap) {
       violations.add('$wfName: job "$jobName" must be a mapping');
       continue;
     }
+    // Enforce timeout/shell hardening on all jobs in guarded workflows.
     _checkJobTimeout(wfName, jobName, job, violations);
     final steps = job['steps'];
     if (steps is! YamlList) {
@@ -219,6 +243,132 @@ void _checkReleaseFailClosed(
         _checkStepShellHardening(wfName, jobName, step, violations);
       }
     }
+  }
+}
+
+void _checkBuildIosAggregation(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  if (wfName != 'ci.yml') return;
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return;
+  for (final required in _requiredCiStatusCheckJobs) {
+    if (jobs[required] is! YamlMap) {
+      violations.add(
+        '$wfName: missing required status-check job "$required" '
+        '(Ruleset 30492511 requires exactly verify, verify-backend, '
+        'build-windows, build-ios)',
+      );
+    }
+  }
+  // A skipped/cancelled/continue-on-error job must never turn a gate green.
+  for (final entry in jobs.entries) {
+    final job = entry.value;
+    if (job is! YamlMap) continue;
+    if (_isTruthy(job['continue-on-error'])) {
+      violations.add(
+        '$wfName: job "${entry.key}" must not set continue-on-error '
+        '(fail-open)',
+      );
+    }
+    final jobSteps = job['steps'];
+    if (jobSteps is YamlList) {
+      for (final step in jobSteps.whereType<YamlMap>()) {
+        if (_isTruthy(step['continue-on-error'])) {
+          violations.add(
+            '$wfName: job "${entry.key}" step '
+            '"${step['name'] ?? step['uses'] ?? '?'}" must not set '
+            'continue-on-error (fail-open)',
+          );
+        }
+      }
+    }
+  }
+  final agg = jobs['build-ios'];
+  if (agg is! YamlMap) {
+    violations.add('$wfName: missing required aggregation job "build-ios"');
+    return;
+  }
+  final ifCond = agg['if']?.toString().trim();
+  if (ifCond != 'always()') {
+    violations.add(
+      '$wfName: build-ios aggregation job must declare "if: always()" (found ${ifCond ?? "none"})',
+    );
+  }
+  final needs = agg['needs'];
+  final needsList = needs is YamlList
+      ? needs.map((e) => e.toString()).toSet()
+      : needs is String
+          ? <String>{needs}
+          : <String>{};
+  // Every split iOS job (ios-*) must be aggregated, so a future split cannot
+  // silently fall outside the required build-ios check.
+  final requiredNeeds = <String>{
+    'ios-build-release',
+    'ios-e2e',
+    ...jobs.keys.map((k) => k.toString()).where((k) => k.startsWith('ios-')),
+  };
+  for (final required in requiredNeeds) {
+    if (!needsList.contains(required)) {
+      violations.add(
+        '$wfName: build-ios aggregation job must need "$required"',
+      );
+    }
+  }
+  final steps = agg['steps'];
+  if (steps is! YamlList) return;
+  final aggRun = steps
+      .whereType<YamlMap>()
+      .map((s) => s['run']?.toString() ?? '')
+      .join('\n');
+  final requiresSuccess = RegExp(r'''["']success["']''').hasMatch(aggRun);
+  final failsNonZero =
+      aggRun.contains('sys.exit(1)') || RegExp(r'\bexit 1\b').hasMatch(aggRun);
+  if (!requiresSuccess || !failsNonZero) {
+    violations.add(
+      '$wfName: build-ios aggregation script must require every upstream '
+      'result == "success" and exit non-zero otherwise (fail-closed)',
+    );
+  }
+  final hasNeedsJson = steps.whereType<YamlMap>().any((step) {
+    final env = step['env'];
+    if (env is! YamlMap) return false;
+    final v = env['NEEDS_JSON']?.toString() ?? '';
+    return v.contains('toJson(needs)');
+  });
+  if (!hasNeedsJson) {
+    violations.add(
+      '$wfName: build-ios aggregation job must read needs via toJson(needs) (fail-closed)',
+    );
+  }
+}
+
+bool _isTruthy(Object? v) => v == true || v?.toString().trim() == 'true';
+
+/// ci.yml must not run twin push+pull_request CI for the same SHA (#313):
+/// pushes are limited to master; feature branches are covered by pull_request.
+void _checkCiTriggers(YamlMap doc, List<String> violations) {
+  final on = doc['on'] ?? doc[true];
+  if (on is! YamlMap) {
+    violations.add('ci.yml: "on" must be a mapping');
+    return;
+  }
+  final push = on['push'];
+  if (push is YamlMap) {
+    final branches = push['branches'];
+    final list = branches is YamlList
+        ? branches.map((e) => e.toString()).toList()
+        : <String>[];
+    if (list.length != 1 || list.first != 'master') {
+      violations.add(
+        'ci.yml: on.push.branches must be exactly [master] '
+        '(feature-branch pushes duplicate pull_request CI runs; found $list)',
+      );
+    }
+  } else if (on.containsKey('push')) {
+    violations.add('ci.yml: on.push must restrict branches to [master]');
   }
 }
 
@@ -300,8 +450,8 @@ void _checkStepShellHardening(
   // in this repo must declare `shell:` explicitly for every script block so
   // the guard does not depend on runner defaults.
   final isPwsh = declaredShell == 'pwsh';
-  final isBash =
-      declaredShell == 'bash' || declaredShell == 'sh' ||
+  final isBash = declaredShell == 'bash' ||
+      declaredShell == 'sh' ||
       (declaredShell == null && _looksLikeBashBody(lines));
 
   if (!isPwsh && !isBash) {
