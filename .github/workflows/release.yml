@@ -29,9 +29,13 @@ jobs:
         working-directory: apps/echo_app
         run: flutter gen-l10n
       - name: Architecture dependency guard
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           dart run tool/check_architecture.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dart test tool/arch_guard_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
         run: dart run melos run analyze
       - name: Unit & widget tests
