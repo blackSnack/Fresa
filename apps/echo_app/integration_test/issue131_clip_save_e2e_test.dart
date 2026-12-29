@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -222,13 +223,47 @@ Future<({
   );
 }
 
+/// Current business phase label used by the pump watchdog to fail loud with
+/// precise phase localization instead of a silent multi-minute hang (#131:
+/// CI run 52512604903 stalled 4m16s with zero output after Step 2 mount).
+String _e131Phase = 'init';
+
+/// Watchdog budget shared by [_guardedPump] and raw `pumpWidget` calls.
+const Duration _pumpWatchdogBudget = Duration(seconds: 30);
+
+/// Bounded fail-loud pump: on a live binding, `pump()` awaits a frame the
+/// real engine must deliver; if the frame pipeline stalls the pump hangs
+/// forever (`postTest` `!_expectingFrame` assertion in the CI log proves
+/// exactly this). Race it against a watchdog that fails the test with the
+/// current phase instead of hanging until the 5-minute test timeout.
+Future<void> _guardedPump(
+  WidgetTester tester,
+  Duration step, {
+  Duration watchdog = const Duration(seconds: 30),
+}) async {
+  try {
+    await tester.pump(step).timeout(watchdog);
+  } on TimeoutException {
+    // ignore: avoid_print
+    print(
+      '[E131_PHASE_WATCHDOG] FAIL phase=$_e131Phase '
+      'pump(${step.inMilliseconds}ms) did not complete within '
+      '${watchdog.inSeconds}s — engine frame pipeline stalled',
+    );
+    fail(
+      'pump() watchdog fired during phase "$_e131Phase": the engine never '
+      'delivered the requested frame (frame pipeline stalled)',
+    );
+  }
+}
+
 Future<void> _pumpFrames(
   WidgetTester tester, {
   int count = 8,
   Duration step = const Duration(milliseconds: 50),
 }) async {
   for (var i = 0; i < count; i++) {
-    await tester.pump(step);
+    await _guardedPump(tester, step);
   }
 }
 
@@ -240,10 +275,10 @@ Future<void> _pumpUntil(
 }) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
-    await tester.pump(step);
+    await _guardedPump(tester, step);
     if (condition()) return;
   }
-  await tester.pump(step);
+  await _guardedPump(tester, step);
 }
 
 List<File> _listTempM4aFiles(Directory storageRoot) {
@@ -422,9 +457,11 @@ void main() {
         VoidCallback? beforeTapConfirm,
       }) async {
         viewInsetsBottom.value = 0.0;
+        _e131Phase = 'mount(${request.sourceScheme}:$expectedTitle)';
 
         const phoneViewport = Size(393, 660);
-        await tester.pumpWidget(
+        await tester
+            .pumpWidget(
           UncontrolledProviderScope(
             container: root.container,
             child: EchoDeviceClassScope(
@@ -468,7 +505,7 @@ void main() {
               ),
             ),
           ),
-        );
+        ).timeout(_pumpWatchdogBudget);
         await _pumpFrames(tester, count: 10);
 
         // Open clipper panel.
@@ -494,6 +531,10 @@ void main() {
           find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
           findsOneWidget,
         );
+        // ignore: avoid_print
+        print('[E131]   -> clipper_opened (${request.sourceScheme})');
+        _e131Phase =
+            'clipper_open(${request.sourceScheme}:$expectedTitle)';
 
         // Tap "保存切片" -> modal opens.
         final saveBtnFinder =
@@ -513,6 +554,10 @@ void main() {
           find.byKey(const ValueKey<String>('trim_save_modal')),
           findsOneWidget,
         );
+        // ignore: avoid_print
+        print('[E131]   -> modal_opened (${request.sourceScheme})');
+        _e131Phase =
+            'modal_open(${request.sourceScheme}:$expectedTitle)';
 
         // Simulate iPhone keyboard sliding up -> triggers _PhonePortraitLayout
         // canPinBottom flip (exact #131 trigger!).
@@ -533,7 +578,11 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('trim_confirm_btn')),
         );
-        await tester.pump(const Duration(milliseconds: 50));
+        await _guardedPump(tester, const Duration(milliseconds: 50));
+        // ignore: avoid_print
+        print('[E131]   -> confirm_tapped (${request.sourceScheme})');
+        _e131Phase =
+            'extraction_in_flight(${request.sourceScheme}:$expectedTitle)';
 
         // Simulate iPhone keyboard sliding down while extraction is in flight.
         viewInsetsBottom.value = 0.0;
@@ -580,6 +629,9 @@ void main() {
             find.byKey(const ValueKey<String>('trim_save_modal')),
             findsNothing,
           );
+          // ignore: avoid_print
+          print('[E131]   -> save_done (${request.sourceScheme})');
+          _e131Phase = 'post_save';
         } else {
           await _pumpUntil(
             tester,
@@ -823,7 +875,10 @@ void main() {
       // 6. COLD RESTART PERSISTENCE READBACK.
       // ignore: avoid_print
       print('[E131] Step 6: Cold restart readback');
-      await tester.pumpWidget(const SizedBox.shrink());
+      _e131Phase = 'cold_restart_unmount';
+      await tester
+          .pumpWidget(const SizedBox.shrink())
+          .timeout(_pumpWatchdogBudget);
       await _pumpFrames(tester, count: 6);
       await root.dispose();
       rootDisposed = true;

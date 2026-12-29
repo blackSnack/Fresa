@@ -160,12 +160,45 @@ const PlayerLaunchRequest _nonZeroSmbRequest = PlayerLaunchRequest(
   ],
 );
 
+final class _SpyThumbnailPort implements FrameThumbnailPort {
+  final List<CancelToken?> tokens = <CancelToken?>[];
+  int requestCount = 0;
+  final List<Completer<Result<Uint8List, EchoError>>> pending =
+      <Completer<Result<Uint8List, EchoError>>>[];
+
+  @override
+  Future<Result<Uint8List, EchoError>> captureThumbnail(
+    FrameThumbnailRequest request, {
+    CancelToken? cancelToken,
+  }) {
+    requestCount++;
+    tokens.add(cancelToken);
+    final completer = Completer<Result<Uint8List, EchoError>>();
+    pending.add(completer);
+    return completer.future;
+  }
+
+  @override
+  Future<Result<MediaProbeResult, EchoError>> probeMedia(
+    MediaSourceHandle source, {
+    required String mediaType,
+    int maxThumbnailWidth = 720,
+    bool captureFrame = true,
+    CancelToken? cancelToken,
+  }) async =>
+      const Ok<MediaProbeResult, EchoError>(MediaProbeResult(durationMs: 1000));
+
+  @override
+  Future<void> dispose() async {}
+}
+
 Widget _phonePlayerHarness({
   required FakeMediaEngine engine,
   required DomainEventBus bus,
   required ClipUseCase clipUseCase,
   required ValueNotifier<double> viewInsetsBottom,
   required Widget child,
+  FrameThumbnailPort? thumbnailPort,
 }) {
   final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
   return ProviderScope(
@@ -177,7 +210,7 @@ Widget _phonePlayerHarness({
         const MagneticClipTimelineStrategy(),
       ),
       frameThumbnailPortProvider.overrideWithValue(
-        InMemoryFrameThumbnailPort(),
+        thumbnailPort ?? InMemoryFrameThumbnailPort(),
       ),
       playerEventBusProvider.overrideWithValue(bus),
       clipUseCaseProvider.overrideWithValue(clipUseCase),
@@ -573,6 +606,98 @@ void main() {
         find.byKey(const ValueKey<String>('trim_confirm_btn')),
       );
       expect(saveBtn.onPressed, isNotNull);
+    },
+  );
+
+  testWidgets(
+    '#131 opening TrimSaveModal cancels in-flight thumbnail fetches and dismissing resumes them',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(393, 852));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final engine = FakeMediaEngine(duration: const Duration(minutes: 45));
+      addTearDown(engine.dispose);
+      final bus = DomainEventBus();
+      addTearDown(bus.dispose);
+
+      final spyThumbPort = _SpyThumbnailPort();
+      final extractionPort = _SpyAudioExtractionPort();
+      final learningRecords = _SpyLearningRecordPort();
+      final clipUseCase = ClipUseCase(
+        audioExtractionPort: extractionPort,
+        learningRecords: learningRecords,
+        eventBus: bus,
+      );
+      final viewInsetsBottom = ValueNotifier<double>(0.0);
+      addTearDown(viewInsetsBottom.dispose);
+
+      await tester.pumpWidget(
+        _phonePlayerHarness(
+          engine: engine,
+          bus: bus,
+          clipUseCase: clipUseCase,
+          viewInsetsBottom: viewInsetsBottom,
+          thumbnailPort: spyThumbPort,
+          child: MagneticClipperPanel(
+            request: _nonZeroSmbRequest,
+            activeCue: _nonZeroSmbRequest.cues.single,
+            totalDurationMs: const Duration(minutes: 45).inMilliseconds,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(spyThumbPort.requestCount, greaterThan(0));
+      final preModalCount = spyThumbPort.requestCount;
+      final preModalTokens = List<CancelToken?>.from(spyThumbPort.tokens);
+      expect(preModalTokens.every((t) => t != null && !t.isCancelled), isTrue);
+
+      // Opening TrimSaveModal immediately cancels active thumbnail fetches.
+      await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('trim_save_modal')),
+        findsOneWidget,
+      );
+      expect(preModalTokens.every((t) => t!.isCancelled), isTrue);
+
+      // Completing cancelled requests while the modal is open must NOT pump
+      // additional thumbnail requests.
+      for (final c in spyThumbPort.pending) {
+        if (!c.isCompleted) {
+          c.complete(
+            const Err<Uint8List, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: 'cancelled'),
+            ),
+          );
+        }
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(spyThumbPort.requestCount, preModalCount);
+
+      // Dismissing TrimSaveModal without saving resumes thumbnail loading with
+      // a fresh, uncancelled CancelToken.
+      await tester.tap(find.byKey(const ValueKey<String>('trim_cancel_btn')));
+      await tester.pumpAndSettle();
+      expect(spyThumbPort.requestCount, greaterThan(preModalCount));
+      final resumedToken = spyThumbPort.tokens.last;
+      expect(resumedToken, isNotNull);
+      expect(resumedToken!.isCancelled, isFalse);
+
+      // Clean up pending completers before widget teardown.
+      for (final c in spyThumbPort.pending) {
+        if (!c.isCompleted) {
+          c.complete(
+            const Err<Uint8List, EchoError>(
+              EchoError(code: EchoErrorCode.cancelled, message: 'teardown'),
+            ),
+          );
+        }
+      }
+      await tester.pump();
     },
   );
 }
