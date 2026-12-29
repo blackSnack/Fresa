@@ -781,9 +781,15 @@ class _FullscreenPlayerOverlayState
     final isPhonePortrait =
         deviceClass.formFactor == DeviceFormFactor.phone &&
             deviceClass.orientation == ScreenOrientation.portrait;
+    // iPad landscape: the subtitle settings drawer is a pure overlay and
+    // must never push/reflow the main picture, subtitles or controls.
+    final isIpadLandscape = deviceClass.os == HostOperatingSystem.ios &&
+        deviceClass.formFactor == DeviceFormFactor.tablet &&
+        deviceClass.orientation == ScreenOrientation.landscape;
     final dockRightDrawer =
         _activePanel == FullscreenOverlayPanel.subtitleSettings &&
-            size.width >= 1024;
+            size.width >= 1024 &&
+            !isIpadLandscape;
     final rightDrawerWidth = dockRightDrawer ? 348.0 : 0.0;
     final bottomControlsHeight = _measuredBottomControlsHeight ??
         layoutSpec.fallbackBarHeight(safePadding);
