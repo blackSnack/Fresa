@@ -560,9 +560,13 @@ final class RehearsalUITests: XCTestCase {
 
     private func switchKeyboardToLetters(_ app: XCUIApplication) -> Bool {
         guard app.keyboards.count > 0 else { return false }
+        // Accept both lowercase and Shift-ON uppercase letters ('A'/'E' when auto-cap is active).
         let isLettersPage: () -> Bool = {
             let kb = app.keyboards.firstMatch
-            return kb.exists && kb.keys["a"].exists && kb.keys["e"].exists
+            guard kb.exists else { return false }
+            let hasA = kb.keys["a"].exists || kb.keys["A"].exists
+            let hasE = kb.keys["e"].exists || kb.keys["E"].exists
+            return hasA && hasE
         }
         if isLettersPage() { return true }
         for _ in 1...3 {

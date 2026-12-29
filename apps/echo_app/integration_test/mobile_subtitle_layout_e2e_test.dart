@@ -160,6 +160,14 @@ Future<void> _captureShot(
   }
 }
 
+bool _bytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 Map<String, double> _captureDockTopYs(WidgetTester tester) {
   double topOf(String key) =>
       tester.getRect(find.byKey(ValueKey<String>(key))).top;
@@ -447,17 +455,74 @@ void main() {
         await _pumpFrames(tester, count: 8);
       }
       final fsBtn = find.byKey(const ValueKey<String>('player_fullscreen_btn'));
-      if (fsBtn.evaluate().isNotEmpty) {
-        await tester.tap(fsBtn);
-        await _pumpFrames(tester, count: 20, step: const Duration(milliseconds: 80));
-        await _captureShot(tester, boundaryKey, shotDir, '09_landscape_fullscreen_visible.png');
-        final fsOverlay = find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
-        if (fsOverlay.evaluate().isNotEmpty) {
-          final landSize = tester.view.physicalSize / tester.view.devicePixelRatio;
-          await tester.tapAt(Offset(landSize.width * 0.5, landSize.height * 0.25));
-          await _pumpFrames(tester, count: 14, step: const Duration(milliseconds: 80));
-          await _captureShot(tester, boundaryKey, shotDir, '10_landscape_fullscreen_hidden.png');
+      expect(fsBtn, findsOneWidget, reason: 'player_fullscreen_btn must exist');
+      await tester.tap(fsBtn);
+      await _pumpFrames(tester, count: 20, step: const Duration(milliseconds: 80));
+      final fsOverlay = find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
+      expect(
+        fsOverlay,
+        findsOneWidget,
+        reason: 'fullscreen_bottom_controls must exist in fullscreen',
+      );
+      final fsControlsGate = find
+          .ancestor(of: fsOverlay, matching: find.byType(IgnorePointer))
+          .first;
+      expect(
+        tester.widget<IgnorePointer>(fsControlsGate).ignoring,
+        isFalse,
+        reason: 'controls must start visible for 09_landscape_fullscreen_visible.png',
+      );
+      final micFinder = find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn'));
+      final micVisCenterY = micFinder.evaluate().isNotEmpty
+          ? tester.getRect(micFinder).center.dy
+          : null;
+      await _captureShot(tester, boundaryKey, shotDir, '09_landscape_fullscreen_visible.png');
+
+      // Tap explicit video backdrop and wait past DoubleTapGestureRecognizer timeout (300ms)
+      // plus AnimatedOpacity (160ms) / AnimatedPositioned (220ms) on real device clock.
+      final backdrop = find.byKey(const ValueKey<String>('fullscreen_video_backdrop'));
+      expect(backdrop, findsOneWidget, reason: 'fullscreen_video_backdrop must exist');
+      final landSize = tester.view.physicalSize / tester.view.devicePixelRatio;
+      await tester.tapAt(Offset(landSize.width * 0.5, landSize.height * 0.25));
+      final hideDeadline = DateTime.now().add(const Duration(seconds: 3));
+      bool controlsHidden = false;
+      while (DateTime.now().isBefore(hideDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 80));
+        if (fsControlsGate.evaluate().isNotEmpty &&
+            tester.widget<IgnorePointer>(fsControlsGate).ignoring) {
+          controlsHidden = true;
+          break;
         }
+      }
+      // Finish fade/drop animations so the hidden screenshot is fully settled.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await _pumpFrames(tester, count: 10, step: const Duration(milliseconds: 60));
+      expect(
+        controlsHidden,
+        isTrue,
+        reason: 'fullscreen controls must hide after tapping backdrop and waiting past 300ms double-tap timeout',
+      );
+      if (micVisCenterY != null && micFinder.evaluate().isNotEmpty) {
+        expect(
+          tester.getRect(micFinder).center.dy,
+          greaterThan(micVisCenterY + 40.0),
+          reason: 'fullscreen shadow mic button must drop down when controls hide',
+        );
+      }
+      await _captureShot(tester, boundaryKey, shotDir, '10_landscape_fullscreen_hidden.png');
+      final shot09 = File('${shotDir.path}${Platform.pathSeparator}widget_09_landscape_fullscreen_visible.png');
+      final shot10 = File('${shotDir.path}${Platform.pathSeparator}widget_10_landscape_fullscreen_hidden.png');
+      if (shot09.existsSync() && shot10.existsSync()) {
+        final bytes09 = shot09.readAsBytesSync();
+        final bytes10 = shot10.readAsBytesSync();
+        expect(bytes09, isNotEmpty);
+        expect(bytes10, isNotEmpty);
+        expect(
+          _bytesEqual(bytes09, bytes10),
+          isFalse,
+          reason: 'widget_09 (visible) and widget_10 (hidden) screenshots must not be byte-identical',
+        );
       }
 
       await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
