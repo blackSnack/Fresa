@@ -330,6 +330,7 @@ jobs:
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           grep '\[POSCTRL\]' "$OUT_DIR/test.log" > "$OUT_DIR/posctrl.log" 2>/dev/null || : > "$OUT_DIR/posctrl.log"
+          grep '\[E131_CHECK\]' "$OUT_DIR/test.log" > "$OUT_DIR/checks.log" 2>/dev/null || : > "$OUT_DIR/checks.log"
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
 
@@ -376,6 +377,20 @@ jobs:
             with open(posctrl_path, "r", encoding="utf-8", errors="replace") as pf:
               posctrl_lines = [ln.strip() for ln in pf if ln.strip()]
 
+          checks_path = os.path.join(out_dir, "checks.log")
+          checks_map = {}
+          if os.path.exists(checks_path):
+            with open(checks_path, "r", encoding="utf-8", errors="replace") as cf:
+              for ln in cf:
+                marker = "[E131_CHECK] "
+                idx = ln.find(marker)
+                if idx >= 0:
+                  try:
+                    rec = json.loads(ln[idx + len(marker):].strip())
+                    checks_map[rec["id"]] = rec
+                  except Exception:
+                    pass
+
           job_status = os.environ.get("JOB_STATUS", "")
           steps_map = {
             "probe_host_audio": os.environ.get("OUTCOME_HOST_AUDIO", ""),
@@ -392,8 +407,8 @@ jobs:
             verdict = "NOT_RUN"
 
           payload = {
-            "schema_version": 3,
-            "scope": "diagnostic-only-audio-posctrl",
+            "schema_version": 4,
+            "scope": "diagnostic-only-131-split-checks-and-audio-posctrl",
             "replaces_required_ci": False,
             "product_baseline_sha": "7761ac422bbfee08650c026a9967373b88f42d92",
             "job": "diag-ios-clip-save",
@@ -408,6 +423,7 @@ jobs:
             "job_status": job_status,
             "status": verdict,
             "steps": steps_map,
+            "checks": checks_map,
             "fixture_cache_hit": os.environ.get("FIXTURE_CACHE_HIT", ""),
             "phase_timings_sec": {
               "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
