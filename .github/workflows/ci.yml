@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - master
-      - 'feat/**'
   pull_request:
     branches:
       - master
@@ -20,6 +19,7 @@ concurrency:
 jobs:
   verify:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -40,6 +40,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dart test tool/arch_guard_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart run tool/check_workflows.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart test tool/check_workflows_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
         run: dart run melos run analyze
       - name: Unit & widget tests
@@ -47,6 +51,7 @@ jobs:
 
   verify-backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -122,12 +127,170 @@ jobs:
             dist/PROVENANCE.txt
           retention-days: 14
 
-  build-ios:
+  ios-build-release:
     needs: [verify-backend]
     # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
     # acquire a hosted runner, cancelling the job before it can start.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Record build stage mark (start)
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ios_verdict dist/e2e/ios-build-release
+          echo "stage=build_start ts=$(date -u +%s)" | tee -a dist/e2e/ios-build-release/stages.txt
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ios-build-release build_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build iOS release (no codesign)
+        id: build_ios_release
+        working-directory: apps/echo_app
+        # Preserves pubspec.yaml version semantics (do not override --build-name/--build-number).
+        # Compiles the iphoneos device release target only; E2E jobs compile their
+        # own iphonesimulator targets. Output is tee'd to build.log for #313
+        # aggregation evidence (silent-gap diagnosis) and retains the real exit code.
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist/e2e/ios-build-release"
+          : > "$GITHUB_WORKSPACE/dist/e2e/ios-build-release/build.log"
+          set +e
+          flutter build ios --release --no-codesign 2>&1 | tee "$GITHUB_WORKSPACE/dist/e2e/ios-build-release/build.log"
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          echo "stage=build_end ts=$(date -u +%s) exit_code=$BUILD_EXIT" | tee -a "$GITHUB_WORKSPACE/dist/e2e/ios-build-release/stages.txt"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ios-build-release build_end=$(date -u +%Y-%m-%dT%H:%M:%SZ) exit_code=$BUILD_EXIT" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$BUILD_EXIT"
+      - name: Write build provenance
+        env:
+          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROVENANCE_FLUTTER: '3.50.3'
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          mkdir -p dist
+          printf '%s\n' \
+            "sha=${CHECKOUT_SHA}" \
+            "short_sha=${SHORT_SHA}" \
+            "tree=${TREE_SHA}" \
+            "pr_head_sha=${PROVENANCE_PR_HEAD_SHA}" \
+            "ref=${PROVENANCE_REF}" \
+            "run=${PROVENANCE_RUN_URL}" \
+            "built_at=${BUILT_AT}" \
+            "flutter=${PROVENANCE_FLUTTER}" \
+            > dist/PROVENANCE.txt
+      - name: Package iOS unsigned IPA preview artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist apps/echo_app/build/ipa/Payload
+          rm -rf apps/echo_app/build/ipa/Payload/Runner.app
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          cp dist/PROVENANCE.txt apps/echo_app/build/ipa/Payload/Runner.app/PROVENANCE.txt
+          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-dev-ios-unsigned-${SHORT_SHA}.ipa" Payload)
+      - name: Upload iOS preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}
+          path: |
+            dist/EchoSpeak-dev-ios-unsigned-${{ env.SHORT_SHA }}.ipa
+            dist/PROVENANCE.txt
+          retention-days: 14
+      - name: Write iOS build verdict
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build_ios_release.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ios_verdict
+          STATUS="FAIL"
+          REASON="ios-build-release failed"
+          EXIT_CODE="1"
+          if [ "$JOB_STATUS" = "success" ] && [ "$BUILD_OUTCOME" = "success" ]; then
+            STATUS="PASS"
+            REASON="ios release build and packaging succeeded"
+            EXIT_CODE="0"
+          elif [ "$BUILD_OUTCOME" = "skipped" ]; then
+            STATUS="NOT_RUN"
+            REASON="build step skipped"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            STATUS="FAIL"
+            REASON="job cancelled"
+          fi
+          LAST_STAGE="build_end"
+          if [ ! -f dist/e2e/ios-build-release/stages.txt ]; then
+            LAST_STAGE="build_start_missing"
+          fi
+          DURATION_S=0
+          if [ -f dist/e2e/ios-build-release/stages.txt ]; then
+            START_TS=$(grep -E '^stage=build_start ' dist/e2e/ios-build-release/stages.txt | tail -n 1 | sed -n 's/.*ts=\([0-9][0-9]*\).*/\1/p')
+            END_TS=$(grep -E '^stage=build_end ' dist/e2e/ios-build-release/stages.txt | tail -n 1 | sed -n 's/.*ts=\([0-9][0-9]*\).*/\1/p')
+            if [ -n "${START_TS:-}" ] && [ -n "${END_TS:-}" ]; then
+              DURATION_S=$((END_TS - START_TS))
+              LAST_STAGE="build_end"
+            elif [ -n "${START_TS:-}" ]; then
+              NOW_TS=$(date -u +%s)
+              DURATION_S=$((NOW_TS - START_TS))
+              LAST_STAGE="build_start"
+            fi
+          fi
+          printf '%s\n' \
+            "job=ios-build-release" \
+            "status=${STATUS}" \
+            "exit_code=${EXIT_CODE}" \
+            "stage=ios-build-release" \
+            "last_stage=${LAST_STAGE}" \
+            "duration_s=${DURATION_S}" \
+            "reason=${REASON}" \
+            "sha=$(git rev-parse HEAD)" \
+            > dist/ios_verdict/ios-build-release.txt
+      - name: Upload iOS build verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-verdict-${{ env.SHORT_SHA || github.run_id }}-ios-build-release
+          path: dist/ios_verdict/ios-build-release.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload iOS build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-build-log-${{ env.SHORT_SHA || github.run_id }}-ios-build-release
+          path: |
+            dist/e2e/ios-build-release/build.log
+            dist/e2e/ios-build-release/stages.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  ios-e2e:
+    needs: [verify-backend]
+    # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
+    # acquire a hosted runner, cancelling the job before it can start.
+    # Plan §2.5 default: 2 macOS jobs/PR (ios-build-release + this combined E2E job).
+    # Group1 and Group2 run sequentially in this single job; each has its own
+    # step timeout. Group2 baseline-aware NOT_RUN gate is preserved verbatim.
+    runs-on: macos-15-intel
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -164,20 +327,18 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
-      - name: Build iOS release (no codesign)
-        id: build_ios_release
-        working-directory: apps/echo_app
-        # Preserves pubspec.yaml version semantics (do not override --build-name/--build-number).
-        # Note: this compiles the iphoneos device release target only; each
-        # flutter test integration_test step below compiles its own iphonesimulator target.
-        run: flutter build ios --release --no-codesign
       - name: Run iOS Simulator real-runtime SMB auto-align & proxy E2E (#128/#263)
+        id: run_group1
         timeout-minutes: 30
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
-          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_proxy"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/ios-e2e/group1_smb_proxy"
           mkdir -p "$OUT_DIR"
+          echo "stage=group1_start ts=$(date -u +%s)" | tee -a "$OUT_DIR/stages.txt"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ios-e2e group1_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           TMP_WORK=$(mktemp -d /tmp/echo_ios_e2e.XXXXXX)
           HTTP_PID=""
           cleanup() {
@@ -228,9 +389,14 @@ jobs:
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          echo "stage=group1_end ts=$(date -u +%s) exit_code=$TEST_EXIT" | tee -a "$OUT_DIR/stages.txt"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "- ios-e2e group1_end=$(date -u +%Y-%m-%dT%H:%M:%SZ) exit_code=$TEST_EXIT" >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$TEST_EXIT"
       - name: Run iOS Simulator subtitle layout E2E (#262/#269/#133/#290, #299 slot)
-        if: ${{ !cancelled() && steps.build_ios_release.outcome == 'success' && env.SIM_UDID != '' }}
+        id: run_group2
+        if: ${{ !cancelled() && steps.run_group1.outcome == 'success' && env.SIM_UDID != '' }}
         timeout-minutes: 15
         working-directory: apps/echo_app
         env:
@@ -239,8 +405,9 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/ios-e2e/group2_subtitle_layout"
           mkdir -p "$OUT_DIR"
+          echo "stage=group2_start ts=$(date -u +%s)" | tee -a "$OUT_DIR/stages.txt"
           GROUP2_REL="apps/echo_app/integration_test/mobile_subtitle_layout_e2e_test.dart"
           if [ ! -f "integration_test/mobile_subtitle_layout_e2e_test.dart" ]; then
             BASELINE_REF=""
@@ -266,6 +433,7 @@ jobs:
               "baseline_ref=${BASELINE_REF}" \
               "checkout_sha=$(git rev-parse HEAD)" \
               > "$OUT_DIR/GROUP2_NOT_RUN.txt"
+            echo "stage=group2_end ts=$(date -u +%s) exit_code=0 status=NOT_RUN" | tee -a "$OUT_DIR/stages.txt"
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               printf '### iOS E2E Group 2 (`mobile_subtitle_layout_e2e_test.dart`)\n- Status: **NOT_RUN** (baseline `%s` does not yet include this file from PR `#299`; **NOT a PASS** — rerun required after `#299` merges)\n\n' "$BASELINE_REF" >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -332,50 +500,181 @@ jobs:
           fi
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           ls -lh "$OUT_DIR" || true
+          echo "stage=group2_end ts=$(date -u +%s) exit_code=$TEST_EXIT" | tee -a "$OUT_DIR/stages.txt"
           exit "$TEST_EXIT"
       - name: Upload iOS Simulator E2E evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}
-          path: dist/e2e/
-          if-no-files-found: ignore
+          name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}-ios-e2e
+          path: dist/e2e/ios-e2e/
+          if-no-files-found: warn
           retention-days: 14
-      - name: Write build provenance
+      - name: Write iOS e2e verdict
+        if: always()
         env:
-          PROVENANCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PROVENANCE_REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
-          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PROVENANCE_FLUTTER: '3.50.3'
+          GROUP1_OUTCOME: ${{ steps.run_group1.outcome }}
+          GROUP2_OUTCOME: ${{ steps.run_group2.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
-          CHECKOUT_SHA=$(git rev-parse HEAD)
-          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
-          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          mkdir -p dist
+          mkdir -p dist/ios_verdict
+          STATUS="FAIL"
+          REASON="ios-e2e failed"
+          EXIT_CODE="1"
+          GROUP2_NOT_RUN_FILE="dist/e2e/ios-e2e/group2_subtitle_layout/GROUP2_NOT_RUN.txt"
+          if [ -f "$GROUP2_NOT_RUN_FILE" ] && [ "$GROUP1_OUTCOME" = "success" ]; then
+            STATUS="NOT_RUN"
+            REASON="group1 PASS; group2 NOT_RUN (baseline absent pre-#299, NOT a PASS; rerun after #299 merges)"
+            EXIT_CODE="0"
+          elif [ "$JOB_STATUS" = "success" ] && [ "$GROUP1_OUTCOME" = "success" ] && [ "$GROUP2_OUTCOME" = "success" ]; then
+            STATUS="PASS"
+            REASON="group1 and group2 iOS simulator E2E passed"
+            EXIT_CODE="0"
+          elif [ "$GROUP1_OUTCOME" = "failure" ] || [ "$GROUP2_OUTCOME" = "failure" ]; then
+            STATUS="FAIL"
+            REASON="e2e failure (group1=$GROUP1_OUTCOME group2=$GROUP2_OUTCOME job=$JOB_STATUS)"
+          elif [ "$GROUP1_OUTCOME" = "skipped" ] || [ "$GROUP2_OUTCOME" = "skipped" ]; then
+            STATUS="NOT_RUN"
+            REASON="one or more e2e steps skipped (group1=$GROUP1_OUTCOME group2=$GROUP2_OUTCOME)"
+          elif [ "$JOB_STATUS" = "cancelled" ]; then
+            STATUS="FAIL"
+            REASON="job cancelled (group1=$GROUP1_OUTCOME group2=$GROUP2_OUTCOME)"
+          else
+            STATUS="FAIL"
+            REASON="e2e failure (group1=$GROUP1_OUTCOME group2=$GROUP2_OUTCOME job=$JOB_STATUS)"
+          fi
+          LAST_STAGE="unknown"
+          DURATION_S=0
+          START_TS=""
+          END_TS=""
+          for f in dist/e2e/ios-e2e/group1_smb_proxy/stages.txt dist/e2e/ios-e2e/group2_subtitle_layout/stages.txt; do
+            if [ -f "$f" ]; then
+              S=$(grep -E '^stage=(group1_start|group2_start) ' "$f" | tail -n 1 | sed -n 's/.*ts=\([0-9][0-9]*\).*/\1/p')
+              E=$(grep -E '^stage=(group1_end|group2_end) ' "$f" | tail -n 1 | sed -n 's/.*ts=\([0-9][0-9]*\).*/\1/p')
+              if [ -n "${S:-}" ] && [ -z "${START_TS:-}" ]; then START_TS="$S"; fi
+              if [ -n "${E:-}" ]; then END_TS="$E"; LAST_STAGE=$(grep -E '^stage=(group1_end|group2_end) ' "$f" | tail -n 1 | sed -n 's/^stage=\([^ ]*\).*/\1/p'); fi
+              if [ -n "${S:-}" ] && [ -z "${E:-}" ]; then LAST_STAGE=$(grep -E '^stage=(group1_start|group2_start) ' "$f" | tail -n 1 | sed -n 's/^stage=\([^ ]*\).*/\1/p'); fi
+            fi
+          done
+          if [ -n "${START_TS:-}" ] && [ -n "${END_TS:-}" ]; then DURATION_S=$((END_TS - START_TS)); fi
+          if [ -n "${START_TS:-}" ] && [ -z "${END_TS:-}" ]; then DURATION_S=$(( $(date -u +%s) - START_TS )); fi
           printf '%s\n' \
-            "sha=${CHECKOUT_SHA}" \
-            "short_sha=${SHORT_SHA}" \
-            "tree=${TREE_SHA}" \
-            "pr_head_sha=${PROVENANCE_PR_HEAD_SHA}" \
-            "ref=${PROVENANCE_REF}" \
-            "run=${PROVENANCE_RUN_URL}" \
-            "built_at=${BUILT_AT}" \
-            "flutter=${PROVENANCE_FLUTTER}" \
-            > dist/PROVENANCE.txt
-      - name: Package iOS unsigned IPA preview artifact
-        run: |
-          set -euo pipefail
-          mkdir -p dist apps/echo_app/build/ipa/Payload
-          rm -rf apps/echo_app/build/ipa/Payload/Runner.app
-          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
-          cp dist/PROVENANCE.txt apps/echo_app/build/ipa/Payload/Runner.app/PROVENANCE.txt
-          (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-dev-ios-unsigned-${SHORT_SHA}.ipa" Payload)
-      - name: Upload iOS preview artifact
+            "job=ios-e2e" \
+            "status=${STATUS}" \
+            "exit_code=${EXIT_CODE}" \
+            "stage=ios-e2e" \
+            "last_stage=${LAST_STAGE}" \
+            "duration_s=${DURATION_S}" \
+            "reason=${REASON}" \
+            "sha=$(git rev-parse HEAD)" \
+            "group1_outcome=${GROUP1_OUTCOME}" \
+            "group2_outcome=${GROUP2_OUTCOME}" \
+            > dist/ios_verdict/ios-e2e.txt
+      - name: Upload iOS e2e verdict
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}
-          path: |
-            dist/EchoSpeak-dev-ios-unsigned-${{ env.SHORT_SHA }}.ipa
-            dist/PROVENANCE.txt
+          name: echo-ios-verdict-${{ env.SHORT_SHA || github.run_id }}-ios-e2e
+          path: dist/ios_verdict/ios-e2e.txt
+          if-no-files-found: warn
           retention-days: 14
+
+  build-ios:
+    name: build-ios
+    needs: [ios-build-release, ios-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download iOS verdict artifacts
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: echo-ios-verdict-*
+          path: dist/ios_verdict_artifacts
+          merge-multiple: true
+      - name: Aggregate iOS upstream results (fail-closed)
+        if: always()
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/ios_verdict_artifacts
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          run_url = os.environ["RUN_URL"]
+          sha = os.environ["GIT_SHA"]
+          verdict_dir = pathlib.Path("dist/ios_verdict_artifacts")
+          verdicts = {}
+          for p in sorted(verdict_dir.glob("*.txt")):
+              data = {}
+              for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                  if "=" in line:
+                      k, v = line.split("=", 1)
+                      data[k.strip()] = v.strip()
+              job = data.get("job")
+              if job:
+                  verdicts[job] = data
+
+          required = ["ios-build-release", "ios-e2e"]
+          overall_ok = True
+          lines = ["## build-ios aggregation (fail-closed)", "", f"- run: {run_url}", f"- sha: {sha}", ""]
+          lines.append("| job | needs.result | verdict.status | exit_code | duration_s | reason |")
+          lines.append("|---|---|---|---|---|---|")
+          for job in required:
+              info = needs.get(job) or {}
+              result = str(info.get("result", "missing"))
+              v = verdicts.get(job, {})
+              status = v.get("status", "MISSING")
+              exit_code = v.get("exit_code", "")
+              duration = v.get("duration_s", "")
+              reason = v.get("reason", "verdict artifact missing" if not v else "")
+              artifact = f"echo-ios-verdict-*{job}*"
+              # Fail-closed rules from plan §2.3 / §6.2
+              job_ok = False
+              if result == "success" and status == "PASS":
+                  job_ok = True
+              elif result == "success" and status == "NOT_RUN":
+                  # Only allowed when baseline evidence exists (group2 gate writes
+                  # GROUP2_NOT_RUN.txt and verdict reason carries baseline-absent marker).
+                  # NOT_RUN is surfaced as NOT_RUN (never PASS) and accepted only for the
+                  # combined e2e job when reason contains baseline evidence.
+                  if job == "ios-e2e" and "baseline" in reason.lower() and "group1 pass" in reason.lower():
+                      job_ok = True
+                      reason = f"NOT_RUN (accepted with baseline evidence): {reason}"
+                  else:
+                      job_ok = False
+                      reason = f"NOT_RUN without accepted baseline evidence: {reason}"
+              elif result == "success" and status == "ENV_BLOCKED":
+                  job_ok = False
+              elif result == "success" and status in ("FAIL", "MISSING"):
+                  job_ok = False
+              else:
+                  # failure/cancelled/skipped/missing needs result => fail closed
+                  job_ok = False
+              overall_ok = overall_ok and job_ok
+              lines.append(f"| {job} | {result} | {status} | {exit_code} | {duration} | {reason} |")
+              print(f"JOB={job} result={result} status={status} exit_code={exit_code} duration_s={duration} ok={job_ok} artifact={artifact}")
+
+          lines.append("")
+          lines.append(f"Artifacts: {run_url}#artifacts (filter: echo-ios-verdict-*)")
+          summary = "\n".join(lines) + "\n"
+          print()
+          print(summary)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(summary)
+          if not overall_ok:
+              print("AGGREGATION=FAIL (fail-closed)", file=sys.stderr)
+              sys.exit(1)
+          print("AGGREGATION=PASS")
+          PY
