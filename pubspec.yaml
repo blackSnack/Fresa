@@ -44,12 +44,52 @@ melos:
       description: Verify module dependency direction and design-token boundaries.
 
     analyze:
-      run: dart run melos exec --concurrency=1 -- "flutter analyze --fatal-infos"
-      description: Run static analysis across all workspace packages.
+      run: dart run melos exec --concurrency=4 --group-logs -- "dart analyze --fatal-infos"
+      description: Run static analysis across all workspace packages with controlled concurrency.
+
+    analyze:affected:
+      run: dart run melos exec --diff=origin/master --include-dependents --concurrency=4 --group-logs -- "dart analyze --fatal-infos"
+      description: Run static analysis on packages changed since origin/master and their dependents.
 
     test:unit:
-      run: dart run melos exec --concurrency=1 --dir-exists="test" -- "flutter test"
-      description: Run unit and widget tests sequentially across all workspace packages.
+      steps:
+        - test:unit:dart
+        - test:unit:flutter
+      description: Run unit and widget tests across all workspace packages with 30s timeout and controlled concurrency.
+
+    test:unit:dart:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --no-flutter --dir-exists="test" --concurrency=4 --group-logs -- "dart test"
+      description: Run pure-Dart package tests with controlled concurrency and root dart_test.yaml.
+
+    test:unit:flutter:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --flutter --dir-exists="test" --concurrency=2 --group-logs -- "flutter test --no-pub"
+      description: Run Flutter package tests with bounded concurrency and root dart_test.yaml.
+
+    test:affected:
+      steps:
+        - test:affected:dart
+        - test:affected:flutter
+      description: Run tests for packages changed since origin/master and their dependents.
+
+    test:affected:dart:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --diff=origin/master --include-dependents --post-filter="no-flutter" --post-filter="dir-exists=test" --concurrency=4 --group-logs -- "dart test"
+      description: Run pure-Dart tests for packages changed since origin/master and their dependents.
+
+    test:affected:flutter:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --diff=origin/master --include-dependents --post-filter="flutter" --post-filter="dir-exists=test" --concurrency=2 --group-logs -- "flutter test --no-pub"
+      description: Run Flutter tests for packages changed since origin/master and their dependents.
 
     codegen:
       run: dart run melos exec --concurrency=1 --depends-on="build_runner" -- "dart run build_runner build"
