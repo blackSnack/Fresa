@@ -10,11 +10,23 @@ on:
         description: 'Release version tag (e.g. v0.1.0)'
         required: true
 
+# Tag releases must never cancel each other: the group key contains the tag
+# name (or run_id for non-tag manual dispatches), so two different tags always
+# get independent concurrency slots and a re-run of the same tag replaces only
+# its own stale run.
+concurrency:
+  group: ${{ github.event_name == 'push' && format('release-{0}-{1}', github.workflow, github.ref_name) || format('release-{0}-dispatch-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   verify:
+    # Wall-clock budget: Flutter pub get + gen-l10n + melos analyze + melos
+    # test:unit on windows-latest measured at ~8-12 min on this repo's CI
+    # history; 20 min leaves 1.6x headroom before GitHub force-cancels the job.
+    timeout-minutes: 20
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,12 +48,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dart test tool/arch_guard_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart run tool/check_workflows.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
         run: dart run melos run analyze
       - name: Unit & widget tests
         run: dart run melos run test:unit
 
   verify-backend:
+    # npm ci + typecheck + gateway tests on ubuntu-latest historically finish
+    # in under 5 min; 10 min gives 2x headroom for slow npm registry days.
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,6 +79,10 @@ jobs:
 
   package-windows:
     needs: [verify, verify-backend]
+    # Flutter Windows release build is the longest native toolchain step
+    # (MSBuild + x64 CMake); evidence from ci.yml build-windows shows ~10-15
+    # min warm, up to ~25 min cold; 40 min absorbs a cold cache miss.
+    timeout-minutes: 40
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,12 +94,15 @@ jobs:
       - name: Resolve release metadata
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = "${{ github.event.inputs.tag_name }}"
           if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
           $buildName = ($tag -replace '^v', '') -replace '-.*$', ''
           if ($buildName -notmatch '^\d+\.\d+\.\d+$') { $buildName = '0.1.0' }
           Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_TAG=$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_ENV -Value "BUILD_NAME=$buildName"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Build Windows release
@@ -87,8 +111,11 @@ jobs:
       - name: Archive Windows zip
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-${{ env.RELEASE_TAG }}-windows-x64.zip" -Force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
@@ -101,6 +128,13 @@ jobs:
     # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
     # acquire a hosted runner, cancelling the job before it can start.
     runs-on: macos-15-intel
+    # iOS no-codesign device build is the slowest step in the pipeline; the
+    # ci.yml build-ios job (device build + 2 simulator E2E suites) uses 60 min
+    # total, with the bare device build itself observed around ~27-35 min
+    # (270-501s silent gap + pod install 8s evidence, #313). 60 min covers a
+    # cold CocoaPods/Flutter cache without allowing a hung build to burn the
+    # 6-hour runner default.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -110,6 +144,7 @@ jobs:
           cache: true
       - name: Resolve release metadata
         run: |
+          set -euo pipefail
           tag="${{ github.event.inputs.tag_name }}"
           if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
           clean="${tag#v}"
@@ -126,6 +161,7 @@ jobs:
         run: flutter build ios --release --no-codesign --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
       - name: Package unsigned IPA
         run: |
+          set -euo pipefail
           mkdir -p dist apps/echo_app/build/ipa/Payload
           cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
           (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-${RELEASE_TAG}-ios-unsigned.ipa" Payload)
@@ -138,6 +174,10 @@ jobs:
 
   publish-release:
     needs: [package-windows, package-ios]
+    # Download artifacts + sha256sum + gh release create on ubuntu-latest is
+    # network-bound and normally completes in under 3 min; 15 min tolerates
+    # slow asset uploads of ~100MB-class artifacts.
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -150,6 +190,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           tag="${{ github.event.inputs.tag_name }}"
           if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
           (cd dist && sha256sum EchoSpeak-* > SHA256SUMS.txt)
