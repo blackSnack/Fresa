@@ -817,6 +817,15 @@ void main() {
           );
 
           if (c.openDrawer) {
+            Rect geo(String k) =>
+                tester.getRect(find.byKey(ValueKey<String>(k)));
+            final keys = <String>[
+              'fullscreen_subtitle_box',
+              'fullscreen_bottom_controls',
+              'fullscreen_shadow_mic_btn',
+              'fullscreen_video_backdrop',
+            ];
+            final before = {for (final k in keys) k: geo(k)};
             await tester.tap(
               find.byKey(
                 const ValueKey<String>('fullscreen_subtitle_settings_btn'),
@@ -829,16 +838,21 @@ void main() {
             final subDrawerCheck = tester.getRect(
               find.byKey(const ValueKey<String>('fullscreen_subtitle_box')),
             );
-            expect(
-              drawerRect.width,
-              closeTo(348.0, 0.5),
-              reason: '${c.slug} drawer should dock at >= 1024pt',
-            );
-            expect(
-              subDrawerCheck.right,
-              lessThanOrEqualTo(drawerRect.left + 0.5),
-              reason: '${c.slug} subtitle must not clip behind docked drawer',
-            );
+            // iPad landscape: drawer is a pure overlay; main picture,
+            // subtitles, controls and mic geometry must be unchanged.
+            expect(drawerRect.width, closeTo(340.0, 0.5),
+                reason: '${c.slug} drawer overlays at 340pt');
+            for (final k in keys) {
+              expect(geo(k), before[k],
+                  reason: '${c.slug} $k geometry unchanged by overlay drawer');
+            }
+            expect(subDrawerCheck.right, greaterThan(drawerRect.left),
+                reason: '${c.slug} drawer overlays (not pushes) subtitle');
+            await tester.tapAt(const Offset(100, 100));
+            await tester.pumpAndSettle();
+            for (final k in keys) {
+              expect(geo(k), before[k], reason: '${c.slug} $k after toggle');
+            }
           }
 
           final subVis = tester.getRect(
