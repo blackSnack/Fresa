@@ -245,7 +245,6 @@ int main() {
         reason: 'C++ registry test failed:\n${runRes.stdout}\n${runRes.stderr}',
       );
     },
-    timeout: const Timeout(Duration(seconds: 90)),
     skip: (Platform.isWindows && vcvars64 != null) || posixCxx != null
         ? false
         : 'Requires a C++17 compiler (g++/clang++/MSVC)',
@@ -368,7 +367,6 @@ int main(int argc, char** argv) {
       );
       expect(stdoutText, contains('code=CANCELLED'));
     },
-    timeout: const Timeout(Duration(seconds: 90)),
     skip: (Platform.isWindows && vcvars64 != null && libmpvPath != null)
         ? false
         : 'Requires Windows MSVC toolchain and built libmpv-2.dll',
