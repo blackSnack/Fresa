@@ -11,6 +11,7 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_player/feature_player.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -31,6 +32,7 @@ import '../test/support/test_dictionary_port.dart';
 /// WebDAV Basic-Auth HTTP Range source at non-zero offsets.
 const String _testMkvPath = String.fromEnvironment('ECHO_TEST_MKV');
 const String _testMkvUrl = String.fromEnvironment('ECHO_TEST_MKV_URL');
+const String _posCtrlM4aUrl = String.fromEnvironment('ECHO_POSCTRL_M4A_URL');
 const int _clipStartMs =
     int.fromEnvironment('ECHO_TEST_CLIP_START_MS', defaultValue: 1864381);
 const int _clipEndMs =
@@ -44,25 +46,29 @@ const DeviceClass _phonePortrait = DeviceClass(
   orientation: ScreenOrientation.portrait,
 );
 
+Future<Uint8List> _fetchUrlBytes(String url, String label) async {
+  final client = HttpClient()..findProxy = ((_) => 'DIRECT');
+  try {
+    final req = await client.getUrl(Uri.parse(url));
+    final res = await req.close();
+    if (res.statusCode != HttpStatus.ok) {
+      throw HttpException(
+        'Failed to fetch $label: HTTP ${res.statusCode}',
+      );
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<Uint8List> _loadSourceBytes() async {
   if (_testMkvUrl.isNotEmpty) {
-    final client = HttpClient()..findProxy = ((_) => 'DIRECT');
-    try {
-      final req = await client.getUrl(Uri.parse(_testMkvUrl));
-      final res = await req.close();
-      if (res.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          'Failed to fetch ECHO_TEST_MKV_URL: HTTP ${res.statusCode}',
-        );
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
-      }
-      return builder.takeBytes();
-    } finally {
-      client.close(force: true);
-    }
+    return _fetchUrlBytes(_testMkvUrl, 'ECHO_TEST_MKV_URL');
   }
   return File(_testMkvPath).readAsBytes();
 }
@@ -258,6 +264,123 @@ List<File> _listTempM4aFiles(Directory storageRoot) {
       .toList(growable: false);
 }
 
+// [DIAG-POSCTRL] Temporary diagnostic probes (default real audio output,
+// NO ao=null, NO error swallowing, retaining all fail-closed assertions).
+Future<void> _logAudioSessionInventory(String label) async {
+  const channel = MethodChannel('app.echospeak/audio_session');
+  Object? devicesRaw;
+  Object? devicesErr;
+  try {
+    devicesRaw = await channel.invokeMethod<dynamic>('listAudioDevices');
+  } catch (e) {
+    devicesErr = e.toString();
+  }
+  Object? routeRaw;
+  Object? routeErr;
+  try {
+    routeRaw = await channel.invokeMethod<dynamic>('configurePlaybackA2dp');
+  } catch (e) {
+    routeErr = e.toString();
+  }
+  // ignore: avoid_print
+  print(
+    '[POSCTRL][$label] av_audio_session_devices=${devicesErr ?? devicesRaw} '
+    'av_audio_session_route=${routeErr ?? routeRaw}',
+  );
+}
+
+Future<({
+  String? error,
+  int durationMs,
+  int positionMs,
+  List<String> devices,
+  String selectedDevice,
+  List<String> logs,
+})> _probeRealAudioPlayback(File m4aFile, {required String label}) async {
+  final bytes = m4aFile.readAsBytesSync();
+  final validFtyp = Mp4ContainerHeader.isValidFtypHeader(bytes);
+  final player = Player();
+  String? playbackError;
+  final logs = <String>[];
+  var devices = <String>[];
+  var selectedDevice = '';
+
+  final errSub = player.stream.error.listen((err) {
+    final trimmed = err.trim();
+    if (trimmed.isNotEmpty) {
+      playbackError ??= trimmed;
+      logs.add('error:$trimmed');
+    }
+  });
+  final logSub = player.stream.log.listen((log) {
+    if (log.level == 'error' || log.level == 'warn') {
+      if (logs.length < 24) {
+        logs.add('${log.prefix}/${log.level}:${log.text.trim()}');
+      }
+    }
+  });
+  final devSub = player.stream.audioDevices.listen((ds) {
+    devices = ds.map((d) => '${d.name}(${d.description})').toList(growable: false);
+  });
+  final curDevSub = player.stream.audioDevice.listen((d) {
+    selectedDevice = '${d.name}(${d.description})';
+  });
+
+  try {
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (devices.isEmpty) {
+      devices = player.state.audioDevices
+          .map((d) => '${d.name}(${d.description})')
+          .toList(growable: false);
+    }
+    if (selectedDevice.isEmpty) {
+      final d = player.state.audioDevice;
+      selectedDevice = '${d.name}(${d.description})';
+    }
+
+    await player.open(Media(m4aFile.path), play: true);
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (player.state.duration.inMilliseconds <= 0 &&
+        playbackError == null &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    // Allow 400ms to observe real playback position advancement or delayed ao error.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+
+    final durationMs = player.state.duration.inMilliseconds;
+    final positionMs = player.state.position.inMilliseconds;
+    final audioTracks = player.state.tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .map((t) => '${t.id}:${t.codec ?? ""}')
+        .toList(growable: false);
+    final status = (playbackError == null && durationMs > 500) ? 'PASS' : 'FAIL';
+
+    // ignore: avoid_print
+    print(
+      '[POSCTRL][$label] status=$status bytes=${bytes.length} validFtyp=$validFtyp '
+      'durationMs=$durationMs positionMs=$positionMs playing=${player.state.playing} '
+      'audioTracks=$audioTracks audioDevices=$devices selectedDevice=$selectedDevice '
+      'error=${playbackError ?? "null"} logs=$logs',
+    );
+    await player.stop();
+    return (
+      error: playbackError,
+      durationMs: durationMs,
+      positionMs: positionMs,
+      devices: devices,
+      selectedDevice: selectedDevice,
+      logs: logs,
+    );
+  } finally {
+    await errSub.cancel();
+    await logSub.cancel();
+    await devSub.cancel();
+    await curDevSub.cancel();
+    await player.dispose();
+  }
+}
+
 Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
   final player = Player();
   String? playbackError;
@@ -315,6 +438,34 @@ void main() {
         '${storageRoot.path}${Platform.pathSeparator}local_fixture.mkv',
       );
       await localMkvFile.writeAsBytes(sourceBytes, flush: true);
+
+      File? posCtrlM4aFile;
+      ({
+        String? error,
+        int durationMs,
+        int positionMs,
+        List<String> devices,
+        String selectedDevice,
+        List<String> logs,
+      })? p2ColdResult;
+      if (_posCtrlM4aUrl.isNotEmpty) {
+        final posBytes =
+            await _fetchUrlBytes(_posCtrlM4aUrl, 'ECHO_POSCTRL_M4A_URL');
+        expect(posBytes.length, greaterThan(1024));
+        expect(Mp4ContainerHeader.isValidFtypHeader(posBytes), isTrue);
+        posCtrlM4aFile = File(
+          '${storageRoot.path}${Platform.pathSeparator}posctrl_tone_2s.m4a',
+        );
+        await posCtrlM4aFile.writeAsBytes(posBytes, flush: true);
+
+        // Probe 1: Real AVAudioSession devices & route BEFORE mounting IntensivePlayerView.
+        await _logAudioSessionInventory('P1_COLD_SESSION');
+        // Probe 2: Clean cold default real-audio MediaKit playback BEFORE mounting IntensivePlayerView.
+        p2ColdResult = await _probeRealAudioPlayback(
+          posCtrlM4aFile,
+          label: 'P2_COLD_SAME_M4A',
+        );
+      }
 
       final webdav = await _startMockWebDavServer(sourceBytes);
       addTearDown(() async {
@@ -724,6 +875,62 @@ void main() {
       final actualSha = sha256.convert(casBytes).toString();
       expect(actualSha, blobRow.sha256);
       expect(casBytes.length, blobRow.byteSize);
+
+      // [DIAG-POSCTRL] Probe 3: After #131 Steps 1-3b, test the SAME M4A and
+      // extracted CAS M4A BOTH while IntensivePlayerView is still mounted (3A)
+      // AND after unmounting IntensivePlayerView & disposing Step 3 Player (3B).
+      if (posCtrlM4aFile != null) {
+        await _logAudioSessionInventory('P3A_MOUNTED_SESSION');
+        final p3aSame = await _probeRealAudioPlayback(
+          posCtrlM4aFile,
+          label: 'P3A_MOUNTED_SAME_M4A',
+        );
+        final p3aCas = await _probeRealAudioPlayback(
+          casFile,
+          label: 'P3A_MOUNTED_CAS_M4A',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpFrames(tester, count: 10);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+
+        await _logAudioSessionInventory('P3B_UNMOUNTED_SESSION');
+        final p3bSame = await _probeRealAudioPlayback(
+          posCtrlM4aFile,
+          label: 'P3B_UNMOUNTED_SAME_M4A',
+        );
+        final p3bCas = await _probeRealAudioPlayback(
+          casFile,
+          label: 'P3B_UNMOUNTED_CAS_M4A',
+        );
+
+        // ignore: avoid_print
+        print(
+          '[POSCTRL][SUMMARY] '
+          'p2_cold=${p2ColdResult?.error ?? "PASS"}(dur=${p2ColdResult?.durationMs}) '
+          'p3a_mounted_same=${p3aSame.error ?? "PASS"}(dur=${p3aSame.durationMs}) '
+          'p3a_mounted_cas=${p3aCas.error ?? "PASS"}(dur=${p3aCas.durationMs}) '
+          'p3b_unmounted_same=${p3bSame.error ?? "PASS"}(dur=${p3bSame.durationMs}) '
+          'p3b_unmounted_cas=${p3bCas.error ?? "PASS"}(dur=${p3bCas.durationMs})',
+        );
+
+        // Retain strict fail-closed assertions across all probes (zero swallowing).
+        expect(
+          p2ColdResult?.error,
+          isNull,
+          reason: 'Probe 2 cold real-audio playback failed: ${p2ColdResult?.error}',
+        );
+        expect(
+          p3aSame.error,
+          isNull,
+          reason: 'Probe 3A mounted real-audio playback failed: ${p3aSame.error}',
+        );
+        expect(
+          p3bSame.error,
+          isNull,
+          reason: 'Probe 3B unmounted real-audio playback failed: ${p3bSame.error}',
+        );
+      }
 
       // Verify real CAS M4A audio is playable via media_kit (flashcard/clip audio).
       await _verifyM4aPlayableWithRealMediaKit(casFile);

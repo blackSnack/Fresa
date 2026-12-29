@@ -1,18 +1,18 @@
 name: Diagnostic-Only iOS #131 Clip Save (Temporary, Removable)
 
-# TEMPORARY ONE-OFF BOUNDED VERIFICATION WORKFLOW (Owner 15:19 Item 464):
+# TEMPORARY ONE-OFF DIAGNOSTIC WORKFLOW (Owner Option A real-audio positive control):
 # - Triggers ONLY on push to the single non-feat/** temporary branch
 #   `diag/ios-clip-save-e131diag`, so it NEVER triggers ci.yml (`master`, `feat/**`),
 #   ci-integration-rehearsal.yml (`feat/**`, `blackSnack/fresa-p0-integration-rehearsal`),
 #   ci-ab-sim-boot.yml (`workflow_dispatch` only), or release.yml (`v*` tags).
-# - Product tree baseline is exact candidate 7761ac422bbfee08650c026a9967373b88f42d92;
-#   this single temporary workflow file is the ONLY diff above 7761ac4.
-# - Runs ONE single macos-15-intel job covering:
-#     Phase 0: Real iOS Release Swift compilation (`flutter build ios --release --no-codesign`)
-#     Phase 1: Prepare #131 32-min MKV fixture (10s base + stream_loop 189 copy, isolated cache key)
+# - ZERO production code edits; temporary diff above 7761ac4 is strictly limited
+#   to this diag workflow and the #131 integration test harness positive-control probes.
+# - Runs ONE single macos-15-intel job executing:
+#     Probe 1 (Host/Sim): Real macOS CoreAudio hardware + Simulator audio audit
+#     Phase 1: Prepare #131 32-min MKV fixture + 2.4s positive-control M4A
 #     Phase 2: Pre-build iOS Simulator Debug (`flutter build ios --simulator --debug --no-pub`)
-#     Phase 3: Real-runtime #131 clip-save E2E preserving original 45s gate & all assertions
-# - Remove this file and clean up via coordinator once bounded verification completes.
+#     Phase 3: Run #131 E2E + Probes 1/2/3A/3B with DEFAULT real audio output
+#              (NO ao=null, NO error swallowing, retaining all fail-closed assertions)
 
 on:
   push:
@@ -26,7 +26,7 @@ concurrency:
 jobs:
   diag-ios-clip-save:
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,7 +69,6 @@ jobs:
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
-          save-always: true
 
       - name: 'Cache deterministic #131 32-min MKV fixture (loop-v2 isolated)'
         id: cache_clip131_fixture
@@ -77,22 +76,9 @@ jobs:
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-loop-v2
-          save-always: true
 
       - name: Bootstrap workspace
         run: flutter pub get
-
-      - name: 'Phase 0: Verify real iOS Release Swift compilation (no codesign)'
-        id: ios_release_compile
-        timeout-minutes: 15
-        working-directory: apps/echo_app
-        run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          flutter build ios --release --no-codesign
-          T1=$(date +%s)
-          echo "IOS_RELEASE_BUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "iOS Release Swift compilation completed in $((T1 - T0))s"
 
       - name: Pre-boot iOS Simulator in background
         run: |
@@ -116,7 +102,119 @@ jobs:
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_UDID" || true
 
-      - name: 'Phase 1: Prepare #131 ffmpeg & 32-min MKV fixture'
+      - name: 'Probe 1 (Host/Sim): Audit macOS CoreAudio & Simulator audio devices'
+        id: probe_host_audio
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/diag_ios_clip_save"
+          mkdir -p "$OUT_DIR"
+          {
+            echo "=== sw_vers ==="
+            sw_vers || true
+            echo "=== system_profiler SPAudioDataType ==="
+            system_profiler SPAudioDataType || true
+            echo "=== CoreAudio HAL Hardware Device Audit (ctypes) ==="
+            python3 - <<'PY'
+          import ctypes, struct
+
+          ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+
+          class AudioObjectPropertyAddress(ctypes.Structure):
+            _fields_ = [
+              ("mSelector", ctypes.c_uint32),
+              ("mScope", ctypes.c_uint32),
+              ("mElement", ctypes.c_uint32),
+            ]
+
+          def fourcc(s):
+            return struct.unpack(">I", s.encode("ascii"))[0]
+
+          kAudioObjectSystemObject = 1
+          kAudioObjectPropertyScopeGlobal = fourcc("glob")
+          kAudioObjectPropertyScopeOutput = fourcc("outp")
+          kAudioObjectPropertyScopeInput = fourcc("inpt")
+          kAudioObjectPropertyElementMain = 0
+          kAudioHardwarePropertyDevices = fourcc("dev#")
+          kAudioHardwarePropertyDefaultOutputDevice = fourcc("dOut")
+          kAudioDevicePropertyStreams = fourcc("stm#")
+
+          addr = AudioObjectPropertyAddress(
+            kAudioHardwarePropertyDevices,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain,
+          )
+          data_size = ctypes.c_uint32(0)
+          rc = ca.AudioObjectGetPropertyDataSize(
+            ctypes.c_uint32(kAudioObjectSystemObject),
+            ctypes.byref(addr),
+            ctypes.c_uint32(0),
+            None,
+            ctypes.byref(data_size),
+          )
+          count = data_size.value // 4
+          print(f"[POSCTRL][HOST_COREAUDIO] devices_rc={rc} device_count={count}")
+          if rc == 0 and count > 0:
+            arr = (ctypes.c_uint32 * count)()
+            rc2 = ca.AudioObjectGetPropertyData(
+              ctypes.c_uint32(kAudioObjectSystemObject),
+              ctypes.byref(addr),
+              ctypes.c_uint32(0),
+              None,
+              ctypes.byref(data_size),
+              arr,
+            )
+            print(f"[POSCTRL][HOST_COREAUDIO] device_ids={list(arr)} rc={rc2}")
+            for dev_id in arr:
+              out_addr = AudioObjectPropertyAddress(
+                kAudioDevicePropertyStreams,
+                kAudioObjectPropertyScopeOutput,
+                kAudioObjectPropertyElementMain,
+              )
+              out_sz = ctypes.c_uint32(0)
+              ca.AudioObjectGetPropertyDataSize(
+                ctypes.c_uint32(dev_id),
+                ctypes.byref(out_addr),
+                ctypes.c_uint32(0),
+                None,
+                ctypes.byref(out_sz),
+              )
+              in_addr = AudioObjectPropertyAddress(
+                kAudioDevicePropertyStreams,
+                kAudioObjectPropertyScopeInput,
+                kAudioObjectPropertyElementMain,
+              )
+              in_sz = ctypes.c_uint32(0)
+              ca.AudioObjectGetPropertyDataSize(
+                ctypes.c_uint32(dev_id),
+                ctypes.byref(in_addr),
+                ctypes.c_uint32(0),
+                None,
+                ctypes.byref(in_sz),
+              )
+              print(f"[POSCTRL][HOST_COREAUDIO] dev={dev_id} output_streams={out_sz.value // 4} input_streams={in_sz.value // 4}")
+
+          def_addr = AudioObjectPropertyAddress(
+            kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain,
+          )
+          def_dev = ctypes.c_uint32(0)
+          def_sz = ctypes.c_uint32(4)
+          rc_def = ca.AudioObjectGetPropertyData(
+            ctypes.c_uint32(kAudioObjectSystemObject),
+            ctypes.byref(def_addr),
+            ctypes.c_uint32(0),
+            None,
+            ctypes.byref(def_sz),
+            ctypes.byref(def_dev),
+          )
+          print(f"[POSCTRL][HOST_COREAUDIO] default_output_device_id={def_dev.value} rc={rc_def}")
+          PY
+            echo "=== Booted iOS Simulator ==="
+            xcrun simctl list devices booted || true
+          } 2>&1 | tee "$OUT_DIR/host_audio_probe.log"
+
+      - name: 'Phase 1: Prepare #131 ffmpeg, 32-min MKV & 2.4s positive-control M4A'
         id: prep_clip_save
         timeout-minutes: 10
         run: |
@@ -124,29 +222,31 @@ jobs:
           T0=$(date +%s)
           FIX_DIR="$HOME/.cache/echo-fixtures"
           MKV_PATH="$FIX_DIR/echo_ios_131_32min.mkv"
+          POS_M4A="$FIX_DIR/posctrl_tone_2s.m4a"
           mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              if ! (
+                python3 -m venv "$VENV_DIR"
+                "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              ); then
+                rm -rf "$VENV_DIR"
+                exit 1
+              fi
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+            fi
+          fi
+          test -x "$FFMPEG"
+
           if [ -s "$MKV_PATH" ]; then
             echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
             echo "Reusing cached #131 fixture: $MKV_PATH ($(wc -c < "$MKV_PATH") B)"
           else
             echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
-            if command -v ffmpeg >/dev/null 2>&1; then
-              FFMPEG=$(command -v ffmpeg)
-            else
-              VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
-              if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
-                rm -rf "$VENV_DIR"
-                if ! (
-                  python3 -m venv "$VENV_DIR"
-                  "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
-                ); then
-                  rm -rf "$VENV_DIR"
-                  exit 1
-                fi
-                FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
-              fi
-            fi
-            test -x "$FFMPEG"
             SEG_MKV="$FIX_DIR/echo_ios_131_10s.tmp.mkv"
             TMP_MKV="$FIX_DIR/echo_ios_131_32min.tmp.mkv"
             rm -f "$SEG_MKV" "$TMP_MKV"
@@ -165,10 +265,22 @@ jobs:
             mv "$TMP_MKV" "$MKV_PATH"
           fi
           test -s "$MKV_PATH"
+
+          # Generate deterministic 2.4s 48kHz AAC M4A for real-audio positive-control Probes 2 & 3.
+          TMP_M4A="$FIX_DIR/posctrl_tone_2s.tmp.m4a"
+          rm -f "$TMP_M4A" "$POS_M4A"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2.4" \
+            -c:a aac -b:a 64k -movflags +faststart \
+            "$TMP_M4A"
+          test -s "$TMP_M4A"
+          mv "$TMP_M4A" "$POS_M4A"
+          test -s "$POS_M4A"
+
           T1=$(date +%s)
           echo "CLIP131_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
-          echo "Prepared #131 fixture in $((T1 - T0))s ($(wc -c < "$MKV_PATH") B)"
+          echo "Prepared #131 MKV ($(wc -c < "$MKV_PATH") B) + posctrl M4A ($(wc -c < "$POS_M4A") B) in $((T1 - T0))s"
 
       - name: 'Phase 2: Pre-build iOS Simulator (Pods + Debug)'
         id: prebuild_sim_clip_save
@@ -182,7 +294,7 @@ jobs:
           echo "SIM_PREBUILD_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
           echo "iOS Simulator debug pre-build completed in $((T1 - T0))s"
 
-      - name: 'Phase 3: Run iOS Simulator real-runtime #131 clip save E2E'
+      - name: 'Phase 3: Run #131 E2E + Real-Audio Positive Control Probes (1/2/3A/3B)'
         id: e2e_clip_save
         timeout-minutes: 15
         working-directory: apps/echo_app
@@ -210,13 +322,14 @@ jobs:
           flutter test -r expanded --no-pub integration_test/issue131_clip_save_e2e_test.dart \
             -d "$SIM_UDID" \
             --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+            --dart-define=ECHO_POSCTRL_M4A_URL="http://127.0.0.1:${HTTP_PORT}/posctrl_tone_2s.m4a" \
             --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
             --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
             --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000 \
             2>&1 | tee "$OUT_DIR/test.log"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
-          grep '\[E131DIAG\]' "$OUT_DIR/test.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
+          grep '\[POSCTRL\]' "$OUT_DIR/test.log" > "$OUT_DIR/posctrl.log" 2>/dev/null || : > "$OUT_DIR/posctrl.log"
           xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
           exit "$TEST_EXIT"
 
@@ -228,7 +341,7 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
-          OUTCOME_IOS_RELEASE: ${{ steps.ios_release_compile.outcome }}
+          OUTCOME_HOST_AUDIO: ${{ steps.probe_host_audio.outcome }}
           OUTCOME_PREP: ${{ steps.prep_clip_save.outcome }}
           OUTCOME_PREBUILD: ${{ steps.prebuild_sim_clip_save.outcome }}
           OUTCOME_E2E: ${{ steps.e2e_clip_save.outcome }}
@@ -257,15 +370,15 @@ jobs:
 
           out_dir = "dist/diag_ios_clip_save"
           os.makedirs(out_dir, exist_ok=True)
-          diag_path = os.path.join(out_dir, "e131diag.log")
-          diag_count = 0
-          if os.path.exists(diag_path):
-            with open(diag_path, "r", encoding="utf-8", errors="replace") as df:
-              diag_count = sum(1 for ln in df if ln.strip())
+          posctrl_path = os.path.join(out_dir, "posctrl.log")
+          posctrl_lines = []
+          if os.path.exists(posctrl_path):
+            with open(posctrl_path, "r", encoding="utf-8", errors="replace") as pf:
+              posctrl_lines = [ln.strip() for ln in pf if ln.strip()]
 
           job_status = os.environ.get("JOB_STATUS", "")
           steps_map = {
-            "ios_release_compile": os.environ.get("OUTCOME_IOS_RELEASE", ""),
+            "probe_host_audio": os.environ.get("OUTCOME_HOST_AUDIO", ""),
             "prep_clip_save": os.environ.get("OUTCOME_PREP", ""),
             "prebuild_sim_clip_save": os.environ.get("OUTCOME_PREBUILD", ""),
             "e2e_clip_save": os.environ.get("OUTCOME_E2E", ""),
@@ -279,8 +392,8 @@ jobs:
             verdict = "NOT_RUN"
 
           payload = {
-            "schema_version": 2,
-            "scope": "diagnostic-only",
+            "schema_version": 3,
+            "scope": "diagnostic-only-audio-posctrl",
             "replaces_required_ci": False,
             "product_baseline_sha": "7761ac422bbfee08650c026a9967373b88f42d92",
             "job": "diag-ios-clip-save",
@@ -297,12 +410,11 @@ jobs:
             "steps": steps_map,
             "fixture_cache_hit": os.environ.get("FIXTURE_CACHE_HIT", ""),
             "phase_timings_sec": {
-              "ios_release_build_sec": opt_int("IOS_RELEASE_BUILD_SEC"),
               "fixture_prep_sec": opt_int("FIXTURE_PREP_SEC"),
               "sim_prebuild_sec": opt_int("SIM_PREBUILD_SEC"),
               "e2e_runtime_step_sec": opt_int("E2E_RUNTIME_STEP_SEC"),
             },
-            "e131diag_line_count": diag_count,
+            "posctrl_lines": posctrl_lines,
           }
           with open(os.path.join(out_dir, "diagnostic_evidence.json"), "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
