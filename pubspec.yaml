@@ -54,6 +54,7 @@ melos:
     test:unit:
       steps:
         - test:unit:dart
+        - test:unit:dart:sqlite
         - test:unit:flutter
       description: Run unit and widget tests across all workspace packages with 30s timeout and controlled concurrency.
 
@@ -61,8 +62,15 @@ melos:
       private: true
       env:
         DART_TEST_CONFIG: ../../dart_test.yaml
-      run: dart run melos exec --no-flutter --dir-exists="test" --concurrency=4 --group-logs -- "dart test"
-      description: Run pure-Dart package tests with controlled concurrency and root dart_test.yaml.
+      run: dart run melos exec --no-flutter --no-depends-on="sqlite3" --dir-exists="test" --concurrency=4 --group-logs -- "dart test"
+      description: Run pure-Dart package tests without native sqlite3 hooks concurrently with root dart_test.yaml.
+
+    test:unit:dart:sqlite:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --no-flutter --depends-on="sqlite3" --dir-exists="test" --concurrency=1 -- "dart test"
+      description: Run pure-Dart sqlite3 native-asset package tests sequentially to avoid workspace .dart_tool/native_assets.yaml races.
 
     test:unit:flutter:
       private: true
@@ -74,6 +82,7 @@ melos:
     test:affected:
       steps:
         - test:affected:dart
+        - test:affected:dart:sqlite
         - test:affected:flutter
       description: Run tests for packages changed since origin/master and their dependents.
 
@@ -81,8 +90,15 @@ melos:
       private: true
       env:
         DART_TEST_CONFIG: ../../dart_test.yaml
-      run: dart run melos exec --diff=origin/master --include-dependents --post-filter="no-flutter" --post-filter="dir-exists=test" --concurrency=4 --group-logs -- "dart test"
-      description: Run pure-Dart tests for packages changed since origin/master and their dependents.
+      run: dart run melos exec --diff=origin/master --include-dependents --post-filter="no-flutter" --post-filter="no-depends-on=sqlite3" --post-filter="dir-exists=test" --concurrency=4 --group-logs -- "dart test"
+      description: Run pure-Dart tests without native sqlite3 hooks for packages changed since origin/master and their dependents.
+
+    test:affected:dart:sqlite:
+      private: true
+      env:
+        DART_TEST_CONFIG: ../../dart_test.yaml
+      run: dart run melos exec --diff=origin/master --include-dependents --post-filter="no-flutter" --post-filter="depends-on=sqlite3" --post-filter="dir-exists=test" --concurrency=1 -- "dart test"
+      description: Run pure-Dart sqlite3 native-asset tests sequentially for packages changed since origin/master and their dependents.
 
     test:affected:flutter:
       private: true
