@@ -146,13 +146,13 @@ private final class LibmpvBridge {
 
   func sendCommand(_ handle: OpaquePointer, _ arguments: [String]) -> Int32 {
     let cArguments = arguments.compactMap { strdup($0) }
-    var argv = cArguments.map { UnsafePointer<CChar>($0) }
+    defer { cArguments.forEach { free($0) } }
+    guard cArguments.count == arguments.count else { return -1 }
+    var argv: [UnsafePointer<CChar>?] = cArguments.map { UnsafePointer<CChar>($0) }
     argv.append(nil)
-    let status = argv.withUnsafeBufferPointer { buffer in
+    return argv.withUnsafeBufferPointer { buffer in
       command(handle, buffer.baseAddress)
     }
-    cArguments.forEach { free($0) }
-    return status
   }
 
   func getPropertyStringValue(_ handle: OpaquePointer, _ name: String) -> String? {
