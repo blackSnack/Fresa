@@ -377,6 +377,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' =>
           isRemote ? '无法连接远程媒体源进行音频剥离，请检查网络后重试' : '无法打开源媒体文件进行音频剥离',
         'OPEN_TIMEOUT' => '连接媒体源超时，无法提取切片音频，请重试',
+        'MPV_SEEK_TIMEOUT' || 'MPV_SEEK_FAILED' => '定位切片位置超时，请重试',
         'READ_TIMEOUT' => '读取或解码切片音频超时，请检查网络后重试',
         'READ_FAILED' => isRemote ? '读取远程媒体音轨中途中断，请重试' : '读取源媒体音轨中途失败',
         'NO_AUDIO_STREAM' => '源媒体文件不包含有效音轨',
@@ -389,6 +390,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         'CANCELLED' => EchoErrorCode.cancelled,
         'INVALID_ARGS' => EchoErrorCode.invalidInput,
         'OPEN_TIMEOUT' ||
+        'MPV_SEEK_TIMEOUT' ||
         'READ_TIMEOUT' ||
         'READ_FAILED' ||
         'SOURCE_OPEN_FAILED' ||

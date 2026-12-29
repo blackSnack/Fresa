@@ -385,7 +385,12 @@ bool DecodeRangeToRawPcmWithLibmpv(
       params.source_path.rfind("https://", 0) == 0;
   const int64_t open_timeout_ms = is_remote ? 20000 : 15000;
   const int64_t stall_timeout_ms = 25000;
+  // #131: bound the seek-pending phase independently of PCM output growth -
+  // mirrors the iOS Swift fix so a seek that never lands fails loud instead
+  // of decoding the whole file while the stall detector sees "progress".
+  const int64_t seek_timeout_ms = 30000;
   const ULONGLONG decode_start_tick = GetTickCount64();
+  ULONGLONG file_loaded_tick = decode_start_tick;
   ULONGLONG last_progress_tick = decode_start_tick;
   ULONGLONG last_check_tick = decode_start_tick;
   double last_time_pos = -1.0;
@@ -396,6 +401,7 @@ bool DecodeRangeToRawPcmWithLibmpv(
   bool seek_pending = params.start_ms > 0;
   bool seek_command_issued = false;
   bool seek_command_failed = false;
+  bool timed_out_seek = false;
   const std::wstring w_out_progress = Utf8ToWide(params.pcm_output_path);
 
   while (alive->load()) {
@@ -475,7 +481,8 @@ bool DecodeRangeToRawPcmWithLibmpv(
         }
       } else if (ev->event_id == kMpvEventFileLoaded) {
         file_loaded = true;
-        last_progress_tick = GetTickCount64();
+        file_loaded_tick = GetTickCount64();
+        last_progress_tick = file_loaded_tick;
         if (seek_pending) {
           const std::string seek_target =
               std::to_string(seek_target_sec);
@@ -513,6 +520,13 @@ bool DecodeRangeToRawPcmWithLibmpv(
       if (static_cast<int64_t>(now_tick - decode_start_tick) >=
           open_timeout_ms) {
         timed_out_open = true;
+        break;
+      }
+    } else if (seek_pending) {
+      // #131: bounded seek-pending deadline measured from FILE_LOADED.
+      if (static_cast<int64_t>(now_tick - file_loaded_tick) >=
+          seek_timeout_ms) {
+        timed_out_seek = true;
         break;
       }
     } else if (now_tick - last_check_tick >= 1000) {
@@ -556,6 +570,13 @@ bool DecodeRangeToRawPcmWithLibmpv(
   if (seek_command_failed || (seek_pending && !seek_command_issued)) {
     *error_code = "MPV_SEEK_FAILED";
     *error_message = "Failed to seek to the requested audio clip position";
+    return false;
+  }
+
+  if (timed_out_seek) {
+    *error_code = "MPV_SEEK_TIMEOUT";
+    *error_message =
+        "Timed out while seeking to the requested audio clip position";
     return false;
   }
 

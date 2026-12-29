@@ -106,6 +106,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   Timer? _thumbnailDebounce;
   Timer? _wheelZoomIdleTimer;
   bool _wheelZooming = false;
+  bool _thumbnailsSuspended = false;
+  CancelToken _thumbnailCancelToken = CancelToken();
   int _thumbnailEpoch = 0;
   int _thumbnailActive = 0;
   bool _liveFrameAttempted = false;
@@ -318,6 +320,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     if (mediaChanged) {
       _originLibraryId = ref.read(playerActiveLibraryIdProvider);
       ++_thumbnailEpoch;
+      _thumbnailCancelToken.cancel('clipper media changed');
+      _thumbnailCancelToken = CancelToken();
       _liveFrameAttempted = false;
       _thumbnailQueue.clear();
       _thumbnails.clear();
@@ -363,7 +367,11 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   static MediaSourceScheme _schemeFromString(String raw) =>
       MediaSourceScheme.tryParse(raw) ?? MediaSourceScheme.local;
 
-  Future<Uint8List?> _fetchThumbnail(Duration position) async {
+  Future<Uint8List?> _fetchThumbnail(
+    Duration position,
+    CancelToken cancelToken,
+  ) async {
+    if (cancelToken.isCancelled) return null;
     final override = _thumbnailFetcherOverride;
     if (override != null) {
       return override(widget.request.playableUri, position);
@@ -385,6 +393,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           }
         }
       }
+      if (cancelToken.isCancelled) return null;
       final sourceRes = MediaSourceHandle.create(
         uri: widget.request.playableUri,
         scheme: _schemeFromString(widget.request.sourceScheme),
@@ -395,10 +404,34 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         source: sourceRes.valueOrNull!,
         position: position,
         maxWidth: 96,
+        cancelToken: cancelToken,
       );
       return thumbRes.valueOrNull;
     }
     return null;
+  }
+
+  /// Suspends and cancels in-flight timeline thumbnail workers while the save
+  /// modal is open or the clipper is closing so thumbnail fetches never contend
+  /// with clip audio extraction on loopback proxies or software video textures.
+  void _suspendThumbnails(String reason) {
+    _thumbnailsSuspended = true;
+    ++_thumbnailEpoch;
+    _thumbnailCancelToken.cancel(reason);
+    _thumbnailCancelToken = CancelToken();
+    _thumbnailDebounce?.cancel();
+    _thumbnailDebounce = null;
+    _thumbnailQueue.clear();
+    for (final timer in _thumbnailRetryTimers.values) {
+      timer.cancel();
+    }
+    _thumbnailRetryTimers.clear();
+  }
+
+  void _resumeThumbnails() {
+    if (!mounted || _disposed || _closing) return;
+    _thumbnailsSuspended = false;
+    _scheduleThumbnailStrip();
   }
 
   void _putThumbnail(int sampleMs, Uint8List bytes) {
@@ -452,11 +485,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   /// active subtitle cue, so the strip remains a real video overview.
   void _scheduleThumbnailStrip({bool immediate = true}) {
     _computeTargetSamples();
+    if (_thumbnailsSuspended || _closing || _disposed) {
+      _thumbnailDebounce?.cancel();
+      _thumbnailDebounce = null;
+      return;
+    }
     if (!immediate) {
       _thumbnailDebounce?.cancel();
       _thumbnailDebounce = Timer(const Duration(milliseconds: 90), () {
         _thumbnailDebounce = null;
-        if (!mounted) return;
+        if (!mounted || _thumbnailsSuspended || _closing || _disposed) return;
         _pruneThumbnailWindow();
         _syncThumbnailQueue();
         _pumpThumbnailQueue();
@@ -480,6 +518,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     }
     if (epoch != _thumbnailEpoch ||
         !mounted ||
+        _thumbnailsSuspended ||
+        _closing ||
+        _disposed ||
         !_targetSamples.contains(sampleMs) ||
         _thumbnails.containsKey(sampleMs)) {
       return;
@@ -494,6 +535,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         _thumbnailRetryTimers.remove(sampleMs);
       }
       if (!mounted ||
+          _thumbnailsSuspended ||
+          _closing ||
+          _disposed ||
           epoch != _thumbnailEpoch ||
           !_targetSamples.contains(sampleMs) ||
           _thumbnails.containsKey(sampleMs) ||
@@ -509,7 +553,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   }
 
   void _pumpThumbnailQueue() {
-    if (!mounted) return;
+    if (!mounted || _thumbnailsSuspended || _closing || _disposed) return;
     while (_thumbnailActive < _maxThumbnailConcurrency &&
         _thumbnailQueue.isNotEmpty) {
       final sampleMs = _thumbnailQueue.removeAt(0);
@@ -523,12 +567,20 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
 
   void _startThumbnailFetch(int sampleMs) {
     final requestEpoch = _thumbnailEpoch;
+    final cancelToken = _thumbnailCancelToken;
     _thumbnailActive++;
     _thumbnailsInFlight.add(sampleMs);
     unawaited(() async {
       try {
-        final bytes = await _fetchThumbnail(Duration(milliseconds: sampleMs));
-        if (!mounted || requestEpoch != _thumbnailEpoch) return;
+        final bytes = await _fetchThumbnail(
+          Duration(milliseconds: sampleMs),
+          cancelToken,
+        );
+        if (!mounted ||
+            requestEpoch != _thumbnailEpoch ||
+            cancelToken.isCancelled) {
+          return;
+        }
         if (bytes != null && bytes.isNotEmpty) {
           _thumbnailAttempts.remove(sampleMs);
           _putThumbnail(sampleMs, bytes);
@@ -539,6 +591,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       } catch (_) {
         if (mounted &&
             requestEpoch == _thumbnailEpoch &&
+            !cancelToken.isCancelled &&
             _targetSamples.contains(sampleMs)) {
           _retryThumbnail(sampleMs, requestEpoch);
         }
@@ -758,6 +811,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
 
   void _closePanel() {
     _closing = true;
+    _suspendThumbnails('clipper panel closing');
     unawaited(_cancelAudition());
     if (mounted) widget.onClose();
   }
@@ -875,51 +929,58 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       fallbackText:
           capturedRequest.cues.isEmpty ? capturedActiveCue?.text : null,
     );
-    await showEchoModal<void>(
-      context: context,
-      maxWidth: 420,
-      contentPadding: EdgeInsets.zero,
-      builder: (modalContext) => TrimSaveModal(
-        initialName: initialName,
-        applyPhoneSafeBottom: true,
-        onSave: (name) => _executeClipSave(
-          rawTitle: name,
-          useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
-          originLibraryId: mounted ? _originLibraryId : capturedOriginLibraryId,
-          request: mounted ? widget.request : capturedRequest,
-          selection: mounted ? _selection : capturedSelection,
-          activeCue: mounted ? widget.activeCue : capturedActiveCue,
-          trackConfig: mounted
-              ? ref.read(playerActiveAudioTrackConfigProvider)
-              : capturedTrackConfig,
-          activeTrackId: mounted
-              ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
-                  _mediaEngine?.currentState.activeAudioTrackId)
-              : capturedActiveTrackId,
-          onClose: mounted ? widget.onClose : capturedOnClose,
-          modalContext: modalContext,
+    _suspendThumbnails('trim save modal open');
+    try {
+      await showEchoModal<void>(
+        context: context,
+        maxWidth: 420,
+        contentPadding: EdgeInsets.zero,
+        builder: (modalContext) => TrimSaveModal(
+          initialName: initialName,
+          applyPhoneSafeBottom: true,
+          onSave: (name) => _executeClipSave(
+            rawTitle: name,
+            useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
+            originLibraryId:
+                mounted ? _originLibraryId : capturedOriginLibraryId,
+            request: mounted ? widget.request : capturedRequest,
+            selection: mounted ? _selection : capturedSelection,
+            activeCue: mounted ? widget.activeCue : capturedActiveCue,
+            trackConfig: mounted
+                ? ref.read(playerActiveAudioTrackConfigProvider)
+                : capturedTrackConfig,
+            activeTrackId: mounted
+                ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
+                    _mediaEngine?.currentState.activeAudioTrackId)
+                : capturedActiveTrackId,
+            onClose: mounted ? widget.onClose : capturedOnClose,
+            modalContext: modalContext,
+          ),
+          onSaveWithCancel: (name, cancelToken, onProgress) => _executeClipSave(
+            rawTitle: name,
+            useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
+            originLibraryId:
+                mounted ? _originLibraryId : capturedOriginLibraryId,
+            request: mounted ? widget.request : capturedRequest,
+            selection: mounted ? _selection : capturedSelection,
+            activeCue: mounted ? widget.activeCue : capturedActiveCue,
+            trackConfig: mounted
+                ? ref.read(playerActiveAudioTrackConfigProvider)
+                : capturedTrackConfig,
+            activeTrackId: mounted
+                ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
+                    _mediaEngine?.currentState.activeAudioTrackId)
+                : capturedActiveTrackId,
+            onClose: mounted ? widget.onClose : capturedOnClose,
+            modalContext: modalContext,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          ),
         ),
-        onSaveWithCancel: (name, cancelToken, onProgress) => _executeClipSave(
-          rawTitle: name,
-          useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
-          originLibraryId: mounted ? _originLibraryId : capturedOriginLibraryId,
-          request: mounted ? widget.request : capturedRequest,
-          selection: mounted ? _selection : capturedSelection,
-          activeCue: mounted ? widget.activeCue : capturedActiveCue,
-          trackConfig: mounted
-              ? ref.read(playerActiveAudioTrackConfigProvider)
-              : capturedTrackConfig,
-          activeTrackId: mounted
-              ? (ref.read(playerActiveAudioTrackConfigProvider)?.trackId ??
-                  _mediaEngine?.currentState.activeAudioTrackId)
-              : capturedActiveTrackId,
-          onClose: mounted ? widget.onClose : capturedOnClose,
-          modalContext: modalContext,
-          cancelToken: cancelToken,
-          onProgress: onProgress,
-        ),
-      ),
-    );
+      );
+    } finally {
+      _resumeThumbnails();
+    }
   }
 
   void _onDragStart(Offset localPos, double viewportWidth) {
@@ -1098,6 +1159,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   void dispose() {
     _disposed = true;
     ++_thumbnailEpoch;
+    _thumbnailCancelToken.cancel('clipper panel disposed');
     _thumbnailDebounce?.cancel();
     _thumbnailDebounce = null;
     _wheelZoomIdleTimer?.cancel();

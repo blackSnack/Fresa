@@ -678,7 +678,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let isRemote = Self.isHttpSource(sourcePath)
     let openTimeoutSec: Double = isRemote ? 20.0 : 15.0
     let stallTimeoutSec: Double = 25.0
+    // #131: the seek-pending phase previously had NO independent deadline —
+    // if PCM output kept growing while time-pos never reached the seek
+    // target, the loop decoded the whole file unbounded (multi-minute silent
+    // stall observed on iOS CI run 52512604903). Bound it and fail loud.
+    let seekTimeoutSec: Double = 30.0
     let decodeStartTime = CFAbsoluteTimeGetCurrent()
+    var fileLoadedTime = decodeStartTime
+    var timedOutSeek = false
     var lastProgressTime = decodeStartTime
     var lastProgressCheckTime = decodeStartTime
     var lastTimePos: Double = -1.0
@@ -768,7 +775,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           }
         } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
           fileLoaded = true
-          lastProgressTime = CFAbsoluteTimeGetCurrent()
+          fileLoadedTime = CFAbsoluteTimeGetCurrent()
+          lastProgressTime = fileLoadedTime
           if seekPending {
             let seekStatus = bridge.sendCommand(handle, [
               "seek",
@@ -804,6 +812,13 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       if !fileLoaded {
         if (now - decodeStartTime) >= openTimeoutSec {
           timedOutOpen = true
+          break
+        }
+      } else if seekPending {
+        // #131: bounded seek-pending deadline measured from FILE_LOADED —
+        // fail loud instead of decoding unbounded while PCM keeps growing.
+        if (now - fileLoadedTime) >= seekTimeoutSec {
+          timedOutSeek = true
           break
         }
       } else if (now - lastProgressCheckTime) >= 1.0 {
@@ -849,6 +864,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         byteLength: 0,
         errorCode: "MPV_SEEK_FAILED",
         errorMessage: "无法定位到指定的音频切片位置",
+        libmpvUnavailable: false
+      )
+    }
+
+    if timedOutSeek {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "MPV_SEEK_TIMEOUT",
+        errorMessage: "定位切片位置超时（#131 有界 seek-pending 门限），请重试",
         libmpvUnavailable: false
       )
     }
