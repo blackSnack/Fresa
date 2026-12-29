@@ -14,9 +14,46 @@ import 'package:material_ui/material_ui.dart';
 
 import 'support/fake_player_ports.dart';
 
-Future<void> _loadRealFontsIfCapturing() async {
-  final dir = Platform.environment['FRESA_325_SCREENSHOT_DIR'];
-  if (dir == null || dir.isEmpty) return;
+Directory _resolveFlutterMaterialFontsDir() {
+  final candidates = <String>[
+    if (Platform.environment['FLUTTER_ROOT'] case final root?
+        when root.isNotEmpty)
+      '$root${Platform.pathSeparator}bin${Platform.pathSeparator}cache'
+          '${Platform.pathSeparator}artifacts${Platform.pathSeparator}material_fonts',
+  ];
+  // Inside `flutter test`, Platform.resolvedExecutable resolves to
+  // <flutter>/bin/cache/dart-sdk/bin/dart(.exe); walk up to find the SDK's
+  // bundled proportional fonts portably on Windows, Linux CI, and macOS.
+  var dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 6; i++) {
+    candidates.add(
+      '${dir.path}${Platform.pathSeparator}artifacts'
+      '${Platform.pathSeparator}material_fonts',
+    );
+    candidates.add(
+      '${dir.path}${Platform.pathSeparator}bin${Platform.pathSeparator}cache'
+      '${Platform.pathSeparator}artifacts${Platform.pathSeparator}material_fonts',
+    );
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  for (final path in candidates) {
+    final candidate = Directory(path);
+    if (candidate.existsSync() &&
+        File('$path${Platform.pathSeparator}roboto-regular.ttf')
+            .existsSync()) {
+      return candidate;
+    }
+  }
+  throw StateError(
+    'Unable to locate Flutter SDK material_fonts (roboto-regular.ttf). '
+    'Searched: ${candidates.join(', ')}',
+  );
+}
+
+Future<void> _loadPortableTestFonts() async {
+  final fontsDir = _resolveFlutterMaterialFontsDir();
 
   Future<void> loadFont(String family, List<String> paths) async {
     final loader = FontLoader(family);
@@ -30,20 +67,38 @@ Future<void> _loadRealFontsIfCapturing() async {
     if (loaded) await loader.load();
   }
 
-  await loadFont('Inter', const <String>[
-    r'C:\Windows\Fonts\segoeui.ttf',
-    r'C:\Windows\Fonts\Deng.ttf',
+  final sep = Platform.pathSeparator;
+  final robotoRegular = '${fontsDir.path}${sep}roboto-regular.ttf';
+  final robotoMedium = '${fontsDir.path}${sep}roboto-medium.ttf';
+  final robotoBold = '${fontsDir.path}${sep}roboto-bold.ttf';
+  final materialIcons = '${fontsDir.path}${sep}materialicons-regular.otf';
+
+  // Always load reproducible proportional fonts from the Flutter SDK so layout
+  // geometry assertions behave identically without environment variables on
+  // Windows, Ubuntu CI, and macOS (never silently falling back to square Ahem).
+  await loadFont('Inter', <String>[
+    robotoRegular,
+    robotoMedium,
+    robotoBold,
   ]);
-  await loadFont('SF Mono', const <String>[
-    r'C:\Windows\Fonts\consola.ttf',
-    r'C:\Windows\Fonts\Deng.ttf',
-  ]);
-  await loadFont('Deng', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
-  await loadFont('Microsoft YaHei', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
-  await loadFont('PingFang SC', const <String>[r'C:\Windows\Fonts\Deng.ttf']);
-  await loadFont('MaterialIcons', const <String>[
-    r'E:\flutter\bin\cache\artifacts\material_fonts\materialicons-regular.otf',
-  ]);
+  await loadFont('SF Mono', <String>[robotoRegular]);
+  await loadFont('MaterialIcons', <String>[materialIcons]);
+
+  // Optional CJK fallback strictly for readable screenshot PNGs; layout metrics
+  // remain governed by the portable SDK fonts loaded above.
+  final dir = Platform.environment['FRESA_325_SCREENSHOT_DIR'];
+  if (dir == null || dir.isEmpty) return;
+  final winDir = Platform.environment['WINDIR'];
+  final cjkCandidates = <String>[
+    if (winDir != null && winDir.isNotEmpty)
+      '$winDir${sep}Fonts${sep}Deng.ttf',
+    '/System/Library/Fonts/PingFang.ttc',
+    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+    '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
+  ];
+  await loadFont('Deng', cjkCandidates);
+  await loadFont('Microsoft YaHei', cjkCandidates);
+  await loadFont('PingFang SC', cjkCandidates);
 }
 
 Future<void> _maybeCapture(WidgetTester tester, GlobalKey key, String name) async {
@@ -63,7 +118,7 @@ Future<void> _maybeCapture(WidgetTester tester, GlobalKey key, String name) asyn
 }
 
 void main() {
-  setUpAll(_loadRealFontsIfCapturing);
+  setUpAll(_loadPortableTestFonts);
 
   const shortReq = PlayerLaunchRequest(
     mediaId: 'issue-325-short',
