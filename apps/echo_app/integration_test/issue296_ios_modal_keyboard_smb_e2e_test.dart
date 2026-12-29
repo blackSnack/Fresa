@@ -41,37 +41,37 @@ const List<({int startMs, int endMs, String en, String zh})> _groundTruthCues =
     <({int startMs, int endMs, String en, String zh})>[
   (
     startMs: 3000,
-    endMs: 6200,
+    endMs: 5500,
     en: 'Welcome back to the morning language practice session.',
     zh: '欢迎回到早间语言精听练习。',
   ),
   (
-    startMs: 10200,
-    endMs: 13600,
+    startMs: 7800,
+    endMs: 10400,
     en: 'Today we are checking subtitle synchronization over the network.',
     zh: '今天我们在网络环境下验证字幕自动对齐。',
   ),
   (
-    startMs: 18500,
-    endMs: 21900,
+    startMs: 17900,
+    endMs: 20500,
     en: 'Every sentence should lock cleanly onto the spoken audio track.',
     zh: '每一句字幕都应该精准锁定在人声音轨上。',
   ),
   (
-    startMs: 26100,
-    endMs: 29600,
+    startMs: 22600,
+    endMs: 25100,
     en: 'Even when the video uses Dolby Digital five point one audio.',
     zh: '即使视频使用的是杜比五点一多声道音轨。',
   ),
   (
-    startMs: 34400,
-    endMs: 38000,
+    startMs: 34800,
+    endMs: 37400,
     en: 'Aperiodic dialogue pauses let the aligner lock onto one unique peak.',
     zh: '非周期性对话停顿让对齐算法锁定唯一峰值。',
   ),
   (
-    startMs: 41800,
-    endMs: 45200,
+    startMs: 41200,
+    endMs: 43800,
     en: 'Thank you for listening carefully to this alignment test.',
     zh: '感谢你认真聆听本次字幕对齐测试。',
   ),
@@ -791,7 +791,15 @@ void main() {
         reason: 'Audio track 2 (English DD5.1 + BGM) not listed in Audio tab',
       );
       await tester.tap(find.byKey(const ValueKey<String>('audio_track_select_2')));
-      await tester.pump(const Duration(milliseconds: 400));
+      await _pumpUntil(
+        tester,
+        () => mediaEngine.currentState.activeAudioTrackId == '2',
+        timeout: const Duration(seconds: 10),
+        reason:
+            'Selecting audio_track_select_2 did not switch libmpv to track 2 '
+            '(active=${mediaEngine.currentState.activeAudioTrackId})',
+      );
+      await tester.pump(const Duration(milliseconds: 250));
 
       // Switch back to Subtitle Tab -> Primary Slot -> tap real Auto-Align button.
       await tester.tap(find.byKey(const ValueKey<String>('track_tab_subtitle')));
@@ -824,7 +832,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await _captureSimulatorScreenshot('05_smb_primary_aligned');
 
-      expect(alignedPrimary, isNotNull, reason: 'Primary SMB auto-align did not persist offset');
+      final lastPrimaryTrack =
+          (await subtitleRepo.loadAlignedTrack(importedMediaId!)).valueOrNull;
+      expect(
+        alignedPrimary,
+        isNotNull,
+        reason:
+            'Primary SMB auto-align did not persist offset '
+            '(activeAudioTrack=${mediaEngine.currentState.activeAudioTrackId}, '
+            'primaryBinding=${lastPrimaryTrack?.primaryBindingId}, '
+            'primaryOffsetMs=${lastPrimaryTrack?.primaryOffsetMs})',
+      );
       const expectedPrimaryOffset = -_primaryInjectedShiftMs; // +2400ms
       final primaryErrMs = (alignedPrimary!.primaryOffsetMs - expectedPrimaryOffset).abs();
       // ignore: avoid_print
@@ -860,13 +878,23 @@ void main() {
       final secDeadline = DateTime.now().add(const Duration(seconds: 30));
       while (DateTime.now().isBefore(secDeadline)) {
         await tester.pump(const Duration(milliseconds: 200));
-        final t = (await subtitleRepo.loadAlignedTrack(importedMediaId!)).valueOrNull;
+        final t = (await subtitleRepo.loadAlignedTrack(importedMediaId)).valueOrNull;
         if (t != null && t.secondaryBindingId != null && t.secondaryOffsetMs != 0) {
           alignedSecondary = t;
           break;
         }
       }
-      expect(alignedSecondary, isNotNull, reason: 'Secondary SMB auto-align did not persist offset');
+      final lastSecTrack =
+          (await subtitleRepo.loadAlignedTrack(importedMediaId)).valueOrNull;
+      expect(
+        alignedSecondary,
+        isNotNull,
+        reason:
+            'Secondary SMB auto-align did not persist offset '
+            '(activeAudioTrack=${mediaEngine.currentState.activeAudioTrackId}, '
+            'secondaryBinding=${lastSecTrack?.secondaryBindingId}, '
+            'secondaryOffsetMs=${lastSecTrack?.secondaryOffsetMs})',
+      );
       const expectedSecOffset = -_secondaryInjectedShiftMs; // -3100ms
       final secErrMs = (alignedSecondary!.secondaryOffsetMs - expectedSecOffset).abs();
       // ignore: avoid_print
@@ -881,8 +909,8 @@ void main() {
       );
 
       // Close Track Manager and verify REAL LIVE PLAYBACK renders the EXACT
-      // spoken sentence & Chinese translation at spoken timestamp t=19200ms
-      // (Sentence #3: 18500..21900ms).
+      // spoken sentence & Chinese translation at spoken timestamp t=18600ms
+      // (Sentence #3: 17900..20500ms + 450ms hold).
       await tester.tap(find.byKey(const ValueKey<String>('track_mgr_close_btn')));
       await _pumpUntil(
         tester,
@@ -890,7 +918,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 250));
 
-      await mediaEngine.seek(const Duration(milliseconds: 19200));
+      await mediaEngine.seek(const Duration(milliseconds: 18600));
       await mediaEngine.play();
       await _pumpUntil(
         tester,
@@ -898,7 +926,7 @@ void main() {
             find.textContaining('Every').evaluate().isNotEmpty &&
             find.textContaining('每一句字幕都应该精准锁定在人声音轨上').evaluate().isNotEmpty,
         timeout: const Duration(seconds: 15),
-        reason: 'Live playback at t=19200ms did not render aligned Sentence #3 EN+ZH',
+        reason: 'Live playback at t=18600ms did not render aligned Sentence #3 EN+ZH',
       );
       await mediaEngine.pause();
       await tester.pump(const Duration(milliseconds: 200));

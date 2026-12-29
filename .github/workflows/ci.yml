@@ -284,11 +284,13 @@ jobs:
             "$TMP_WORK/echo_ios_dd51.mkv"
           test -s "$TMP_WORK/echo_ios_dd51.mkv"
           # Multi-track MKV with Track 1 = music-only AAC and Track 2 = English DD5.1 + BGM (#263).
+          # Use strongly aperiodic dialogue pauses (4.8s, 10.1s, 4.7s, 12.2s, 6.4s)
+          # so FFT cross-correlation has one unique peak instead of periodic side-lobes.
           "$FFMPEG" -y -v error \
             -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
             -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
             -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
-            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=10200:all=1[a2];[4:a]aresample=48000,adelay=18500:all=1[a3];[5:a]aresample=48000,adelay=26100:all=1[a4];[6:a]aresample=48000,adelay=34400:all=1[a5];[7:a]aresample=48000,adelay=41800:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
             -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
             -c:v mpeg4 -q:v 10 -t 50 \
             -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
