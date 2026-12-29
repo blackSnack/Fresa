@@ -870,21 +870,25 @@ class _FullscreenPlayerOverlayState
                       ) +
                       layoutSpec.micSize +
                       8.0;
-                  // Reserve right-edge mic clearance (and matching left margin
-                  // when no right drawer is docked) so widened subtitles stay
-                  // centered on the video frame without colliding with the mic
-                  // button even when desktop micDropsOnHide == false (#325).
+                  // Reserve right-edge mic clearance so widened subtitles never
+                  // collide with the mic button (including desktop where
+                  // micDropsOnHide == false, #325). Mirror the inset on the
+                  // left only when horizontal space is comfortable (>= 768pt)
+                  // and no right drawer is docked, so narrow Split View /
+                  // Slide Over viewports do not waste left-edge width.
                   final nonPhoneMicClearance = math.max(
                         16.0,
                         safePadding.right + layoutSpec.micRightExtra,
                       ) +
                       layoutSpec.micSize +
                       12.0;
+                  final mirrorLeftMicClearance =
+                      !dockRightDrawer && (size.width - rightDrawerWidth) >= 768.0;
                   final leftInset = isPhone
                       ? math.max(16.0, safePadding.left + 12.0)
                       : math.max(
                           math.max(16.0, safePadding.left + 12.0),
-                          dockRightDrawer ? 24.0 : nonPhoneMicClearance,
+                          mirrorLeftMicClearance ? nonPhoneMicClearance : 24.0,
                         );
                   final rightInset =
                       (isPhone ? phoneMicClearance : nonPhoneMicClearance) +
