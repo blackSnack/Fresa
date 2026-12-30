@@ -1059,6 +1059,167 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    '#128 EchoShell automatically recovers when returning to Library tab or from inactive->resumed after a deferred/background loopback Connection refused (without manual Retry)',
+    timeout: const Timeout(Duration(seconds: 30)),
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final payload =
+          Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final boundServers = <HttpServer>[];
+      final proxy = LocalVfsStreamProxy(
+        bindServer: (address, port) async {
+          final server = await HttpServer.bind(address, port);
+          boundServers.add(server);
+          return server;
+        },
+      );
+      try {
+        await seedSmbMedia();
+        final engine = _ErrorInjectableMediaEngine(
+          duration: const Duration(minutes: 55),
+        );
+        addTearDown(engine.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...buildRootProviderOverrides(
+                dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+                database: db,
+                storageBundle: storageBundle,
+                initialActiveLibraryId: StudyLibraryId.en,
+                storageRoot: tempDir,
+                assetStringLoader: (path) async =>
+                    File(path).readAsStringSync(),
+                mediaEngine: engine,
+                animateDictationBreathing: false,
+                seedBundledDemo: false,
+                hostOs: HostOperatingSystem.ios,
+                hostFormFactor: DeviceFormFactor.phone,
+              ),
+              smbEnableWindowsUncProvider.overrideWithValue(false),
+              localVfsStreamProxyProvider.overrideWithValue(proxy),
+              vfsAdapterFactoryProvider.overrideWithValue(
+                (_, __) => _FakeSmbAdapter(payload),
+              ),
+            ],
+            child: const EchoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open SMB episode on Library tab and seek to 12s (paused).
+        await tester.tap(find.text('Recovery Clip'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('detail_play_cta')));
+        for (var i = 0; i < 20; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          );
+          await tester.pump();
+          if (find.byType(IntensivePlayerView).evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+
+        await engine.seek(const Duration(seconds: 12));
+        await tester.pump();
+        final uri1 = engine.currentState.sourceUri!;
+        final port1 = Uri.parse(uri1).port;
+        expect(boundServers, hasLength(1));
+
+        // 2. User switches to Import tab (keeping player mounted in IndexedStack),
+        //    then system picker triggers inactive -> resumed while libmpv hits
+        //    Connection refused on port1 (server socket still healthy or stale).
+        final importTab = find.descendant(
+          of: find.byKey(const ValueKey<String>('echo_bottom_nav')),
+          matching: find.text('导入'),
+        );
+        await tester.tap(importTab);
+        await tester.pumpAndSettle();
+
+        // Background + deferred Connection refused while in Import tab.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        engine.injectError(
+          'tcp: Connection to tcp://127.0.0.1:$port1 failed: Connection refused',
+        );
+        await tester.pump();
+        expect(engine.currentState.errorMessage, contains('Connection refused'));
+
+        // Resume foreground: must force-rebind and automatically clear error
+        // without requiring manual Retry.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        for (var i = 0; i < 15; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(boundServers.length, greaterThanOrEqualTo(2));
+        final uri2 = engine.currentState.sourceUri!;
+        expect(uri2, isNot(uri1));
+        expect(engine.currentState.errorMessage, isNull);
+        expect(engine.currentState.position, const Duration(seconds: 12));
+        expect(engine.currentState.isPlaying, isFalse);
+
+        // 3. Now simulate a second failure on uri2 that exhausts the automatic
+        //    error budget while on the Import tab (e.g. during picker), then
+        //    user taps back to Library tab -> returning to Library tab must
+        //    reconcile and recover automatically so user does not land on a
+        //    stuck Connection refused banner, preserving position & paused state.
+        engine.injectError(
+          'tcp: Connection to tcp://127.0.0.1:${Uri.parse(uri2).port} failed: Connection refused',
+        );
+        for (var i = 0; i < 10; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        final uri3 = engine.currentState.sourceUri!;
+        // Exhaust budget once more on uri3 while still on Import tab.
+        engine.injectError(
+          'tcp: Connection to tcp://127.0.0.1:${Uri.parse(uri3).port} failed: Connection refused',
+        );
+        await tester.pump();
+        expect(engine.currentState.errorMessage, contains('Connection refused'));
+
+        final libraryTab = find.descendant(
+          of: find.byKey(const ValueKey<String>('echo_bottom_nav')),
+          matching: find.text('资料库'),
+        );
+        await tester.tap(libraryTab);
+        for (var i = 0; i < 15; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 40)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(engine.currentState.sourceUri, isNot(uri3));
+        expect(engine.currentState.errorMessage, isNull);
+        expect(engine.currentState.position, const Duration(seconds: 12));
+        expect(engine.currentState.isPlaying, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('player_media_error_banner')),
+          findsNothing,
+        );
+      } finally {
+        await tester.runAsync(proxy.dispose);
+      }
+    },
+  );
 }
 
 final class _GatedSmbAdapter extends _FakeSmbAdapter {

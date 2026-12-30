@@ -482,6 +482,69 @@ void main() {
         expect(adapter.currentState.errorMessage, dropMsg);
       },
     );
+
+    test(
+      'ignores stale loopback port Connection refused logs after opening a rebound URI while still surfacing active-port errors (#128)',
+      () async {
+        final player = _FakePlayer();
+        final diags = <String>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(seconds: 10),
+          onDiagnostic: diags.add,
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(
+            uri: 'http://127.0.0.1:58850/tok1/1/Shameless.S01E02.mkv',
+            scheme: MediaSourceScheme.stream,
+          ),
+        );
+        await adapter.open(
+          MediaSourceHandle(
+            uri: 'http://127.0.0.1:58912/tok2/1/Shameless.S01E02.mkv',
+            scheme: MediaSourceScheme.stream,
+          ),
+        );
+        player.emitDuration(const Duration(minutes: 55));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, isNull);
+
+        // Asynchronous libmpv error from the superseded port 58850 must not
+        // poison the healthy rebound 58912 playback session.
+        player.emitLog(
+          const PlayerLog(
+            prefix: 'ffmpeg',
+            level: 'error',
+            text:
+                'tcp: Connection to tcp://127.0.0.1:58850 failed: Connection refused',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, isNull);
+        expect(
+          diags.any(
+            (e) =>
+                e.contains('mpv_stale_loopback_error_ignored') &&
+                e.contains('errPort=58850') &&
+                e.contains('activePort=58912'),
+          ),
+          isTrue,
+        );
+
+        // A real failure on the active port 58912 MUST still surface honestly.
+        const activeErr =
+            'tcp: Connection to tcp://127.0.0.1:58912 failed: Connection refused';
+        player.emitLog(
+          const PlayerLog(prefix: 'ffmpeg', level: 'error', text: activeErr),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, activeErr);
+      },
+    );
   });
 
   test(

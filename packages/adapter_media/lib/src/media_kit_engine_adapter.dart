@@ -229,6 +229,26 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _reportError(log.text.trim());
   }
 
+  static final RegExp _loopbackPortPattern = RegExp(r'127\.0\.0\.1:(\d+)');
+
+  static int? _extractLoopbackPortFromUri(String? rawUri) {
+    if (rawUri == null || rawUri.isEmpty) return null;
+    final parsed = Uri.tryParse(rawUri);
+    if (parsed == null || parsed.scheme != 'http' || parsed.host != '127.0.0.1') {
+      return null;
+    }
+    return parsed.port;
+  }
+
+  bool _isStaleLoopbackPortError(String text) {
+    final activePort = _extractLoopbackPortFromUri(_state.source?.uri);
+    if (activePort == null) return false;
+    final match = _loopbackPortPattern.firstMatch(text);
+    if (match == null) return false;
+    final errPort = int.tryParse(match.group(1)!);
+    return errPort != null && errPort != activePort;
+  }
+
   bool _isLoopbackConnectivityError(String text) {
     final lower = text.toLowerCase();
     final activeUri = _state.source?.uri.toLowerCase() ?? '';
@@ -243,6 +263,17 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
 
   void _reportError(String text) {
     if (text.isEmpty || text == _lastErrorText) return;
+    // Ignore asynchronous libmpv error logs emitted for a superseded loopback
+    // port after the engine already opened a freshly rebound proxy URI (#128).
+    if (_isStaleLoopbackPortError(text)) {
+      final errPort = _loopbackPortPattern.firstMatch(text)?.group(1) ?? '-';
+      final activePort = _extractLoopbackPortFromUri(_state.source?.uri);
+      _emitDiag(
+        'mpv_stale_loopback_error_ignored errPort=$errPort '
+        'activePort=${activePort ?? '-'}',
+      );
+      return;
+    }
     final isMidPlaybackLoopback =
         _state.duration > Duration.zero && _isLoopbackConnectivityError(text);
     if (_state.duration > Duration.zero && !isMidPlaybackLoopback) {
