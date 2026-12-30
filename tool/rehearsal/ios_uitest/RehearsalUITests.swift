@@ -314,6 +314,8 @@ final class RehearsalUITests: XCTestCase {
         let failedAttempts: Int
     }
 
+    private var cachedAppFrame: CGRect?
+
     private func isValidRect(_ r: CGRect) -> Bool {
         if r.isNull || r.isEmpty || r.isInfinite { return false }
         guard r.origin.x.isFinite && r.origin.y.isFinite &&
@@ -357,7 +359,14 @@ final class RehearsalUITests: XCTestCase {
                 if attempt < maxAttempts { usleep(120_000) }
                 continue
             }
-            let appFrame = app.frame
+            // App frame is constant for a test run (portrait, fixed device): query once.
+            let appFrame: CGRect
+            if let cached = cachedAppFrame {
+                appFrame = cached
+            } else {
+                appFrame = app.frame
+                if isValidRect(appFrame) { cachedAppFrame = appFrame }
+            }
             let kb = app.keyboards.firstMatch
             guard kb.exists else {
                 lastFrame = "none"
@@ -414,18 +423,13 @@ final class RehearsalUITests: XCTestCase {
             let verifiedFrame: CGRect
             if verifyStable {
                 usleep(60_000)
-                let kb2 = app.keyboards.firstMatch
-                let candidate2 = (kind == .key) ? kb2.keys[label] : kb2.buttons[label]
-                guard kb2.exists && candidate2.exists else {
-                    lastFrame = "missing_after_settle"
-                    lastReason = "key_disappeared_during_settle"
-                    if attempt < maxAttempts { usleep(100_000) }
-                    continue
-                }
-                let kbFrame2: CGRect
+                // Re-snapshot only the key itself (one AX query). The keyboard frame
+                // cannot move during a key settle; the key snapshot throws if the key
+                // disappeared, so the extra keyboard exists/snapshot queries were redundant.
+                let candidate2 = candidate
+                let kbFrame2 = kbFrame
                 let snap2: XCUIElementSnapshot
                 do {
-                    kbFrame2 = try kb2.snapshot().frame
                     snap2 = try candidate2.snapshot()
                 } catch {
                     lastFrame = "snapshot_error_after_settle"
@@ -682,6 +686,10 @@ final class RehearsalUITests: XCTestCase {
         _ = dismissQuickPathIntroIfPresent(app)
         var typed = 0
         var missing: [String] = []
+        // Layout memo: once the letters page is confirmed we skip the 4-query
+        // `switchKeyboardToLetters` probe for each following letter. Any digit/symbol
+        // path, or a failed letter tap, resets it so recovery behaviour is unchanged.
+        var lettersKnown = false
 
         if clearCount > 0 {
             for idx in 0..<clearCount {
@@ -730,25 +738,41 @@ final class RehearsalUITests: XCTestCase {
             // may have left the keyboard on the numbers page), then retry fresh
             // keyboard queries across iOS 26.2 Shift-off transitions (`E` -> `e`).
             if ch.isLowercase {
-                if !switchKeyboardToLetters(app) {
-                    missing.append(s)
-                    return KeyboardTypingResult(
-                        ok: false,
-                        typedCount: typed,
-                        missingChars: missing,
-                        failedKey: s,
-                        failedKeyFrame: "none",
-                        failedReason: "layout_switch_to_letters_failed",
-                        failedAttempts: 3
-                    )
+                if !lettersKnown {
+                    if !switchKeyboardToLetters(app) {
+                        missing.append(s)
+                        return KeyboardTypingResult(
+                            ok: false,
+                            typedCount: typed,
+                            missingChars: missing,
+                            failedKey: s,
+                            failedKeyFrame: "none",
+                            failedReason: "layout_switch_to_letters_failed",
+                            failedAttempts: 3
+                        )
+                    }
+                    lettersKnown = true
                 }
-                let lowerRes = tapVerifiedKeyboardKeyAny(
+                var lowerRes = tapVerifiedKeyboardKeyAny(
                     app: app,
                     labels: [s, s.uppercased()],
                     kinds: [.key, .button],
                     maxAttempts: 6,
                     verifyStable: true
                 )
+                if !lowerRes.ok {
+                    lettersKnown = false
+                    if switchKeyboardToLetters(app) {
+                        lettersKnown = true
+                        lowerRes = tapVerifiedKeyboardKeyAny(
+                            app: app,
+                            labels: [s, s.uppercased()],
+                            kinds: [.key, .button],
+                            maxAttempts: 6,
+                            verifyStable: true
+                        )
+                    }
+                }
                 if lowerRes.ok {
                     typed += 1
                     usleep(70_000)
@@ -850,6 +874,7 @@ final class RehearsalUITests: XCTestCase {
             }
 
             // 3) Direct match on the current page for digits/symbols.
+            lettersKnown = false
             let directRes = tapVerifiedKeyboardKeyAny(
                 app: app,
                 labels: [s],

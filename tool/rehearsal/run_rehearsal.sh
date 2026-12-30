@@ -593,8 +593,29 @@ if [ "$G2_STATUS" != "PASS" ] && [ "$SMB2_READY" = "1" ]; then
   USED_ANON_SEED=1
 fi
 
+# Diagnostic-only (default OFF): give test03 a freshly (re)started Simulator so a
+# test02 XCTest-runner/AX wedge cannot contaminate it. Data is preserved (NO erase,
+# NO uninstall): same UDID is shut down and booted again.
+if [ "${REHEARSAL_DIAG_REBOOT_BEFORE_TEST03:-0}" = "1" ]; then
+  echo "DIAG: restarting Simulator $SIM_UDID before test03 (data preserved)..."
+  xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  ci_e2e_run_bounded 30 5 "diag_pre_test03_shutdown" -- \
+    xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+  ci_e2e_run_bounded 60 10 "diag_pre_test03_boot" -- \
+    xcrun simctl boot "$SIM_UDID" || true
+  ci_e2e_run_bounded 240 10 "diag_pre_test03_bootstatus" -- \
+    xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
+  echo "{\"rebooted_before_test03\": true, \"udid\": \"$SIM_UDID\"}" > "$OUT_DIR/diag_reboot_before_test03.json"
+fi
+
 echo "Step 3: Real SMB browse -> import series -> align -> subtitles -> play..."
 run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log" 0 "$UITEST_TIMEOUT_TEST03"
+
+# Diagnostic-only (default OFF): stop after test03; do not run restart/group2/aggregate.
+if [ "${REHEARSAL_DIAG_STOP_AFTER_TEST03:-0}" = "1" ]; then
+  echo "DIAG: stopping after test03 as requested (no full R)."
+  exit 0
+fi
 
 # 9. REAL process kill (NO uninstall, NO data clear!) + DB readback BEFORE restart.
 echo "Terminating $BUNDLE_ID (real process kill, preserving data)..."

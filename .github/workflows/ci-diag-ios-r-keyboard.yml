@@ -1,0 +1,120 @@
+name: Diagnostic-Only iOS R test01-03 Keyboard Speed (no full R)
+
+# Diagnostic-only. Runs R through test03 only (test01 positive control, test02 SMB
+# modal + real save, test03 real browse/import/align/play) with a Simulator restart
+# (data preserved, NO erase/uninstall) between test02 and test03. Skips restart
+# persistence (test04), group2 and aggregation. Never a release/merge gate.
+
+on:
+  push:
+    branches:
+      - 'diag/ios-r-keyboard-20261230'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-ios-r-keyboard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rehearsal-ios-diag:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    env:
+      REHEARSAL_ENFORCE: '0'
+      REHEARSAL_BASE_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+      REHEARSAL_DIAG_REBOOT_BEFORE_TEST03: '1'
+      REHEARSAL_DIAG_STOP_AFTER_TEST03: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip wheelhouse for rehearsal tools
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: macos-py312-impacket-ffmpeg-v1
+
+      - name: Install rehearsal Python tools (SMB2 + ffmpeg)
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install --prefer-binary impacket imageio-ffmpeg
+          python -m py_compile tool/rehearsal/start_smb_server.py tool/rehearsal/inspect_app_db.py tool/rehearsal/aggregate_external_gates.py tool/rehearsal/ios_uitest/build_uitest_proj.py
+          bash -n tool/rehearsal/run_rehearsal.sh tool/rehearsal/check_group2_guard.sh
+          echo "REHEARSAL_PYTHON=$(which python)" >> "$GITHUB_ENV"
+
+      - name: Guard - no typeText/setValue in keyboard path
+        run: |
+          set -euo pipefail
+          if grep -nE '\.typeText\(|\.setValue\(|setValue\(' tool/rehearsal/ios_uitest/RehearsalUITests.swift; then
+            echo "typeText/setValue forbidden"; exit 1
+          fi
+
+      - name: Check preinstalled Samba (no source compile)
+        run: |
+          SMBD_BIN="$(brew --prefix samba 2>/dev/null || echo /usr/local/opt/samba)/sbin/samba-dot-org-smbd"
+          if [ -x "$SMBD_BIN" ]; then
+            echo "REHEARSAL_SMBD_BIN=$SMBD_BIN" >> "$GITHUB_ENV"
+          fi
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Build unsigned iOS release IPA and record SHA-256
+        run: |
+          set -euo pipefail
+          (cd apps/echo_app && flutter build ios --release --no-codesign)
+          mkdir -p dist/rehearsal apps/echo_app/build/ipa/Payload
+          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
+          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa Payload)
+          shasum -a 256 dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa | tee dist/rehearsal/ipa.sha256
+
+      - name: Build real EchoApp for iOS Simulator
+        working-directory: apps/echo_app
+        run: |
+          set -euo pipefail
+          flutter build ios --simulator --debug
+
+      - name: Run R test01-03 only (diag)
+        timeout-minutes: 55
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          bash tool/rehearsal/run_rehearsal.sh
+
+      - name: Per-test timing / tap summary
+        if: always()
+        run: |
+          set +e
+          cd dist/rehearsal
+          for t in uitest_01_positive_control uitest_02_g2_smb_modal uitest_03_g3_g5_pre_kill; do
+            s="${t}_timeout_summary.json"
+            [ -f "$s" ] && python3 -c "import json,sys; d=json.load(open('$s')); print('$t', d.get('status'), 'elapsed_sec=', d.get('elapsed_sec'), 'exit=', d.get('exit_code'))"
+            [ -f "$t.log" ] && echo "$t taps=$(grep -c 'Tap Application' $t.log) runner_restart=$(grep -c 'Restarting after unexpected exit' $t.log)"
+          done
+          cat step_02_g2_smb_modal.json 2>/dev/null | head -40
+          cat diag_reboot_before_test03.json 2>/dev/null
+
+      - name: Upload diag evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-ios-r-keyboard-evidence
+          path: dist/rehearsal/
+          retention-days: 14
