@@ -754,6 +754,14 @@ final class FrameThumbnailMetadataProbe implements MediaMetadataProbe {
         EchoError(code: EchoErrorCode.cancelled, message: '元数据探测已取消'),
       );
     }
+    if (MediaSourceHandle.isManagedLocalReference(sourceUri)) {
+      return const Err<MediaMetadata, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '受管本地引用需先解析为实际文件路径后再探测元数据',
+        ),
+      );
+    }
     final handleRes = MediaSourceHandle.create(
       uri: sourceUri,
       scheme: MpvAudioFilterBuilder.inferScheme(sourceUri),

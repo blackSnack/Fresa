@@ -615,6 +615,16 @@ void main() {
       expect(diagRes.isOk, isTrue);
       expect(diagRes.valueOrNull!.firstFrameJpeg, isNull);
       expect(diagRes.valueOrNull!.thumbnailFailureReason, isNotNull);
+
+      // Raw managed opaque references must fail fast (0ms, no libmpv stall).
+      for (final rawRef in const <String>[
+        'phasset://ASSET-10S%2FL0%2F001/Clip10s.mov',
+        'local-bookmark://FAKE_TOKEN',
+      ]) {
+        final rawRes = await diagProbe.probe(rawRef, mediaType: 'video');
+        expect(rawRes.isErr, isTrue);
+        expect(rawRes.errorOrNull!.code, EchoErrorCode.invalidInput);
+      }
     });
 
     test('probeMedia skips frame extraction when captureFrame=false and uses fast keyframe seek for remote HTTP/SMB sources', () async {
