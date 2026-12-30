@@ -2076,6 +2076,7 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   bool _isAtBottom = false;
   int? _lastFixedCueIndex;
   bool _scrollSyncScheduled = false;
+  bool _anchorSyncScheduled = false;
   int? _activeTokenIndex;
   int? _activeTokenCueIndex;
 
@@ -2119,6 +2120,15 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         _fixedScrollController.jumpTo(0.0);
       }
       _syncScrollIndicators();
+    });
+  }
+
+  void _scheduleAnchorSync() {
+    if (_anchorSyncScheduled || widget.uiState.popoverWord == null) return;
+    _anchorSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _anchorSyncScheduled = false;
+      _syncActiveWordAnchor();
     });
   }
 
@@ -2309,11 +2319,13 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         NotificationListener<ScrollMetricsNotification>(
                           onNotification: (_) {
                             _scheduleScrollSync();
+                            if (showPopover) _scheduleAnchorSync();
                             return false;
                           },
                           child: NotificationListener<ScrollNotification>(
                             onNotification: (_) {
                               _syncScrollIndicators();
+                              if (showPopover) _scheduleAnchorSync();
                               return false;
                             },
                             child: Scrollbar(

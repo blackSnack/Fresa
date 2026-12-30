@@ -478,5 +478,149 @@ void main() {
         await tester.binding.setSurfaceSize(null);
       },
     );
+
+    testWidgets(
+      'anchored word popover tracks tapped word vertically when scrolling an overflowing cue',
+      (tester) async {
+        const longRequest = PlayerLaunchRequest(
+          mediaId: 'issue-290-scroll-media',
+          title: 'Scroll Anchor Test',
+          sourceScheme: 'asset',
+          sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 0,
+              endMs: 12000,
+              text:
+                  'Long after midnight when the coastal train finally vanished '
+                  'beyond the silvery cliffs she opened the weathered notebook '
+                  'and whispered bouncer while checking every single door along '
+                  'the quiet harbor corridor before the lantern flickered out '
+                  'across the cobblestone street tonight until dawn returned '
+                  'through the misty garden gate beyond the ancient lighthouse '
+                  'wall where fishermen gathered early every morning to repair '
+                  'their wooden boats and sing old ballads across the bay '
+                  'beneath drifting clouds.',
+              translation:
+                  '午夜过后很久，当沿海列车终于消失在银色悬崖之外时，她翻开风化的笔记本轻声念着保安这个词，在灯笼熄灭前逐一检查港口走廊上的每一扇门。',
+            ),
+          ],
+        );
+
+        await tester.binding.setSurfaceSize(const Size(393, 852));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...requiredFakePlayerPortOverrides(),
+              playerMediaEngineProvider.overrideWithValue(fakeEngine),
+              audioSessionBridgeProvider
+                  .overrideWithValue(FakeAudioSessionBridge()),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.ios,
+                formFactor: DeviceFormFactor.phone,
+                orientation: ScreenOrientation.portrait,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(393, 852),
+                    padding: EdgeInsets.only(top: 59, bottom: 34),
+                    viewPadding: EdgeInsets.only(top: 59, bottom: 34),
+                  ),
+                  child: Scaffold(
+                    body: IntensivePlayerView(
+                      request: longRequest,
+                      onBack: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final stageFinder =
+            find.byKey(const ValueKey<String>('player_subtitle_stage'));
+        final wordFinder = find.descendant(
+          of: stageFinder,
+          matching: find.text('bouncer'),
+        );
+        await tester.ensureVisible(wordFinder);
+        await tester.pumpAndSettle();
+        final wordRectBefore = tester.getRect(wordFinder);
+        await tester.tap(wordFinder);
+        await tester.pumpAndSettle();
+
+        final popFinder =
+            find.byKey(const ValueKey<String>('player_word_popover'));
+        expect(popFinder, findsOneWidget);
+        final frameBefore = tester.widget<AnchoredWordPopoverFrame>(
+          find.byType(AnchoredWordPopoverFrame),
+        );
+        final popRectBefore = tester.getRect(popFinder);
+        final arrowTipBefore = frameBefore.placement.placeBelow
+            ? popRectBefore.top - 8.0
+            : popRectBefore.bottom + 8.0;
+        final anchorToArrowDeltaBefore = frameBefore.placement.placeBelow
+            ? arrowTipBefore - wordRectBefore.bottom
+            : wordRectBefore.top - arrowTipBefore;
+        expect(
+          anchorToArrowDeltaBefore,
+          inInclusiveRange(2.0, 24.0),
+          reason:
+              'placeBelow=${frameBefore.placement.placeBelow} '
+              'word=$wordRectBefore pop=$popRectBefore',
+        );
+
+        // Scroll the subtitle card slightly while popover stays open.
+        final scrollFinder = find.descendant(
+          of: stageFinder,
+          matching: find.byType(Scrollable),
+        );
+        final scrollable = tester.state<ScrollableState>(scrollFinder);
+        expect(scrollable.position.maxScrollExtent, greaterThan(40.0));
+        final beforePixels = scrollable.position.pixels;
+        final targetDelta =
+            (scrollable.position.maxScrollExtent - beforePixels) >= 40.0
+                ? 36.0
+                : -36.0;
+        scrollable.position.jumpTo(
+          (beforePixels + targetDelta)
+              .clamp(0.0, scrollable.position.maxScrollExtent),
+        );
+        await tester.pumpAndSettle();
+
+        final wordRectAfter = tester.getRect(wordFinder);
+        final actualWordDelta = wordRectAfter.top - wordRectBefore.top;
+        expect(actualWordDelta.abs(), greaterThan(15.0));
+
+        final frameAfter = tester.widget<AnchoredWordPopoverFrame>(
+          find.byType(AnchoredWordPopoverFrame),
+        );
+        final popRectAfter = tester.getRect(popFinder);
+        final arrowTipAfter = frameAfter.placement.placeBelow
+            ? popRectAfter.top - 8.0
+            : popRectAfter.bottom + 8.0;
+        final anchorToArrowDeltaAfter = frameAfter.placement.placeBelow
+            ? arrowTipAfter - wordRectAfter.bottom
+            : wordRectAfter.top - arrowTipAfter;
+        expect(
+          anchorToArrowDeltaAfter,
+          closeTo(anchorToArrowDeltaBefore, 2.0),
+          reason:
+              'Popover arrow must re-sync when the overflowing cue scrolls '
+              '(word moved $actualWordDelta, before=$arrowTipBefore, after=$arrowTipAfter)',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
