@@ -14,18 +14,30 @@ import 'package:material_ui/material_ui.dart';
 
 import 'support/fake_player_ports.dart';
 
-Directory _resolveFlutterMaterialFontsDir() {
+File? _findFileCaseInsensitive(Directory dir, List<String> lowerNames) {
+  if (!dir.existsSync()) return null;
+  final wanted = lowerNames.toSet();
+  try {
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      final base = entity.uri.pathSegments.isEmpty
+          ? ''
+          : entity.uri.pathSegments.last.toLowerCase();
+      if (wanted.contains(base)) return entity;
+    }
+  } catch (_) {}
+  return null;
+}
+
+Directory? _resolveFlutterMaterialFontsDir() {
   final candidates = <String>[
     if (Platform.environment['FLUTTER_ROOT'] case final root?
         when root.isNotEmpty)
       '$root${Platform.pathSeparator}bin${Platform.pathSeparator}cache'
           '${Platform.pathSeparator}artifacts${Platform.pathSeparator}material_fonts',
   ];
-  // Inside `flutter test`, Platform.resolvedExecutable resolves to
-  // <flutter>/bin/cache/dart-sdk/bin/dart(.exe); walk up to find the SDK's
-  // bundled proportional fonts portably on Windows, Linux CI, and macOS.
   var dir = File(Platform.resolvedExecutable).parent;
-  for (var i = 0; i < 6; i++) {
+  for (var i = 0; i < 8; i++) {
     candidates.add(
       '${dir.path}${Platform.pathSeparator}artifacts'
       '${Platform.pathSeparator}material_fonts',
@@ -40,21 +52,18 @@ Directory _resolveFlutterMaterialFontsDir() {
   }
   for (final path in candidates) {
     final candidate = Directory(path);
-    if (candidate.existsSync() &&
-        File('$path${Platform.pathSeparator}roboto-regular.ttf')
-            .existsSync()) {
+    if (_findFileCaseInsensitive(
+          candidate,
+          const <String>['roboto-regular.ttf'],
+        ) !=
+        null) {
       return candidate;
     }
   }
-  throw StateError(
-    'Unable to locate Flutter SDK material_fonts (roboto-regular.ttf). '
-    'Searched: ${candidates.join(', ')}',
-  );
+  return null;
 }
 
 Future<void> _loadPortableTestFonts() async {
-  final fontsDir = _resolveFlutterMaterialFontsDir();
-
   Future<void> loadFont(String family, List<String> paths) async {
     final loader = FontLoader(family);
     var loaded = false;
@@ -68,21 +77,64 @@ Future<void> _loadPortableTestFonts() async {
   }
 
   final sep = Platform.pathSeparator;
-  final robotoRegular = '${fontsDir.path}${sep}roboto-regular.ttf';
-  final robotoMedium = '${fontsDir.path}${sep}roboto-medium.ttf';
-  final robotoBold = '${fontsDir.path}${sep}roboto-bold.ttf';
-  final materialIcons = '${fontsDir.path}${sep}materialicons-regular.otf';
-
-  // Always load reproducible proportional fonts from the Flutter SDK so layout
-  // geometry assertions behave identically without environment variables on
-  // Windows, Ubuntu CI, and macOS (never silently falling back to square Ahem).
-  await loadFont('Inter', <String>[
-    robotoRegular,
-    robotoMedium,
-    robotoBold,
-  ]);
-  await loadFont('SF Mono', <String>[robotoRegular]);
-  await loadFont('MaterialIcons', <String>[materialIcons]);
+  final fontsDir = _resolveFlutterMaterialFontsDir();
+  if (fontsDir != null) {
+    final regular = _findFileCaseInsensitive(
+      fontsDir,
+      const <String>['roboto-regular.ttf'],
+    );
+    final medium = _findFileCaseInsensitive(
+      fontsDir,
+      const <String>['roboto-medium.ttf'],
+    );
+    final bold = _findFileCaseInsensitive(
+      fontsDir,
+      const <String>['roboto-bold.ttf'],
+    );
+    final icons = _findFileCaseInsensitive(
+      fontsDir,
+      const <String>['materialicons-regular.otf'],
+    );
+    await loadFont('Inter', <String>[
+      if (regular != null) regular.path,
+      if (medium != null) medium.path,
+      if (bold != null) bold.path,
+    ]);
+    await loadFont('SF Mono', <String>[if (regular != null) regular.path]);
+    await loadFont('MaterialIcons', <String>[if (icons != null) icons.path]);
+  } else {
+    final systemRoots = <Directory>[
+      Directory('/usr/share/fonts'),
+      Directory('/usr/local/share/fonts'),
+      Directory('/System/Library/Fonts'),
+      Directory(r'C:\Windows\Fonts'),
+    ];
+    File? proportional;
+    File? mono;
+    for (final root in systemRoots) {
+      proportional ??= _findFileCaseInsensitive(root, const <String>[
+        'roboto-regular.ttf',
+        'liberationsans-regular.ttf',
+        'dejavusans.ttf',
+        'notosans-regular.ttf',
+        'segoeui.ttf',
+        'arial.ttf',
+      ]);
+      mono ??= _findFileCaseInsensitive(root, const <String>[
+        'liberationmono-regular.ttf',
+        'dejavusansmono.ttf',
+        'consola.ttf',
+      ]);
+      if (proportional != null && mono != null) break;
+    }
+    if (proportional == null) {
+      throw StateError(
+        'Unable to locate Flutter SDK material_fonts or system proportional font.',
+      );
+    }
+    await loadFont('Inter', <String>[proportional.path]);
+    await loadFont('SF Mono', <String>[(mono ?? proportional).path]);
+  }
 
   // Optional CJK fallback strictly for readable screenshot PNGs; layout metrics
   // remain governed by the portable SDK fonts loaded above.
