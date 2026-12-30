@@ -924,7 +924,7 @@ void main() {
     );
 
     testWidgets(
-      'A v2 parity: long cue top-aligns with scroll fade & hint pill, hides at bottom, keeps 1.257 rhythm / 5pt gap / 10pt pad / dashed divider',
+      'A v3 (#292) parity: short & multi-line cues top-align near video, placeholder stays centered, long cue scrolls with fade & hint pill, 1.257 rhythm / 5pt gap / 10pt pad / dashed divider preserved',
       (tester) async {
         final ctx = await pumpPhonePlayer(
           tester,
@@ -936,8 +936,11 @@ void main() {
             find.byKey(const ValueKey<String>('player_subtitle_stage'));
         final subRect = tester.getRect(stageFinder);
         final baseYs = captureControlTopYs(tester);
+        final videoBottom = tester
+            .getRect(find.byKey(const ValueKey<String>('player_video_stage')))
+            .bottom;
 
-        // Non-scrolling 3-line cue: no scroll fade or hint pill, exact A v2 line rhythm.
+        // Non-scrolling 3-line cue: no scroll fade or hint pill, exact A v2/v3 line rhythm.
         expect(
           find.byKey(const ValueKey<String>('subtitle_scroll_fade')),
           findsNothing,
@@ -974,27 +977,64 @@ void main() {
         expect(resolvedPad.top, closeTo(10.0, 0.01));
         expect(resolvedPad.bottom, closeTo(12.0, 0.01));
 
-        // 1-line cue stays centered per approved A v2 prototype (reference point for #292).
+        // #292 A v3: 3-line cue top-aligns right below the video edge.
+        final cue3Top = tester
+            .getRect(find.descendant(of: stageFinder, matching: find.text('We')).first)
+            .top;
+        expect(
+          cue3Top - subRect.top,
+          lessThanOrEqualTo(24.0),
+          reason: 'A v3 (#292) top-aligns 3-line cue inside fixed card',
+        );
+        expect(
+          cue3Top - videoBottom,
+          closeTo(29.5, 3.0),
+          reason: 'gap 8 + border 1 + pad 10 + CEFR slot 10.5 ≈ 29.5pt',
+        );
+        expectZeroYShift(baseYs, captureControlTopYs(tester), '3-line cue A v3');
+
+        // #292 A v3: 1-line short cue top-aligns close to video (~29.5pt, NOT centered).
         await ctx.engine.seek(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
         final cue1Top = tester
             .getRect(find.descendant(of: stageFinder, matching: find.text('It')).first)
             .top;
-        final videoBottom = tester
-            .getRect(find.byKey(const ValueKey<String>('player_video_stage')))
-            .bottom;
+        expect(
+          cue1Top - subRect.top,
+          lessThanOrEqualTo(24.0),
+          reason: 'A v3 (#292) top-aligns short cue inside fixed card',
+        );
         expect(
           cue1Top - videoBottom,
-          greaterThan(90.0),
+          closeTo(29.5, 3.0),
           reason:
-              'A v2 keeps short cues vertically centered (see #292 for A v3 top-anchor candidate)',
+              'A v3 (#292) anchors short cue ~29.5pt below video bottom edge',
         );
-        expectZeroYShift(baseYs, captureControlTopYs(tester), '1-line cue A v2');
+        expectZeroYShift(baseYs, captureControlTopYs(tester), '1-line cue A v3');
         await maybeSaveScreenshot(
           tester,
           ctx.boundaryKey,
-          '262_269_av2_pro_393x852_1line_bilingual.png',
+          '262_269_av3_pro_393x852_1line_bilingual.png',
         );
+
+        // Hidden placeholder remains vertically centered inside the fixed card.
+        await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+        await tester.pumpAndSettle();
+        final hiddenPlaceholder = find.descendant(
+          of: stageFinder,
+          matching: find.text('字幕已隐藏'),
+        );
+        if (hiddenPlaceholder.evaluate().isNotEmpty) {
+          final phCenterY = tester.getRect(hiddenPlaceholder.first).center.dy;
+          expect(
+            (phCenterY - subRect.center.dy).abs(),
+            lessThanOrEqualTo(12.0),
+            reason: 'Hidden placeholder must stay vertically centered',
+          );
+        }
+        expectZeroYShift(baseYs, captureControlTopYs(tester), 'hidden A v3');
+        await tester.tap(find.byKey(const ValueKey<String>('player_sub_hide_btn')));
+        await tester.pumpAndSettle();
 
         // Overflowing long cue: top-aligns + shows bottom fade & scroll hint pill.
         await ctx.engine.seek(const Duration(milliseconds: 16000));
@@ -1030,7 +1070,7 @@ void main() {
         await maybeSaveScreenshot(
           tester,
           ctx.boundaryKey,
-          '262_269_av2_pro_393x852_long_top_fade.png',
+          '262_269_av3_pro_393x852_long_top_fade.png',
         );
 
         // Scroll to the very bottom -> fade & pill disappear cleanly so final line is clear.
@@ -1104,6 +1144,139 @@ void main() {
           expectZeroYShift(preControls, postControls, '#335 ${entry.label}');
         }
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '#292 invariance: iPad portrait stays centered and iPad landscape/desktop wide keep two-column side rail',
+      (tester) async {
+        // iPad portrait (768x1024, fixedFrame == false, desktopInline == false) -> stays centered.
+        final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+        final ipadPortEngine = FakeMediaEngine(duration: const Duration(seconds: 30));
+        addTearDown(ipadPortEngine.dispose);
+        await tester.binding.setSurfaceSize(const Size(768, 1024));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              ...requiredFakePlayerPortOverrides(),
+              playerMediaEngineProvider.overrideWithValue(ipadPortEngine),
+              audioSessionBridgeProvider
+                  .overrideWithValue(FakeAudioSessionBridge()),
+            ],
+            child: EchoDeviceClassScope(
+              deviceClass: const DeviceClass(
+                os: HostOperatingSystem.ios,
+                formFactor: DeviceFormFactor.tablet,
+                orientation: ScreenOrientation.portrait,
+              ),
+              child: MaterialApp(
+                theme: buildEchoTheme(tokens, Brightness.light),
+                home: Scaffold(
+                  body: IntensivePlayerView(
+                    request: PlayerLaunchRequest(
+                      mediaId: 'm-ipad-port-292',
+                      title: 'iPad Portrait Invariance',
+                      sourceScheme: 'asset',
+                      sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+                      cues: sampleCues,
+                    ),
+                    onBack: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await ipadPortEngine.seek(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        final ipadSubRect = tester.getRect(
+          find.byKey(const ValueKey<String>('player_subtitle_stage')),
+        );
+        final ipadWordCenterY = tester
+            .getRect(
+              find.descendant(
+                of: find.byKey(const ValueKey<String>('player_subtitle_stage')),
+                matching: find.text('It'),
+              ).first,
+            )
+            .center
+            .dy;
+        // Short cue in iPad portrait stays well away from the top edge (centered).
+        expect(ipadWordCenterY - ipadSubRect.top, greaterThan(100.0));
+        expect(
+          find.byKey(const ValueKey<String>('player_dict_card')),
+          findsNothing,
+        );
+
+        // iPad landscape (1024x768) and desktop (1280x800) keep right side rail.
+        for (final entry in const <({Size size, DeviceClass dc})>[
+          (
+            size: Size(1024, 768),
+            dc: DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.tablet,
+              orientation: ScreenOrientation.landscape,
+            ),
+          ),
+          (
+            size: Size(1280, 800),
+            dc: DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+          ),
+          (
+            size: Size(1280, 800),
+            dc: DeviceClass(
+              os: HostOperatingSystem.macos,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+          ),
+        ]) {
+          await tester.binding.setSurfaceSize(entry.size);
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: <Override>[
+                ...requiredFakePlayerPortOverrides(),
+                playerMediaEngineProvider.overrideWithValue(ipadPortEngine),
+                audioSessionBridgeProvider
+                    .overrideWithValue(FakeAudioSessionBridge()),
+              ],
+              child: EchoDeviceClassScope(
+                deviceClass: entry.dc,
+                child: MaterialApp(
+                  theme: buildEchoTheme(tokens, Brightness.light),
+                  home: Scaffold(
+                    body: IntensivePlayerView(
+                      request: PlayerLaunchRequest(
+                        mediaId: 'm-wide-292-${entry.dc.os.name}',
+                        title: 'Wide Invariance',
+                        sourceScheme: 'asset',
+                        sourceUri: 'assets/demo/demo_sprite_fright.mp4',
+                        cues: sampleCues,
+                      ),
+                      onBack: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey<String>('player_dict_card')),
+            findsOneWidget,
+            reason: '${entry.dc.os.name} ${entry.dc.formFactor.name} keeps side rail',
+          );
+          expect(
+            find.byKey(const ValueKey<String>('player_transcript_card')),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        }
       },
     );
   });

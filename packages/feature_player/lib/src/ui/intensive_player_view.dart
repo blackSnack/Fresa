@@ -2294,7 +2294,8 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
             ? const EdgeInsets.fromLTRB(10, 10, 10, 12)
             : const EdgeInsets.fromLTRB(18, 12, 18, 12);
         final contentAlignment =
-            (widget.desktopInline && !isPlaceholder) || _canScroll
+            ((widget.desktopInline || widget.fixedFrame) && !isPlaceholder) ||
+                    _canScroll
                 ? Alignment.topCenter
                 : Alignment.center;
         final cardPadding = usesSharedScrollCueFrame
