@@ -578,6 +578,24 @@ concurrency:
       );
     });
 
+    test('simctl boot in an earlier step than cold build is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '      - name: E2E\n',
+          '      - name: Pre-boot\n'
+              '        shell: bash\n'
+              '        run: |\n'
+              '          set -euo pipefail\n'
+              '          xcrun simctl boot "\$SIM_UDID" || true\n'
+              '      - name: E2E\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('calls "xcrun simctl boot" in an earlier step than "flutter build ios --simulator"'),
+      );
+    });
+
     test('hardcoded removed_no_duplicate_build outcome is rejected', () {
       final v = ciViolations(
         mutate(

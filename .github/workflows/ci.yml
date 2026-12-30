@@ -661,7 +661,7 @@ jobs:
           echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
-      - name: Pre-boot iOS Simulator in background
+      - name: Select iOS Simulator & disable hardware keyboard
         shell: bash
         run: |
           set -euo pipefail
@@ -702,7 +702,10 @@ jobs:
           with open(p, "wb") as f:
               plistlib.dump(d, f)
           '
-          xcrun simctl boot "$SIM_UDID" || true
+          # Do NOT boot the Simulator here: Run 52635477515 proved pre-booting
+          # before fixture prep and cold compile inflated fixture prep to 454s,
+          # pre-Building SPM/xcodebuild to 313-458s (vs 59.4s without Simulator),
+          # and pod install to 24.8-58.3s (vs 3.7s without Simulator).
       - name: Prepare Group A ffmpeg & MKV fixtures
         id: prep_group_a
         timeout-minutes: 10
@@ -832,7 +835,8 @@ jobs:
           ci_e2e_stage "http_fixture_server_smb_align" "port=$HTTP_PORT"
           ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_A_FIXTURE_DIR" >/dev/null
-          # Phase 1: Cold compile overlapping Simulator boot (separate from runtime budget).
+          # Phase 1: Cold compile with Simulator still shut down (separate from runtime budget;
+          # avoids Simulator boot CPU/IO thrashing during SPM, pod install, and Xcode compile).
           ci_e2e_stage "flutter_build_smb_align" "udid=$SIM_UDID"
           T0=$(date +%s)
           BUILD_RC=0
@@ -853,11 +857,12 @@ jobs:
           fi
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
           BUILD_OUTCOME="success"
-          # Phase 2: Wait for Simulator readiness AFTER compile.
+          # Phase 2: Boot and wait for Simulator readiness strictly AFTER cold compile.
           ci_e2e_stage "simctl_bootstatus_smb_align" "udid=$SIM_UDID"
           T0=$(date +%s)
           BOOT_RC=0
           set +e
+          xcrun simctl boot "$SIM_UDID" || true
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_smb_align" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?
@@ -1307,13 +1312,12 @@ jobs:
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
-      - name: 'Cache deterministic #131 32-min MKV fixture'
-        id: cache_clip131_fixture
-        uses: actions/cache@v4
+      - name: Restore #131 32-min MKV fixture cache
+        id: restore_clip131_fixture
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
-          save-always: true
       - name: Bootstrap workspace
         run: flutter pub get
       - name: Resolve short SHA
@@ -1325,7 +1329,7 @@ jobs:
           echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
-      - name: Pre-boot iOS Simulator in background
+      - name: Select iOS Simulator (boot deferred until after cold build)
         shell: bash
         run: |
           set -euo pipefail
@@ -1346,7 +1350,7 @@ jobs:
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
-          xcrun simctl boot "$SIM_UDID" || true
+          # Do NOT boot the Simulator before fixture prep and cold compile (Run 52635477515).
       - name: Prepare Group B ffmpeg & MKV fixtures
         id: prep_group_b
         timeout-minutes: 10
@@ -1415,6 +1419,12 @@ jobs:
           echo "CLIP131_FIXTURE_DIR=$CLIP_DIR" >> "$GITHUB_ENV"
           echo "GROUP_B_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
           echo "Prepared Group B fixtures in $((T1 - T0))s"
+      - name: Save #131 32-min MKV fixture cache
+        if: success() && steps.restore_clip131_fixture.outputs.cache-hit != 'true' && env.FIXTURE_CACHE_HIT == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
         timeout-minutes: 25
@@ -1473,7 +1483,8 @@ jobs:
           ci_e2e_stage "http_fixture_server_playback" "port=$HTTP_PORT"
           ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAYBACK_FIXTURE_DIR" >/dev/null
-          # Phase 1: Cold compile overlapping Simulator boot.
+          # Phase 1: Cold compile with Simulator still shut down (Run 52635477515 proved
+          # pre-booting pushed pre-Building SPM/xcodebuild to 458s vs 59.4s without Simulator).
           ci_e2e_stage "flutter_build_playback" "udid=$SIM_UDID"
           T0=$(date +%s)
           BUILD_RC=0
@@ -1494,11 +1505,12 @@ jobs:
           fi
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
           BUILD_OUTCOME="success"
-          # Phase 2: Wait for Simulator readiness AFTER compile.
+          # Phase 2: Boot and wait for Simulator readiness strictly AFTER cold compile.
           ci_e2e_stage "simctl_bootstatus_playback" "udid=$SIM_UDID"
           T0=$(date +%s)
           BOOT_RC=0
           set +e
+          xcrun simctl boot "$SIM_UDID" || true
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_playback" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?

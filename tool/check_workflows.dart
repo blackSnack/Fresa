@@ -439,6 +439,20 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         '"removed_no_duplicate_build" (must record real phase outcomes)',
       );
     }
+    final firstBuildStepIdx = stepMaps.indexWhere((s) =>
+        RegExp(r'flutter\s+build\s+ios\s+--simulator\b')
+            .hasMatch(s['run']?.toString() ?? ''));
+    final firstBootStepIdx = stepMaps.indexWhere((s) =>
+        RegExp(r'xcrun\s+simctl\s+boot\b').hasMatch(s['run']?.toString() ?? ''));
+    if (firstBuildStepIdx >= 0 &&
+        firstBootStepIdx >= 0 &&
+        firstBootStepIdx < firstBuildStepIdx) {
+      violations.add(
+        '$wfName: job "$jobName" calls "xcrun simctl boot" in an earlier step '
+        'than "flutter build ios --simulator" (pre-booting before cold compile '
+        'thrashes macos-15-intel CPU/IO; boot only in Phase 2 after build)',
+      );
+    }
     for (final step in stepMaps) {
       final stepName = step['name']?.toString() ?? '?';
       final raw = step['run']?.toString() ?? '';
