@@ -793,9 +793,14 @@ jobs:
           ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_A_FIXTURE_DIR" >/dev/null
           ci_e2e_stage "flutter_drive_smb_align" "udid=$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'smb_align\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'smb_align\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=smb_align \
           SIMCTL_CHILD_ECHO_E2E_SUITE=smb_align \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
@@ -903,9 +908,14 @@ jobs:
           http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
           ' "$E2E_HTTP_PORT" "$GROUP_A_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID"
           ci_e2e_stage "flutter_drive_issue296" "udid=$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'issue296\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'issue296\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=issue296 \
           SIMCTL_CHILD_ECHO_E2E_SUITE=issue296 \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
@@ -999,9 +1009,14 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           ci_e2e_stage "flutter_drive_subtitle_layout" "udid=$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'subtitle_layout\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'subtitle_layout\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=subtitle_layout \
           SIMCTL_CHILD_ECHO_E2E_SUITE=subtitle_layout \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
@@ -1285,9 +1300,14 @@ jobs:
           ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_B_FIXTURE_DIR" >/dev/null
           ci_e2e_stage "flutter_drive_playback" "udid=$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'playback_progress\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'playback_progress\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=playback_progress \
           SIMCTL_CHILD_ECHO_E2E_SUITE=playback_progress \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
@@ -1371,9 +1391,14 @@ jobs:
           ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_B_FIXTURE_DIR" >/dev/null
           ci_e2e_stage "flutter_drive_clip_save" "udid=$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'clip_save\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'clip_save\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=clip_save \
           SIMCTL_CHILD_ECHO_E2E_SUITE=clip_save \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \

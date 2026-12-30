@@ -76,8 +76,8 @@ melos:
       private: true
       env:
         DART_TEST_CONFIG: ../../dart_test.yaml
-      run: dart run melos exec --flutter --dir-exists="test" --concurrency=1 --group-logs -- "flutter test --no-pub -j 4"
-      description: Run Flutter package tests with 4-isolate intra-package parallelism and root dart_test.yaml.
+      run: dart run melos exec --flutter --dir-exists="test" --concurrency=4 --group-logs -- "flutter test --no-pub -j 2"
+      description: Run Flutter package tests with 4-package x 2-isolate parallelism and root dart_test.yaml.
 
     test:affected:
       steps:
