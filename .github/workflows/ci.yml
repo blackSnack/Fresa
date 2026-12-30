@@ -1238,25 +1238,10 @@ jobs:
               --drive-timeout 350 \
               --max-attempts 2 \
               --summary-json "$OUT_DIR/launch_summary.json" \
-            2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
-              printf '%s\n' "$line"
-              case "$line" in
-                *ECHO_SIM_REC_START*)
-                  if [ ! -s "$REC_PID_FILE" ]; then
-                    ci_e2e_start_recorder "$SIM_UDID" "$OUT_DIR/ios_layout_session.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
-                  fi
-                  ;;
-                *ECHO_SIM_SHOT:\ *)
-                  SHOT_NAME=$(printf '%s\n' "$line" | sed 's/.*ECHO_SIM_SHOT: //' | tr -d '\r ')
-                  if [ -n "$SHOT_NAME" ]; then
-                    xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_${SHOT_NAME}" </dev/null >/dev/null 2>&1 || true
-                  fi
-                  ;;
-                *ECHO_SIM_REC_STOP*)
-                  ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
-                  ;;
-              esac
-            done
+            2>&1 | tee "$OUT_DIR/test.log" | python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" watch \
+              --meta-json "$OUT_DIR/sim_shots_ts.json" \
+              --start-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' start-recorder '$SIM_UDID' '$OUT_DIR/ios_layout_session.mp4' '$REC_PID_FILE' '$OUT_DIR/sim_rec.log' >/dev/null || true" \
+              --stop-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' stop-recorder '$REC_PID_FILE' 8 || true"
           DRIVE_RC=${PIPESTATUS[0]}
           set -e
           DRIVE_SEC=$(( $(date +%s) - T0 ))
@@ -1265,6 +1250,20 @@ jobs:
           APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
           if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
             cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+          fi
+          if [ -s "$OUT_DIR/ios_layout_session.mp4" ] && [ -s "$OUT_DIR/sim_shots_ts.json" ]; then
+            if command -v ffmpeg >/dev/null 2>&1; then
+              EXTRACT_FFMPEG=$(command -v ffmpeg)
+            else
+              EXTRACT_FFMPEG=$("$HOME/.cache/echo-ffmpeg-venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' 2>/dev/null || true)
+            fi
+            if [ -n "${EXTRACT_FFMPEG:-}" ] && [ -x "$EXTRACT_FFMPEG" ]; then
+              python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" extract \
+                --ffmpeg "$EXTRACT_FFMPEG" \
+                --video "$OUT_DIR/ios_layout_session.mp4" \
+                --meta-json "$OUT_DIR/sim_shots_ts.json" \
+                --out-dir "$OUT_DIR" || true
+            fi
           fi
           ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
             xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
