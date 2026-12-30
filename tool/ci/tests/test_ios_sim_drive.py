@@ -58,6 +58,7 @@ class _FakeSimOps(drv.SimOps):
 
         self.launch_cmds: List[List[str]] = []
         self.drive_cmds: List[List[str]] = []
+        self.drive_envs: List[Optional[dict[str, str]]] = []
         self.terminated = 0
         self.closed = 0
         self.reaped_calls = 0
@@ -145,9 +146,14 @@ class _FakeSimOps(drv.SimOps):
         return list(self.crash_reports)
 
     def run_flutter_drive(
-        self, cmd: List[str], timeout_sec: float, grace_sec: float
+        self,
+        cmd: List[str],
+        timeout_sec: float,
+        grace_sec: float,
+        env: Optional[dict[str, str]] = None,
     ) -> Tuple[int, bool, float]:
         self.drive_cmds.append(cmd)
+        self.drive_envs.append(env)
         return self.drive_result
 
 
@@ -246,9 +252,14 @@ class TestIosSimDrive(unittest.TestCase):
             self.assertEqual(summary["discovery_source"], "console_pty")
             self.assertEqual(summary["vm_service_port"], 55501)
             self.assertEqual(summary["vm_service_uri_redacted"], "http://127.0.0.1:55501/<redacted>/")
+            self.assertEqual(summary["driver_mode"], "direct_dart_driver")
             self.assertEqual(summary["stale_log_streams_reaped"], 1)
             self.assertEqual(len(ops.drive_cmds), 1)
-            self.assertIn("--use-existing-app=http://127.0.0.1:55501/tok123=/", ops.drive_cmds[0])
+            self.assertEqual(ops.drive_cmds[0][-1], drv.DEFAULT_DRIVER)
+            self.assertNotIn("tok123=", " ".join(ops.drive_cmds[0]))
+            self.assertNotIn("--use-existing-app", " ".join(ops.drive_cmds[0]))
+            self.assertIsNotNone(ops.drive_envs[0])
+            self.assertEqual(ops.drive_envs[0]["VM_SERVICE_URL"], "http://127.0.0.1:55501/tok123=/")
             self.assertNotIn("--disable-service-auth-codes", ops.launch_cmds[0])
             self.assertIn("--console-pty", ops.launch_cmds[0])
             self.assertIn("--start-paused", ops.launch_cmds[0])
@@ -338,7 +349,8 @@ class TestIosSimDrive(unittest.TestCase):
         self.assertEqual(summary["discovery_source"], "log_show")
         self.assertEqual(summary["vm_service_port"], 55521)
         self.assertGreaterEqual(getattr(ops, "tcp_calls", 0), 3)
-        self.assertIn(f"--use-existing-app={fresh_uri}", ops.drive_cmds[0])
+        self.assertNotIn("freshSuite=", " ".join(ops.drive_cmds[0]))
+        self.assertEqual(ops.drive_envs[0]["VM_SERVICE_URL"], fresh_uri)
 
     def test_max_attempts_hard_capped_at_two(self) -> None:
         ops = _FakeSimOps()
@@ -491,7 +503,11 @@ class TestIosSimDrive(unittest.TestCase):
                 return 0, 1.0, ""
 
             def run_flutter_drive(
-                self, cmd: List[str], timeout_sec: float, grace_sec: float
+                self,
+                cmd: List[str],
+                timeout_sec: float,
+                grace_sec: float,
+                env: Optional[dict[str, str]] = None,
             ) -> Tuple[int, bool, float]:
                 seen_drive.append(timeout_sec)
                 return 0, False, 2.0
@@ -589,7 +605,11 @@ class TestIosSimDrive(unittest.TestCase):
 
         class _ExplodingDriveOps(_FakeSimOps):
             def run_flutter_drive(
-                self, cmd: List[str], timeout_sec: float, grace_sec: float
+                self,
+                cmd: List[str],
+                timeout_sec: float,
+                grace_sec: float,
+                env: Optional[dict[str, str]] = None,
             ) -> Tuple[int, bool, float]:
                 raise RuntimeError(f"boom connecting to http://127.0.0.1:55531/{secret}/")
 
@@ -698,6 +718,101 @@ class TestIosSimDrive(unittest.TestCase):
         self.assertEqual(ops.log_show_calls, 0)
         # Only post-drive terminate_app ran (no pre-launch terminate on fresh sim).
         self.assertEqual(ops.terminated, 1)
+
+    def test_resolve_dart_bin_prefers_sibling_of_flutter_bin(self) -> None:
+        import stat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_flutter = os.path.join(tmp, "flutter")
+            fake_dart = os.path.join(tmp, "dart")
+            for p in (fake_flutter, fake_dart):
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write("#!/bin/sh\nexit 0\n")
+                os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+            self.assertEqual(drv.resolve_dart_bin(flutter_bin=fake_flutter), fake_dart)
+            self.assertEqual(drv.resolve_dart_bin(flutter_bin=fake_flutter, dart_bin="/custom/dart"), "/custom/dart")
+
+    def test_direct_driver_subprocess_exit_zero_fail_and_timeout(self) -> None:
+        import stat
+
+        if os.name != "posix":
+            self.skipTest("POSIX process group reaping test")
+        secret = "SUBPROC_TOK_77="
+        with tempfile.TemporaryDirectory() as tmp:
+            def _make_script(name: str, body: str) -> str:
+                p = os.path.join(tmp, name)
+                with open(p, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(f"#!/usr/bin/env bash\n{body}\n")
+                os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+                return p
+
+            ok_dart = _make_script(
+                "dart_ok",
+                'echo "env_uri=${VM_SERVICE_URL}"; echo "All tests passed."; exit 0',
+            )
+            fail_dart = _make_script("dart_fail", 'echo "Failure Details: boom"; exit 1')
+            hang_dart = _make_script("dart_hang", 'echo "All tests passed."; sleep 30')
+
+            import io
+            from contextlib import redirect_stdout
+
+            # Positive control: exits 0 cleanly, VM_SERVICE_URL passed via env and redacted in stdout
+            ops_ok = _FakeSimOps(
+                launch_scripts=[[f"The Dart VM service is listening on http://127.0.0.1:55561/{secret}/"]],
+            )
+            ops_ok.run_flutter_drive = drv.SimOps().run_flutter_drive  # type: ignore[method-assign]
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc, summary = drv.execute_ios_sim_drive(
+                    udid="UDID-D1",
+                    app_path="Runner.app",
+                    target="integration_test/playback_progress_e2e_test.dart",
+                    dart_bin=ok_dart,
+                    ops=ops_ok,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(summary["status"], "ok")
+            self.assertTrue(summary["complete"])
+            self.assertNotIn(secret, buf.getvalue())
+            self.assertIn("http://127.0.0.1:55561/<redacted>/", buf.getvalue())
+            self.assertIn("All tests passed.", buf.getvalue())
+
+            # Negative control: driver exit 1 fails closed
+            ops_fail = _FakeSimOps(
+                launch_scripts=[[f"The Dart VM service is listening on http://127.0.0.1:55562/{secret}/"]],
+            )
+            ops_fail.run_flutter_drive = drv.SimOps().run_flutter_drive  # type: ignore[method-assign]
+            with redirect_stdout(io.StringIO()):
+                rc_f, summary_f = drv.execute_ios_sim_drive(
+                    udid="UDID-D2",
+                    app_path="Runner.app",
+                    target="integration_test/playback_progress_e2e_test.dart",
+                    dart_bin=fail_dart,
+                    ops=ops_fail,
+                )
+            self.assertEqual(rc_f, 1)
+            self.assertEqual(summary_f["status"], "failed")
+            self.assertTrue(summary_f["complete"])
+
+            # Negative control: driver hangs after printing pass marker -> timed out 124 (never fake PASS!)
+            ops_hang = _FakeSimOps(
+                launch_scripts=[[f"The Dart VM service is listening on http://127.0.0.1:55563/{secret}/"]],
+            )
+            ops_hang.run_flutter_drive = drv.SimOps().run_flutter_drive  # type: ignore[method-assign]
+            with redirect_stdout(io.StringIO()):
+                rc_h, summary_h = drv.execute_ios_sim_drive(
+                    udid="UDID-D3",
+                    app_path="Runner.app",
+                    target="integration_test/playback_progress_e2e_test.dart",
+                    drive_timeout_sec=1.2,
+                    grace_sec=0.5,
+                    dart_bin=hang_dart,
+                    ops=ops_hang,
+                )
+            self.assertEqual(rc_h, 124)
+            self.assertEqual(summary_h["status"], "timeout")
+            self.assertTrue(summary_h["drive_timed_out"])
+            self.assertTrue(summary_h["complete"])
 
 
 if __name__ == "__main__":

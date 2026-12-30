@@ -39,6 +39,7 @@ import errno
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -257,26 +258,37 @@ def build_log_show_command(
     ]
 
 
-def build_flutter_drive_attach_command(
-    vm_service_uri: str,
-    udid: str,
-    target: str,
+def resolve_dart_bin(flutter_bin: str = "flutter", dart_bin: str = "") -> str:
+    """Resolve the Dart SDK binary matching `flutter_bin` (or explicit `dart_bin`)."""
+    explicit = (dart_bin or "").strip()
+    if explicit:
+        return explicit
+    resolved_flutter = (
+        flutter_bin if (os.path.sep in flutter_bin or (os.altsep and os.altsep in flutter_bin)) else shutil.which(flutter_bin)
+    )
+    if resolved_flutter:
+        bin_dir = os.path.dirname(resolved_flutter)
+        for name in ("dart", "dart.exe"):
+            candidate = os.path.join(bin_dir, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return shutil.which("dart") or "dart"
+
+
+def build_direct_driver_command(
     driver: str = DEFAULT_DRIVER,
-    flutter_bin: str = "flutter",
-    keep_app_running: bool = True,
+    dart_bin: str = "dart",
 ) -> List[str]:
-    cmd = [
-        flutter_bin,
-        "drive",
-        "--no-pub",
-        f"--use-existing-app={vm_service_uri}",
-        f"--driver={driver}",
-        f"--target={target}",
-    ]
-    if keep_app_running:
-        cmd.append("--keep-app-running")
-    cmd.extend(["-d", udid])
-    return cmd
+    """Run the host driver directly with `dart` and `VM_SERVICE_URL` in env.
+
+    Avoids Flutter 3.50.3 `flutter drive --use-existing-app`, whose
+    `reuseApplication()` leaves `_applicationPackage == null`, spawns an
+    unfiltered `xcrun simctl spawn <udid> log stream` (flooding APSDaemon /
+    mobileassetd noise), never cancels that subscription, and hangs/leaks the
+    process group even after `Leaving the application running.` (observed in
+    CI 52677738638 Group B.1: `All tests passed!` at 00:54, timed out at 148.5s).
+    """
+    return [dart_bin, driver]
 
 
 def check_tcp_reachable(uri: str, timeout_sec: float = 1.5) -> bool:
@@ -638,14 +650,17 @@ class SimOps:
         cmd: List[str],
         timeout_sec: float,
         grace_sec: float,
+        env: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, bool, float]:
-        """Run `flutter drive --use-existing-app=...` streaming redacted stdout/stderr live."""
+        """Run driver process streaming redacted stdout/stderr live."""
         t0 = time.monotonic()
         popen_kwargs: Dict[str, Any] = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "stdin": subprocess.DEVNULL,
         }
+        if env is not None:
+            popen_kwargs["env"] = env
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
         proc = subprocess.Popen(cmd, **popen_kwargs)
@@ -674,16 +689,21 @@ class SimOps:
 
         if timed_out:
             _log_stderr(
-                f"[IOS_SIM_DRIVE] flutter drive timed out after {timeout_sec:.1f}s; reaping process group"
+                f"[IOS_SIM_DRIVE] driver timed out after {timeout_sec:.1f}s; reaping process group"
             )
             _reap_proc_group(proc, grace_sec=reap_grace)
             pump_thread.join(timeout=2.0)
             return 124, True, time.monotonic() - t0
 
         rc = proc.returncode if proc.returncode is not None else 1
-        # Reap any lingering children left in the drive process group (A.1 observed this!).
+        # Reap any lingering children left in the driver process group.
         _reap_proc_group(proc, grace_sec=reap_grace)
         pump_thread.join(timeout=2.0)
+        if not pump_thread.is_alive() and proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
         return rc, False, time.monotonic() - t0
 
 
@@ -917,9 +937,10 @@ def execute_ios_sim_drive(
     keep_app_running: bool = True,
     xcrun_bin: str = "xcrun",
     flutter_bin: str = "flutter",
+    dart_bin: str = "",
     ops: Optional[SimOps] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Run full install -> launch/discover -> attach `flutter drive` -> cleanup flow.
+    """Run full install -> launch/discover -> direct `dart` driver -> cleanup flow.
 
     All phases share ONE monotonic deadline (`t_total + total_budget_sec`). Each phase
     receives `min(phase_cap, remaining)` and recovery never steals `min_drive_budget_sec`
@@ -944,6 +965,7 @@ def execute_ios_sim_drive(
         "bundle_id": bundle_id,
         "target": target,
         "driver": driver,
+        "driver_mode": "direct_dart_driver",
         "status": "in_progress",
         "complete": False,
         "total_budget_sec": round(total_budget_sec, 3),
@@ -1174,18 +1196,17 @@ def execute_ios_sim_drive(
         return _finalize(124)
 
     _flush_progress(status_override="in_progress")
-    drive_cmd = build_flutter_drive_attach_command(
-        vm_service_uri=discovered.vm_service_uri,
-        udid=udid,
-        target=target,
+    resolved_dart = resolve_dart_bin(flutter_bin=flutter_bin, dart_bin=dart_bin)
+    drive_cmd = build_direct_driver_command(
         driver=driver,
-        flutter_bin=flutter_bin,
-        keep_app_running=keep_app_running,
+        dart_bin=resolved_dart,
     )
+    drive_env = dict(os.environ)
+    drive_env["VM_SERVICE_URL"] = discovered.vm_service_uri
     _log_stderr(
-        f"[IOS_SIM_DRIVE] attaching flutter drive --use-existing-app="
-        f"{redact_vm_service_uri(discovered.vm_service_uri)} target={target} "
-        f"(budget={effective_drive_timeout:.1f}s)"
+        f"[IOS_SIM_DRIVE] running direct driver {resolved_dart} {driver} "
+        f"VM_SERVICE_URL={redact_vm_service_uri(discovered.vm_service_uri)} "
+        f"target={target} (budget={effective_drive_timeout:.1f}s)"
     )
     drive_rc = 1
     timed_out = False
@@ -1196,21 +1217,22 @@ def execute_ios_sim_drive(
             drive_cmd,
             timeout_sec=effective_drive_timeout,
             grace_sec=grace_sec,
+            env=drive_env,
         )
     except BaseException as exc:
         drive_exc = exc
         summary["status"] = "failed"
-        summary["error"] = f"flutter drive raised exception: {exc}"
+        summary["error"] = f"driver raised exception: {exc}"
         _flush_progress(status_override="failed")
     else:
         summary["drive_sec"] = round(drive_sec, 3)
         summary["drive_exit_code"] = drive_rc
         summary["drive_timed_out"] = timed_out
         if timed_out:
-            summary["error"] = f"flutter drive timed out after {effective_drive_timeout:.1f}s"
+            summary["error"] = f"driver timed out after {effective_drive_timeout:.1f}s"
             _flush_progress(status_override="timeout")
         elif drive_rc != 0:
-            summary["error"] = f"flutter drive exited with code {drive_rc}"
+            summary["error"] = f"driver exited with code {drive_rc}"
             _flush_progress(status_override="failed")
         else:
             # Flush redacted intermediate snapshot (complete=False, never "ok") BEFORE
@@ -1256,6 +1278,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-keep-app-running", action="store_true")
     p.add_argument("--xcrun-bin", default="xcrun")
     p.add_argument("--flutter-bin", default="flutter")
+    p.add_argument("--dart-bin", default="")
     return p
 
 
@@ -1280,6 +1303,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         keep_app_running=not args.no_keep_app_running,
         xcrun_bin=args.xcrun_bin,
         flutter_bin=args.flutter_bin,
+        dart_bin=args.dart_bin,
     )
     return rc
 
