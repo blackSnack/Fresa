@@ -517,18 +517,74 @@ class SimOps:
         udid: str,
         bundle_id: str,
         xcrun_bin: str = "xcrun",
-        timeout_sec: float = 5.0,
+        timeout_sec: float = 15.0,
     ) -> bool:
         try:
             res = subprocess.run(
                 [xcrun_bin, "simctl", "get_app_container", udid, bundle_id],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=max(0.5, min(10.0, timeout_sec)),
+                timeout=max(0.5, min(20.0, timeout_sec)),
             )
             return res.returncode == 0
         except Exception:
             return False
+
+    def get_app_data_container(
+        self,
+        udid: str,
+        bundle_id: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 15.0,
+    ) -> Optional[str]:
+        try:
+            res = subprocess.run(
+                [xcrun_bin, "simctl", "get_app_container", udid, bundle_id, "data"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=max(0.5, min(20.0, timeout_sec)),
+            )
+            if res.returncode == 0:
+                path = (res.stdout or "").strip()
+                if path and os.path.isdir(path):
+                    return path
+            return None
+        except Exception:
+            return None
+
+    def write_suite_selector_files(
+        self,
+        udid: str,
+        bundle_id: str,
+        suite_name: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 15.0,
+    ) -> List[str]:
+        data_dir = self.get_app_data_container(
+            udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=timeout_sec
+        )
+        if not data_dir:
+            return []
+        written: List[str] = []
+        for sub in ("tmp", "Documents"):
+            target_dir = os.path.join(data_dir, sub)
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+                fpath = os.path.join(target_dir, "echo_ci_suite.txt")
+                with open(fpath, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(f"{suite_name.strip()}\n")
+                written.append(fpath)
+            except OSError:
+                continue
+        return written
+
+    def remove_suite_selector_files(self, paths: Sequence[str]) -> None:
+        for p in paths:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
     def get_app_size_bytes(self, app_path: str) -> Optional[int]:
         if not app_path or not os.path.exists(app_path):
@@ -1416,6 +1472,38 @@ def execute_ios_sim_drive(
             return _finalize(inst_rc if inst_rc != 0 else 1)
         _flush_progress(status_override="in_progress")
 
+    # Step 2.5: When ECHO_CI_SUITE is requested, write selector files into the
+    # Simulator app's sandbox data container (<data>/tmp & <data>/Documents) so
+    # Dart reads the exact selected suite deterministically without relying on
+    # macOS/CoreSimulator forwarding SIMCTL_CHILD_* into Platform.environment.
+    suite_selector_files: List[str] = []
+    requested_suite = (sim_env.get("ECHO_CI_SUITE") or "").strip() if sim_env else ""
+    if requested_suite:
+        writer = getattr(active_ops, "write_suite_selector_files", None)
+        if callable(writer):
+            suite_selector_files = list(
+                writer(
+                    udid,
+                    bundle_id,
+                    requested_suite,
+                    xcrun_bin=xcrun_bin,
+                    timeout_sec=min(15.0, max(1.0, _remaining())),
+                )
+            )
+        summary["suite_selector_files"] = suite_selector_files
+        if not suite_selector_files:
+            summary["status"] = "failed"
+            summary["error"] = (
+                f"failed to write ECHO_CI_SUITE={requested_suite!r} selector file "
+                f"into simulator app data container for {bundle_id}"
+            )
+            _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+            return _finalize(2)
+        _log_stderr(
+            f"[IOS_SIM_DRIVE] wrote ECHO_CI_SUITE={requested_suite} selector to "
+            f"{len(suite_selector_files)} container path(s)"
+        )
+
     # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`,
     # strictly never dipping into `min_drive_budget_sec`.
     active_close: Optional[Callable[[], None]] = None
@@ -1485,6 +1573,10 @@ def execute_ios_sim_drive(
 
     summary["attempts"] = [a.to_public_dict() for a in attempts_list]
     if discovered is None or not discovered.vm_service_uri:
+        if suite_selector_files:
+            remover = getattr(active_ops, "remove_suite_selector_files", None)
+            if callable(remover):
+                remover(suite_selector_files)
         last_status = attempts_list[-1].status if attempts_list else "timeout"
         last_err = (
             attempts_list[-1].error
@@ -1572,6 +1664,10 @@ def execute_ios_sim_drive(
             active_close()
         active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
         active_ops.reap_stale_log_streams(udid)
+        if suite_selector_files:
+            remover = getattr(active_ops, "remove_suite_selector_files", None)
+            if callable(remover):
+                remover(suite_selector_files)
 
     if drive_exc is not None:
         _finalize(1)

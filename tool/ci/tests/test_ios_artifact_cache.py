@@ -507,16 +507,24 @@ class TestIosArtifactCache(unittest.TestCase):
                 return None
 
         class _FakeOps(ios_sim_drive.SimOps):
-            def __init__(self) -> None:
+            def __init__(self, data_dir: Path) -> None:
+                self.data_dir = data_dir
                 self.launch_envs: List[Optional[Dict[str, str]]] = []
                 self.drive_cmds: List[List[str]] = []
                 self.install_called = False
+                self.seen_selector_during_launch: Optional[str] = None
 
             def reap_stale_log_streams(self, udid: str) -> int:
                 return 0
 
             def is_app_installed(self, udid: str, bundle_id: str, **kw: Any) -> bool:
                 return True
+
+            def get_app_data_container(
+                self, udid: str, bundle_id: str, **kw: Any
+            ) -> Optional[str]:
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                return str(self.data_dir)
 
             def terminate_app(self, udid: str, bundle_id: str, **kw: Any) -> int:
                 return 0
@@ -535,6 +543,9 @@ class TestIosArtifactCache(unittest.TestCase):
                 self, cmd: List[str], env: Optional[Dict[str, str]] = None
             ) -> Tuple[Any, Callable[[float], List[str]], Callable[[], None]]:
                 self.launch_envs.append(env)
+                sel_file = self.data_dir / "tmp" / "echo_ci_suite.txt"
+                if sel_file.is_file():
+                    self.seen_selector_during_launch = sel_file.read_text(encoding="utf-8").strip()
                 emitted = False
 
                 def _drain(_t: float) -> List[str]:
@@ -558,7 +569,7 @@ class TestIosArtifactCache(unittest.TestCase):
                 return 0, False, 0.5
 
         # RED: Mismatched target MUST abort with exit code 2 before install/launch.
-        ops_bad = _FakeOps()
+        ops_bad = _FakeOps(self.tmp / "sim_data_bad")
         rc_bad, sum_bad = ios_sim_drive.execute_ios_sim_drive(
             udid="SIM-1",
             app_path=str(app_dir),
@@ -573,8 +584,8 @@ class TestIosArtifactCache(unittest.TestCase):
         self.assertEqual(ops_bad.launch_envs, [])
         self.assertFalse(sum_bad["artifact_verified"])
 
-        # GREEN: Matching target passes manifest, injects SIMCTL_CHILD_ECHO_CI_SUITE, runs .dill.
-        ops_ok = _FakeOps()
+        # GREEN: Matching target passes manifest, writes sandbox selector file, injects env, runs .dill, cleans up selector.
+        ops_ok = _FakeOps(self.tmp / "sim_data_ok")
         rc_ok, sum_ok = ios_sim_drive.execute_ios_sim_drive(
             udid="SIM-1",
             app_path=str(app_dir),
@@ -590,6 +601,10 @@ class TestIosArtifactCache(unittest.TestCase):
         self.assertTrue(sum_ok["artifact_verified"])
         self.assertEqual(sum_ok["driver_mode"], "precompiled_dart_kernel")
         self.assertEqual(sum_ok["selected_suite"], "playback_progress")
+        self.assertEqual(ops_ok.seen_selector_during_launch, "playback_progress")
+        # Selector files must be cleaned up after the run so stale selectors cannot leak.
+        self.assertFalse((ops_ok.data_dir / "tmp" / "echo_ci_suite.txt").exists())
+        self.assertFalse((ops_ok.data_dir / "Documents" / "echo_ci_suite.txt").exists())
         self.assertEqual(len(ops_ok.launch_envs), 1)
         self.assertEqual(
             ops_ok.launch_envs[0]["SIMCTL_CHILD_ECHO_CI_SUITE"],  # type: ignore[index]
