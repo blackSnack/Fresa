@@ -121,10 +121,14 @@ jobs:
               -- flutter test -r expanded -d macos \
                 integration_test/playback_progress_e2e_test.dart \
                 --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_macos_progress_40s.mkv" \
-                --dart-define=ECHO_SCREENSHOT_DIR="$GITHUB_WORKSPACE/dist/macos-e2e-evidence/shots_playback"
+                --dart-define=ECHO_SCREENSHOT_DIR=sandbox_documents
           ) >dist/macos-e2e-evidence/playback_progress.log 2>&1
           PB_RC=$?
           set -e
+          CONTAINER_DOCS="$HOME/Library/Containers/app.echospeak.echoApp/Data/Documents"
+          if [ -d "$CONTAINER_DOCS/echo_e2e_shots_playback" ]; then
+            cp -f "$CONTAINER_DOCS/echo_e2e_shots_playback/"*.png dist/macos-e2e-evidence/shots_playback/ 2>/dev/null || true
+          fi
           echo "PB_RC=$PB_RC" >> "$GITHUB_ENV"
           echo "playback_progress_e2e_test rc=$PB_RC"
           tail -n 30 dist/macos-e2e-evidence/playback_progress.log || true
@@ -141,10 +145,14 @@ jobs:
               --summary-json "$GITHUB_WORKSPACE/dist/macos-e2e-evidence/demo_timeout_summary.json" \
               -- flutter test -r expanded -d macos \
                 integration_test/macos_demo_subtitle_cefr_e2e_test.dart \
-                --dart-define=ECHO_SCREENSHOT_DIR="$GITHUB_WORKSPACE/dist/macos-e2e-evidence/shots_demo"
+                --dart-define=ECHO_SCREENSHOT_DIR=sandbox_documents
           ) >dist/macos-e2e-evidence/demo_subtitle_cefr.log 2>&1
           DEMO_RC=$?
           set -e
+          CONTAINER_DOCS="$HOME/Library/Containers/app.echospeak.echoApp/Data/Documents"
+          if [ -d "$CONTAINER_DOCS/echo_e2e_shots_demo" ]; then
+            cp -f "$CONTAINER_DOCS/echo_e2e_shots_demo/"*.png dist/macos-e2e-evidence/shots_demo/ 2>/dev/null || true
+          fi
           echo "DEMO_RC=$DEMO_RC" >> "$GITHUB_ENV"
           echo "macos_demo_subtitle_cefr_e2e_test rc=$DEMO_RC"
           tail -n 30 dist/macos-e2e-evidence/demo_subtitle_cefr.log || true

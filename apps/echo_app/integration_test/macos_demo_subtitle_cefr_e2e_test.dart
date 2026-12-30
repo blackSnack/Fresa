@@ -18,6 +18,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
 const String _screenshotDirPath = String.fromEnvironment('ECHO_SCREENSHOT_DIR');
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
@@ -159,9 +160,14 @@ void main() {
 
       final storageRoot =
           await Directory.systemTemp.createTemp('echo_macos_demo_e2e_');
+      final docsDir = await getApplicationDocumentsDirectory();
       final Directory? shotDir = _screenshotDirPath.isEmpty
           ? null
-          : Directory(_screenshotDirPath)
+          : (_screenshotDirPath == 'sandbox_documents'
+              ? Directory(
+                  '${docsDir.path}${Platform.pathSeparator}echo_e2e_shots_demo',
+                )
+              : Directory(_screenshotDirPath))
         ?..createSync(recursive: true);
 
       final lexicon = await _loadBundledLexicon(storageRoot);
@@ -243,15 +249,33 @@ void main() {
       print('ECHO_MAC_MEDIA_DURATION_MS=${engine.currentState.duration.inMilliseconds}');
       expect(engine.currentState.duration, greaterThan(Duration.zero));
 
-      // Pause and seek inside real Cue 1 ("Hello, Mr. Snail! Look at this adorable creature."),
-      // then wait on real wall-clock time for libmpv to publish position >= 1000ms.
+      // Pause and seek dynamically to the real cue containing 'adorable'
+      // (the sentence splitter splits Cue 1 into "Hello, Mr. Snail!" and
+      // "Look at this adorable creature.").
       if (engine.currentState.isPlaying) {
         await controller.togglePlayPause();
       }
-      await controller.seekToPosition(const Duration(milliseconds: 2500));
+      final initialState = root.container
+          .read(intensivePlayerControllerProvider(playerWidget.request));
+      final adorableCue = initialState.launchRequest.cues.firstWhere(
+        (c) => c.text.toLowerCase().contains('adorable'),
+      );
+      final seekTargetMs = (adorableCue.startMs + adorableCue.endMs) ~/ 2;
+      // ignore: avoid_print
+      print(
+        'ECHO_MAC_TARGET_CUE index=${adorableCue.index} '
+        'range=${adorableCue.startMs}..${adorableCue.endMs} '
+        'seek=$seekTargetMs text=${adorableCue.text} '
+        'trans=${adorableCue.translation}',
+      );
+      await controller.seekToPosition(Duration(milliseconds: seekTargetMs));
       final posDeadline = DateTime.now().add(const Duration(seconds: 10));
-      while (engine.currentState.position.inMilliseconds < 1000 &&
-          DateTime.now().isBefore(posDeadline)) {
+      while (DateTime.now().isBefore(posDeadline)) {
+        final cur = root.container
+            .read(intensivePlayerControllerProvider(playerWidget.request));
+        if (cur.activeCue?.text.toLowerCase().contains('adorable') == true) {
+          break;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 120));
         await tester.pump(const Duration(milliseconds: 60));
       }
@@ -269,8 +293,10 @@ void main() {
       );
 
       // Verify bilingual mode renders real EN + ZH SRT content.
+      final expectedTrans = adorableCue.translation.trim();
       expect(find.textContaining('adorable', findRichText: true), findsWidgets);
-      expect(find.textContaining('可爱的小生物', findRichText: true), findsWidgets);
+      expect(expectedTrans, isNotEmpty, reason: 'Real bound ZH translation must be non-empty');
+      expect(find.textContaining(expectedTrans, findRichText: true), findsWidgets);
       // Verify real CEFR badge rendering (A2/B1 from base SQLite lexicon).
       final cefrLabels = <String>{};
       for (final level in const <String>['A1', 'A2', 'B1', 'B2', 'C1', 'C2']) {
@@ -287,7 +313,7 @@ void main() {
       expect(modeBtn, findsOneWidget);
       await tester.tap(modeBtn);
       await _pumpFrames(tester, count: 10);
-      expect(find.textContaining('可爱的小生物', findRichText: true), findsNothing);
+      expect(find.textContaining(expectedTrans, findRichText: true), findsNothing);
       await _saveShot(tester, boundaryKey, shotDir, 'mac_02_target_only.png');
 
       await tester.tap(modeBtn);
@@ -296,19 +322,19 @@ void main() {
 
       await tester.tap(modeBtn);
       await _pumpFrames(tester, count: 10);
-      expect(find.textContaining('可爱的小生物', findRichText: true), findsWidgets);
+      expect(find.textContaining(expectedTrans, findRichText: true), findsWidgets);
 
       // Independent hide toggle on -> off.
       final hideBtn = find.byKey(const ValueKey<String>('player_sub_hide_btn'));
       expect(hideBtn, findsOneWidget);
       await tester.tap(hideBtn);
       await _pumpFrames(tester, count: 10);
-      expect(find.textContaining('可爱的小生物', findRichText: true), findsNothing);
+      expect(find.textContaining(expectedTrans, findRichText: true), findsNothing);
       await _saveShot(tester, boundaryKey, shotDir, 'mac_04_hidden.png');
 
       await tester.tap(hideBtn);
       await _pumpFrames(tester, count: 10);
-      expect(find.textContaining('可爱的小生物', findRichText: true), findsWidgets);
+      expect(find.textContaining(expectedTrans, findRichText: true), findsWidgets);
 
       // Tap real word from demo SRT -> word lookup popover opens.
       final wordFinder = find.text('adorable');

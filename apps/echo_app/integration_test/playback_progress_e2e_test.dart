@@ -21,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// Real native-runtime E2E regression for Issue #297 (playback progress
 /// persistence & continue-learning resume).
@@ -332,7 +333,10 @@ Future<void> _maybeCaptureScreenshot(
     try {
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
       if (data == null) return;
-      final dir = Directory(_screenshotDirPath);
+      final docsDir = await getApplicationDocumentsDirectory();
+      final dir = _screenshotDirPath == 'sandbox_documents'
+          ? Directory('${docsDir.path}${Platform.pathSeparator}echo_e2e_shots_playback')
+          : Directory(_screenshotDirPath);
       if (!dir.existsSync()) dir.createSync(recursive: true);
       final sep = Platform.pathSeparator;
       File('${dir.path}$sep$fileName')
