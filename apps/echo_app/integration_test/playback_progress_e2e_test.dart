@@ -243,6 +243,11 @@ final class _BytesSmbVfsAdapter implements VfsAdapter {
       Ok<Uint8List, EchoError>(Uint8List.fromList(_bytes));
 }
 
+Future<void> _pumpFrame(WidgetTester tester) async {
+  WidgetsBinding.instance.ensureVisualUpdate();
+  await tester.pump();
+}
+
 Future<void> _pumpReal(
   WidgetTester tester, {
   int rounds = 15,
@@ -250,7 +255,7 @@ Future<void> _pumpReal(
 }) async {
   for (var i = 0; i < rounds; i++) {
     await Future<void>.delayed(delay);
-    await tester.pump();
+    await _pumpFrame(tester);
   }
 }
 
@@ -273,7 +278,7 @@ Future<void> _waitForFinder(
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    await tester.pump();
+    await _pumpFrame(tester);
     if (finder.evaluate().isNotEmpty) return;
   }
   throw TestFailure(
@@ -292,32 +297,53 @@ Future<void> _tapFinder(
   Duration timeout = const Duration(seconds: 25),
   String? label,
 }) async {
-  final deadline = DateTime.now().add(timeout);
+  final waitSw = Stopwatch()..start();
   await _waitForFinder(tester, finder, timeout: timeout, label: label);
+  waitSw.stop();
   await tester.ensureVisible(finder);
-  await tester.pump();
+  await _pumpFrame(tester);
   // Wait for any iOS CupertinoPage slide transition to finish moving the target
   // into a settled hit-testable rect so taps never land mid-transition behind
-  // RenderIgnorePointer.
+  // RenderIgnorePointer. Use an independent post-appearance settle budget so a
+  // slow route load on a throttled Intel Simulator never starves hit-test
+  // settling down to 0ms.
+  final settleSw = Stopwatch()..start();
+  final settleDeadline = DateTime.now().add(timeout);
   final hitTestable = finder.hitTestable();
   Offset? prevCenter;
-  while (DateTime.now().isBefore(deadline)) {
+  var frames = 0;
+  var reEnsuredVisible = false;
+  while (DateTime.now().isBefore(settleDeadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    await tester.pump();
+    await _pumpFrame(tester);
+    frames++;
     if (hitTestable.evaluate().isNotEmpty) {
       final center = tester.getCenter(finder);
       if (prevCenter != null && (center - prevCenter).distance < 0.5) {
         await tester.tap(finder);
-        await tester.pump();
+        await _pumpFrame(tester);
         return;
       }
       prevCenter = center;
     } else {
       prevCenter = null;
+      if (!reEnsuredVisible &&
+          frames >= 10 &&
+          finder.evaluate().isNotEmpty) {
+        reEnsuredVisible = true;
+        await tester.ensureVisible(finder);
+        await _pumpFrame(tester);
+      }
     }
   }
+  final foundCount = finder.evaluate().length;
+  final hitCount = hitTestable.evaluate().length;
+  final lastCenter = foundCount > 0 ? tester.getCenter(finder) : null;
   throw TestFailure(
-    'Timed out waiting for hit-testable ${label ?? finder.toString()}',
+    'Timed out waiting for hit-testable ${label ?? finder.toString()} '
+    '(waitMs=${waitSw.elapsedMilliseconds}, '
+    'settleMs=${settleSw.elapsedMilliseconds}, frames=$frames, '
+    'found=$foundCount, hit=$hitCount, center=$lastCenter)',
   );
 }
 
@@ -330,7 +356,7 @@ Future<void> _waitForCondition(
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 80));
-    await tester.pump();
+    await _pumpFrame(tester);
     if (predicate()) return;
   }
   throw TestFailure('Timed out waiting for condition: $reason');
@@ -419,6 +445,14 @@ void main() {
       await seedBundle.globalStorage.setSetting(
         SettingsRepository.onboardingCompletedKey,
         jsonEncode(true),
+      );
+      // Keep this local/SMB playback-progress E2E deterministic offline so
+      // background cover backfill does not dial live api.tvmaze.com:443 or
+      // emit post-teardown SocketException cancellation noise while local/SMB
+      // metadata duration backfill stays active.
+      await seedBundle.globalStorage.setSetting(
+        SettingsRepository.coverAutoScrapeKey,
+        jsonEncode(false),
       );
       final jaImport = await seedBundle.mediaLibrary.importMediaItem(
         StudyLibraryId.ja,
