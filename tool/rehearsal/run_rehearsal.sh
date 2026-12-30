@@ -446,7 +446,8 @@ xcodebuild build-for-testing \
 # Evidence-driven per-step xcodebuild budgets (macOS-15-intel, step #11 cap=75m/4500s).
 # Measured passing durations in R 52665211296: test01=299.265s, test02=484.554s.
 # Worst-case 4 steps (420+660+840+480=2400s) + max 1 test01 retry (420s) +
-# group2 (780s) + setup/builds (~360s) + bounded failure cleanup (~225s) = 4185s < 4500s.
+# group2 (480 build + 60 bootstatus + 360 ios_sim_drive = 900s) +
+# setup/builds (~360s) + bounded failure cleanup (~225s) = 4305s < 4500s.
 UITEST_TIMEOUT_TEST01=420
 UITEST_TIMEOUT_TEST02=660
 UITEST_TIMEOUT_TEST03=840
@@ -632,45 +633,125 @@ if [ -n "$VIDEO_PID" ]; then
   VIDEO_PID=""
 fi
 
-# 11b. Group 2 (PR #299 mobile_subtitle_layout_e2e_test.dart) — guard (enforce-aware) + real Simulator execution.
+# 11b. Group 2 (PR #299 mobile_subtitle_layout_e2e_test.dart) — guard (enforce-aware)
+# + real Simulator execution via direct-dart `tool/ci/ios_sim_drive.py` (same contract as
+# CI Group A.3: `IntegrationTestWidgetsFlutterBinding.ensureInitialized()`), avoiding
+# `flutter test`'s 306s cold rebuild + unfiltered `log stream` / `log reader failed` hang.
 echo "Step 5: Group 2 subtitle layout guard & real Simulator E2E (enforce=${ENFORCE})..."
+GROUP2_TARGET="integration_test/mobile_subtitle_layout_e2e_test.dart"
+GROUP2_BUILD_LOG="$OUT_DIR/group2_build.log"
 GROUP2_LOG="$OUT_DIR/group2_subtitle_layout_e2e.log"
+GROUP2_DEVICE_LOG="$OUT_DIR/group2_device.log"
+GROUP2_STATS_JSON="$OUT_DIR/group2_driver_log_stats.json"
+GROUP2_LAUNCH_JSON="$OUT_DIR/group2_launch_summary.json"
+GROUP2_APP_PATH="${REHEARSAL_GROUP2_APP_PATH:-$REPO_ROOT/apps/echo_app/build/ios/iphonesimulator/Runner.app}"
 if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SHA" "$OUT_DIR" "$ENFORCE"; then
   GROUP2_STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state","NOT_RUN"))' "$OUT_DIR/group2_guard.json")"
   if [ "$GROUP2_STATE" = "EXECUTE_REQUIRED" ]; then
     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
-    ci_e2e_run_bounded 60 10 "rehearsal_group2_bootstatus" -- \
-      xcrun simctl bootstatus "$SIM_UDID" -b || true
-    set +e
-    (
-      cd "$REPO_ROOT/apps/echo_app" && \
-      ci_e2e_run_bounded 720 15 "rehearsal_group2_subtitle_layout" \
-        --pid-file "$WORK_DIR/group2.pid" \
-        --summary-json "$OUT_DIR/group2_timeout_summary.json" \
-        -- flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart -d "$SIM_UDID"
-    ) >"$GROUP2_LOG" 2>&1
-    GROUP2_RC=$?
-    set -e
-    python3 - "$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json" "$GROUP2_LOG" "$GROUP2_RC" <<'PY'
+    GROUP2_BUILD_RC=0
+    if [ "${REHEARSAL_GROUP2_SKIP_BUILD:-0}" = "1" ]; then
+      echo "Skipping Group 2 build because REHEARSAL_GROUP2_SKIP_BUILD=1 (app=$GROUP2_APP_PATH)" >"$GROUP2_BUILD_LOG"
+      if [ ! -f "$GROUP2_APP_PATH/Info.plist" ]; then
+        GROUP2_BUILD_RC=1
+      fi
+    else
+      set +e
+      (
+        cd "$REPO_ROOT/apps/echo_app" && \
+        ci_e2e_run_bounded 480 15 "rehearsal_group2_build" \
+          --pid-file "$WORK_DIR/group2_build.pid" \
+          --summary-json "$OUT_DIR/group2_build_timeout_summary.json" \
+          -- flutter build ios --simulator --debug --no-pub --target="$GROUP2_TARGET"
+      ) >"$GROUP2_BUILD_LOG" 2>&1
+      GROUP2_BUILD_RC=$?
+      set -e
+      if [ "$GROUP2_BUILD_RC" = "0" ] && [ ! -f "$GROUP2_APP_PATH/Info.plist" ]; then
+        GROUP2_BUILD_RC=1
+      fi
+    fi
+
+    GROUP2_RC=1
+    if [ "$GROUP2_BUILD_RC" = "0" ]; then
+      ci_e2e_run_bounded 60 10 "rehearsal_group2_bootstatus" -- \
+        xcrun simctl bootstatus "$SIM_UDID" -b || true
+      set +e
+      (
+        cd "$REPO_ROOT/apps/echo_app" && \
+        ECHO_DRIVER_DEVICE_LOG_PATH="$GROUP2_DEVICE_LOG" \
+        ECHO_DRIVER_LOG_STATS_PATH="$GROUP2_STATS_JSON" \
+        ci_e2e_run_bounded 360 15 "rehearsal_group2_subtitle_layout" \
+          --pid-file "$WORK_DIR/group2.pid" \
+          --summary-json "$OUT_DIR/group2_timeout_summary.json" \
+          -- python3 "$REPO_ROOT/tool/ci/ios_sim_drive.py" \
+            --udid "$SIM_UDID" \
+            --app-path "$GROUP2_APP_PATH" \
+            --driver test_driver/integration_test.dart \
+            --target "$GROUP2_TARGET" \
+            --total-budget 350 \
+            --install-timeout 150 \
+            --launch-timeout 90 \
+            --min-drive-budget 120 \
+            --drive-timeout 350 \
+            --max-attempts 2 \
+            --summary-json "$GROUP2_LAUNCH_JSON"
+      ) >"$GROUP2_LOG" 2>&1
+      GROUP2_RC=$?
+      set -e
+      APP_DATA="$(xcrun simctl get_app_container "$SIM_UDID" "$BUNDLE_ID" data 2>/dev/null || true)"
+      if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+        mkdir -p "$OUT_DIR/group2_layout_shots"
+        cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/group2_layout_shots/" || true
+      fi
+      if [ "$GROUP2_RC" != "0" ]; then
+        ci_e2e_run_bounded 15 3 "rehearsal_group2_final_screenshot" -- \
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/group2_final_host.png" </dev/null >/dev/null 2>&1 || true
+      fi
+      ci_e2e_run_bounded 15 5 "rehearsal_group2_terminate" -- \
+        xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+    fi
+
+    python3 - "$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json" "$GROUP2_LOG" "$GROUP2_DEVICE_LOG" "$GROUP2_STATS_JSON" "$GROUP2_LAUNCH_JSON" "$OUT_DIR/group2_layout_shots" "$GROUP2_BUILD_RC" "$GROUP2_RC" <<'PY'
 import json, os, re, sys
-out_path, guard_path, log_path, rc_s = sys.argv[1:5]
+out_path, guard_path, log_path, dev_log_path, stats_path, launch_path, shots_dir, build_rc_s, rc_s = sys.argv[1:10]
+build_rc = int(build_rc_s)
 rc = int(rc_s)
-guard = json.load(open(guard_path, encoding="utf-8")) if os.path.exists(guard_path) else {}
+
+def _load(p):
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+guard = _load(guard_path)
+stats = _load(stats_path)
+launch = _load(launch_path)
+dev_txt = open(dev_log_path, encoding="utf-8", errors="replace").read() if os.path.exists(dev_log_path) else ""
 log_txt = open(log_path, encoding="utf-8", errors="replace").read() if os.path.exists(log_path) else ""
-has_terminal_line = "All tests passed!" in log_txt
-passed_counts = [int(n) for n in re.findall(r"\+(\d+):", log_txt)]
+has_terminal_line = "All tests passed!" in dev_txt
+passed_counts = [int(n) for n in re.findall(r"\+(\d+):", dev_txt)]
 passed_count = max(passed_counts) if passed_counts else 0
-zero_tests = ("No tests ran" in log_txt) or ("0 tests" in log_txt)
-if rc == 0 and has_terminal_line and passed_count >= 1 and not zero_tests:
+zero_tests = ("No tests ran" in dev_txt) or ("0 tests" in dev_txt) or ("No tests ran" in log_txt)
+ws_ok = (stats.get("ws_subscribed") is True) and (stats.get("error") is None) and ((stats.get("stdout_lines") or 0) >= 1)
+launch_ok = (launch.get("status") == "ok") and (launch.get("complete") is True)
+shots_count = len([n for n in os.listdir(shots_dir) if n.endswith(".png")]) if os.path.isdir(shots_dir) else 0
+
+if build_rc == 0 and rc == 0 and launch_ok and ws_ok and has_terminal_line and passed_count >= 1 and not zero_tests:
     status = "PASS"
-    reason = f"group2_e2e_passed_count={passed_count}"
+    reason = f"group2_e2e_passed_count={passed_count},driver_mode={launch.get('driver_mode')}"
 else:
     status = "FAIL"
     missing = []
+    if build_rc != 0:
+        missing.append(f"build_rc={build_rc}")
     if rc != 0:
         missing.append(f"rc={rc}")
+    if not launch_ok:
+        missing.append(f"launch_status={launch.get('status')},complete={launch.get('complete')}")
+    if not ws_ok:
+        missing.append(f"driver_stats_invalid(ws={stats.get('ws_subscribed')},err={stats.get('error')},lines={stats.get('stdout_lines')})")
     if not has_terminal_line:
-        missing.append("missing_terminal_line='All tests passed!'")
+        missing.append("missing_terminal_line_in_device_log='All tests passed!'")
     if passed_count < 1:
         missing.append(f"passed_count={passed_count}<1")
     if zero_tests:
@@ -680,14 +761,21 @@ with open(out_path, "w", encoding="utf-8") as fh:
     json.dump({
         "status": status,
         "prereq_ready": True,
+        "build_exit_code": build_rc,
         "exit_code": rc,
+        "driver_mode": launch.get("driver_mode"),
+        "launch_status": launch.get("status"),
+        "launch_complete": launch.get("complete"),
+        "ws_subscribed": stats.get("ws_subscribed"),
+        "device_log_lines": stats.get("stdout_lines"),
         "has_terminal_line": has_terminal_line,
         "passed_count": passed_count,
         "zero_tests_marker": zero_tests,
+        "layout_shots_count": shots_count,
         "reason": reason,
         "baseline_has_group2": guard.get("baseline_has_group2", False),
         "baseline_ref": guard.get("baseline_ref", ""),
-        "evidence_basis": f"Real Simulator execution of mobile_subtitle_layout_e2e_test.dart (rc={rc}, has_terminal_line={has_terminal_line}, passed_count={passed_count}, log=group2_subtitle_layout_e2e.log); baseline_has_group2={guard.get('baseline_has_group2', False)}",
+        "evidence_basis": f"Direct-dart ios_sim_drive execution of mobile_subtitle_layout_e2e_test.dart (build_rc={build_rc}, rc={rc}, launch_status={launch.get('status')}, ws={stats.get('ws_subscribed')}, device_lines={stats.get('stdout_lines')}, passed_count={passed_count}, shots={shots_count}); baseline_has_group2={guard.get('baseline_has_group2', False)}",
     }, fh, ensure_ascii=False, indent=2)
 PY
   else
@@ -892,9 +980,10 @@ elif s3.get("clip_cancel_modal_ok") is True:
     clip_cleanup_status = "NOT_RUN"
     clean_note = (
         "Cancel clean-up verified via real UI (save modal reopened -> cancel -> modal closed, no extra clip row). "
-        "Failure clean-up NOT_RUN: no failure is reachable through valid UI inputs on this tree "
+        "Failure clean-up NOT_RUN in Rehearsal UI: no failure is reachable through valid UI inputs on this tree "
         "(empty name falls back to 精听切片; selection span is clamped so 结束时间必须大于开始时间 cannot happen); "
-        "the real failure path is only exercised when the tree itself fails the save (seen on the rejected tree)."
+        "deterministic real failure injection (WebDAV 404) & in-flight cancel are covered separately by "
+        "apps/echo_app/integration_test/issue131_clip_save_e2e_test.dart Steps 4-5 (CI Group B.2)."
     )
 elif s3.get("clip_save_attempted"):
     clip_cleanup_status = "NOT_RUN"

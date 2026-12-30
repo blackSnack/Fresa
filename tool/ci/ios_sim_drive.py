@@ -767,6 +767,11 @@ class SimOps:
             )
             _reap_proc_group(proc, grace_sec=reap_grace)
             pump_thread.join(timeout=2.0)
+            if not pump_thread.is_alive() and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             return 124, True, time.monotonic() - t0
 
         rc = proc.returncode if proc.returncode is not None else 1

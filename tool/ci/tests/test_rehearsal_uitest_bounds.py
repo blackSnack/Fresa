@@ -156,9 +156,14 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
         self.assertGreaterEqual(vals["UITEST_TIMEOUT_TEST03"], 720)
         # Prevent test04's 38-minute unbounded hang.
         self.assertLessEqual(vals["UITEST_TIMEOUT_TEST04"], 600)
-        # Worst-case 4 steps + 1 test01 retry + group2 (780s) + setup (~360s) + cleanup (~225s) < 75m (4500s).
-        worst_case = sum(vals.values()) + vals["UITEST_TIMEOUT_TEST01"] + 780 + 360 + 225
+        # Worst-case 4 steps + 1 test01 retry + group2 (480 build + 60 boot + 360 drive = 900s) + setup (~360s) + cleanup (~225s) < 75m (4500s).
+        worst_case = sum(vals.values()) + vals["UITEST_TIMEOUT_TEST01"] + 900 + 360 + 225
         self.assertLess(worst_case, 4500)
+        # Group 2 uses direct-dart ios_sim_drive.py (never hanging `flutter test -d`).
+        self.assertIn("tool/ci/ios_sim_drive.py", txt)
+        self.assertNotIn("flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart", txt)
+        self.assertIn("GROUP2_DEVICE_LOG", txt)
+        self.assertIn("GROUP2_STATS_JSON", txt)
         # Positive-control retry copies rc/summary/fallback shot to canonical stem.
         self.assertIn('uitest_01_positive_control_rc.txt', txt)
         self.assertIn('uitest_01_positive_control_timeout_summary.json', txt)
@@ -245,6 +250,62 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
             self.assertEqual(result2["uitest_execution_failures"], [])
             self.assertEqual(result2["coverage"]["clip_failure_cancel_cleanup"]["status"], "NOT_RUN")
             self.assertEqual(result2["overall_status"], "FAIL")
+
+    def test_group2_status_evaluator_positive_and_negative_controls(self) -> None:
+        txt = _read_text(_REHEARSAL_SH)
+        marker = '"$OUT_DIR/group2_status.json" "$OUT_DIR/group2_guard.json"'
+        idx = txt.index(marker)
+        start = txt.index("<<'PY'", idx) + len("<<'PY'\n")
+        end = txt.index("\nPY", start)
+        eval_py = txt[start:end]
+
+        def _run_eval(tmp: str, build_rc: str, rc: str, dev_txt: str, stats: dict, launch: dict, log_txt: str = "") -> dict:
+            out_p = os.path.join(tmp, "group2_status.json")
+            guard_p = os.path.join(tmp, "group2_guard.json")
+            log_p = os.path.join(tmp, "group2.log")
+            dev_p = os.path.join(tmp, "group2_device.log")
+            stats_p = os.path.join(tmp, "group2_driver_log_stats.json")
+            launch_p = os.path.join(tmp, "group2_launch_summary.json")
+            shots_d = os.path.join(tmp, "group2_layout_shots")
+            os.makedirs(shots_d, exist_ok=True)
+            _write_json(guard_p, {"baseline_has_group2": True, "baseline_ref": "base"})
+            _write_json(stats_p, stats)
+            _write_json(launch_p, launch)
+            with open(log_p, "w", encoding="utf-8") as fh:
+                fh.write(log_txt)
+            with open(dev_p, "w", encoding="utf-8") as fh:
+                fh.write(dev_txt)
+            r = subprocess.run(
+                [sys.executable, "-c", eval_py, out_p, guard_p, log_p, dev_p, stats_p, launch_p, shots_d, build_rc, rc],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(_read_text(out_p))
+
+        good_stats = {"ws_subscribed": True, "error": None, "stdout_lines": 12}
+        good_launch = {"status": "ok", "complete": True, "driver_mode": "direct_dart_driver"}
+        good_dev = "flutter: 00:08 +1: All tests passed!\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Positive control
+            ok = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch)
+            self.assertEqual(ok["status"], "PASS")
+            self.assertEqual(ok["driver_mode"], "direct_dart_driver")
+            # Negative control: missing terminal line in device.log (even if test.log had it!)
+            bad_dev = _run_eval(tmp, "0", "0", "flutter: 00:01 +0: started\n", good_stats, good_launch, log_txt=good_dev)
+            self.assertEqual(bad_dev["status"], "FAIL")
+            # Negative control: driver_log_stats missing/error
+            bad_ws = _run_eval(tmp, "0", "0", good_dev, {"ws_subscribed": False, "error": "boom", "stdout_lines": 0}, good_launch)
+            self.assertEqual(bad_ws["status"], "FAIL")
+            # Negative control: launch_summary incomplete or non-ok
+            bad_launch = _run_eval(tmp, "0", "0", good_dev, good_stats, {"status": "timeout", "complete": False})
+            self.assertEqual(bad_launch["status"], "FAIL")
+            # Negative control: build failure
+            bad_build = _run_eval(tmp, "1", "1", good_dev, good_stats, good_launch)
+            self.assertEqual(bad_build["status"], "FAIL")
+            # Negative control: zero tests ran
+            bad_zero = _run_eval(tmp, "0", "0", "No tests ran\n" + good_dev, good_stats, good_launch)
+            self.assertEqual(bad_zero["status"], "FAIL")
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX bash harness test")
