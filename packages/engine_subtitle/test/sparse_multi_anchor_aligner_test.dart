@@ -1,0 +1,384 @@
+import 'package:engine_subtitle/engine_subtitle.dart';
+import 'package:test/test.dart';
+
+({
+  List<AudioSpeechSpan> allSpans,
+  List<ParsedSubtitleCue> cues,
+  int durationMs,
+}) _buildEpisode({
+  required int durationMs,
+  required int cueCount,
+  required int shiftMs,
+  double scale = 1.0,
+  int adBreakAtMs = -1,
+  int adBreakDurationMs = 0,
+  int seed = 0x1234567,
+  bool simulateTvBgmHold = false,
+}) {
+  final spans = <AudioSpeechSpan>[];
+  final cues = <ParsedSubtitleCue>[];
+  final stepMs = (durationMs - 40000) ~/ cueCount;
+
+  var state = seed;
+  int nextRand(int max) {
+    state = (state * 1103515245 + 12345) & 0x7fffffff;
+    return state % max;
+  }
+
+  var cursor = 12000;
+  var idx = 1;
+  for (var i = 0; i < cueCount; i++) {
+    final gap = 500 + nextRand(stepMs > 600 ? stepMs : 600);
+    final dur = 1100 + nextRand(2300);
+    final subStart = cursor + gap;
+    final subEnd = subStart + dur;
+    cursor = subEnd;
+    if (subEnd + 20000 >= durationMs) break;
+
+    final extra = (adBreakAtMs > 0 && subStart >= adBreakAtMs)
+        ? adBreakDurationMs
+        : 0;
+    final audioStart = (subStart * scale).round() + shiftMs + extra;
+    final audioEnd = (subEnd * scale).round() + shiftMs + extra;
+
+    if (simulateTvBgmHold) {
+      final kind = nextRand(100);
+      if (kind < 20) {
+        if (audioStart >= 0 && audioEnd <= durationMs) {
+          spans.add(AudioSpeechSpan(startMs: audioStart, endMs: audioEnd));
+        }
+        continue;
+      }
+      if (kind < 32) {
+        cues.add(
+          ParsedSubtitleCue(
+            index: idx++,
+            startMs: subStart,
+            endMs: subEnd + 400,
+            text: '[Music playing]',
+          ),
+        );
+        continue;
+      }
+      final vadS = audioStart + 50 + nextRand(70);
+      final vadE = audioEnd - 300 - nextRand(200);
+      if (vadS >= 0 && vadE <= durationMs && vadE > vadS + 250) {
+        spans.add(AudioSpeechSpan(startMs: vadS, endMs: vadE));
+      }
+      final jitter = nextRand(320) - 160;
+      cues.add(
+        ParsedSubtitleCue(
+          index: idx++,
+          startMs: (subStart - 60 + jitter).clamp(0, durationMs),
+          endMs: (subEnd + 450 + jitter).clamp(200, durationMs),
+          text: 'TV dialogue line $idx.',
+        ),
+      );
+    } else {
+      if (audioStart >= 0 && audioEnd <= durationMs) {
+        spans.add(AudioSpeechSpan(startMs: audioStart, endMs: audioEnd));
+      }
+      cues.add(
+        ParsedSubtitleCue(
+          index: idx++,
+          startMs: subStart,
+          endMs: subEnd,
+          text: 'Dialogue line $idx.',
+        ),
+      );
+    }
+  }
+
+  return (allSpans: spans, cues: cues, durationMs: durationMs);
+}
+
+AudioSpeechEnvelope _sliceSparseEnvelope({
+  required List<AudioSpeechSpan> allSpans,
+  required List<AudioProbeWindow> windows,
+  int keyframeLeadOffsetMs = 0,
+  Set<int> silenceWindowIndices = const <int>{},
+}) {
+  final probeWindows = <AudioSpeechWindow>[];
+  for (var i = 0; i < windows.length; i++) {
+    final w = windows[i];
+    final actualStart = (w.targetStartMs - keyframeLeadOffsetMs).clamp(0, 1 << 30);
+    final actualEnd = actualStart + w.durationMs;
+    final clipped = <AudioSpeechSpan>[];
+    if (!silenceWindowIndices.contains(i)) {
+      for (final s in allSpans) {
+        if (s.endMs <= actualStart || s.startMs >= actualEnd) continue;
+        final lo = s.startMs < actualStart ? actualStart : s.startMs;
+        final hi = s.endMs > actualEnd ? actualEnd : s.endMs;
+        if (hi > lo) {
+          clipped.add(AudioSpeechSpan(startMs: lo, endMs: hi));
+        }
+      }
+    }
+    probeWindows.add(
+      AudioSpeechWindow(
+        startMs: actualStart,
+        durationMs: w.durationMs,
+        speechSpans: clipped,
+        isNeuralVad: true,
+      ),
+    );
+  }
+  return AudioSpeechEnvelope.fromProbeWindows(probeWindows, frameMs: 100);
+}
+
+void main() {
+  group('AudioSubtitleAligner sparse multi-anchor alignment (#263)', () {
+    test('planProbeWindows skips short media and selects 3 primary + 2 fallback anchors for 1h/2h media', () {
+      final shortEp = _buildEpisode(
+        durationMs: 2 * 60 * 1000,
+        cueCount: 30,
+        shiftMs: 0,
+      );
+      final shortPlan = AudioSubtitleAligner.planProbeWindows(
+        cues: shortEp.cues,
+        mediaDurationMs: shortEp.durationMs,
+      );
+      expect(shortPlan.primary, isEmpty);
+      expect(shortPlan.fallback, isEmpty);
+
+      final hourEp = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 750,
+        shiftMs: 0,
+      );
+      final hourPlan = AudioSubtitleAligner.planProbeWindows(
+        cues: hourEp.cues,
+        mediaDurationMs: hourEp.durationMs,
+      );
+      expect(hourPlan.primary, hasLength(3));
+      expect(hourPlan.fallback, hasLength(2));
+      for (final w in hourPlan.primary) {
+        expect(w.durationMs, 25000);
+        expect(w.targetStartMs, greaterThanOrEqualTo(4 * 60 * 1000));
+        expect(w.targetStartMs, lessThanOrEqualTo(56 * 60 * 1000));
+      }
+      expect(hourPlan.primary[0].targetStartMs, lessThan(hourPlan.primary[1].targetStartMs));
+      expect(hourPlan.primary[1].targetStartMs, lessThan(hourPlan.primary[2].targetStartMs));
+    });
+
+    test('accurately aligns 1-hour track across 0ms, +3.6s, +55s, -2.4s, -48s within <= 200ms', () {
+      for (final shiftMs in const <int>[0, 3600, 55000, -2400, -48000]) {
+        final ep = _buildEpisode(
+          durationMs: 60 * 60 * 1000,
+          cueCount: 780,
+          shiftMs: shiftMs,
+        );
+        final plan = AudioSubtitleAligner.planProbeWindows(
+          cues: ep.cues,
+          mediaDurationMs: ep.durationMs,
+        );
+        final env = _sliceSparseEnvelope(
+          allSpans: ep.allSpans,
+          windows: plan.primary,
+        );
+
+        final sw = Stopwatch()..start();
+        final res = AudioSubtitleAligner.alignTimeline(
+          envelope: env,
+          cues: ep.cues,
+        );
+        sw.stop();
+
+        expect(res.isReliable, isTrue, reason: 'shift=$shiftMs conf=${res.confidence}');
+        expect(
+          (res.globalOffsetMs - shiftMs).abs(),
+          lessThanOrEqualTo(200),
+          reason: 'shift=$shiftMs got=${res.globalOffsetMs}',
+        );
+        expect(res.scale, closeTo(1.0, 0.001));
+        expect(res.segmentCount, 1);
+        expect(sw.elapsedMilliseconds, lessThan(500));
+      }
+    });
+
+    test('accurately aligns 2-hour movie across +12.5s and -18.0s with non-exact keyframe actualStartMs', () {
+      for (final shiftMs in const <int>[12500, -18000]) {
+        final ep = _buildEpisode(
+          durationMs: 120 * 60 * 1000,
+          cueCount: 1500,
+          shiftMs: shiftMs,
+          seed: 0x7712345,
+        );
+        final plan = AudioSubtitleAligner.planProbeWindows(
+          cues: ep.cues,
+          mediaDurationMs: ep.durationMs,
+        );
+        // Simulate hr-seek=no landing 1730ms early on a video keyframe.
+        final env = _sliceSparseEnvelope(
+          allSpans: ep.allSpans,
+          windows: plan.primary,
+          keyframeLeadOffsetMs: 1730,
+        );
+
+        final res = AudioSubtitleAligner.alignTimeline(
+          envelope: env,
+          cues: ep.cues,
+        );
+        expect(res.isReliable, isTrue, reason: 'shift=$shiftMs conf=${res.confidence}');
+        expect(
+          (res.globalOffsetMs - shiftMs).abs(),
+          lessThanOrEqualTo(200),
+          reason: 'shift=$shiftMs got=${res.globalOffsetMs}',
+        );
+      }
+    });
+
+    test('eliminates early plateau bias on 1h TV BGM-faded VAD + trailing holds', () {
+      for (final shiftMs in const <int>[3600, -3600]) {
+        final ep = _buildEpisode(
+          durationMs: 60 * 60 * 1000,
+          cueCount: 820,
+          shiftMs: shiftMs,
+          seed: 0x9e3779b9,
+          simulateTvBgmHold: true,
+        );
+        final plan = AudioSubtitleAligner.planProbeWindows(
+          cues: ep.cues,
+          mediaDurationMs: ep.durationMs,
+        );
+        final env = _sliceSparseEnvelope(
+          allSpans: ep.allSpans,
+          windows: plan.primary,
+        );
+
+        final res = AudioSubtitleAligner.alignTimeline(
+          envelope: env,
+          cues: ep.cues,
+        );
+        expect(res.isReliable, isTrue, reason: 'shift=$shiftMs conf=${res.confidence}');
+        expect(
+          (res.globalOffsetMs - shiftMs).abs(),
+          lessThanOrEqualTo(200),
+          reason: 'shift=$shiftMs got=${res.globalOffsetMs}',
+        );
+      }
+    });
+
+    test('succeeds when one of 3 probe windows lands on pure music/silence', () {
+      final ep = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: 4200,
+      );
+      final plan = AudioSubtitleAligner.planProbeWindows(
+        cues: ep.cues,
+        mediaDurationMs: ep.durationMs,
+      );
+      final env = _sliceSparseEnvelope(
+        allSpans: ep.allSpans,
+        windows: plan.primary,
+        silenceWindowIndices: const <int>{1},
+      );
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: ep.cues,
+      );
+      expect(res.isReliable, isTrue);
+      expect((res.globalOffsetMs - 4200).abs(), lessThanOrEqualTo(200));
+    });
+
+    test('detects standard 25/23.976 framerate drift across sparse anchors', () {
+      const targetScale = 25.0 / 23.976023976;
+      final ep = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: -1500,
+        scale: targetScale,
+      );
+      final plan = AudioSubtitleAligner.planProbeWindows(
+        cues: ep.cues,
+        mediaDurationMs: ep.durationMs,
+      );
+      final env = _sliceSparseEnvelope(
+        allSpans: ep.allSpans,
+        windows: plan.primary,
+      );
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: ep.cues,
+      );
+      expect(res.isReliable, isTrue, reason: 'conf=${res.confidence}');
+      expect(res.scale, closeTo(targetScale, 0.002));
+      expect((res.globalOffsetMs - (-1500)).abs(), lessThanOrEqualTo(250));
+    });
+
+    test('fails closed on mid-episode ad-break cut jump instead of writing bad constant shift', () {
+      final ep = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: 1200,
+        adBreakAtMs: 26 * 60 * 1000,
+        adBreakDurationMs: 9000,
+      );
+      final plan = AudioSubtitleAligner.planProbeWindows(
+        cues: ep.cues,
+        mediaDurationMs: ep.durationMs,
+      );
+      final env = _sliceSparseEnvelope(
+        allSpans: ep.allSpans,
+        windows: plan.primary,
+      );
+
+      final res = AudioSubtitleAligner.alignTimeline(
+        envelope: env,
+        cues: ep.cues,
+      );
+      expect(res.isReliable, isFalse);
+    });
+
+    test('fails closed on wrong-episode subtitles and out-of-range +180s shift', () {
+      final epA = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: 0,
+        seed: 0x111111,
+      );
+      final epB = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: 0,
+        seed: 0x999999,
+      );
+      final planB = AudioSubtitleAligner.planProbeWindows(
+        cues: epB.cues,
+        mediaDurationMs: epB.durationMs,
+      );
+      final wrongEnv = _sliceSparseEnvelope(
+        allSpans: epA.allSpans,
+        windows: planB.primary,
+      );
+      final wrongRes = AudioSubtitleAligner.alignTimeline(
+        envelope: wrongEnv,
+        cues: epB.cues,
+      );
+      expect(wrongRes.isReliable, isFalse);
+
+      final farEp = _buildEpisode(
+        durationMs: 60 * 60 * 1000,
+        cueCount: 780,
+        shiftMs: 180000,
+      );
+      final farPlan = AudioSubtitleAligner.planProbeWindows(
+        cues: farEp.cues,
+        mediaDurationMs: farEp.durationMs,
+      );
+      final farEnv = _sliceSparseEnvelope(
+        allSpans: farEp.allSpans,
+        windows: farPlan.primary,
+      );
+      final farRes = AudioSubtitleAligner.alignTimeline(
+        envelope: farEnv,
+        cues: farEp.cues,
+        maxShiftMs: 120000,
+      );
+      expect(farRes.isReliable, isFalse);
+    });
+  });
+}

@@ -38,6 +38,7 @@ class SeriesDetailView extends ConsumerWidget {
     final seriesAsync = ref.watch(seriesDetailProvider(containerId));
 
     return seriesAsync.when(
+      skipLoadingOnReload: true,
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (err, _) => Center(
         child: Text(

@@ -3,6 +3,7 @@ import CoreMedia
 import Darwin
 import Flutter
 import Foundation
+import UIKit
 
 private final class LibmpvBridge {
   typealias MpvCreateFn = @convention(c) () -> OpaquePointer?
@@ -207,6 +208,32 @@ private struct LibmpvDecodeOutcome {
   let errorCode: String
   let errorMessage: String
   let libmpvUnavailable: Bool
+  let actualStartMs: Int64
+  let openMs: Int64
+  let seekMs: Int64
+  let decodeMs: Int64
+
+  init(
+    ok: Bool,
+    byteLength: Int64,
+    errorCode: String,
+    errorMessage: String,
+    libmpvUnavailable: Bool,
+    actualStartMs: Int64 = 0,
+    openMs: Int64 = 0,
+    seekMs: Int64 = 0,
+    decodeMs: Int64 = 0
+  ) {
+    self.ok = ok
+    self.byteLength = byteLength
+    self.errorCode = errorCode
+    self.errorMessage = errorMessage
+    self.libmpvUnavailable = libmpvUnavailable
+    self.actualStartMs = actualStartMs
+    self.openMs = openMs
+    self.seekMs = seekMs
+    self.decodeMs = decodeMs
+  }
 }
 
 public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
@@ -227,12 +254,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
 
   private let extractionLock = NSLock()
   private var cancelledExtractionIds = Set<String>()
+  private var expiredExtractionIds = Set<String>()
   private var activeExtractions: [String: ActiveHandles] = [:]
 
   private func registerExtraction(_ id: String?) {
     guard let id = id, !id.isEmpty else { return }
     extractionLock.lock()
     cancelledExtractionIds.remove(id)
+    expiredExtractionIds.remove(id)
     activeExtractions[id] = ActiveHandles()
     extractionLock.unlock()
   }
@@ -292,6 +321,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     extractionLock.lock()
     activeExtractions.removeValue(forKey: id)
     cancelledExtractionIds.remove(id)
+    expiredExtractionIds.remove(id)
     extractionLock.unlock()
   }
 
@@ -309,6 +339,28 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     extractionLock.unlock()
     handles?.reader?.cancelReading()
     handles?.writer?.cancelWriting()
+  }
+
+  private func expireExtractionInBackground(_ id: String?) {
+    guard let id = id, !id.isEmpty else { return }
+    extractionLock.lock()
+    expiredExtractionIds.insert(id)
+    cancelledExtractionIds.insert(id)
+    let handles = activeExtractions[id]
+    if let mpvHandle = handles?.mpvHandle {
+      handles?.mpvWakeup?(mpvHandle)
+    }
+    extractionLock.unlock()
+    handles?.reader?.cancelReading()
+    handles?.writer?.cancelWriting()
+  }
+
+  private func isExtractionBackgroundExpired(_ id: String?) -> Bool {
+    guard let id = id, !id.isEmpty else { return false }
+    extractionLock.lock()
+    let expired = expiredExtractionIds.contains(id)
+    extractionLock.unlock()
+    return expired
   }
 
   private func isExtractionCancelled(_ id: String?) -> Bool {
@@ -355,14 +407,18 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         min: 8000,
         max: 48000
       )
+      let startMs = max(0, (args["startMs"] as? NSNumber)?.int64Value ?? 0)
       let maxMs = max(0, (args["maxDurationMs"] as? NSNumber)?.int64Value ?? 0)
+      let coarseSeek = (args["coarseSeek"] as? Bool) ?? false
       let extractionId = args["extractionId"] as? String
       extractPcm16(
         extractionId: extractionId,
         sourcePath: srcPath,
         outputPath: outPath,
         sampleRate: sampleRate,
+        startMs: startMs,
         maxMs: maxMs,
+        coarseSeek: coarseSeek,
         headers: headers,
         audioTrackId: audioTrackId,
         delayMs: delayMs,
@@ -545,6 +601,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     channels: Int,
     startMs: Int64,
     endMs: Int64?,
+    coarseSeek: Bool = false,
     headers: [String: String],
     audioTrackId: String?
   ) -> LibmpvDecodeOutcome {
@@ -598,8 +655,15 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     _ = bridge.setOption(handle, "ao-pcm-waveheader", "no")
     _ = bridge.setOption(handle, "ao-pcm-append", "no")
     _ = bridge.setOption(handle, "untimed", "yes")
+    _ = bridge.setOption(handle, "cache", "no")
     _ = bridge.setOption(handle, "cache-on-disk", "no")
-    _ = bridge.setOption(handle, "hr-seek", "yes")
+    if let endMs = endMs, endMs > 0 {
+      // Bound demuxer packet readahead on windowed/clip decodes so libmpv does
+      // not over-fetch 150+ MiB past endMs over SMB/HTTP loopback (#263/#131).
+      _ = bridge.setOption(handle, "demuxer-max-bytes", "4MiB")
+      _ = bridge.setOption(handle, "demuxer-readahead-secs", "2")
+    }
+    _ = bridge.setOption(handle, "hr-seek", coarseSeek ? "no" : "yes")
     _ = bridge.setOption(handle, "audio-samplerate", srStr)
     _ = bridge.setOption(handle, "audio-channels", chStr)
     _ = bridge.setOption(handle, "audio-format", "s16")
@@ -608,6 +672,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let safeAid = Self.sanitizeTrackId(audioTrackId)
     if let aid = safeAid {
       _ = bridge.setOption(handle, "aid", aid)
+    }
+
+    if startMs > 0 {
+      _ = bridge.setOption(handle, "start", Self.formatSecondsPosix(startMs))
     }
 
     if let endMs = endMs, endMs > 0 {
@@ -678,23 +746,16 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let isRemote = Self.isHttpSource(sourcePath)
     let openTimeoutSec: Double = isRemote ? 20.0 : 15.0
     let stallTimeoutSec: Double = 25.0
-    // #131: the seek-pending phase previously had NO independent deadline —
-    // if PCM output kept growing while time-pos never reached the seek
-    // target, the loop decoded the whole file unbounded (multi-minute silent
-    // stall observed on iOS CI run 52512604903). Bound it and fail loud.
-    let seekTimeoutSec: Double = 30.0
-    let decodeStartTime = CFAbsoluteTimeGetCurrent()
+    // Use monotonic non-sleeping systemUptime so screen-lock/suspension never
+    // triggers a false wall-clock stall timeout (#263).
+    let decodeStartTime = ProcessInfo.processInfo.systemUptime
     var fileLoadedTime = decodeStartTime
-    var timedOutSeek = false
     var lastProgressTime = decodeStartTime
     var lastProgressCheckTime = decodeStartTime
+    var firstTimePos: Double = -1.0
     var lastTimePos: Double = -1.0
     var lastObservedBytes: Int64 = 0
-    let seekTargetSec = Double(startMs) / 1000.0
-    let seekLowerBoundSec = max(0.001, seekTargetSec - 0.005)
-    var seekPending = startMs > 0
-    var seekCommandIssued = false
-    var seekCommandFailed = false
+    var postLoadCommandFailed = false
 
     while !isExtractionCancelled(extractionId) {
       let evPtr = bridge.waitEvent(handle, 0.25)
@@ -706,21 +767,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           let prop = rawProp.assumingMemoryBound(to: echo_mpv_event_property.self).pointee
           if prop.format == ECHO_MPV_FORMAT_DOUBLE, let rawDouble = prop.data {
             let curPos = rawDouble.assumingMemoryBound(to: Double.self).pointee
-            if seekPending {
-              if seekCommandIssued && curPos >= seekLowerBoundSec {
-                let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
-                let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
-                if videoStatus < 0 || pauseStatus < 0 {
-                  seekCommandFailed = true
-                  break
-                }
-                seekPending = false
-                lastTimePos = curPos
-                lastProgressTime = CFAbsoluteTimeGetCurrent()
+            if curPos.isFinite && curPos >= 0.0 {
+              if firstTimePos < 0.0 {
+                firstTimePos = curPos
               }
-            } else if curPos > lastTimePos + 0.001 {
-              lastTimePos = curPos
-              lastProgressTime = CFAbsoluteTimeGetCurrent()
+              if curPos > lastTimePos + 0.001 {
+                lastTimePos = curPos
+                lastProgressTime = ProcessInfo.processInfo.systemUptime
+              }
             }
           }
         } else if eventId == Int32(ECHO_MPV_EVENT_PROPERTY_CHANGE.rawValue),
@@ -775,21 +829,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           }
         } else if eventId == Int32(ECHO_MPV_EVENT_FILE_LOADED.rawValue) {
           fileLoaded = true
-          fileLoadedTime = CFAbsoluteTimeGetCurrent()
+          fileLoadedTime = ProcessInfo.processInfo.systemUptime
           lastProgressTime = fileLoadedTime
-          if seekPending {
-            let seekStatus = bridge.sendCommand(handle, [
-              "seek",
-              Self.formatSecondsPosix(startMs),
-              "absolute+exact",
-            ])
-            seekCommandIssued = seekStatus >= 0
-            seekCommandFailed = seekStatus < 0
-          } else {
-            let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
-            let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
-            seekCommandFailed = videoStatus < 0 || pauseStatus < 0
-          }
+          // --start positions the demuxer via video Cues during open (vd=no),
+          // avoiding the post-load seek/vid=no race that caused Matroska to
+          // fall back to full-file linear scans from byte 0 (#131/#263).
+          let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
+          let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
+          postLoadCommandFailed = videoStatus < 0 || pauseStatus < 0
         } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
           if let rawData = evPtr.pointee.data {
             let ef = rawData.assumingMemoryBound(to: echo_mpv_event_end_file.self).pointee
@@ -804,21 +851,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         }
       }
 
-      if seekCommandFailed {
+      if postLoadCommandFailed {
         break
       }
 
-      let now = CFAbsoluteTimeGetCurrent()
+      let now = ProcessInfo.processInfo.systemUptime
       if !fileLoaded {
         if (now - decodeStartTime) >= openTimeoutSec {
           timedOutOpen = true
-          break
-        }
-      } else if seekPending {
-        // #131: bounded seek-pending deadline measured from FILE_LOADED —
-        // fail loud instead of decoding unbounded while PCM keeps growing.
-        if (now - fileLoadedTime) >= seekTimeoutSec {
-          timedOutSeek = true
           break
         }
       } else if (now - lastProgressCheckTime) >= 1.0 {
@@ -835,8 +875,23 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
     }
 
+    let decodeEndTime = ProcessInfo.processInfo.systemUptime
+    let openMs = fileLoaded ? max(0, Int64(((fileLoadedTime - decodeStartTime) * 1000.0).rounded())) : max(0, Int64(((decodeEndTime - decodeStartTime) * 1000.0).rounded()))
+    let seekMs: Int64 = 0
+    let decodeMs = fileLoaded ? max(0, Int64(((decodeEndTime - fileLoadedTime) * 1000.0).rounded())) : 0
+
     detachMpvHandle(extractionId)
     bridge.terminateDestroy(handle)
+
+    if isExtractionBackgroundExpired(extractionId) {
+      return LibmpvDecodeOutcome(
+        ok: false,
+        byteLength: 0,
+        errorCode: "BACKGROUND_EXPIRED",
+        errorMessage: "锁屏或后台时间过长，自动对齐已暂停，返回后可点击重试",
+        libmpvUnavailable: false
+      )
+    }
 
     if isExtractionCancelled(extractionId) {
       return LibmpvDecodeOutcome(
@@ -858,22 +913,12 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       )
     }
 
-    if seekCommandFailed || (seekPending && !seekCommandIssued) {
+    if postLoadCommandFailed {
       return LibmpvDecodeOutcome(
         ok: false,
         byteLength: 0,
         errorCode: "MPV_SEEK_FAILED",
         errorMessage: "无法定位到指定的音频切片位置",
-        libmpvUnavailable: false
-      )
-    }
-
-    if timedOutSeek {
-      return LibmpvDecodeOutcome(
-        ok: false,
-        byteLength: 0,
-        errorCode: "MPV_SEEK_TIMEOUT",
-        errorMessage: "定位切片位置超时（#131 有界 seek-pending 门限），请重试",
         libmpvUnavailable: false
       )
     }
@@ -942,12 +987,19 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let attrs = try? FileManager.default.attributesOfItem(atPath: pcmOutputPath)
     let byteLength = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     if byteLength > 0 {
+      let actualStartMs: Int64 = (coarseSeek && firstTimePos >= 0.0)
+        ? Int64((firstTimePos * 1000.0).rounded())
+        : startMs
       return LibmpvDecodeOutcome(
         ok: true,
         byteLength: byteLength,
         errorCode: "",
         errorMessage: "",
-        libmpvUnavailable: false
+        libmpvUnavailable: false,
+        actualStartMs: actualStartMs,
+        openMs: openMs,
+        seekMs: seekMs,
+        decodeMs: decodeMs
       )
     }
 
@@ -1245,6 +1297,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       var useDecodedPcmFile = false
+      var openMs: Int64 = 0
+      var seekMs: Int64 = 0
+      var decodeMs: Int64 = 0
+      var pcmBytes: Int64 = 0
       if shouldDecode {
         let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
           extractionId: extractionId,
@@ -1257,6 +1313,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           headers: headers,
           audioTrackId: audioTrackId
         )
+        openMs = mpvRes.openMs
+        seekMs = mpvRes.seekMs
+        decodeMs = mpvRes.decodeMs
+        pcmBytes = mpvRes.byteLength
         if mpvRes.ok {
           useDecodedPcmFile = true
         } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
@@ -1266,6 +1326,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           return
         }
       }
+
+      let encodeStartTime = CFAbsoluteTimeGetCurrent()
 
       if self.isExtractionCancelled(extractionId) {
         DispatchQueue.main.async {
@@ -1512,12 +1574,18 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       writerInput.markAsFinished()
       let actualDurationMs = max(1, Int64(Double(cursorFrames) * 1000.0 / sampleRate))
       writer.finishWriting {
+        let encodeMs = max(0, Int64(((CFAbsoluteTimeGetCurrent() - encodeStartTime) * 1000.0).rounded()))
         DispatchQueue.main.async {
           if writer.status == .completed {
             result([
               "outputPath": outputPath,
               "durationMs": actualDurationMs,
               "peakLimited": peakLimited,
+              "openMs": openMs,
+              "seekMs": seekMs,
+              "decodeMs": decodeMs,
+              "encodeMs": encodeMs,
+              "pcmBytes": pcmBytes,
             ])
           } else {
             try? FileManager.default.removeItem(at: outUrl)
@@ -1539,7 +1607,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     sourcePath: String,
     outputPath: String,
     sampleRate: Double,
+    startMs: Int64,
     maxMs: Int64,
+    coarseSeek: Bool,
     headers: [String: String],
     audioTrackId: String?,
     delayMs: Int64,
@@ -1548,9 +1618,40 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     result: @escaping FlutterResult
   ) {
     registerExtraction(extractionId)
+    var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    let endBgTask: () -> Void = {
+      DispatchQueue.main.async {
+        if bgTaskId != .invalid {
+          let idToEnd = bgTaskId
+          bgTaskId = .invalid
+          UIApplication.shared.endBackgroundTask(idToEnd)
+        }
+      }
+    }
+    bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "echo.subtitle.align") { [weak self] in
+      self?.expireExtractionInBackground(extractionId)
+      if bgTaskId != .invalid {
+        let idToEnd = bgTaskId
+        bgTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(idToEnd)
+      }
+    }
     DispatchQueue.global(qos: .userInitiated).async {
       defer {
         self.finishExtraction(extractionId)
+        endBgTask()
+      }
+      if self.isExtractionBackgroundExpired(extractionId) {
+        DispatchQueue.main.async {
+          result(
+            FlutterError(
+              code: "BACKGROUND_EXPIRED",
+              message: "锁屏或后台时间过长，自动对齐已暂停，返回后可点击重试",
+              details: nil
+            )
+          )
+        }
+        return
       }
       if self.isExtractionCancelled(extractionId) {
         DispatchQueue.main.async {
@@ -1559,6 +1660,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         return
       }
 
+      let clampedStartMs = max(0, startMs)
       let needsDsp = (delayMs != 0) || (gainDb != 0)
       let outUrl = URL(fileURLWithPath: outputPath)
 
@@ -1572,8 +1674,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           pcmOutputPath: outputPath,
           sampleRate: sampleRate,
           channels: 1,
-          startMs: 0,
-          endMs: maxMs > 0 ? maxMs : nil,
+          startMs: clampedStartMs,
+          endMs: maxMs > 0 ? (clampedStartMs + maxMs) : nil,
+          coarseSeek: coarseSeek,
           headers: headers,
           audioTrackId: audioTrackId
         )
@@ -1583,13 +1686,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
               "outputPath": outputPath,
               "sampleRate": Int64(sampleRate),
               "byteLength": mpvRes.byteLength,
+              "actualStartMs": mpvRes.actualStartMs,
               "peakLimited": false,
             ])
           }
           return
         }
         try? FileManager.default.removeItem(at: outUrl)
-        if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
+        if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) || clampedStartMs > 0 {
           DispatchQueue.main.async {
             result(FlutterError(code: mpvRes.errorCode, message: mpvRes.errorMessage, details: nil))
           }
@@ -1597,29 +1701,27 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         }
       }
 
-      let maxFrames: Int64 = maxMs > 0 ? Int64(Double(maxMs) * sampleRate / 1000.0) : Int64.max
+      let maxFrames: Int64 = (maxMs > 0 && !coarseSeek)
+        ? Int64(Double(maxMs) * sampleRate / 1000.0)
+        : Int64.max
       var leadingSilenceFrames: Int64 = 0
       var decodeStartMs: Int64 = 0
       var decodeEndMs: Int64? = nil
       var shouldDecode = true
+      let shiftedStartMs = clampedStartMs - delayMs
+      let shiftedEndMs: Int64? = maxMs > 0 ? (clampedStartMs + maxMs - delayMs) : nil
 
-      if delayMs > 0 {
-        let clampedSilenceMs = maxMs > 0 ? min(maxMs, delayMs) : delayMs
+      if let sEnd = shiftedEndMs, sEnd <= 0 {
+        leadingSilenceFrames = Int64(Double(maxMs) * sampleRate / 1000.0)
+        shouldDecode = false
+      } else if shiftedStartMs < 0 {
+        let clampedSilenceMs = maxMs > 0 ? min(maxMs, -shiftedStartMs) : -shiftedStartMs
         leadingSilenceFrames = Int64(Double(clampedSilenceMs) * sampleRate / 1000.0)
-        if maxMs > 0 {
-          if maxMs <= delayMs {
-            shouldDecode = false
-          } else {
-            decodeEndMs = maxMs - delayMs
-          }
-        }
-      } else if delayMs < 0 {
-        decodeStartMs = -delayMs
-        if maxMs > 0 {
-          decodeEndMs = decodeStartMs + maxMs
-        }
-      } else if maxMs > 0 {
-        decodeEndMs = maxMs
+        decodeStartMs = 0
+        decodeEndMs = shiftedEndMs
+      } else {
+        decodeStartMs = shiftedStartMs
+        decodeEndMs = shiftedEndMs
       }
 
       let tempRawPcmPath = "\(outputPath).\(UUID().uuidString).raw.pcm"
@@ -1629,6 +1731,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       var useDecodedPcmFile = false
+      var decodedActualStartMs = decodeStartMs
       if shouldDecode && needsDsp {
         let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
           extractionId: extractionId,
@@ -1638,12 +1741,14 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           channels: 1,
           startMs: decodeStartMs,
           endMs: decodeEndMs,
+          coarseSeek: coarseSeek,
           headers: headers,
           audioTrackId: audioTrackId
         )
         if mpvRes.ok {
           useDecodedPcmFile = true
-        } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
+          decodedActualStartMs = mpvRes.actualStartMs
+        } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) || clampedStartMs > 0 {
           DispatchQueue.main.async {
             result(FlutterError(code: mpvRes.errorCode, message: mpvRes.errorMessage, details: nil))
           }
@@ -1823,6 +1928,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
 
       try? fh.close()
       let byteLength = writtenFrames * 2
+      let resolvedActualStartMs: Int64 = leadingSilenceFrames > 0
+        ? clampedStartMs
+        : max(0, decodedActualStartMs + delayMs)
       DispatchQueue.main.async {
         if byteLength <= 0 {
           try? FileManager.default.removeItem(at: outUrl)
@@ -1832,6 +1940,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
             "outputPath": outputPath,
             "sampleRate": Int64(sampleRate),
             "byteLength": byteLength,
+            "actualStartMs": resolvedActualStartMs,
             "peakLimited": peakLimited,
           ])
         }

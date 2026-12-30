@@ -209,13 +209,17 @@ final class LibraryBackfillController
           }
 
           var refreshedByPartial = false;
+          final needsDanglingCoverInvalidate =
+              !coverPresent && coverHash != null && coverHash.isNotEmpty;
+          var invalidatedDanglingCover = false;
           final changed = await actions.backfillEntry(
             entry,
             cancelToken: cancelToken,
             onPartialUpdate: () {
               if (_isStale(generation, targetLibrary, cancelToken)) return;
               refreshedByPartial = true;
-              if (coverHash != null && coverHash.isNotEmpty) {
+              if (needsDanglingCoverInvalidate && !invalidatedDanglingCover) {
+                invalidatedDanglingCover = true;
                 _onInvalidateCover(coverHash);
               }
               _onRefreshLibrary();
@@ -228,7 +232,7 @@ final class LibraryBackfillController
           }
 
           if (changed) {
-            if (coverHash != null && coverHash.isNotEmpty) {
+            if (needsDanglingCoverInvalidate && !invalidatedDanglingCover) {
               _onInvalidateCover(coverHash);
             }
             _onRefreshLibrary();

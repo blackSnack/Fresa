@@ -21,6 +21,8 @@ final class _InstantEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
@@ -310,29 +312,35 @@ void main() {
       expect(activeToken, isNotNull);
       expect(activeToken!.isCancelled, isFalse);
 
-      // Backgrounding cancels active SMB alignment immediately and clears spinner.
+      // Screen lock / backgrounding must NOT kill active alignment at ms 0:
+      // allow iOS beginBackgroundTask grace period to finish or return
+      // BACKGROUND_EXPIRED, and defer toast display until AppLifecycleState.resumed
+      // so the user never misses feedback while the screen is locked (#263).
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(activeToken!.isCancelled, isTrue);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.textContaining('应用进入后台'), findsOneWidget);
+      expect(activeToken!.isCancelled, isFalse);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      // Late completion must be discarded cleanly.
+      // Simulate native BACKGROUND_EXPIRED while screen is locked:
+      // toast is held (not flashed to a dark screen) until resume.
       pendingEnv.complete(
-        Ok(
-          AudioSpeechEnvelope.fromSpeechSpans(
-            const <AudioSpeechSpan>[
-              AudioSpeechSpan(startMs: 1000, endMs: 3000),
-            ],
-            durationMs: 10000,
-            frameMs: 100,
-            isNeuralVad: true,
+        const Err(
+          EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '锁屏或后台时间过长，自动对齐已暂停，返回后可点击重试',
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(find.textContaining('锁屏或后台时间过长'), findsNothing);
       expect(updatedCount, 0);
+
+      // Unlocking / returning to foreground clears spinner and surfaces the deferred notice.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('锁屏或后台时间过长'), findsOneWidget);
 
       // Switch media while a new align is running: spinner clears immediately.
       final pendingEnv2 = Completer<Result<AudioSpeechEnvelope, EchoError>>();
@@ -367,7 +375,7 @@ void main() {
   );
 
   testWidgets(
-    'SubtitleTrackManagerSheet uses audioController active track + httpHeaders, displays live stage progress, isolates per-slot aligning, and surfaces post-bind failures (#263)',
+    'SubtitleTrackManagerSheet uses audioController active track + httpHeaders, keeps delay row label free of inline stage text, and isolates per-slot aligning (#263)',
     (tester) async {
       final repo = _SequencedAlignRepo();
       String? capturedTrackId;
@@ -430,29 +438,69 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
+      final beforeAlignBtnRect = tester.getRect(alignBtn);
+      expect(find.text('延迟时间'), findsOneWidget);
+
       // Tap auto-align on Primary without touching Audio tab: MUST forward
-      // activeTrackId='2' and httpHeaders, and show live inline progress.
-      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      // activeTrackId='2' and httpHeaders, keep the delay row label static
+      // (zero inline stage text), and indicate busy state only inside the
+      // 32x28 auto-align button.
+      await tester.tap(alignBtn);
       await tester.pump();
       expect(capturedTrackId, '2');
       expect(capturedHeaders?['Authorization'], 'Basic dGVzdA==');
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(find.textContaining('正在准备'), findsNothing);
+      expect(find.textContaining('再点一次'), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getRect(alignBtn), beforeAlignBtnRect);
 
       capturedOnProgress?.call(
         const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
       );
       await tester.pump();
-      expect(find.textContaining('正在解码全片音轨…'), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.textContaining('正在解码全片音轨'), findsNothing);
+      // Real determinate progress ring renders inside the existing 32x28 button.
+      final indicator = tester.widget<CircularProgressIndicator>(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+      );
+      expect(indicator.value, isNotNull);
+      expect(indicator.value!, closeTo(0.316, 0.05));
+      expect(tester.getRect(alignBtn), beforeAlignBtnRect);
 
       // Switching to Secondary while Primary aligns must NOT show Secondary as aligning.
       slotController.value = SubtitleSlot.secondaryNative;
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
 
       // Switch back to Primary and finish cleanly.
       slotController.value = SubtitleSlot.primaryTarget;
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
 
       pending.complete(
         Ok(
@@ -467,7 +515,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.textContaining('正在计算'), findsNothing);
     },
   );
 }
@@ -490,6 +546,8 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) =>
@@ -511,6 +569,8 @@ final class _CallbackEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) =>

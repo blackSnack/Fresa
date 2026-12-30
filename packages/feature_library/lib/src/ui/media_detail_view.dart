@@ -36,6 +36,7 @@ class MediaDetailView extends ConsumerWidget {
     final detailAsync = ref.watch(mediaDetailProvider(mediaId));
 
     return detailAsync.when(
+      skipLoadingOnReload: true,
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (err, _) => Center(
         child: Text(

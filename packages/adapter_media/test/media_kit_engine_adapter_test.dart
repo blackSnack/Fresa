@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:adapter_media/adapter_media.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -101,7 +102,17 @@ final class _FakePlayer extends Fake implements Player {
       );
 
   void emitVideoParams(VideoParams params) {
+    _state = _state.copyWith(videoParams: params);
     _videoParams.add(params);
+  }
+
+  void setVideoParamsSilent(VideoParams params) {
+    _state = _state.copyWith(videoParams: params);
+  }
+
+  void emitPlaying(bool playing) {
+    _state = _state.copyWith(playing: playing);
+    _playing.add(playing);
   }
 
   void emitTracks(List<AudioTrack> audio, {AudioTrack? active}) {
@@ -178,7 +189,10 @@ final class _FakePlayer extends Fake implements Player {
   }
 }
 
-final class _FakeVideoController extends Fake implements VideoController {}
+final class _FakeVideoController extends Fake implements VideoController {
+  @override
+  final ValueNotifier<Rect?> rect = ValueNotifier<Rect?>(null);
+}
 
 final class _SpyThumbPort extends Fake implements FrameThumbnailPort {
   @override
@@ -482,6 +496,69 @@ void main() {
         expect(adapter.currentState.errorMessage, dropMsg);
       },
     );
+
+    test(
+      'ignores stale loopback port Connection refused logs after opening a rebound URI while still surfacing active-port errors (#128)',
+      () async {
+        final player = _FakePlayer();
+        final diags = <String>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(seconds: 10),
+          onDiagnostic: diags.add,
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(
+            uri: 'http://127.0.0.1:58850/tok1/1/Shameless.S01E02.mkv',
+            scheme: MediaSourceScheme.stream,
+          ),
+        );
+        await adapter.open(
+          MediaSourceHandle(
+            uri: 'http://127.0.0.1:58912/tok2/1/Shameless.S01E02.mkv',
+            scheme: MediaSourceScheme.stream,
+          ),
+        );
+        player.emitDuration(const Duration(minutes: 55));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, isNull);
+
+        // Asynchronous libmpv error from the superseded port 58850 must not
+        // poison the healthy rebound 58912 playback session.
+        player.emitLog(
+          const PlayerLog(
+            prefix: 'ffmpeg',
+            level: 'error',
+            text:
+                'tcp: Connection to tcp://127.0.0.1:58850 failed: Connection refused',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, isNull);
+        expect(
+          diags.any(
+            (e) =>
+                e.contains('mpv_stale_loopback_error_ignored') &&
+                e.contains('errPort=58850') &&
+                e.contains('activePort=58912'),
+          ),
+          isTrue,
+        );
+
+        // A real failure on the active port 58912 MUST still surface honestly.
+        const activeErr =
+            'tcp: Connection to tcp://127.0.0.1:58912 failed: Connection refused';
+        player.emitLog(
+          const PlayerLog(prefix: 'ffmpeg', level: 'error', text: activeErr),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.errorMessage, activeErr);
+      },
+    );
   });
 
   test(
@@ -520,4 +597,205 @@ void main() {
       expect(adapter.currentState.videoAspectRatio, isNull);
     },
   );
+
+  group('Pre-play video aspect ratio, rotation, and stale native output size', () {
+    test(
+      'resolveAspectRatio and resolveDisplaySize handle 9:16, 16:9, rotated displaymatrix, null rotate, 4:3, 1:1, anamorphic SAR, and 2.39:1',
+      () {
+        // Landscape 16:9
+        const p16x9 = VideoParams(w: 960, h: 540, dw: 960, dh: 540, aspect: 16 / 9, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p16x9), closeTo(16 / 9, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p16x9), (width: 960, height: 540));
+
+        // Portrait 9:16 unrotated
+        const p9x16 = VideoParams(w: 540, h: 960, dw: 540, dh: 960, aspect: 9 / 16, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p9x16), closeTo(9 / 16, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p9x16), (width: 540, height: 960));
+
+        // Portrait 9:16 stored as 960x540 with displaymatrix rotate=90 / 270 / -90
+        for (final deg in <int>[90, 270, -90, -270]) {
+          final rotated = VideoParams(
+            w: 960,
+            h: 540,
+            dw: 960,
+            dh: 540,
+            aspect: 16 / 9,
+            rotate: deg,
+          );
+          expect(
+            MediaKitEngineAdapter.resolveAspectRatio(rotated),
+            closeTo(9 / 16, 0.001),
+            reason: 'rotate=$deg should invert aspect ratio to 9:16',
+          );
+          expect(
+            MediaKitEngineAdapter.resolveDisplaySize(rotated),
+            (width: 540, height: 960),
+            reason: 'rotate=$deg should swap dw/dh',
+          );
+        }
+
+        // rotate=180 keeps axes
+        const p180 = VideoParams(w: 960, h: 540, dw: 960, dh: 540, aspect: 16 / 9, rotate: 180);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p180), closeTo(16 / 9, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p180), (width: 960, height: 540));
+
+        // rotate=null must NOT swap (unlike media_kit_video NativeVideoController bug)
+        const pNullRot = VideoParams(w: 540, h: 960, dw: 540, dh: 960, rotate: null);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(pNullRot), closeTo(9 / 16, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(pNullRot), (width: 540, height: 960));
+
+        // 4:3 classic, 1:1 square, anamorphic 16:9 SAR, 2.39:1 ultrawide
+        const p4x3 = VideoParams(w: 640, h: 480, dw: 640, dh: 480, aspect: 4 / 3, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p4x3), closeTo(4 / 3, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p4x3), (width: 640, height: 480));
+
+        const p1x1 = VideoParams(w: 540, h: 540, dw: 540, dh: 540, aspect: 1.0, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p1x1), closeTo(1.0, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p1x1), (width: 540, height: 540));
+
+        const pAnamorphic = VideoParams(w: 720, h: 540, dw: 960, dh: 540, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(pAnamorphic), closeTo(16 / 9, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(pAnamorphic), (width: 960, height: 540));
+
+        const p239 = VideoParams(w: 956, h: 400, dw: 956, dh: 400, aspect: 2.39, rotate: 0);
+        expect(MediaKitEngineAdapter.resolveAspectRatio(p239), closeTo(2.39, 0.001));
+        expect(MediaKitEngineAdapter.resolveDisplaySize(p239), (width: 956, height: 400));
+      },
+    );
+
+    test(
+      'open resets stale native VideoOutput size BEFORE calling player.open across 16:9 -> 9:16 -> 16:9 -> 4:3 switches',
+      () async {
+        final player = _FakePlayer();
+        final videoController = _FakeVideoController();
+        final sizeCalls = <(int?, int?)>[];
+        final order = <String>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: videoController,
+          thumbnailPort: _SpyThumbPort(),
+          setNativeOutputSizeOverride: (w, h) async {
+            sizeCalls.add((w, h));
+            order.add('setSize:${w ?? 'null'}x${h ?? 'null'}');
+          },
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///16x9.mp4'),
+        );
+        expect(sizeCalls.first, (null, null));
+        expect(order.first, 'setSize:nullxnull');
+        expect(player.openedUris, isNotEmpty);
+
+        player.emitVideoParams(
+          const VideoParams(w: 1920, h: 1080, dw: 1920, dh: 1080, aspect: 16 / 9, rotate: 0),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(sizeCalls.last, (1920, 1080));
+
+        sizeCalls.clear();
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///9x16.mp4'),
+        );
+        // Must clear previous 1920x1080 BEFORE opening 9:16 media!
+        expect(sizeCalls.first, (null, null));
+
+        // Even if rotate is null, must sync unswapped (1080, 1920) — NOT (1920, 1080)!
+        player.emitVideoParams(
+          const VideoParams(w: 1080, h: 1920, dw: 1080, dh: 1920, rotate: null),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.videoAspectRatio, closeTo(9 / 16, 0.001));
+        expect(sizeCalls.last, (1080, 1920));
+
+        // Switch 9:16 -> rotated 9:16 -> 4:3
+        sizeCalls.clear();
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///4x3.mp4'),
+        );
+        expect(sizeCalls.first, (null, null));
+        player.setVideoParamsSilent(
+          const VideoParams(w: 640, h: 480, dw: 640, dh: 480, aspect: 4 / 3, rotate: 0),
+        );
+        // Simulate videoParams populated during open before stream event delivered.
+        player.emitVideoParams(
+          const VideoParams(w: 640, h: 480, dw: 640, dh: 480, aspect: 4 / 3, rotate: 0),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.videoAspectRatio, closeTo(4 / 3, 0.001));
+        expect(sizeCalls.last, (640, 480));
+      },
+    );
+
+    test(
+      'paused texture rect mismatch triggers bounded resync + redraw before playback starts, and stays quiet once matched or playing',
+      () async {
+        final player = _FakePlayer();
+        final videoController = _FakeVideoController();
+        final sizeCalls = <(int?, int?)>[];
+        var redrawCount = 0;
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: videoController,
+          thumbnailPort: _SpyThumbPort(),
+          setNativeOutputSizeOverride: (w, h) async => sizeCalls.add((w, h)),
+          redrawPausedFrameOverride: () async => redrawCount++,
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///dog_9x16.mp4'),
+        );
+        // Stale 16:9 texture rect emitted on first frame BEFORE rotation/SetSize took effect.
+        videoController.rect.value = const Rect.fromLTWH(0, 0, 1920, 1080);
+        await Future<void>.delayed(Duration.zero);
+        expect(redrawCount, 0);
+
+        player.emitVideoParams(
+          const VideoParams(w: 1920, h: 1080, dw: 1920, dh: 1080, aspect: 16 / 9, rotate: 90),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.videoAspectRatio, closeTo(9 / 16, 0.001));
+        expect(sizeCalls.last, (1080, 1920));
+        expect(redrawCount, 1);
+
+        // Once native texture updates to matching 9:16 rect, zero extra redraws fire.
+        videoController.rect.value = const Rect.fromLTWH(0, 0, 1080, 1920);
+        await Future<void>.delayed(Duration.zero);
+        expect(redrawCount, 1);
+
+        // While actively playing, mismatched transient rect never forces a paused redraw.
+        player.emitPlaying(true);
+        await Future<void>.delayed(Duration.zero);
+        videoController.rect.value = const Rect.fromLTWH(0, 0, 1920, 1080);
+        await Future<void>.delayed(Duration.zero);
+        expect(redrawCount, 1);
+      },
+    );
+
+    test(
+      'open reads already-populated player.state.videoParams immediately if no post-open stream event fires',
+      () async {
+        final player = _FakePlayer();
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          setNativeOutputSizeOverride: (_, __) async {},
+        );
+        addTearDown(adapter.dispose);
+
+        // Override state during open by emitting right after open() begins.
+        final openFuture = adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///rot90.mp4'),
+        );
+        player.setVideoParamsSilent(
+          const VideoParams(w: 960, h: 540, dw: 960, dh: 540, aspect: 16 / 9, rotate: 90),
+        );
+        await openFuture;
+        expect(adapter.currentState.videoAspectRatio, closeTo(9 / 16, 0.001));
+      },
+    );
+  });
 }

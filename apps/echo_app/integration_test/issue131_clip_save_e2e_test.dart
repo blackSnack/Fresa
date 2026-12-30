@@ -48,23 +48,47 @@ const DeviceClass _phonePortrait = DeviceClass(
 
 Future<Uint8List> _loadSourceBytes() async {
   if (_testMkvUrl.isNotEmpty) {
-    final client = HttpClient()..findProxy = ((_) => 'DIRECT');
-    try {
-      final req = await client.getUrl(Uri.parse(_testMkvUrl));
-      final res = await req.close();
-      if (res.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          'Failed to fetch ECHO_TEST_MKV_URL: HTTP ${res.statusCode}',
-        );
+    final uri = Uri.parse(_testMkvUrl);
+    Object? lastError;
+    // Fast AOT driver_exe launches can reach _loadSourceBytes() before macOS
+    // `python3 -m http.server` finishes its initial `socket.getfqdn()` bind,
+    // surfacing transient SocketException (errno=60/61). Retry with bounded
+    // per-attempt connect timeout so warm B.2 launches never flake.
+    for (var attempt = 1; attempt <= 10; attempt++) {
+      final client = HttpClient()
+        ..findProxy = ((_) => 'DIRECT')
+        ..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await client.getUrl(uri);
+        final res = await req.close().timeout(const Duration(seconds: 30));
+        if (res.statusCode != HttpStatus.ok) {
+          throw HttpException(
+            'Failed to fetch ECHO_TEST_MKV_URL: HTTP ${res.statusCode}',
+          );
+        }
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in res) {
+          builder.add(chunk);
+        }
+        return builder.takeBytes();
+      } on SocketException catch (e) {
+        lastError = e;
+        // ignore: avoid_print
+        print('[E131] _loadSourceBytes attempt=$attempt socket retry: $e');
+      } on TimeoutException catch (e) {
+        lastError = e;
+        // ignore: avoid_print
+        print('[E131] _loadSourceBytes attempt=$attempt timeout retry: $e');
+      } finally {
+        client.close(force: true);
       }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
+      if (attempt < 10) {
+        await Future<void>.delayed(const Duration(seconds: 3));
       }
-      return builder.takeBytes();
-    } finally {
-      client.close(force: true);
     }
+    throw StateError(
+      'Failed to fetch ECHO_TEST_MKV_URL after 10 attempts ($uri): $lastError',
+    );
   }
   return File(_testMkvPath).readAsBytes();
 }

@@ -66,6 +66,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
   bool _streamProxyBackgroundResumeQueued = false;
   bool _backgroundedWithProxy = false;
   bool _isAppBackgrounded = false;
+  bool _pendingLoopbackErrorRecovery = false;
   String? _preBackgroundMediaId;
   int _preBackgroundPositionMs = 0;
   bool _preBackgroundWasPlaying = false;
@@ -181,11 +182,18 @@ class _EchoShellState extends ConsumerState<EchoShell>
     });
     _logger;
     _proxyInvalidatedSub = _streamProxy.onServerInvalidated.listen((_) {
-      if (_isAppBackgrounded) return;
+      if (_isAppBackgrounded) {
+        _pendingLoopbackErrorRecovery = true;
+        return;
+      }
       unawaited(_recoverStreamProxyIfNeeded());
     });
     _proxyReboundSub = _streamProxy.onServerRebound.listen((_) {
-      if (_selfRebinding || _isAppBackgrounded) return;
+      if (_selfRebinding) return;
+      if (_isAppBackgrounded) {
+        _pendingLoopbackErrorRecovery = true;
+        return;
+      }
       unawaited(_recoverStreamProxyIfNeeded());
     });
   }
@@ -383,20 +391,23 @@ class _EchoShellState extends ConsumerState<EchoShell>
     if (state == AppLifecycleState.resumed) {
       _resetLoopbackAutoRecoveryBudget();
       final wasBackgrounded = _backgroundedWithProxy;
+      final hadPendingError = _pendingLoopbackErrorRecovery;
       _backgroundedWithProxy = false;
-      if (wasBackgrounded) {
+      _pendingLoopbackErrorRecovery = false;
+      if (wasBackgrounded || hadPendingError) {
         final evictIdle = ref.read(smbEvictIdleSessionsProvider);
         if (evictIdle != null) {
           unawaited(evictIdle().catchError((_) {}));
         }
-        // After background/screen-lock suspension on iOS, both the loopback
+        // After background/screen-lock suspension on iOS (or any loopback
+        // socket drop deferred while inactive/backgrounded), both the loopback
         // listener and libmpv's established HTTP socket can be reclaimed or
         // wedged even if an immediate health probe briefly succeeds. Force a
         // fresh rebind & position/intent-preserving reload automatically.
         unawaited(
           _recoverStreamProxyIfNeeded(
             forceRebind: true,
-            fromBackgroundResume: true,
+            fromBackgroundResume: wasBackgrounded,
           ),
         );
       } else {
@@ -426,6 +437,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
   void _resetLoopbackAutoRecoveryBudget() {
     _autoRecoveryMediaId = null;
     _autoRecoveryAttemptsForMedia = 0;
+    _pendingLoopbackErrorRecovery = false;
   }
 
   void _clearTrackedPosition() {
@@ -453,6 +465,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     if (!_isRecoverableLoopbackPlaybackError(err)) return;
     if (next.sourceUri != null && next.sourceUri != activeReq.sourceUri) return;
     if (_isAppBackgrounded || _recoveringStreamProxy) {
+      _pendingLoopbackErrorRecovery = true;
       unawaited(
         _logger.info(
           '[SMB_DIAG] loopback_error_deferred session=$_shellSessionId '
@@ -534,26 +547,36 @@ class _EchoShellState extends ConsumerState<EchoShell>
             host?.activePlayerRequest?.sourceUri ?? miniReq?.sourceUri;
         final prePlayerPort = _extractLoopbackPort(prePlayerUri);
         final enginePre = ref.read(playerMediaEngineProvider).currentState;
+        final preErr = enginePre.errorMessage;
+        final hasRecoverableEngineError = preErr != null &&
+            preErr.isNotEmpty &&
+            _isRecoverableLoopbackPlaybackError(preErr) &&
+            (enginePre.sourceUri == null || enginePre.sourceUri == prePlayerUri);
+        final effectiveForce = forceThisPass || hasRecoverableEngineError;
         unawaited(
           _logger.info(
             '[SMB_DIAG] recovery_start session=$_shellSessionId '
-            'forced=$forceThisPass fromBg=$bgResumeThisPass '
+            'forced=$effectiveForce fromBg=$bgResumeThisPass '
             'listenerPort=${preListenerPort ?? '-'} '
             'playerPort=${prePlayerPort ?? '-'} '
             'portMatch=${preListenerPort != null && preListenerPort == prePlayerPort} '
             'entry=${_extractLoopbackEntry(prePlayerUri)} '
-            'engineErr=${(enginePre.errorMessage ?? '').isNotEmpty} '
+            'engineErr=${(preErr ?? '').isNotEmpty} '
             'engineDurMs=${enginePre.duration.inMilliseconds}',
           ),
         );
 
         _selfRebinding = true;
         try {
-          await _streamProxy.rebind(force: forceThisPass);
+          await _streamProxy.rebind(force: effectiveForce);
         } finally {
           _selfRebinding = false;
         }
-        if (!mounted || _isAppBackgrounded) return;
+        if (!mounted) return;
+        if (_isAppBackgrounded) {
+          _pendingLoopbackErrorRecovery = true;
+          return;
+        }
 
         final engine = ref.read(playerMediaEngineProvider);
         final prevPlayback = engine.currentState;
@@ -601,6 +624,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
           await liveHost.rebindActiveProxyStream(
             positionMs: posMs,
             resumePlaying: wasPlaying,
+            forceReload: effectiveForce,
           );
           final reboundReq = liveHost.activePlayerRequest;
           unawaited(
@@ -621,7 +645,8 @@ class _EchoShellState extends ConsumerState<EchoShell>
           final oldUri = Uri.tryParse(currentMini.sourceUri);
           final newUri =
               oldUri != null ? _streamProxy.resolveCurrentUri(oldUri) : null;
-          if (newUri != null && newUri.toString() != currentMini.sourceUri) {
+          if (newUri != null &&
+              (newUri.toString() != currentMini.sourceUri || effectiveForce)) {
             final matchesPreBg = bgResumeThisPass &&
                 _preBackgroundMediaId == currentMini.mediaId;
             final livePosMs = prevPlayback.sourceUri == currentMini.sourceUri
@@ -681,6 +706,12 @@ class _EchoShellState extends ConsumerState<EchoShell>
       }
     } finally {
       _recoveringStreamProxy = false;
+      if (mounted && !_isAppBackgrounded && _pendingLoopbackErrorRecovery) {
+        _pendingLoopbackErrorRecovery = false;
+        _maybeAutoRecoverLoopbackError(
+          ref.read(playerMediaEngineProvider).currentState,
+        );
+      }
     }
   }
 
@@ -731,6 +762,9 @@ class _EchoShellState extends ConsumerState<EchoShell>
                 nextTab: next,
               ),
         );
+        if (next == EchoNavTab.library) {
+          _reconcileActiveProxyOnReturnToLibrary();
+        }
       }
     });
 
@@ -928,11 +962,46 @@ class _EchoShellState extends ConsumerState<EchoShell>
     );
   }
 
+  void _reconcileActiveProxyOnReturnToLibrary() {
+    final host = _libraryHostKey.currentState;
+    if (host == null || !host.hasActiveProxyStream) return;
+    final activeReq = host.activePlayerRequest!;
+    final listenerPort = _streamProxy.listeningPort;
+    final playerPort = _extractLoopbackPort(activeReq.sourceUri);
+    final portMismatch =
+        listenerPort == null || (playerPort != null && listenerPort != playerPort);
+    final playback = ref.read(playerMediaEngineProvider).currentState;
+    final err = playback.errorMessage;
+    final hasLoopbackError = err != null &&
+        err.isNotEmpty &&
+        _isRecoverableLoopbackPlaybackError(err) &&
+        (playback.sourceUri == null || playback.sourceUri == activeReq.sourceUri);
+    if (portMismatch || hasLoopbackError || _pendingLoopbackErrorRecovery) {
+      final shouldForceRebind =
+          hasLoopbackError || _pendingLoopbackErrorRecovery;
+      _resetLoopbackAutoRecoveryBudget();
+      unawaited(_recoverStreamProxyIfNeeded(forceRebind: shouldForceRebind));
+    }
+  }
+
   void _reopenMiniPlayer() {
     final request = ref.read(echoMiniPlayerRequestProvider);
     if (request == null) return;
     _miniProgressPersistTimer?.cancel();
     _miniProgressPersistTimer = null;
+    var effectiveUriStr = request.sourceUri;
+    if (_isLoopbackProxyRequest(request)) {
+      final oldUri = Uri.tryParse(request.sourceUri);
+      final latestUri =
+          oldUri != null ? _streamProxy.resolveCurrentUri(oldUri) : null;
+      if (latestUri != null && latestUri.toString() != request.sourceUri) {
+        effectiveUriStr = latestUri.toString();
+        _libraryHostKey.currentState?.updateTrackedProxyUri(
+          latestUri,
+          expectedPreviousUri: oldUri!,
+        );
+      }
+    }
     final playback = ref.read(playerMediaEngineProvider).currentState;
     final sameSource = playback.sourceUri == null ||
         playback.sourceUri == request.playableUri;
@@ -945,7 +1014,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
         : (trackedPosMs > 0 ? trackedPosMs : request.initialPositionMs);
     final resumeRequest = _copyPlayerRequestWithUri(
       request,
-      sourceUri: request.sourceUri,
+      sourceUri: effectiveUriStr,
       initialPositionMs: targetPosMs,
       autoPlayOnOpen: sameSource && playback.isPlaying,
     );
@@ -1526,6 +1595,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   Future<void> rebindActiveProxyStream({
     required int positionMs,
     bool resumePlaying = false,
+    bool forceReload = false,
   }) async {
     final activeReq = _activePlayerRequest;
     final oldUri = _activeProxyUri;
@@ -1538,9 +1608,16 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final targetPosMs = positionMs > 0 ? positionMs : liveReq.initialPositionMs;
     if (nextUri != null) {
       final nextUriStr = nextUri.toString();
-      if (nextUriStr == activeReq.sourceUri) return;
+      final uriUnchanged = nextUriStr == activeReq.sourceUri;
+      if (uriUnchanged && !forceReload) return;
       _activeProxyUri = nextUri;
+      if (uriUnchanged) {
+        ref.invalidate(intensivePlayerControllerProvider(activeReq));
+      }
       setState(() {
+        if (uriUnchanged) {
+          _playerRetryNonce++;
+        }
         _activePlayerRequest = _copyPlayerRequestWithUri(
           liveReq,
           sourceUri: nextUriStr,
