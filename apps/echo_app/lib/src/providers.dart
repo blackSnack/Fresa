@@ -1068,6 +1068,7 @@ List<Override> buildRootProviderOverrides({
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
+  bool enableVideoHardwareAcceleration = true,
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
@@ -1181,14 +1182,9 @@ List<Override> buildRootProviderOverrides({
     else if (mediaEngine == null)
       playbackTransportPortProvider.overrideWith((ref) {
         final logger = ref.watch(echoLoggerProvider);
-        // CI-diagnostic-only opt-in to bypass media_kit_video TextureHW on
-        // headless macOS VMs lacking accelerated 64-bit-float CGL formats.
-        // Default stays true on all real devices.
-        final forceVideoSwRender =
-            Platform.environment['ECHO_DIAG_FORCE_VIDEO_SW_RENDER'] == '1';
         final adapter = MediaKitEngineAdapter(
           thumbnailPort: ref.watch(frameThumbnailPortProvider),
-          enableHardwareAcceleration: !forceVideoSwRender,
+          enableHardwareAcceleration: enableVideoHardwareAcceleration,
           onRecoverableLog: (log) {
             unawaited(
               logger.warn(

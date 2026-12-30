@@ -1368,6 +1368,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
+  bool enableVideoHardwareAcceleration = true,
   bool animateDictationBreathing = true,
   EchoDatabase? transitionalDatabase,
 }) async {
@@ -1458,6 +1459,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           securityBookmarkService: effectiveBookmarks,
           contentProviderRegistry: contentProviderRegistry,
           smbTransport: smbTransport,
+          enableVideoHardwareAcceleration: enableVideoHardwareAcceleration,
           outboundDnsLookup: outboundDnsLookup,
           hostOs: hostOs,
           hostFormFactor: hostFormFactor,

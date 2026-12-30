@@ -11,6 +11,7 @@ import 'src/adapters/media_kit_bootstrap.dart';
 import 'src/composition_root.dart';
 import 'src/device_identity_source.dart';
 import 'src/echo_app.dart';
+import 'src/platform_video_capabilities.dart';
 import 'src/startup_storage_root.dart';
 
 const String _kBaseEnLexiconAssetPath = 'assets/dict/en_base_lexicon.sqlite';
@@ -26,6 +27,8 @@ Future<void> main(List<String> args) async {
   final hostOs = detectHostOperatingSystem();
   final hostFormFactor = await resolveHostDeviceFormFactor(osOverride: hostOs);
   final debugDeviceOverride = initialDebugDeviceOverrideFromEnvironment();
+  final enableVideoHardwareAcceleration =
+      await resolveVideoHardwareAcceleration();
 
   final resolvedStorageRoot = await resolveStartupStorageRoot(
     args: args,
@@ -43,6 +46,7 @@ Future<void> main(List<String> args) async {
     hostOs: hostOs,
     hostFormFactor: hostFormFactor,
     initialDebugDeviceOverride: debugDeviceOverride,
+    enableVideoHardwareAcceleration: enableVideoHardwareAcceleration,
   );
 
   runApp(
